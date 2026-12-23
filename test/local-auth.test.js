@@ -365,7 +365,7 @@ process.stdin.on('end', async () => {
   let results = null;
   for (let i = 0; i < 600 && !results; i += 1) {
     await new Promise(resolve => setTimeout(resolve, 50));
-    results = await readFile(report, 'utf8').then(JSON.parse, () => null);
+    results = await readFile(report, 'utf8').then(JSON.parse).catch(() => null);
   }
   assert.ok(results?.length, 'the fake CLI received at least one Quorum MCP endpoint');
   t.diagnostic('endpoints: ' + results.map(item => `${item.name}=${item.good.status}/${item.bad.status}`).join(', '));
