@@ -75,25 +75,31 @@ fn argument(source: &str) -> &str {
     source
 }
 
-fn constants(source: &str) -> BTreeMap<&str, &str> {
-    source
-        .split("const ")
-        .skip(1)
-        .filter_map(|rest| {
-            let (name, rest) = rest.split_once(": &str = \"")?;
-            let (value, _) = rest.split_once('"')?;
-            (is_code(name) && is_code(value)).then_some((name, value))
-        })
+fn constants(source: &str) -> impl Iterator<Item = (&str, &str)> {
+    source.split("const ").skip(1).filter_map(|rest| {
+        let (name, rest) = rest.split_once(": &str = \"")?;
+        let (value, _) = rest.split_once('"')?;
+        (is_code(name) && is_code(value)).then_some((name, value))
+    })
+}
+
+/// The codes of each file. A module can name a code for the files below it, so
+/// a name stands for every code that any file gives it.
+fn raised<'a>(files: &[&'a str]) -> Vec<BTreeSet<&'a str>> {
+    let names = files.iter().flat_map(|source| constants(source)).collect();
+    files
+        .iter()
+        .map(|source| raised_with(source, &names))
         .collect()
 }
 
-fn raised(source: &str) -> BTreeSet<&str> {
-    let names = constants(source);
+fn raised_with<'a>(source: &'a str, names: &BTreeSet<(&str, &'a str)>) -> BTreeSet<&'a str> {
     [
         "Err(",
         "ok_or(",
         "ok_or_else(",
         "map_err(",
+        "fail(",
         "[\"error\"] = json!(",
     ]
     .iter()
@@ -102,7 +108,8 @@ fn raised(source: &str) -> BTreeSet<&str> {
     .flat_map(|raised| {
         let named = raised
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .filter_map(|word| names.get(word).copied());
+            .flat_map(|word| names.iter().filter(move |(name, _)| *name == word))
+            .map(|(_, code)| *code);
         literals(raised).chain(named)
     })
     .collect()
@@ -123,15 +130,19 @@ fn every_code_raised_by_the_host_has_a_sentence() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&root, &mut files);
-    let mut missing = BTreeMap::<String, Vec<String>>::new();
+    let texts: Vec<_> = files
+        .iter()
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect();
+    let texts: Vec<_> = texts.iter().map(|text| shipped(text)).collect();
+    let mut missing = BTreeMap::<&str, Vec<&Path>>::new();
     let mut count = 0;
-    for path in files {
-        let text = fs::read_to_string(&path).unwrap();
-        for code in raised(shipped(&text)) {
-            count += 1;
+    for (path, codes) in files.iter().zip(raised(&texts)) {
+        count += codes.len();
+        for code in codes {
             if known(code).is_none() && !INTERNAL.contains(&code) {
-                let file = path.strip_prefix(&root).unwrap().display().to_string();
-                missing.entry(code.to_owned()).or_default().push(file);
+                let file = path.strip_prefix(&root).unwrap();
+                missing.entry(code).or_default().push(file);
             }
         }
     }
@@ -140,17 +151,29 @@ fn every_code_raised_by_the_host_has_a_sentence() {
 }
 
 #[test]
-fn the_scan_sees_literals_constants_and_stored_errors() {
+fn the_scan_sees_literals_constants_answers_and_stored_errors() {
     let source = r#"
         const INVALID: &str = "NAMED_CODE";
         fn a() -> Result<()> { b().map_err(|_| "FIRST_CODE")?; c().ok_or(INVALID)?; "HEAD"; }
         fn d() -> Result<()> { Err(match e { ")" => "SECOND_CODE", _ => f("x(") }) }
+        fn g() -> Reply { fail("ANSWERED_CODE") }
         run["error"] = json!("STORED_CODE");
     "#;
-    assert_eq!(
-        raised(source).into_iter().collect::<Vec<_>>(),
-        ["FIRST_CODE", "NAMED_CODE", "SECOND_CODE", "STORED_CODE"]
-    );
+    let found = [
+        "ANSWERED_CODE",
+        "FIRST_CODE",
+        "NAMED_CODE",
+        "SECOND_CODE",
+        "STORED_CODE",
+    ];
+    assert_eq!(raised(&[source]), [found.into()]);
+}
+
+#[test]
+fn the_scan_sees_a_code_that_another_file_names() {
+    let above = "const SHARED: &str = \"SHARED_CODE\";";
+    let below = "fn a() -> Result<()> { Err(SHARED) }";
+    assert_eq!(raised(&[above, below]), [[].into(), ["SHARED_CODE"].into()]);
 }
 
 #[test]
@@ -158,8 +181,7 @@ fn the_scan_reads_on_after_the_name_of_a_test_module() {
     let named = "#[cfg(test)]\nmod tests;\nfn a() { Err(\"LATER_CODE\") }\n";
     let written = "#[cfg(test)]\nmod more {\nfn b() { Err(\"TEST_CODE\") }\n}\n";
     let source = format!("{named}{written}");
-    let found: Vec<_> = raised(shipped(&source)).into_iter().collect();
-    assert_eq!(found, ["LATER_CODE"]);
+    assert_eq!(raised(&[shipped(&source)]), [["LATER_CODE"].into()]);
 }
 
 #[test]
