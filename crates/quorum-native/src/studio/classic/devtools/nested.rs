@@ -181,7 +181,8 @@ mod tests {
     // Such a repository may track what looks like a build result.
     #[tokio::test]
     async fn an_edit_is_named_in_every_repository_that_git_cannot_list() {
-        let layouts: [(&str, fn(&Path, &Path)); 5] = [
+        type Arrange = fn(&Path, &Path);
+        let layouts: [(&str, Arrange); 5] = [
             ("damaged", |_, place| {
                 fs::remove_file(place.join(".git/HEAD")).unwrap();
             }),

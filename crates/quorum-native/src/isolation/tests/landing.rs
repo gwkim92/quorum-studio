@@ -500,9 +500,10 @@ async fn a_repository_inside_is_named_and_its_settings_start_nothing() {
 // nothing about files that somebody puts there.
 #[tokio::test]
 async fn work_in_the_place_of_another_repository_arrives_or_is_named() {
+    type Arrange = fn(&Repo, &Path);
     let repo = Repo::new().await;
     refer(&repo.root, "vendor").await;
-    let layouts: [(&str, fn(&Repo, &Path)); 4] = [
+    let layouts: [(&str, Arrange); 4] = [
         ("empty", |_, _| {}),
         ("damaged", |_, place| put(place, ".git/config", "")),
         ("a link to nowhere", |_, place| {
