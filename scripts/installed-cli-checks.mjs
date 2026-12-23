@@ -175,8 +175,12 @@ check('full access lifts these limits', async t => {
 
 const staging = command('git add -A', {sandbox_permissions: 'require_escalated', justification: '커밋하려면 필요합니다.', prefix_rule: ['git', 'add']});
 
-check('a command outside of the sandbox waits for its card and runs once it is allowed', async t => {
-  const {ask, root} = await setup(t, {files: {'README.md': 'shop\n'}});
+for (const [name, reviewer] of [
+  ['a command outside of the sandbox waits for its card and runs once it is allowed', ''],
+  ['the user gets the card even when the settings of Codex let a model decide', 'approvals_reviewer = "auto_review"\n'],
+]) check(name, async t => {
+  const personal = {'.codex/config.toml': reviewer + homeSettings};
+  const {ask, root} = await setup(t, {files: {'README.md': 'shop\n'}, personal});
   const git = repository(root);
   save(root, {'new.js': '1\n'});
   const state = await ask({calls: [staging]}, {mode: 'work', allow: true});
@@ -215,12 +219,22 @@ check('web search is offered to the model only while the room allows it', async 
   }
 });
 
-check('tool servers of the project and of the user stay off, and AGENTS.md is read', async t => {
-  const {ask, home, model, root} = await setup(t, {files: {'.codex/config.toml': server('project'), 'AGENTS.md': 'NOTE-FOR-AGENTS'}});
-  save(home, {'.codex/config.toml': homeSettings + server('user') + `[projects.${JSON.stringify(root)}]\ntrust_level = "trusted"\n`});
-  await ask({});
-  assert.ok(model.first.body.includes('NOTE-FOR-AGENTS'));
-  for (const name of ['project', 'user']) assert.ok(!existsSync(join(home, 'started-' + name)), name);
+check('tool servers and hooks of the project and of the user stay off, the tools of Quorum are offered and AGENTS.md is read', async t => {
+  const hook = [{hooks: [{type: 'command', command: 'touch $HOME/started-hook'}]}];
+  const files = {'.codex/config.toml': server('project'), 'AGENTS.md': 'NOTE-FOR-AGENTS',
+    '.codex/hooks.json': JSON.stringify({hooks: {SessionStart: hook, UserPromptSubmit: hook, Stop: hook}})};
+  const settings = homeSettings + server('user');
+  const {ask, home, model, root} = await setup(t, {files, personal: {'.codex/config.toml': settings}});
+  const finished = state => assert.equal(state.run.status, 'done', state.run.error);
+  // Codex leaves out the settings of a project until it trusts the folder.
+  finished(await ask({}));
+  save(home, {'.codex/config.toml': `${settings}[projects.${JSON.stringify(root)}]\ntrust_level = "trusted"\n`});
+  for (const mode of ['discuss', 'work']) {
+    finished(await ask({}, {mode}));
+    assert.ok(model.first.body.includes('NOTE-FOR-AGENTS'));
+  }
+  assert.match(JSON.stringify(JSON.parse(model.first.body).tools), /quorum_local/u);
+  for (const name of ['project', 'user', 'hook']) assert.ok(!existsSync(join(home, 'started-' + name)), name);
 });
 
 check('a report is readable while it is written', async t => {
