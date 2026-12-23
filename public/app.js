@@ -1262,12 +1262,26 @@ function showRunChanges(run, path) {
 const pickFiles = createFilePicker({ node, button, openModal });
 const undoRecord = run => api(route() + '/rollback?' + new URLSearchParams({ runId: run.id }));
 
+// 창을 닫으면 브라우저가 초점을 창을 연 버튼으로 돌려줍니다. 창에서 한 일로 화면을 새로 그려 그 버튼이 사라졌으면
+// 변경 내용에서 열었을 때(opener)는 그 칸의 첫 버튼이, 대화에서 열었을 때는 그 실행의 카드가 받습니다.
+function backTo(run, action, opener) {
+  const section = opener?.closest('.changes-section');
+  if (!section) return () => run && runCards.focus(run.id, action);
+  return () => {
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const next = section.querySelector('.checkpoint-actions button') || section;
+    if (next === section) section.tabIndex = -1;
+    next.focus({ preventScroll: true });
+  };
+}
+
 // 되돌릴 파일을 고르게 합니다. 파일별 기록(run.undo)이 없는 호스트에서는 바뀔 파일을 보이고 실행 전체를 되돌립니다.
-async function openUndo(run) {
-  if (!run.undo) return pickFiles({ ...wholeRunChoice(run.changes?.files || []), act: () => rollbackRun(run) });
+async function openUndo(run, opener) {
+  const closed = backTo(run, 'undo', opener);
+  if (!run.undo) return pickFiles({ ...wholeRunChoice(run.changes?.files || []), act: () => rollbackRun(run), closed });
   const choice = undoChoices(await undoRecord(run));
   if (!choice.groups.some(group => group.files.length)) throw Error('되돌릴 파일이 남아 있지 않습니다.');
-  pickFiles({ ...choice, act: ({ files }) => restoreRunFiles(run, files) });
+  pickFiles({ ...choice, act: ({ files }) => restoreRunFiles(run, files), closed });
 }
 
 async function redoRun(run) {
@@ -1293,15 +1307,16 @@ async function agentPaths(run) {
 }
 
 // 실행이 바꾼 파일을 미리 골라 커밋합니다. 바꾼 파일이 없는 실행(커밋만 요청한 답변)이나 실행 없이 부르면 커밋하지 않은 변경을 모두 고릅니다.
-async function openCommit(run) {
+async function openCommit(run, opener) {
   const roomId = room.id;
+  const closed = backTo(run, 'commit', opener);
   const found = await api(route(roomId) + '/git-workflow');
   if (!found.files?.length && !found.leftOut?.length) {
     await fetchGitInfo(roomId);
     throw Error('커밋할 변경이 없습니다.');
   }
   const about = run && runPaths(run).length ? { paths: await agentPaths(run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
-  pickFiles({ ...commitChoices(found, about), async act({ files, message }) {
+  pickFiles({ ...commitChoices(found, about), closed, async act({ files, message }) {
     const reply = await api(route(roomId) + '/git-commit', { message, files });
     takeRoom(reply.room);
     await fetchGitInfo(roomId);
@@ -4124,15 +4139,18 @@ function runChangesText(run) {
 }
 
 // 누르면 비동기로 일하고, 실패하면 status에 까닭을 적는 버튼입니다. 실행하는 동안에는 누를 수 없습니다.
+// 일하는 동안 꺼 버리면(disabled) 초점이 사라져, 이 버튼이 연 창을 닫아도 돌아올 곳이 없습니다.
 function changeButton(label, act, status) {
   const item = button('secondary', label, async () => {
-    item.disabled = true;
+    if (item.getAttribute('aria-disabled') === 'true') return;
+    item.setAttribute('aria-disabled', 'true');
     try {
-      await act();
+      await act(item);
       statusText(status, '');
     } catch (error) {
       statusText(status, error.message);
     } finally {
+      item.removeAttribute('aria-disabled');
       item.disabled = running() || sending;
     }
   });
@@ -4162,7 +4180,7 @@ async function actOnSavedCopy(action, run) {
 function runChangeActions(run, status) {
   if (room.demo || !room.workspace) return [];
   return [
-    run.checkpoint && changeButton(RUN_ACTIONS.undo.label, () => openUndo(run), status),
+    run.checkpoint && changeButton(RUN_ACTIONS.undo.label, item => openUndo(run, item), status),
     run.undo?.undone && changeButton(RUN_ACTIONS.redo.label, () => redoRun(run), status),
     ...savedActions(savedCopy(run)).map(action => changeButton(RUN_ACTIONS[action.id].label, () => actOnSavedCopy(action, run), status)),
     !run.copy && run.worktree && run.worktree !== room.workspace && changeButton('작업 사본 병합', () => mergeRunCopy(run), status),
@@ -4297,7 +4315,7 @@ function renderUncommitted(els) {
     run: null, files,
     detail: files.length ? '마지막 커밋과 지금 파일을 비교합니다. 다른 실행이나 직접 고친 변경도 들어 있습니다.' + (rest > 0 ? ` 그 밖의 파일 ${rest}개는 목록에 없습니다.` : '')
       : '커밋하지 않은 변경이 없습니다.',
-    actions: status => (files.length ? [changeButton(RUN_ACTIONS.commit.label, () => openCommit(null), status)] : []),
+    actions: status => (files.length ? [changeButton(RUN_ACTIONS.commit.label, item => openCommit(null, item), status)] : []),
   });
 }
 

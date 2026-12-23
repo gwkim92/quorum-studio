@@ -169,6 +169,7 @@ export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths
 const rowLimit = 300;
 
 // 고른 파일로 한 가지 일을 하는 창을 여는 함수를 만듭니다. act({ files, message })가 실패하면 창을 닫지 않고 까닭을 보입니다.
+// closed는 창을 치운 뒤에 부릅니다. 창을 연 버튼이 그사이 사라졌으면 초점을 둘 곳을 여기서 정합니다.
 export function createFilePicker({ node, button, openModal }) {
   function counts({ added, removed }) {
     const element = node('span', 'pick-counts');
@@ -221,7 +222,10 @@ export function createFilePicker({ node, button, openModal }) {
     const dialog = node('dialog', 'work-dialog file-picker');
     dialog.tabIndex = -1;
     dialog.setAttribute('aria-labelledby', 'file-picker-title');
-    dialog.addEventListener('close', () => dialog.remove());
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      choice.closed?.();
+    });
     const title = node('h2', '', choice.title);
     title.id = 'file-picker-title';
     const head = node('div', 'dialog-header');
@@ -240,7 +244,10 @@ export function createFilePicker({ node, button, openModal }) {
     function sync() {
       const count = picked().length;
       send.textContent = choice.verb(count);
-      send.disabled = busy || !(choice.whole || count) || Boolean(field && !field.input.value.trim());
+      send.disabled = !(choice.whole || count) || Boolean(field && !field.input.value.trim());
+      // 보내는 동안에는 잠갔다는 표시만 합니다. 꺼 버리면 초점이 사라져, 실패한 뒤 다시 누를 자리를 잃습니다.
+      if (busy) send.setAttribute('aria-disabled', 'true');
+      else send.removeAttribute('aria-disabled');
       for (const group of groups) group.sync();
     }
     body.append(node('p', 'pick-lead', choice.lead), ...(field ? [field.wrap] : []), ...groups.map(group => group.element), ...choice.notes.map(text => node('p', 'field-hint', text)));

@@ -197,14 +197,24 @@ const openLimit = 3;
 export function createRunCards({ node, button, act }) {
   const opened = new Set();
   const cards = new Map();
+  const offline = new Set();
 
   function disclosure(model, name, className, summary) {
     const id = model.runId + ':' + name;
     const details = node('details', className);
     details.open = opened.has(id);
     details.addEventListener('toggle', () => { if (details.open) opened.add(id); else opened.delete(id); });
+    summary.dataset.action = name;
     details.append(summary);
     return details;
+  }
+
+  // 카드를 새로 그린 뒤 초점을 같은 자리(data-action)로 돌립니다. 그 자리가 사라졌으면 첫 동작이, 동작이 없으면 카드가 받습니다.
+  function focusPart(card, name) {
+    const parts = [...card.querySelectorAll('[data-action]')];
+    const target = parts.find(item => item.dataset.action === name) || card.querySelector('.run-card-actions button') || card;
+    if (target === card) card.tabIndex = -1;
+    target.focus({ preventScroll: true });
   }
 
   function counts(item) {
@@ -244,6 +254,7 @@ export function createRunCards({ node, button, act }) {
     const list = node('ul', 'run-card-file-list');
     for (const file of files.list) {
       const row = button('run-card-file', undefined, () => press(model, { id: 'view_changes' }, { path: file.path }));
+      row.dataset.action = 'file:' + file.path;
       row.append(pathNode(file.path), node('span', 'run-card-file-kind', file.label), ...counts(file));
       const li = node('li');
       li.append(row);
@@ -295,20 +306,27 @@ export function createRunCards({ node, button, act }) {
   }
 
   // 다음에 할 일을 고르는 줄(누가 이어받을지, 정말 버릴지)은 버튼 줄 자리에서 묻습니다. 창을 새로 띄우지 않습니다.
-  function ask(model, text, choices) {
-    const card = cards.get(model.runId)?.element;
-    const row = card?.querySelector('.run-card-actions');
+  function ask(model, action, text, choices) {
+    const row = cards.get(model.runId)?.element.querySelector('.run-card-actions');
     if (!row) return;
-    const cancel = button('quiet-button', '취소', () => row.replaceChildren(...actionButtons(model)));
+    const cancel = button('quiet-button', '취소', () => closeAsk(model, action, row));
+    // 묻는 동안 카드가 새로 그려지면 초점은 이 질문을 연 버튼으로 갑니다.
+    for (const item of [...choices, cancel]) item.dataset.action = action.id;
     row.replaceChildren(node('span', 'run-card-ask', text), ...choices, cancel);
     choices[0]?.focus();
   }
 
+  function closeAsk(model, action, row) {
+    const inside = row.contains(document.activeElement);
+    row.replaceChildren(...actionButtons(model));
+    if (inside) focusPart(row.closest('.run-card'), action.id);
+  }
+
   function choose(model, action) {
     if (action.id === 'switch_agent' && model.agents.length > 1) {
-      ask(model, '이어서 맡을 에이전트를 고르세요.', model.agents.map(({ id, name }) => button('secondary', name, () => press(model, action, { agent: id }))));
+      ask(model, action, '이어서 맡을 에이전트를 고르세요.', model.agents.map(({ id, name }) => button('secondary', name, () => press(model, action, { agent: id }))));
     } else if (action.confirm) {
-      ask(model, discardWarning, [button('secondary danger', action.label, () => press(model, action))]);
+      ask(model, action, discardWarning, [button('secondary danger', action.label, () => press(model, action))]);
     } else press(model, action, action.id === 'switch_agent' ? { agent: model.agents[0].id } : {});
   }
 
@@ -316,10 +334,12 @@ export function createRunCards({ node, button, act }) {
     const card = cards.get(model.runId)?.element;
     if (!card || card.getAttribute('aria-busy') === 'true') return;
     const alert = card.querySelector('.run-card-error');
-    const buttons = card.querySelectorAll('.run-card-actions button');
+    const row = card.querySelector('.run-card-actions');
     alert.textContent = '';
     card.setAttribute('aria-busy', 'true');
-    for (const item of buttons) item.disabled = true;
+    // 버튼을 끄거나(disabled) 새로 만들면 키보드 초점이 사라지고, 버튼이 연 창을 닫아도 돌아올 곳이 없습니다. 잠갔다는 표시만 하고 두 번 누르는 것은 aria-busy로 막습니다.
+    const held = [...row.querySelectorAll('button')].filter(item => !item.hasAttribute('aria-disabled'));
+    for (const item of held) item.setAttribute('aria-disabled', 'true');
     try {
       await act(action, model.runId, options);
     } catch (error) {
@@ -327,7 +347,8 @@ export function createRunCards({ node, button, act }) {
       (cards.get(model.runId)?.element.querySelector('.run-card-error') || alert).textContent = error.message;
     } finally {
       card.removeAttribute('aria-busy');
-      card.querySelector('.run-card-actions')?.replaceChildren(...actionButtons(model));
+      for (const item of held) item.removeAttribute('aria-disabled');
+      if (row.querySelector('.run-card-ask')) closeAsk(model, action, row);
     }
   }
 
@@ -335,10 +356,13 @@ export function createRunCards({ node, button, act }) {
   const viewOnly = new Set(['view_changes', 'environment', 'login', 'log']);
   function actionButton(model, action) {
     const label = action.id === 'switch_agent' && model.agents.length === 1 ? withRo(model.agents[0].name) + ' 이어서' : action.label;
-    const item = button(action.primary ? 'primary' : 'quiet-button', label, () => choose(model, action));
+    const waiting = model.busy && !viewOnly.has(action.id);
+    const item = button(action.primary ? 'primary' : 'quiet-button', label, () => { if (!waiting) choose(model, action); });
     item.dataset.action = action.id;
-    item.disabled = model.busy && !viewOnly.has(action.id);
-    if (item.disabled) item.title = '지금 하는 실행이 끝나면 누를 수 있습니다.';
+    if (waiting) {
+      item.setAttribute('aria-disabled', 'true');
+      item.title = '지금 하는 실행이 끝나면 누를 수 있습니다.';
+    }
     return item;
   }
   const actionButtons = model => model.actions.map(action => actionButton(model, action));
@@ -366,13 +390,25 @@ export function createRunCards({ node, button, act }) {
     const signature = JSON.stringify(model);
     const before = cards.get(model.runId);
     if (before?.signature === signature) return before.element;
-    const focused = before?.element.contains(document.activeElement) ? document.activeElement.dataset.action : '';
+    const focused = before?.element.contains(document.activeElement) ? document.activeElement : null;
     const element = build(model);
     cards.set(model.runId, { signature, element });
     if (before?.element.parentElement) before.element.replaceWith(element);
-    if (focused) element.querySelector(`[data-action="${focused}"]`)?.focus();
+    if (focused) focusPart(element, focused.dataset.action);
     return element;
   }
 
-  return { render, clear: () => cards.clear() };
+  // 카드의 버튼이 연 창을 닫은 뒤에 부릅니다. 돌아갈 버튼이 사라져 초점이 갈 곳을 잃었을 때만 카드가 받습니다.
+  function focus(runId, name) {
+    const card = cards.get(runId)?.element;
+    if (card && (!document.activeElement || document.activeElement === document.body)) focusPart(card, name);
+  }
+
+  // 연결이 돌아오면 카드는 서버의 지금 상태로 그려지므로, 끊겼다는 안내만 지웁니다. 서버가 거절한 까닭은 남깁니다.
+  function online() {
+    for (const place of offline) place.textContent = '';
+    offline.clear();
+  }
+
+  return { render, focus, online, clear: () => cards.clear() };
 }

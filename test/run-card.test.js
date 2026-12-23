@@ -210,14 +210,85 @@ test('누른 동작은 한 번만 보내고, 실패하면 카드 안에 까닭�
     calls.push([action.id, runId]);
     return new Promise((_, reject) => { finish = reject; });
   });
+  // 누른 버튼을 잠그거나 새로 만들면 키보드 초점이 사라지고, 버튼이 연 창을 닫아도 돌아올 곳이 없습니다.
+  const pressed = card().querySelector('[data-action="allow_tests_retry"]');
+  pressed.focus();
   const first = press(card(), 'allow_tests_retry');
   await press(card(), 'accept');
   assert.deepEqual(calls, [['allow_tests_retry', 'run-1']]);
-  assert.equal(card().querySelector('.primary').disabled, true);
+  assert.deepEqual([pressed.getAttribute('aria-disabled'), Boolean(pressed.disabled)], ['true', false]);
   finish(Error('그사이 상태가 바뀌었습니다.'));
   await first;
   assert.equal(card().querySelector('.run-card-error').textContent, '그사이 상태가 바뀌었습니다.');
-  assert.equal(card().querySelector('.primary').disabled, false);
+  assert.equal(card().querySelector('.primary'), pressed, '누른 버튼이 그대로 남는다');
+  assert.equal(pressed.getAttribute('aria-disabled'), null);
+  assert.equal(document.activeElement, pressed);
+});
+
+test('카드 안에서 고르거나 그만두면 초점이 처음 누른 버튼으로 돌아온다', async t => {
+  installDom(t);
+  const value = run({ outcome: outcome({ state: 'merge_pending', cause: 'merge_conflict', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy' }, { id: 'switch_agent' }] }) });
+  const { card } = mount(runCard(value, { current: true, agents: ['codex', 'anti'] }), async () => { throw Error('지금은 바꿀 수 없습니다.'); });
+  const focused = () => document.activeElement.dataset.action;
+  const inRow = label => card().querySelectorAll('.run-card-actions button').find(item => item.textContent === label);
+  await press(card(), 'discard_copy');
+  await inRow('취소').click();
+  assert.equal(focused(), 'discard_copy');
+  assert.ok(card().contains(document.activeElement), '보이는 버튼에 있다');
+  await press(card(), 'switch_agent');
+  await inRow('안티').click();
+  assert.equal(card().querySelector('.run-card-ask'), null, '실패하면 처음 버튼들이 돌아온다');
+  assert.equal(focused(), 'switch_agent');
+});
+
+test('초점이 있던 동작이 사라지면 같은 카드의 첫 동작으로, 동작이 없으면 카드로 옮긴다', t => {
+  installDom(t);
+  const { cards, card } = mount(runCard(run({ outcome: unverified }), { current: true }));
+  card().querySelector('[data-action="accept"]').focus();
+  const accepted = outcome({ state: 'accepted', files, actions: [{ id: 'view_changes' }, { id: 'undo' }] });
+  cards.render(runCard(run({ outcome: accepted }), { current: true }));
+  assert.equal(document.activeElement, card().querySelector('[data-action="view_changes"]'));
+  cards.render(runCard(run({ outcome: outcome({ state: 'failed', cause: 'unknown' }) }), { current: true }));
+  assert.ok(card().contains(document.activeElement));
+  document.body.focus();
+  cards.render(runCard(run({ outcome: accepted }), { current: true }));
+  assert.equal(document.activeElement, document.body, '카드 밖의 초점은 건드리지 않는다');
+});
+
+test('초점을 지키려고 끄지 않은 버튼도 잠긴 것으로 보인다', () => {
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const locked = /:is\(([^)]*)\) button\[aria-disabled="true"\]:is\(\*, :hover\) \{([^}]*)\}/u.exec(css);
+  for (const place of ['.run-card-actions', '.checkpoint-actions', '.file-picker']) assert.ok(locked?.[1].includes(place), place);
+  assert.match(locked[2], /opacity: \.5/u);
+});
+
+// 창 안에서 끝낸 일이 카드를 새로 그리면, 창이 닫힐 때 브라우저가 돌아갈 버튼은 이미 없습니다.
+test('창을 닫은 뒤 초점이 사라졌으면 카드가 받고, 다른 곳에 있으면 그대로 둔다', t => {
+  installDom(t);
+  const { cards, card } = mount(runCard(run({ outcome: outcome({ files, actions: [{ id: 'commit' }, { id: 'view_changes' }] }) }), { current: true }));
+  cards.focus('run-1', 'view_changes');
+  assert.equal(document.activeElement, card().querySelector('[data-action="view_changes"]'));
+  document.body.focus();
+  cards.focus('run-1', 'undo');
+  assert.equal(document.activeElement, card().querySelector('[data-action="commit"]'), '없는 동작이면 첫 동작');
+  const elsewhere = node('input');
+  document.body.append(elsewhere);
+  elsewhere.focus();
+  cards.focus('run-1', 'commit');
+  assert.equal(document.activeElement, elsewhere);
+  document.body.focus();
+  cards.focus('없는 실행');
+  assert.equal(document.activeElement, document.body);
+});
+
+test('이어받을 에이전트가 하나면 묻지 않고 그 이름으로 바로 보낸다', async t => {
+  installDom(t);
+  const calls = [];
+  const { card } = mount(runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', actions: [{ id: 'switch_agent', primary: true }] }) }), { current: true, agents: ['anti'] }),
+    async (action, runId, options) => { calls.push([action.id, options.agent]); });
+  assert.equal(card().querySelector('[data-action="switch_agent"]').textContent, '안티로 이어서');
+  await press(card(), 'switch_agent');
+  assert.deepEqual(calls, [['switch_agent', 'anti']], '누가 이어받는지 호스트에도 알린다');
 });
 
 test('거절당하는 동안 카드가 새로 그려져도 까닭은 보이는 카드에 남는다', async t => {
@@ -249,11 +320,22 @@ test('버리는 동작은 카드 안에서 한 번 더 묻고, 이어받을 에�
   assert.deepEqual([withGa('코덱'), withGa('클로'), withGa('Codex')], ['코덱이', '클로가', 'Codex가']);
 });
 
-test('다른 실행이 도는 동안에는 보기만 하는 버튼을 남기고 나머지는 잠근다', t => {
+test('다른 실행이 도는 동안에는 보기만 하는 버튼을 남기고 나머지는 잠근다', async t => {
   installDom(t);
-  const { card } = mount(runCard(run({ outcome: unverified }), { current: true, busy: true }));
-  assert.equal(card().querySelector('[data-action="allow_tests_retry"]').disabled, true);
-  assert.equal(card().querySelector('[data-action="view_changes"]').disabled, false);
+  const calls = [];
+  const { cards, card } = mount(runCard(run({ outcome: unverified }), { current: true }), async action => { calls.push(action.id); });
+  card().querySelector('[data-action="allow_tests_retry"]').focus();
+  cards.render(runCard(run({ outcome: unverified }), { current: true, busy: true }));
+  const locked = card().querySelector('[data-action="allow_tests_retry"]');
+  assert.equal(locked.getAttribute('aria-disabled'), 'true');
+  assert.match(locked.title, /지금 하는 실행이 끝나면/u);
+  assert.equal(document.activeElement, locked, '잠긴 동안에도 초점을 잃지 않는다');
+  assert.equal(card().querySelector('[data-action="view_changes"]').getAttribute('aria-disabled'), null);
+  await locked.click();
+  await press(card(), 'accept');
+  assert.deepEqual(calls, []);
+  await press(card(), 'view_changes');
+  assert.deepEqual(calls, ['view_changes']);
 });
 
 test('같은 내용으로 다시 그리면 펼친 목록과 초점을 그대로 둔다', async t => {

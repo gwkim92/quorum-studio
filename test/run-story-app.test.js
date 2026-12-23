@@ -25,7 +25,7 @@ function appWith(t, room, extra = {}) {
   installDom(t);
   const calls = [];
   const context = {
-    ...cards, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, calls,
+    ...cards, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, calls, studioPage: false, document: globalThis.document,
     agentIds: ['codex', 'claude', 'anti'], sending: false, taskRetrying: false, acceptedRun: undefined, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
     retryable: new Set(['error', 'blocked', 'unverified', 'stopped']),
     running: () => ['running', 'stopping'].includes(context.room.run?.status), awaitingRun: () => false,
@@ -264,6 +264,73 @@ test('되돌리기는 파일을 고르게 한 뒤 고른 파일만 보내고, �
   calls.length = 0;
   await context.runCardAct({ id: 'redo' }, 'a', {});
   assert.deepEqual(plain(calls), [['/api/rooms/r/rollback?runId=a'], ['/api/rooms/r/rollback', { runId: 'a', files: ['src/price.js'], redo: true }], ['git', 'r']]);
+});
+
+// 브라우저처럼 창을 열면 초점이 창으로 가고, 닫으면 창을 열 때의 요소로 돌아간다. 그 요소가 사라졌으면 초점은 문서에 남는다.
+function browserModal(dialog) {
+  const opener = document.activeElement;
+  const close = dialog.close.bind(dialog);
+  Object.assign(dialog, { open: true, close() { (document.body.contains(opener) ? opener : document.body).focus(); return close(); } });
+  dialog.focus();
+}
+const settled = () => new Promise(setImmediate);
+
+test('카드에서 연 되돌리기와 커밋 창을 닫으면 초점이 누른 버튼으로, 그 버튼이 사라졌으면 같은 카드로 돌아온다', async t => {
+  const outcome = { version: 1, state: 'done', cause: null, open: [], notes: [], commits: [], files: { count: 1, list: [{ path: 'src/cart.js' }] }, actions: [{ id: 'commit' }, { id: 'view_changes' }, { id: 'undo' }] };
+  const run = { id: 'a', status: 'done', changes: changed, undo: { files: 2, maybeMine: 0, undone: 0 }, outcome };
+  const { context } = appWith(t, roomOf({ run }), {
+    reply: (path, body) => (path.endsWith('/git-workflow') ? { branch: 'main', files: [{ path: 'src/cart.js', after: ' M' }] } : body ? {} : record), context: { openModal: browserModal },
+  });
+  const draw = () => context.runCards.render(context.runCardModels().get('a'));
+  Object.assign(context, { render: draw, fetchGitInfo: async () => draw() });
+  document.body.append(draw());
+  const at = () => document.activeElement.dataset?.action;
+  const press = async id => { document.querySelector(`.run-card [data-action="${id}"]`).focus(); document.activeElement.click(); await settled(); };
+  await press('undo');
+  assert.equal(document.activeElement, picker());
+  await picker().querySelector('.quiet-button').click();
+  assert.equal(at(), 'undo', 'Esc나 취소로 닫으면 누른 버튼으로');
+  await press('undo');
+  outcome.actions = [{ id: 'view_changes' }, { id: 'redo' }];
+  await confirmPick();
+  assert.equal(at(), 'view_changes', '되돌린 뒤에는 새로 그린 카드의 첫 동작으로');
+  assert.ok(document.body.contains(document.activeElement));
+  outcome.actions = [{ id: 'commit' }, { id: 'view_changes' }];
+  draw();
+  await press('commit');
+  outcome.actions = [{ id: 'view_changes' }];
+  picker().querySelector('input[name="message"]').value = '할인을 고침';
+  await confirmPick();
+  assert.equal(at(), 'view_changes');
+});
+
+test('변경 내용에서 연 창을 닫으면 초점이 그 칸에 남고, 버튼은 처리하는 동안 초점을 잃지 않는다', async t => {
+  const run = { id: 'a', status: 'done', changes: changed, undo: { files: 2, maybeMine: 0, undone: 0 }, checkpoint: { id: 'c' } };
+  let reads = 0;
+  const { context } = appWith(t, roomOf({ run }), { reply: (path, body) => { reads += body ? 0 : 1; return body ? {} : record; }, context: { openModal: browserModal, statusText: (element, text) => { element.textContent = text; } } });
+  runInNewContext(part('// 누르면 비동기로 일하고, 실패하면 status에', 'function changeRow('), context);
+  const section = node('section', 'changes-section');
+  const bar = node('div', 'checkpoint-actions');
+  section.append(bar);
+  document.body.append(section);
+  const draw = () => { const status = node('span'); bar.replaceChildren(...context.runChangeActions(run, status), status); };
+  Object.assign(context, { render: draw, fetchGitInfo: async () => {} });
+  draw();
+  const undo = bar.querySelector('button');
+  undo.focus();
+  undo.click();
+  undo.click();
+  assert.deepEqual([undo.getAttribute('aria-disabled'), Boolean(undo.disabled)], ['true', false]);
+  await settled();
+  assert.equal(reads, 1, '두 번 눌러도 한 번만 읽는다');
+  assert.equal(undo.getAttribute('aria-disabled'), null);
+  await picker().querySelector('.quiet-button').click();
+  assert.equal(document.activeElement, undo);
+  undo.click();
+  await settled();
+  await confirmPick();
+  assert.notEqual(bar.querySelector('button'), undo, '되돌리면 버튼을 새로 그린다');
+  assert.equal(document.activeElement, bar.querySelector('button'));
 });
 
 test('파일별 기록이 없는 호스트에서는 무엇이 사라지는지 보인 뒤 실행 전체를 되돌린다', async t => {
