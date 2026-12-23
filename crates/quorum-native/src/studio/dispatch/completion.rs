@@ -195,7 +195,8 @@ impl Attempt<'_> {
                 local::apply_brief(room, brief)
             })
         })?;
-        if result.trim().is_empty() {
+        // An empty answer to a note is a slip like any other.
+        if result.trim().is_empty() && self.phase != "steer" {
             return Err("INVALID_RESPONSE");
         }
         let result = self.with_clear_result(result).await?;

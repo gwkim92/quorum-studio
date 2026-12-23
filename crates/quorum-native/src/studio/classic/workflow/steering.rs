@@ -8,6 +8,9 @@ use super::*;
 /// Steps that notes alone may add to one attempt of a run.
 const ROUNDS: u64 = 2;
 
+const UNCLEAR: &str =
+    "이 답변만으로는 파일을 바꾸지 않았습니다. 변경이 필요하면 추가 지시를 다시 보내세요.";
+
 /// Notes for the next step that can act on them, and notes that no step of
 /// this attempt may carry out.
 const LISTS: [&str; 2] = ["steeringQueue", "steeringHeld"];
@@ -262,16 +265,17 @@ pub(crate) fn steer_decision(
     if !edited || st["role"] != "steer" || st["status"] != "running" {
         return Err("STALE_RUN");
     }
-    let Some((asked, text)) = authority::follow_up(raw) else {
-        // The rest of the run does not depend on one slip in the form.
-        if st["asked"] == true {
-            return Err("INVALID_RESPONSE");
-        }
+    let answer = authority::follow_up(raw);
+    if answer.is_none() && st["asked"] != true {
         st["asked"] = json!(true);
         st["status"] = json!("waiting");
         return sync(room);
-    };
-    let write = asked && may_edit;
+    }
+    // Nobody can tell what the second answer asks for either. It edits
+    // nothing, and the finished work goes on to its review.
+    let clear = answer.is_some();
+    let (asked, text) = answer.unwrap_or_else(|| (true, unclear(raw)));
+    let write = asked && may_edit && clear;
     let mut row = message(input(&n["steps"][index], "agent", 12)?, &text);
     row["runId"] = n["id"].clone();
     row["nativeBatch"] = n["batch"].clone();
@@ -321,9 +325,27 @@ pub(crate) fn steer_decision(
     sync(room)
 }
 
-/// The notes of this step ask for an edit that this attempt may not make.
-/// Nobody carried them out, so they count as missed and wait for an attempt
-/// that the user starts to edit.
+/// The words of an answer that misses its form. They are only shown.
+fn unclear(raw: &str) -> String {
+    let content = reply::content(raw);
+    let (lead, form) = content.split_at(content.find('{').unwrap_or(content.len()));
+    let said = match serde_json::from_str::<Value>(form.trim_end_matches('`').trim_end()) {
+        Ok(d) if lead.is_empty() => d["message"].clone(),
+        Ok(_) => json!(
+            lead.trim_end()
+                .trim_end_matches("```json")
+                .trim_end_matches('`')
+        ),
+        Err(_) if lead.is_empty() => Value::Null, // A form that was cut off.
+        Err(_) => json!(content),
+    };
+    format!("{}\n\n{UNCLEAR}", bounded(&said, 48000))
+        .trim_start()
+        .to_owned()
+}
+
+/// The notes of this step ask for an edit that nobody made. They count as
+/// missed and wait for an attempt that the user starts to edit.
 fn hold_back(room: &mut Value, index: usize) -> Result<()> {
     let notes = rows(&room["nativeRun"]["steps"][index]["steering"]).to_vec();
     for note in &notes {

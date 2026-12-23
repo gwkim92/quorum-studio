@@ -217,10 +217,92 @@ fn an_answer_in_other_words_is_asked_for_once_more() {
     );
     assert_eq!(st["steering"], json!([NOTE]));
     assert!(rows(&r["messages"]).iter().all(|m| m["text"] != prose));
+}
 
-    r["nativeRun"]["steps"][index]["status"] = json!("running");
-    let again = steer_decision(&mut r, index, prose, None, true);
-    assert_eq!(again, Err("INVALID_RESPONSE"));
+/// The agent misses the form twice. What it said, and its last words as the
+/// chat shows them.
+fn slip_twice(room: &mut Value, raw: &str) -> String {
+    for _ in 0..2 {
+        let index = start(room, "steer-1");
+        steer_decision(room, index, raw, None, true).unwrap();
+    }
+    let row = rows(&room["messages"]).last().unwrap();
+    assert_eq!(row["author"], "codex");
+    row["text"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_note_that_is_answered_without_the_form_leaves_the_work_to_its_review() {
+    let fenced = "네, 추가하겠습니다.\n```json\n{\"write\":true}\n```";
+    for (raw, said) in [
+        (
+            r#"네, 추가하겠습니다. {"write":true}"#,
+            "네, 추가하겠습니다.",
+        ),
+        (fenced, "네, 추가하겠습니다."),
+        ("칸을 { } 안에 넣겠습니다.", "칸을 { } 안에 넣겠습니다."),
+        (
+            r#"{"message":"이미 남기고 있습니다."}"#,
+            "이미 남기고 있습니다.",
+        ),
+        (
+            r#"{"write":"true","message":"추가하겠습니다."}"#,
+            "추가하겠습니다.",
+        ),
+        (r#"{"write":tr"#, ""),
+        ("", ""),
+    ] {
+        // Sent while the edit was going on: the review comes after it.
+        let mut r = room(&["edit"]);
+        end(&mut r, "edit");
+        send(&mut r, NOTE);
+        follow_steering(&mut r["nativeRun"]).unwrap();
+        let shown = slip_twice(&mut r, raw);
+        let (words, host) = shown.rsplit_once("이 답변만으로는").unwrap();
+        assert_eq!(words.trim_end(), said);
+        assert_eq!(
+            host,
+            " 파일을 바꾸지 않았습니다. 변경이 필요하면 추가 지시를 다시 보내세요."
+        );
+        assert!(!edit_ahead(&r), "{raw}");
+        let steps = rows(&r["nativeRun"]["steps"]);
+        assert_eq!(steps[1]["status"], "done");
+        assert_eq!(coordinator::ready(steps).unwrap(), [2], "{raw}");
+        assert_eq!(steps[2]["requirementIds"], json!(["r1"]));
+        assert_eq!(left(&r["nativeRun"]), (1, true));
+
+        // Sent during the review, which has passed by now.
+        let mut r = room(&["edit"]);
+        end(&mut r, "edit");
+        start(&mut r, "final-review");
+        send(&mut r, NOTE);
+        end(&mut r, "final-review");
+        assert!(follow_steering(&mut r["nativeRun"]).unwrap());
+        slip_twice(&mut r, raw);
+        let steps = rows(&r["nativeRun"]["steps"]);
+        assert_eq!(steps.len(), 3, "nothing changed, so nothing to review");
+        assert!(steps.iter().all(|s| s["status"] == "done"), "{raw}");
+        assert_eq!(steering_state(&r, &r["messages"][0]), Some("missed"));
+    }
+}
+
+#[tokio::test]
+async fn a_note_that_nobody_understood_waits_for_the_next_editor() {
+    let lab = lab::Lab::new();
+    lab.edit(|room, _| {
+        let n = &mut room["nativeRun"];
+        n["status"] = json!("running");
+        n["steps"][1]["status"] = json!("waiting");
+        send(room, NOTE);
+        assert!(follow_steering(&mut room["nativeRun"]).unwrap());
+        slip_twice(room, "네, 넣겠습니다.");
+    });
+    lab.finish();
+    lab.edit(|room, _| room["nativeRun"]["error"] = Value::Null);
+    let outcome = lab.view()["run"]["outcome"].clone();
+    assert_eq!(outcome["state"], "done");
+    assert_eq!(outcome["notes"][0], "반영하지 않은 추가 지시 1건");
+    assert_eq!(fate(&lab, NOTE), "missed");
 }
 
 #[test]
