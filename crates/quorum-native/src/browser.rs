@@ -292,8 +292,7 @@ impl Session {
                                 "BROWSER_TIMEOUT"
                             }
                         };
-                        json!({"isError":true,"content":[{"type":"text","text":error},
-                            {"type":"text","text":crate::errors::text(error)}]})
+                        json!({"isError":true,"content":[{"type":"text","text":error}]})
                     }
                 }
             }
