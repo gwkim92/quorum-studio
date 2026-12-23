@@ -870,7 +870,9 @@ function renderAgentPlan(anchor, plan) {
   }));
 }
 
-function messageNode(item, enableActions = false) {
+// shownTask는 이미 열려 있는 작업 대화입니다. 그 안에서는 같은 대화를 여는 버튼과 작업 제목을 두지 않습니다.
+function messageNode(item, enableActions = false, shownTask) {
+  const fromTask = item.taskId && item.taskId !== shownTask;
   if (item.author === 'system' && item.threadId) {
     const card = node('article','mail-receipt');
     const head = node('header','mail-receipt-head');
@@ -976,7 +978,7 @@ function messageNode(item, enableActions = false) {
     }
     // 작업의 답에 붙는 '작업 대화 열기'·'이어서 지시'는 가장 최근 답에만 늘 보이고(.is-latest-task),
     // 이전 답에서는 이 동작 묶음(넓은 화면은 마우스 올림·초점, 좁은 화면은 ⋯ 목록)에서 누릅니다.
-    if (item.taskId) {
+    if (fromTask) {
       actions.append(
         button('msg-action-btn task-pair', '작업 대화 열기', () => { closeActions(); openTaskSplit(item.taskId); }),
         button('msg-action-btn task-pair task-continue', '이어서 지시', () => { closeActions(); selectTarget(item.taskId, true); }),
@@ -995,7 +997,7 @@ function messageNode(item, enableActions = false) {
   if (enableActions && item.author === 'user') body.addEventListener('click', () => { if (!String(getSelection?.() || '')) revealUserActions(article); });
   content.append(head, body);
   article.append(avatar(item.author), content);
-  if (item.taskId) {
+  if (fromTask) {
     const task = taskById(item.taskId);
     // 메시지 안 글자 버튼은 공용 조용한 버튼(.quiet-button)입니다(5차 공용 값). .message-task는 자리만 정합니다.
     const link = button('message-task task-pair quiet-button', '작업 대화 열기', () => openTaskSplit(item.taskId));
@@ -1694,7 +1696,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       item = null;
     }
     if (!item) {
-      item = messageNode(entry, showDates);
+      item = messageNode(entry, showDates, feedTaskId);
       item.dataset.id = entry.id;
     }
     items[entryIndex] = item;

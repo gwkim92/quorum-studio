@@ -460,6 +460,18 @@ test('결과를 남기지 못하고 멈춘 작업의 글은 대화에 남고, �
   assert.deepEqual(context.feed().map(entry => entry.id), ['u', 'done1', 'done2']);
 });
 
+test('작업 대화 안에서는 그 대화를 여는 버튼과 작업 제목을 되풀이하지 않는다', t => {
+  installDom(t);
+  const context = {
+    ...format, ...icons, node, button, messageActionSeq: 0, people: { codex: { name: '코덱', product: 'Codex' } }, agentIds: [], clock: { format: () => '11:57' },
+    avatar: () => node('span'), svgIcon: () => node('i'), openTaskSplit() {}, selectTarget() {}, taskById: () => ({ id: 't1', title: '원인 조사' }),
+  };
+  runInNewContext(part('function messageNode(', 'function dayKey(') + "function dayKey() { return '2026-12-23'; }", context);
+  const reply = { id: 'm', author: 'codex', taskId: 't1', pending: true, at: '2026-12-23T01:00:00Z' };
+  assert.match(context.messageNode(reply).textContent, /원인 조사.*작업 대화 열기/u, '공용 대화에서는 어느 작업의 답인지 보이고 열 수 있다');
+  for (const actions of [false, true]) assert.doesNotMatch(context.messageNode(reply, actions, 't1').textContent, /원인 조사|작업 대화 열기|이어서 지시/u);
+});
+
 // VIS-20: 끝난 작업마다 '완료 · 0초'로 보였습니다.
 test('작업에 걸린 시간은 작업의 시각으로 세고, 이 실행의 것이 아니거나 모르면 적지 않는다', t => {
   const room = liveRoom();
