@@ -176,7 +176,8 @@ fn bounded(taken: Vec<Entry<'_>>) -> Result<Vec<Entry<'_>>> {
             .sum::<usize>()
             > 90_000
     {
-        return Err("TOO_LARGE");
+        let text = "파일이 너무 많아 한 번에 커밋할 수 없습니다. 나누어서 선택하세요.";
+        return Err(refusal::explain("TOO_LARGE", text.into()));
     }
     if let Some(entry) = taken.iter().find(|entry| entry.unmerged()) {
         return Err(refusal::file("GIT_UNMERGED", entry.path));
@@ -239,8 +240,8 @@ mod tests {
         assert_eq!(view["files"][1]["path"], "a b");
     }
 
-    #[test]
-    fn a_commit_takes_ordinary_files_and_names_what_it_leaves_out() {
+    #[tokio::test]
+    async fn a_commit_takes_ordinary_files_and_names_what_it_leaves_out() {
         let all: Vec<_> = entries(RAW).collect();
         let (taken, left_out) = selection(all.clone(), &json!({})).unwrap();
         assert_eq!(names(&taken).len(), 6);
@@ -256,6 +257,14 @@ mod tests {
             names(&selection(all.clone(), &confirmed).unwrap().0),
             [".env"]
         );
+        let many: Vec<_> = (0..513).map(|n| format!("?? {n}.js\0")).collect();
+        let many = many.concat();
+        let (code, noted) =
+            crate::refusal::scope(async { selection(entries(&many).collect(), &json!({})) })
+                .await
+                .err()
+                .unwrap();
+        assert_eq!((code, noted[0].0), ("TOO_LARGE", refusal::EXPLANATION));
         for files in [json!([]), json!(["a"]), json!(["*"]), json!("c")] {
             assert!(selection(all.clone(), &json!({"files":files})).is_err());
         }

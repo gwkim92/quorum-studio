@@ -5,7 +5,7 @@ use super::{
     changes::{Entry, entries, summary},
     code, json, nested,
 };
-use crate::{file_rule, tools, undo};
+use crate::{file_rule, refusal, tools, undo};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -39,10 +39,16 @@ pub(super) async fn bytes(root: &Path, args: &[&str], limit: u64) -> Result<(Vec
     tools::git_bytes(root, &[OPTIONS, args].concat(), limit).await
 }
 
+/// A list that was cut off could hide a change.
+pub(super) fn too_large() -> &'static str {
+    let text = "변경 목록이 너무 커서 읽지 못했습니다. 터미널에서 Git 상태를 확인하세요.";
+    refusal::explain("TOO_LARGE", text.into())
+}
+
 pub(super) async fn git(root: &Path, args: &[&str]) -> Result<String> {
     let (data, truncated) = bytes(root, args, LIMIT).await?;
     if truncated {
-        return Err("TOO_LARGE");
+        return Err(too_large());
     }
     String::from_utf8(data)
         .map(|s| s.strip_suffix('\n').unwrap_or(&s).to_owned())

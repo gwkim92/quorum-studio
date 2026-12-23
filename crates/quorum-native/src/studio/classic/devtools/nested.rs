@@ -3,7 +3,7 @@
 //! that work behind without a word.
 use super::{
     Result,
-    git::{bytes, git, listed},
+    git::{bytes, git, listed, too_large},
 };
 use std::path::Path;
 
@@ -42,7 +42,7 @@ async fn links(root: &Path, folder: &str) -> Result<Vec<Link>> {
     let args = ["ls-files", "--stage", "-z", "--", "."];
     let (index, truncated) = bytes(&root.join(folder), &args, MAX_INDEX).await?;
     if truncated {
-        return Err("TOO_LARGE");
+        return Err(too_large());
     }
     let link = |row: &[u8]| {
         let row = String::from_utf8_lossy(row.strip_prefix(b"160000 ")?);
@@ -96,6 +96,7 @@ async fn vacant(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::refusal;
     use std::{fs, process::Command};
 
     fn run(dir: &Path, args: &[&str]) {
@@ -243,7 +244,8 @@ mod tests {
             fs::write(root.join(format!("{n}.js")), "").unwrap();
         }
         save(&root);
-        assert_eq!(changed(&root).await, Err("TOO_LARGE"));
+        let (code, noted) = refusal::scope(changed(&root)).await.unwrap_err();
+        assert_eq!((code, noted[0].0), ("TOO_LARGE", refusal::EXPLANATION));
     }
 
     #[tokio::test]
