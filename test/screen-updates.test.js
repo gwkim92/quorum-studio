@@ -17,7 +17,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 const later = () => { let done; return { promise: new Promise(resolve => { done = resolve; }), done: value => done(value) }; };
 
 function screen(source, extra = {}) {
-  const context = { room: { id: 'r', version: 1 }, stream: { readyState: 1 }, EventSource: { OPEN: 1 }, route: (id = context.room.id) => '/api/rooms/' + id, renders: 0, render() { context.renders++; }, ...extra };
+  const context = { studioPage: false, room: { id: 'r', version: 1 }, stream: { readyState: 1 }, EventSource: { OPEN: 1 }, route: (id = context.room.id) => '/api/rooms/' + id, renders: 0, render() { context.renders++; }, ...extra };
   runInNewContext(source, context);
   return context;
 }
@@ -90,6 +90,15 @@ test('세션의 지침은 한 번만 읽고, 실패했으면 30초 뒤에 다시
   assert.equal(await drawn(2), 3, '다른 세션은 바로 읽는다');
   view.room = { id: 'r' };
   assert.equal(await drawn(2), 4, '돌아온 세션도 바로 읽는다');
+});
+
+// 원격 기기에서 읽으면 그때마다 Mac에 허용을 묻는 창이 뜹니다.
+test('원격 기기에서는 아무도 누르지 않은 지침을 읽지 않는다', () => {
+  const asked = [];
+  const view = screen('let roomMemory = null; let memoryRoomId = "";' + part('const memoryRetryMs =', 'async function compactCurrentRoom()') + '\nObject.assign(globalThis, { ensureRoomMemory });',
+    { studioPage: true, Date, api: async path => { asked.push(path); return { files: [] }; }, renderDirectWorkDraft() {}, renderMembers() {} });
+  view.ensureRoomMemory();
+  assert.deepEqual(asked, []);
 });
 
 // code-5, code-10: 기록 하나가 잘못되면 그 뒤의 화면이 모두 멈추고 아무 말도 없었습니다.

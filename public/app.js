@@ -5371,7 +5371,9 @@ const memoryAskAfter = new Map();
 function ensureRoomMemory() {
   if (memoryRoomId !== room.id && Date.now() >= (memoryAskAfter.get(room.id) ?? 0)) fetchRoomMemory(room.id);
 }
+// 원격 기기에서 읽으면 그때마다 Mac에 허용을 묻는 창이 뜹니다. 아무도 누르지 않은 것을 묻지 않도록 거기서는 읽지 않습니다.
 async function fetchRoomMemory(id) {
+  if (studioPage) return;
   memoryAskAfter.set(id, Infinity);
   try {
     const data = await api(route(id) + '/memory');
