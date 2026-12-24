@@ -50,13 +50,16 @@ impl Restore {
         change_kind(self.before.as_ref(), self.after.as_ref())
     }
 
-    /// Whether `new` holds exactly what this deleted file had. The two are one
-    /// file with another name.
-    pub(crate) fn became(&self, new: &Self) -> bool {
-        match (&self.before, &self.after, &new.before, &new.after) {
-            (Some(old), None, None, Some(new)) => !old.bytes.is_empty() && old.bytes == new.bytes,
-            _ => false,
-        }
+    /// What a file had that is gone after the run.
+    pub(crate) fn gone(&self) -> Option<Side<'_>> {
+        let before = self.before.as_ref().filter(|_| self.after.is_none())?;
+        Some((&self.path, &before.bytes))
+    }
+
+    /// What a file has that is new after the run.
+    pub(crate) fn made(&self) -> Option<Side<'_>> {
+        let after = self.after.as_ref().filter(|_| self.before.is_none())?;
+        Some((&self.path, &after.bytes))
     }
 
     /// The steps cancelled each other out.
@@ -67,6 +70,12 @@ impl Restore {
     /// Something wrote this file after the recorded change.
     pub(crate) fn changed_since(&self, project: &Path) -> bool {
         self.state(project).is_err()
+    }
+
+    /// There is nothing left to write: an undo that was cut off, a checkout in
+    /// the terminal or an editor did it already.
+    pub(crate) fn done(&self, project: &Path) -> bool {
+        self.state(project) == Ok(false)
     }
 
     /// Whether the file still has to be written. An undo that was cut off may
@@ -106,8 +115,8 @@ impl Restore {
     }
 
     /// What the run changed, as `git diff` would show it. None for binary
-    /// content.
-    pub(crate) fn diff(&self) -> Option<String> {
+    /// content. `old` is the file under the name it had before, or itself.
+    pub(crate) fn diff_from(&self, old: &Self) -> Option<String> {
         fn text(image: &Option<Image>) -> Option<Option<&str>> {
             let Some(image) = image else {
                 return Some(None);
@@ -117,14 +126,18 @@ impl Restore {
         }
         Some(lines::unified(
             &self.path,
-            text(&self.before)?,
+            text(&old.before)?,
             text(&self.after)?,
         ))
     }
 
     /// Added and removed lines. None for binary content.
     pub(crate) fn lines(&self, counter: &mut Lines) -> Option<(usize, usize)> {
-        counter.count(self.before.as_ref(), self.after.as_ref())
+        self.lines_from(self, counter)
+    }
+
+    pub(crate) fn lines_from(&self, old: &Self, counter: &mut Lines) -> Option<(usize, usize)> {
+        counter.count(old.before.as_ref(), self.after.as_ref())
     }
 
     fn sides(&self) -> (&Option<Image>, &Option<Image>) {

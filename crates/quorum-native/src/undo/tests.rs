@@ -145,6 +145,33 @@ fn names(rows: &Value) -> Vec<&str> {
     rows.iter().filter_map(|row| row["path"].as_str()).collect()
 }
 
+/// A folder made on macOS can hold names whose letters are written as parts.
+/// Git joins them, so the edit of the agent did not count as its own and the
+/// same file was listed a second time as one without a copy.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_name_written_in_parts_is_the_file_git_writes_as_one() {
+    let parts = "docs/\u{1112}\u{116a}\u{11ab}\u{1107}\u{116e}\u{11af}.md";
+    let added = "docs/cafe\u{301} [1].md";
+    let repo = Repo::committed(&[(parts, "7\n"), (".gitignore", "*.log\n")]);
+    let log = "\u{1112}\u{116a}\u{11ab}.log";
+    let record = repo
+        .step(&[parts, added, log], |repo| {
+            repo.write(parts, "5\n");
+            repo.write(added, "new\n");
+            repo.write(log, "aside\n");
+        })
+        .await;
+    assert_eq!(
+        names(&record["changes"]),
+        ["docs/caf\u{e9} [1].md", "docs/\u{d658}\u{bd88}.md"]
+    );
+    for row in record["changes"].as_array().unwrap() {
+        assert_eq!(row["touched"], true, "{row}");
+    }
+    assert_eq!(names(&record["unrecorded"]).len(), 1, "{record}");
+}
+
 #[tokio::test]
 async fn the_versions_of_a_step_wait_until_they_can_be_written() {
     let repo = Repo::committed(&[("a.js", "one\n")]);
@@ -694,7 +721,7 @@ async fn the_shown_diff_is_what_the_restore_takes_back() {
     repo.commit("later");
     let plan = plan(&repo.store, &[record], false).await.unwrap();
     assert_eq!(
-        plan[0].diff().unwrap(),
+        plan[0].diff_from(&plan[0]).unwrap(),
         "--- a/a.js\n+++ b/a.js\n@@ -1,1 +1,1 @@\n-mine\n+agent\n"
     );
     assert!(!plan[0].changed_since(&repo.root));

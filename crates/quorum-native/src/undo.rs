@@ -5,6 +5,7 @@ mod keep;
 mod lines;
 mod listing;
 mod marks;
+mod renames;
 mod restore;
 mod shell;
 mod snapshot;
@@ -19,7 +20,7 @@ use exchange::Seal;
 pub(crate) use exchange::interfere;
 pub(crate) use exchange::{Exchange, Trouble};
 pub(crate) use keep::Keeper;
-pub(crate) use lines::Lines;
+pub(crate) use lines::{Lines, unified};
 pub(crate) use listing::unsaved;
 use nix::{
     dir::Dir,
@@ -28,6 +29,7 @@ use nix::{
     sys::stat::{Mode, SFlag, fstatat, mkdirat},
     unistd::{UnlinkatFlags::NoRemoveDir, fsync, linkat, unlinkat},
 };
+pub(crate) use renames::{Side, renames};
 use restore::create_folders;
 pub(crate) use restore::{
     Applied, Earlier, Restore, apply, earlier, head, moved, pick, plan, preview, review_files,

@@ -412,6 +412,7 @@ fn projected(room: &Value, n: &Value, back: &outcome::Undone) -> Value {
         out["changes"] = n["mergedChanges"].clone();
         outcome::drop_undone(back, &mut out);
     }
+    super::devtools::mark_unclaimed(room, &mut out);
     outcome::attach(room, n, back, &mut out);
     out
 }

@@ -65,6 +65,13 @@ impl Lab {
             "workspace":self.project,"messages":[],"tasks":[],"history":[],"nativeRun":run}]);
     }
 
+    /// The app knows this commit of the run.
+    pub(super) fn committed(&self, sha: &str) {
+        let entry = self.projects.resolve(None).unwrap();
+        entry.app.lock().unwrap().data["rooms"][0]["nativeRun"]["facts"]["commits"] =
+            json!([{"sha":sha,"subject":"work"}]);
+    }
+
     /// The review of the run left this message.
     pub(super) fn reviewed(&self, message: Value) {
         let entry = self.projects.resolve(None).unwrap();

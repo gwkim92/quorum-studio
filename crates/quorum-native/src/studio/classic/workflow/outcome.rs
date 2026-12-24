@@ -881,6 +881,9 @@ pub(super) fn settle_files(room: &Value, entry: &mut Value) {
         .iter()
         .cloned()
         .partition(|f| back.has(&f["path"]));
+    // A file that got another name went back under both of them.
+    let renamed = out.iter().filter(|f| f["renamedFrom"].is_string()).count();
+    let gone = gone.saturating_sub(renamed);
     let count = files["count"].as_u64().unwrap_or_default() as usize;
     let count = list.len().max(count.saturating_sub(gone));
     if count == 0 && files["hidden"].as_u64().unwrap_or_default() == 0 {
@@ -908,7 +911,8 @@ fn files(n: &Value, back: &Undone, out: &Value) -> Value {
         .cloned()
         .partition(|f| back.has(&f["path"]));
     for file in rows(&out["changes"]["files"]) {
-        if !list.iter().any(|f| f["path"] == file["path"]) {
+        let named = |f: &Value| f["path"] == file["path"] || f["renamedFrom"] == file["path"];
+        if !list.iter().any(named) {
             let status = match file["after"].as_str().unwrap_or_default() {
                 "??" => "A",
                 " D" => "D",
@@ -925,7 +929,8 @@ fn files(n: &Value, back: &Undone, out: &Value) -> Value {
     // number is known about a file that only the changes name.
     let known = facts["count"].as_u64().unwrap_or_default() as usize;
     let unlisted = known.saturating_sub(rows(&facts["files"]).len());
-    let further = unlisted.min(back.0.len().saturating_sub(gone.len()));
+    let renamed = gone.iter().filter(|f| f["renamedFrom"].is_string()).count();
+    let further = unlisted.min(back.0.len().saturating_sub(gone.len() + renamed));
     let sum = |files: &[Value], key: &str| {
         let known = files.iter().filter_map(|f| f[key].as_u64());
         known.reduce(|a, b| a + b)

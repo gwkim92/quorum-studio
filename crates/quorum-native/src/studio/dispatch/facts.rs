@@ -7,7 +7,11 @@ use crate::{
     tools::git_bytes,
 };
 use copies::beyond::Names;
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    time::Duration,
+};
 use tokio::time::timeout;
 use workflow::commit;
 
@@ -235,12 +239,16 @@ struct Found {
 
 impl Found {
     fn shown(&self) -> Value {
+        // One file under two names is one row.
+        let old: BTreeSet<_> = self.files.values().filter_map(File::from).collect();
+        let files = self.files.iter();
+        let files: Vec<_> = files.filter(|(path, _)| !old.contains(path)).collect();
         // Only a part of a long list is kept, but its numbers are complete.
         let total = |count: fn((usize, usize)) -> usize| {
-            let lines = self.files.values().filter_map(|file| file.lines);
+            let lines = files.iter().filter_map(|(_, file)| file.lines);
             lines.map(count).reduce(|a, b| a + b)
         };
-        let mut facts = json!({"files":rows(&self.files),"count":self.files.len(),
+        let mut facts = json!({"files":rows(&files),"count":files.len(),
             "added":total(|(added, _)| added),"removed":total(|(_, removed)| removed),
             "hidden":self.hidden,"commits":self.commits,"uncommitted":self.uncommitted,
             "left":self.left});
@@ -529,15 +537,7 @@ impl Ended {
             .iter()
             .zip(&now.kinds)
             .filter(|(path, _)| !known.contains_key(*path) && !before.iter().any(|f| f == *path))
-            .map(|(path, status)| {
-                (
-                    path.clone(),
-                    File {
-                        status,
-                        lines: None,
-                    },
-                )
-            })
+            .map(|(path, status)| (path.clone(), File::new(status)))
             .collect()
     }
 
@@ -550,9 +550,15 @@ impl Ended {
         let base = run["worktree"]["base"].as_str().unwrap_or_default();
         let names: Vec<_> = files.keys().map(String::as_str).collect();
         let known = history(&self.main, base, &names).await;
-        let (files, protected): (BTreeMap<_, _>, BTreeMap<_, _>) = files
+        let (mut files, protected): (BTreeMap<_, _>, BTreeMap<_, _>) = files
             .into_iter()
             .partition(|(path, _)| file_rule::readable(path, known.has(path)));
+        // What nobody shows is not named as the old name of another file.
+        for file in files.values_mut() {
+            if file.from().is_some_and(|from| protected.contains_key(from)) {
+                *file = File::new("A");
+            }
+        }
         let mut new = Vec::new();
         let mut now = None;
         if run["merge"]["changed"] == true {
@@ -643,14 +649,35 @@ fn merged(earlier: &Value, mut new: Vec<Value>) -> Vec<Value> {
 struct File {
     status: &'static str,
     lines: Option<(usize, usize)>,
+    /// The name it had before, and whether that is all that is different.
+    /// The file under the old name stays in the list of its own.
+    from: Option<(String, bool)>,
 }
 
-fn rows(files: &BTreeMap<String, File>) -> Vec<Value> {
+impl File {
+    fn new(status: &'static str) -> Self {
+        Self {
+            status,
+            lines: None,
+            from: None,
+        }
+    }
+
+    fn from(&self) -> Option<&String> {
+        self.from.as_ref().map(|(path, _)| path)
+    }
+}
+
+fn rows(files: &[(&String, &File)]) -> Vec<Value> {
     files
         .iter()
         .take(FILES)
         .map(|(path, file)| {
             let mut row = json!({"path":path,"status":file.status});
+            if let Some((from, same)) = &file.from {
+                row["renamedFrom"] = json!(from);
+                row["same"] = json!(same);
+            }
             if let Some((added, removed)) = file.lines {
                 row["added"] = json!(added);
                 row["removed"] = json!(removed);
@@ -665,7 +692,8 @@ async fn numstat(root: &Path, base: &str, tree: &str) -> BTreeMap<String, File> 
         let args = [
             "diff",
             "--relative",
-            "--no-renames",
+            // The same share as in undo::renames.
+            "--find-renames=60%",
             "--no-ext-diff",
             "--no-textconv",
             "--submodule=short",
@@ -684,24 +712,32 @@ async fn numstat(root: &Path, base: &str, tree: &str) -> BTreeMap<String, File> 
     let mut files = BTreeMap::new();
     let mut fields = names.split_terminator('\0');
     while let (Some(kind), Some(path)) = (fields.next(), fields.next()) {
+        if let Some(score) = kind.strip_prefix('R') {
+            let Some(new) = fields.next() else { break };
+            let mut file = File::new("R");
+            file.from = Some((path.to_owned(), score == "100"));
+            files.insert(path.to_owned(), File::new("D"));
+            files.insert(new.to_owned(), file);
+            continue;
+        }
         let status = match kind {
             "A" => "A",
             "D" => "D",
             _ => "M",
         };
-        files.insert(
-            path.to_owned(),
-            File {
-                status,
-                lines: None,
-            },
-        );
+        files.insert(path.to_owned(), File::new(status));
     }
-    for row in counts.split_terminator('\0') {
+    let mut counts = counts.split_terminator('\0');
+    while let Some(row) = counts.next() {
         let mut parts = row.splitn(3, '\t');
         let mut count = || parts.next().and_then(|n| n.parse().ok());
         let (added, removed) = (count(), count());
-        if let Some(file) = parts.next().and_then(|path| files.get_mut(path)) {
+        let path = match parts.next() {
+            // Both names of a renamed file follow on their own.
+            Some("") => counts.nth(1),
+            path => path,
+        };
+        if let Some(file) = path.and_then(|path| files.get_mut(path)) {
             file.lines = added.zip(removed);
         }
     }
@@ -736,10 +772,7 @@ fn own_files(store: &Path, checkpoints: &[Value]) -> BTreeMap<String, File> {
             files
                 .entry(path.to_owned())
                 .and_modify(|f: &mut File| f.status = joined(status, f.status))
-                .or_insert(File {
-                    status,
-                    lines: None,
-                });
+                .or_insert(File::new(status));
         }
         for (path, before, after) in undo::review_files(store, record, &open).unwrap_or_default() {
             texts
@@ -748,9 +781,25 @@ fn own_files(store: &Path, checkpoints: &[Value]) -> BTreeMap<String, File> {
                 .or_insert((Some(before), after));
         }
     }
-    for (path, (before, after)) in texts {
-        if let (Some(file), Some(before)) = (files.get_mut(&path), before) {
-            file.lines = Some(line_counts(&before, &after));
+    for (path, (before, after)) in &texts {
+        if let (Some(file), Some(before)) = (files.get_mut(path), before) {
+            file.lines = Some(line_counts(before, after));
+        }
+    }
+    let (mut gone, mut new) = (Vec::new(), Vec::new());
+    for (path, (before, after)) in &texts {
+        match (files.get(path).map(|file| file.status), before) {
+            (Some("D"), Some(before)) => gone.push((path.as_str(), before.as_bytes())),
+            (Some("A"), _) => new.push((path.as_str(), after.as_bytes())),
+            _ => {}
+        }
+    }
+    for (i, j, same) in undo::renames(&gone, &new) {
+        let (old, new) = (gone[i].0, new[j].0);
+        if let (Some(file), Some((Some(before), _))) = (files.get_mut(new), texts.get(old)) {
+            file.status = "R";
+            file.from = Some((old.to_owned(), same));
+            file.lines = Some(line_counts(before, &texts[new].1));
         }
     }
     files
@@ -960,13 +1009,55 @@ mod tests {
         );
 
         // The same in a private copy, where its first commit is the history.
+        let copy = |base: String| {
+            let run = json!({"write":true,"isolated":true,"steps":[],
+                "worktree":{"base":base,"reviewTree":"HEAD"}});
+            ended(&root, run)
+        };
         let base = head(&root).await;
         git(&["commit", "-qm", "third"]);
-        let run = json!({"write":true,"isolated":true,"steps":[],
-            "worktree":{"base":base,"reviewTree":"HEAD"}});
-        let found = ended(&root, run).find(None).await;
+        let found = copy(base).find(None).await;
         assert_eq!(found.files.keys().collect::<Vec<_>>(), [".npmrc"]);
         assert_eq!(found.protected, ["prod.tfvars"]);
+
+        // Another name for a hidden file does not tell where it came from.
+        write(".env", "one\ntwo\nthree\n");
+        git(&["add", "-f", "."]);
+        git(&["commit", "-qm", "fourth"]);
+        let base = head(&root).await;
+        git(&["mv", "app/.env", "app/settings.txt"]);
+        git(&["commit", "-qm", "fifth"]);
+        let found = copy(base).find(None).await;
+        assert_eq!(
+            found.shown()["files"],
+            json!([{"path":"settings.txt","status":"A"}])
+        );
+        assert_eq!(found.protected, [".env"]);
+    }
+
+    #[tokio::test]
+    async fn a_file_with_another_name_is_one_file() {
+        let (dir, git) = repository();
+        let root = dir.path();
+        let write = |file: &str, text: &str| std::fs::write(root.join(file), text).unwrap();
+        write("same.txt", "one\ntwo\nthree\n");
+        write("near.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "second"]);
+        let run = json!({"write":true,"startHead":head(root).await,"startedAt":"2020-01-01T00:00:00Z",
+            "nativeAccess":{"fullAccess":true},"steps":[{"role":"work","write":true}]});
+        git(&["mv", "same.txt", "same-2.txt"]);
+        git(&["mv", "near.txt", "near-2.txt"]);
+        write("near-2.txt", "1\n2\n3\n4\nfive\n6\n7\n8\n9\n");
+        git(&["commit", "-qam", "third"]);
+        let facts = facts(root, &run).await;
+        assert_eq!(
+            facts["files"],
+            json!([
+                {"path":"near-2.txt","status":"R","renamedFrom":"near.txt","same":false,"added":1,"removed":1},
+                {"path":"same-2.txt","status":"R","renamedFrom":"same.txt","same":true,"added":0,"removed":0}])
+        );
+        assert_eq!((&facts["count"], &facts["added"]), (&json!(2), &json!(1)));
     }
 
     #[tokio::test]

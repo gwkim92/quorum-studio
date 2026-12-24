@@ -41,8 +41,26 @@ impl Lines {
     }
 }
 
+/// Whether two texts are versions of one file: most of the longer one is in
+/// both of them. Two empty files have nothing in common.
+pub(crate) fn alike(old: &[u8], new: &[u8]) -> bool {
+    let most = |bytes: usize| bytes * 5 >= old.len().max(new.len()) * 3;
+    if old.is_empty() || !most(old.len().min(new.len())) || old.contains(&0) || new.contains(&0) {
+        return false;
+    }
+    let mut left: HashMap<&[u8], usize> = HashMap::new();
+    for line in old.split_inclusive(|byte| *byte == b'\n') {
+        *left.entry(line).or_default() += 1;
+    }
+    let both = new.split_inclusive(|byte| *byte == b'\n').filter(|line| {
+        let count = left.get_mut(line).filter(|count| **count > 0);
+        count.map(|count| *count -= 1).is_some()
+    });
+    most(both.map(<[u8]>::len).sum())
+}
+
 /// The text of `git diff` with three lines of context.
-pub(super) fn unified(path: &str, old: Option<&str>, new: Option<&str>) -> String {
+pub(crate) fn unified(path: &str, old: Option<&str>, new: Option<&str>) -> String {
     let (from, to) = (
         old.map_or("/dev/null".into(), |_| format!("a/{path}")),
         new.map_or("/dev/null".into(), |_| format!("b/{path}")),

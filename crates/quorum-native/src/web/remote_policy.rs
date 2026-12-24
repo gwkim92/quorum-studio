@@ -446,7 +446,7 @@ fn classify(
             ),
             "diff" => (
                 "파일의 변경 전후 내용을 원격 기기로 보냅니다.",
-                &["path", "worktree", "runId"],
+                &["path", "from", "worktree", "runId"],
             ),
             "symbols" => (
                 "소스 코드를 검색해 일치하는 줄을 원격 기기로 보냅니다.",
@@ -461,7 +461,10 @@ fn classify(
             _ => return None,
         };
         let args = parameters(query, keys)?;
-        if matches!(action, "file" | "diff") && !source::allowed(args["path"].as_str()?) {
+        let shown = ["path", "from"].map(|key| args.get(key).and_then(Value::as_str));
+        if matches!(action, "file" | "diff")
+            && !(shown[0].is_some() && shown.into_iter().flatten().all(source::allowed))
+        {
             return None;
         }
         if action == "rollback" && args.get("runId").is_none() {
@@ -815,6 +818,12 @@ mod tests {
         assert!(prompt.contains("src/main.rs") && prompt.contains("21") && prompt.contains(file));
         let diff = get("/api/rooms/r/diff", "path=src%2Fmain.rs&runId=run-1");
         assert!(matches!(diff, Some(Access::Once(prompt)) if prompt.contains("run-1")));
+        // The other name of the file is asked about like the file itself.
+        let both = get("/api/rooms/r/diff", "path=b.rs&from=old.rs");
+        assert!(matches!(both, Some(Access::Once(prompt)) if prompt.contains("old.rs")));
+        for query in ["path=b.rs&from=.env", "from=old.rs"] {
+            assert_eq!(get("/api/rooms/r/diff", query), None, "{query}");
+        }
         for query in [
             "path=.env",
             "path=..%2Fhidden",

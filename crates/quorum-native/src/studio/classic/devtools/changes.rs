@@ -19,8 +19,17 @@ pub(super) struct Entry<'a> {
     pub unfamiliar: bool,
     /// What is on the disk now, once somebody looked.
     pub disk: Option<Disk>,
-    /// The same content under another name, gone or new.
-    pub other: Option<&'a str>,
+    /// The start of the name that Git gave to the content in the last commit.
+    pub base: Option<u64>,
+    /// The other name of a file that got a new one.
+    pub other: Option<Other<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Other<'a> {
+    pub path: &'a str,
+    /// The content is the same under both names.
+    pub same: bool,
 }
 
 /// One state of a file. Another text, or another file in its place, has
@@ -65,6 +74,7 @@ pub(super) fn entries<'a>(raw: &'a str, known: &Known) -> impl Iterator<Item = E
             reason: file_rule::reason(path, known),
             unfamiliar: file_rule::unfamiliar(path, known),
             disk: None,
+            base: None,
             other: None,
         }
     })
@@ -81,7 +91,11 @@ impl Entry<'_> {
 
     /// Two empty files have nothing in common.
     pub(super) fn has_text(&self) -> bool {
-        self.disk.is_some_and(|disk| disk.size > 0)
+        self.size() > 0
+    }
+
+    pub(super) fn size(&self) -> u64 {
+        self.disk.map_or(0, |disk| disk.size)
     }
 
     fn unmerged(&self) -> bool {
@@ -108,9 +122,14 @@ impl Entry<'_> {
         self
     }
 
-    /// The state that a page can send back with a commit.
-    fn stamp(&self) -> Value {
-        json!(self.disk.map(|disk| disk.stamp()))
+    /// The state that a page can send back with a commit. What a commit adds
+    /// depends on both sides: on the file, and on what the last commit has.
+    pub(super) fn stamp(&self) -> Value {
+        let disk = self.disk.map(|disk| disk.stamp());
+        json!(match (disk, self.base) {
+            (disk, None) => disk,
+            (disk, Some(base)) => Some(format!("{}-{base:x}", disk.unwrap_or_default())),
+        })
     }
 
     pub(super) fn plain(&self) -> bool {
@@ -136,16 +155,19 @@ impl Entry<'_> {
         if let Some(reason) = self.label() {
             reason.mark(&mut row);
         }
-        if let Some(disk) = self.disk {
+        if self.disk.is_some() || self.base.is_some() {
             row["stamp"] = self.stamp();
+        }
+        if let Some(disk) = self.disk {
             row["modified"] = json!((disk.modified / 1_000_000) as i64);
         }
-        if let Some(path) = self.other {
+        if let Some(other) = self.other {
             row[if self.deleted() {
                 "renamedTo"
             } else {
                 "renamedFrom"
-            }] = json!(path);
+            }] = json!(other.path);
+            row["same"] = json!(other.same);
         }
         row
     }
