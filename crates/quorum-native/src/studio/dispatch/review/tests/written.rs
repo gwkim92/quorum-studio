@@ -98,6 +98,34 @@ async fn data_that_moves_in_one_run_only_was_saved_by_somebody() {
 }
 
 #[tokio::test]
+async fn a_build_that_somebody_starts_during_the_review_costs_one_more_review() {
+    // The project keeps what it builds in Git.
+    for file in ["dist/app.js", "src/generated/api.js", ".next/page.js"] {
+        let Some(scene) = project("orders.json") else {
+            return;
+        };
+        begin(&scene, file);
+        scene.git(&["init", "-q"]);
+        scene.git(&["add", "-A"]);
+        scene.measure().await.unwrap();
+        scene.write("two");
+        let review = async |text: &str| {
+            let review = scene.review(async |r| {
+                r.scene.save(file, text);
+                r.receipt()
+            });
+            review.await
+        };
+        let round = review("built").await;
+        assert!(round.starts_over_for(&[file]), "{file} {}", round.step);
+        // The same build writes the same file.
+        let round = review("built").await;
+        assert!(round.passed(), "{file} {}", round.step);
+        assert!(notes(&scene.proof()).contains(file), "{file}");
+    }
+}
+
+#[tokio::test]
 async fn only_data_can_be_an_output_of_the_check() {
     for file in ["api.js", "fixtures/orders.json", "notes"] {
         for measured in [true, false] {

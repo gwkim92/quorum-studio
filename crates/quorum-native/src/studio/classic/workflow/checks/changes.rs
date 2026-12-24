@@ -108,7 +108,8 @@ fn edited(run: &Value) -> Option<BTreeSet<String>> {
 pub(crate) fn note_writes(run: &mut Value, moved: &BTreeSet<String>) {
     let earlier = &run["checkWrites"];
     let runs = |path: &String| earlier[path].as_u64().unwrap_or(0) + 1;
-    let moved = moved.iter().filter(|path| !output(path)).take(RECORDED);
+    let counts = |path: &&String| kinds::built(path) || !output(path);
+    let moved = moved.iter().filter(counts).take(RECORDED);
     let moved: serde_json::Map<_, _> = moved
         .map(|path| (path.clone(), json!(runs(path))))
         .collect();
@@ -126,9 +127,7 @@ fn moved_in_a_row(run: &Value, runs: u64) -> BTreeSet<String> {
 /// Another run of the check would only move these files again.
 pub(crate) fn always_written(run: &Value, files: &BTreeSet<String>) -> bool {
     let known = moved_in_a_row(run, ALWAYS);
-    files
-        .iter()
-        .all(|path| output(path) || known.contains(path))
+    files.is_subset(&known)
 }
 
 fn writes(run: &Value, step: &Value) -> bool {

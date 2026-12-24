@@ -102,6 +102,12 @@ impl Scene {
         fs::write(self.project.join(name), text).unwrap();
     }
 
+    fn git(&self, args: &[&str]) {
+        let mut git = std::process::Command::new("git");
+        git.args(args).current_dir(&self.project);
+        assert!(git.status().unwrap().success());
+    }
+
     fn change(&self, edit: impl FnOnce(&mut Value)) {
         local::change_room(&self.app, edit);
     }
@@ -348,12 +354,11 @@ async fn files_that_others_save_start_the_review_over_once() {
 
 #[tokio::test]
 async fn an_entry_that_nobody_can_read_is_never_a_pass() {
-    // A repository that would reach for another program.
+    // Nobody can say in time what changes in a folder like this.
     let block = |scene: &Scene| {
-        for args in [&["init", "-q"][..], &["config", "core.gitproxy", "other"]] {
-            let mut git = std::process::Command::new("git");
-            git.args(args).current_dir(&scene.project);
-            assert!(git.status().unwrap().success());
+        fs::create_dir(scene.project.join("logs")).unwrap();
+        for i in 0..=20_000 {
+            scene.save(&format!("logs/{i}"), "");
         }
     };
     for before in [true, false] {
@@ -371,11 +376,26 @@ async fn an_entry_that_nobody_can_read_is_never_a_pass() {
             .await;
         assert!(!round.passed() && !round.goes_on, "{before}");
         assert_eq!(round.step["reviewStop"], "source_unreadable");
-        let path = ".git/config: core.gitproxy";
-        assert_eq!(round.step["reviewStats"]["unreadable"], path);
+        assert_eq!(round.step["reviewStats"]["unreadable"], "logs");
         let proof = scene.proof();
         assert_eq!(proof["status"], "unverified");
-        assert!(proof["detail"].as_str().unwrap().contains(path), "{proof}");
+        let detail = proof["detail"].as_str().unwrap();
+        assert!(detail.ends_with(": logs"), "{proof}");
+    }
+}
+
+#[tokio::test]
+async fn a_repository_with_its_own_connection_is_reviewed_like_every_other() {
+    // Such a setting could start a program, so Git never gets to see it.
+    let settings = [
+        ["core.sshcommand", "ssh -i key"],
+        ["url.git@example.org:.insteadof", "https://example.org/"],
+    ];
+    for [key, value] in settings {
+        let scene = Scene::new();
+        scene.git(&["init", "-q"]);
+        scene.git(&["config", key, value]);
+        assert!(scene.review(async |_| None).await.passed(), "{key}");
     }
 }
 
