@@ -1,6 +1,6 @@
 // 실행 결과 카드입니다. 실행 하나가 끝난 자리에 카드 하나만 두고 상태·까닭·남은 항목·바뀐 파일·다음 행동을 모읍니다.
 // 상태 이름과 문구는 run-state.js에서만 읽습니다. 서버가 결과(run.outcome)를 보내지 않으면 남은 기록으로 같은 모양을 만듭니다.
-import { RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, macWorkText, needsUser, runStateKey, stateInfo } from './run-state.js';
+import { RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, lookText, macWorkText, needsUser, runStateKey, stateInfo } from './run-state.js';
 import { agentName, dayTime, isBlockedFailure, permissionNames, withRo } from './ui-format.js';
 import { splitFailureText } from './feed-groups.js';
 import { changeLabel, pathNode } from './diff.js';
@@ -220,12 +220,20 @@ export function openList({ outcome, request } = {}) {
   });
 }
 
-// 이어갈 버튼이 없는데 이어서 진행하라고 하면 할 수 없는 일을 시키게 됩니다.
+// 이어갈 버튼이 없는데 이어서 진행하라고 하거나, 바뀐 파일이 없는데 바뀐 내용을 확인하라고 하면 할 수 없는 일을 시키게 됩니다.
 const goingOn = new Set(['resume', 'retry_review', 'fix_findings', 'switch_agent', 'allow_tests_retry', 'enable_retry', 'host_retry', 'merge_retry', 'restore_copy']);
 const macPermission = '권한은 Quorum을 실행 중인 Mac에서 허용하세요.';
-function nextText(cause, list, remote) {
+function nextText(cause, { state, resetAt }, list, files, { autoResume, remote }) {
+  if (!cause) return '';
   if (remote && [RUN_CAUSES.permission_tests, RUN_CAUSES.permission_full].includes(cause)) return macPermission;
-  return cause?.next === RUN_CAUSES.unknown.next && !list.some(({ id }) => goingOn.has(id)) ? '요청을 다시 보내세요.' : cause?.next || '';
+  // 한도가 풀리면 스스로 이어가므로 할 일이 없습니다. 이미 풀렸으면 바로 이어갈 수 있습니다.
+  if (cause === RUN_CAUSES.quota && autoResume) return '';
+  const { next, again } = cause === RUN_CAUSES.quota && Date.parse(resetAt) <= Date.now() ? RUN_CAUSES.unanswered : cause;
+  const canGoOn = list.some(({ id }) => goingOn.has(id));
+  if (next === lookText) return files ? lookText : canGoOn ? '' : RUN_CAUSES.unknown.again;
+  if (canGoOn || !again) return next;
+  // 일은 끝났고 확인만 남았으면 처음부터 다시 시키지 않습니다.
+  return state === 'unverified' && files ? lookText : again;
 }
 const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 
@@ -251,7 +259,7 @@ export function runCard(run, { current = false, actions, committable = true, age
   const open = openList(run);
   const title = titles[state] || cause?.title || '';
   const primary = list.some(action => action.primary);
-  const advice = current && !primary ? nextText(cause, list, remote) || (state === 'stopped' && files ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '') : '';
+  const advice = current && !primary ? nextText(cause, { state, resetAt: outcome.resetAt }, list, files, { autoResume, remote }) || (state === 'stopped' && files ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '') : '';
   return {
     runId: run.id, state, boxed: current && needsUser(state), busy, title,
     detail: open.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',

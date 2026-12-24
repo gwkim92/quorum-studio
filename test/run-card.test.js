@@ -286,9 +286,44 @@ test('답변만 한 실행도 커밋이 남았으면 커밋 버튼을 두고, �
 
 test('기본 동작이 없으면 할 일을 문장으로 알리고, 있으면 되풀이하지 않는다', () => {
   const quota = actions => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt: soon, actions }) }), { current: true, agents: ['codex'], autoResume: true });
-  assert.equal(quota([]).next, RUN_CAUSES.quota.next);
-  assert.equal(quota([{ id: 'switch_agent', primary: true }]).next, '');
+  const waiting = actions => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'login', actions }) }), { current: true, agents: ['codex'] });
+  assert.equal(waiting([{ id: 'resume' }]).next, RUN_CAUSES.login.next);
+  assert.equal(waiting([{ id: 'switch_agent', primary: true }]).next, '');
   assert.match(quota([]).notes[0], /한도가 풀립니다\. 풀리면 자동으로 이어서 진행합니다\./u);
+  assert.equal(quota([{ id: 'resume' }]).next, '', '스스로 이어가면 사용자가 할 일은 없다');
+});
+
+// 백업에서 되살린 세션의 결과에는 이어갈 버튼이 없습니다. 그래도 '검토만 다시 실행하세요.'라고 안내했습니다.
+test('이어갈 버튼이 없으면 어떤 까닭에서도 없는 버튼을 누르라고 하지 않는다', () => {
+  const advice = (cause, extra = {}, actions = [{ id: 'view_changes' }]) => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause, files, actions, ...extra }) }), { current: true }).next;
+  for (const cause of Object.keys(RUN_CAUSES)) {
+    for (const state of ['failed', 'blocked', 'unverified', 'needs_fix']) assert.doesNotMatch(advice(cause, { state }), /이어서|다시 (?:검토|확인|실행)|검토만/u, cause + ' ' + state);
+  }
+  assert.equal(advice('interrupted'), '요청을 다시 보내세요.');
+  assert.equal(advice('login'), '다시 로그인한 뒤 요청을 다시 보내세요.', '먼저 갖출 것은 남긴다');
+  assert.equal(advice('report_incomplete', { state: 'unverified' }), '바뀐 내용을 직접 확인하세요.', '끝난 일을 처음부터 다시 시키지 않는다');
+  assert.equal(advice('report_incomplete', { state: 'unverified', files: null }, []), '요청을 다시 보내세요.');
+  assert.equal(advice('report_incomplete', { state: 'unverified' }, [{ id: 'retry_review' }]), RUN_CAUSES.report_incomplete.next, '버튼이 있으면 그 버튼을 가리킨다');
+  assert.equal(advice('model_missing'), RUN_CAUSES.model_missing.next, '버튼 없이 할 수 있는 일은 그대로 적는다');
+});
+
+test('바뀐 파일이 없으면 바뀐 내용을 확인하라고 하지 않는다', () => {
+  const advice = (cause, value, actions = [{ id: 'accept' }]) => runCard(run({ status: 'error', outcome: outcome({ state: 'unverified', cause, files: value, detail: '이 실행은 파일을 바꾸지 않았습니다.', actions }) }), { current: true }).next;
+  for (const cause of ['unknown', 'tests_unavailable']) {
+    assert.equal(advice(cause, files), '바뀐 내용을 직접 확인하세요.');
+    assert.equal(advice(cause, { count: 0, hidden: 1, list: [] }), '바뀐 내용을 직접 확인하세요.', '내용을 보이지 않는 파일도 바뀐 파일이다');
+    for (const none of [null, { count: 0, hidden: 0, list: [] }]) assert.equal(advice(cause, none), '요청을 다시 보내세요.');
+    assert.equal(advice(cause, null, [{ id: 'retry_review' }]), '', '이어갈 버튼이 할 일을 말한다');
+  }
+});
+
+test('한도가 이미 풀렸으면 풀릴 때까지 기다리라고 하지 않고, 맡길 에이전트가 없으면 바꾸라고 하지 않는다', () => {
+  const advice = (resetAt, actions) => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt, actions }) }), { current: true }).next;
+  const past = new Date(Date.now() - 60_000).toISOString();
+  assert.equal(advice(soon, [{ id: 'switch_agent', primary: true }, { id: 'resume' }]), '한도가 풀리면 이어서 진행하세요.');
+  assert.equal(advice(past, [{ id: 'resume' }]), '이어서 진행하세요.');
+  assert.equal(advice(null, []), '한도가 풀리면 요청을 다시 보내세요.');
+  assert.equal(advice(past, []), '요청을 다시 보내세요.');
 });
 
 test('오늘 풀리는 한도는 시각만, 다른 날이면 날짜까지 적는다', () => {
