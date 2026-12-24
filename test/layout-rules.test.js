@@ -215,76 +215,128 @@ test('상단 헤더·브랜치 배지·진행자 선택·사이드바 열기 버
   assert.match(css, /\.gh-account-toggle\s*\{[^}]*overflow:\s*hidden;/);
 });
 
-// 실패와 보류는 대화의 실행 카드가 한 번만 말합니다. 접힌 요약 줄은 시킨 일을 알리는 자리입니다.
-test('접힌 세션 요약은 막힌 것을 되풀이하지 않고, 실행 중에는 자리를 비운다', async t => {
+// 띠는 '시킨 일'에 위로 지나간 마지막 요청을 적습니다. 실패와 보류는 대화의 실행 카드가 한 번만 말하므로 접힌 줄에 올리지 않습니다.
+async function briefStrip(t) {
   const { runInNewContext } = await import('node:vm');
   const { installDom, node } = await import('./fixtures/mini-dom.js');
   const states = await import('../public/run-state.js');
   const { unquoted } = await import('../public/ui-format.js');
   const document = installDom(t);
   const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
-  for (const id of ['room-brief', 'room-brief-toggle', 'room-brief-goal', 'room-brief-status', 'room-brief-body']) {
-    const item = node('div');
-    item.id = id;
-    document.body.append(item);
-  }
-  let live = false;
-  let open = false;
-  const seen = new Set();
-  const messages = Object.assign(node('div'), { id: 'messages' });
-  document.body.append(messages);
-  const context = {
-    ...states, unquoted, node, document, CSS: { escape: value => value }, $: id => document.getElementById(id), running: () => live, briefOpen: () => open, syncBriefFade() {},
-    onScreen: item => Boolean(item && seen.has(item.dataset.id)), setBriefOpen(value) { open = value; context.renderBrief(); },
-    statusText: (item, text) => { item.textContent = text; }, shortDate: { format: () => '' },
-    room: { id: 'r', messages: [], run: { id: 'a', status: 'error' }, brief: { goal: '> 할인 고치기', next: ['문구 정리'], done: ['조사'], blocked: ['요청 실패 · 검토를 통과하지 못했습니다. (REVIEW_BLOCKED)'] } },
+  const $ = id => document.getElementById(id);
+  for (const id of ['room-brief', 'room-brief-goal', 'room-brief-status', 'room-brief-body', 'scroll', 'messages']) document.body.append(Object.assign(node('div'), { id }));
+  $('room-brief').append(Object.assign(node('button'), { id: 'room-brief-toggle' }));
+  $('scroll').getBoundingClientRect = () => ({ top: 100 });
+  const saved = new Map();
+  // 한 줄에 들어가는 글자 수입니다. 실제 화면에서는 줄의 폭입니다.
+  let fits = 20;
+  const measured = (tag, name, text) => {
+    const item = node(tag, name, text);
+    if (name === 'room-brief-text') Object.assign(item, { clientWidth: fits, scrollWidth: Math.max(fits, text.length) });
+    return item;
   };
-  runInNewContext([part('const briefGroups =', 'const briefOpenKey ='), part('function briefOf(', 'function briefOpen('), part('function briefLead(', 'function setBriefOpen(')].join('\n'), context);
+  const context = {
+    ...states, unquoted, node: measured, document, $, live: false, byId: (list, id) => list.find(item => item.id === id), running: () => context.live, syncBriefFade() {},
+    localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) },
+    statusText: (item, text) => { item.textContent = text; }, shortDate: { format: () => '' }, room: null,
+  };
+  runInNewContext([part('const briefGroups =', '// 펼친 보드가 넘쳐'), part('// 접힌 띠의 높이입니다', "$('room-brief-toggle').addEventListener")].join('\n'), context);
+  // place는 요청마다 화면 위 끝에서 그 요청의 아래 끝까지의 거리입니다. 음수면 위로 지나간 것입니다.
+  const talk = (asks, extra = {}) => {
+    context.room = { id: 'r', run: { id: 'a', status: 'done' }, messages: asks.map(([id, text]) => ({ id, author: 'user', text })), brief: null, ...extra };
+    $('messages').replaceChildren(...asks.map(([id]) => { const item = node('article', 'message user'); item.dataset.id = id; return item; }));
+  };
+  const place = (...ends) => ends.forEach((end, index) => { $('messages').children[index].getBoundingClientRect = () => ({ height: 40, bottom: 100 + end }); });
+  return {
+    $, context, talk, place, setFits: n => { fits = n; },
+    strip: () => ($('room-brief').hidden ? null : $('room-brief-goal').textContent),
+    arrow: () => [$('room-brief-toggle').disabled, $('room-brief-toggle').getAttribute('aria-expanded')],
+    open: () => saved.has('quorum:brief-open:r'),
+  };
+}
+
+test('띠는 위로 지나간 마지막 요청을 적고, 그런 요청이 없거나 실행 중이면 자리를 비운다', async t => {
+  const { context, talk, place, strip } = await briefStrip(t);
+  talk([['u1', '@클로 할인을\n고쳐 주세요.'], ['u2', '배송비는 얼마인가요?'], ['u3', '표로 정리해 주세요.']], { brief: { goal: '모델이 고쳐 적은 할 일' } });
+  place(300, 900, 1500);
   context.renderBrief();
-  const strip = document.getElementById('room-brief');
-  assert.equal(strip.hidden, false);
-  assert.equal(document.getElementById('room-brief-goal').textContent, '시킨 일할인 고치기');
-  open = true;
+  assert.equal(strip(), null);
+  place(10, 600, 1200);
+  context.syncBriefPlace();
+  assert.equal(strip(), '시킨 일할인을 고쳐 주세요.', '굴리기만 해도 다시 본다');
+  place(-900, -300, 400);
+  context.syncBriefPlace();
+  assert.equal(strip(), '시킨 일배송비는 얼마인가요?', '첫 요청이 아니라 바로 위의 요청');
+  place(-900, -300, 41);
+  context.syncBriefPlace();
+  assert.equal(strip(), '시킨 일표로 정리해 주세요.', '띠에 가린 요청도 지나간 것이다');
+  place(-900, 42, 700);
+  context.syncBriefPlace();
+  assert.equal(strip(), '시킨 일할인을 고쳐 주세요.');
+  context.live = true;
   context.renderBrief();
-  assert.match(document.getElementById('room-brief-body').textContent, /남은 문제/u, '볼 일이 있는 세션은 펼치면 남은 문제를 보인다');
+  assert.equal(strip(), null);
+  context.syncBriefPlace();
+  assert.equal(strip(), null, '실행 중에는 굴려도 나오지 않는다');
+});
+
+test('띠의 꺾쇠는 펼치면 더 볼 것이 있을 때만 둔다', async t => {
+  const { $, context, talk, place, arrow, open, setFits } = await briefStrip(t);
+  talk([['u1', '배송비는 얼마인가요?'], ['u2', '정액 쿠폰이 상품 금액보다 크면 남은 금액은 어떻게 하나요?\n\n고객센터에 자주 들어오는 질문입니다.']]);
+  place(-600, 300);
+  context.renderBrief();
+  assert.deepEqual(arrow(), [true, null], '줄에 다 보이고 남은 일도 없다');
+  place(-900, -20);
+  context.syncBriefPlace();
+  assert.deepEqual(arrow(), [false, 'false'], '줄에서 잘린 요청');
+  context.setBriefOpen(true);
+  assert.deepEqual(arrow(), [false, 'true']);
+  assert.match($('room-brief-body').querySelector('.is-goal p').textContent, /하나요\?\n\n고객센터/u, '펼치면 적은 그대로 보인다');
+  place(-600, 300);
+  context.syncBriefPlace();
+  assert.deepEqual([arrow(), open(), $('room-brief-body').hidden], [[true, null], false, true], '볼 것이 없는 요청으로 바뀌면 접힌다');
+  setFits(5);
+  $('room-brief').clientWidth = 300;
+  context.syncBriefPlace();
+  assert.deepEqual(arrow(), [false, 'false'], '폭이 줄면 다시 잰다');
+});
+
+test('펼친 보드는 남은 일을 함께 보이고, 읽는 동안에는 바뀌거나 사라지지 않는다', async t => {
+  const { $, context, talk, place, strip, open } = await briefStrip(t);
+  talk([['u1', '할인 고치기'], ['u2', '문구도 맞춰 주세요.']], { run: { id: 'a', status: 'error' }, brief: { goal: '할인 고치기', next: ['문구 정리'], done: ['조사'], blocked: ['요청 실패 · 검토를 통과하지 못했습니다. (REVIEW_BLOCKED)'] } });
+  place(-600, 300);
+  context.setBriefOpen(true);
+  assert.match($('room-brief-body').textContent, /시킨 일할인 고치기남은 문제.*다음 할 일문구 정리끝난 것조사/u);
   context.room.run.status = 'done';
   context.renderBrief();
-  assert.doesNotMatch(document.getElementById('room-brief-body').textContent, /남은 문제/u, '잘 끝난 뒤에는 예전 문제를 남기지 않는다');
-  live = true;
-  context.renderBrief();
-  assert.equal(strip.hidden, true);
-  // 질문은 대화의 ‘확인할 내용’이 묻는다. 요약이 되풀이하거나 답한 뒤에도 할 일로 남기지 않는다.
-  live = open = false;
-  context.room = { id: 'r', run: { id: 'b', status: 'done' }, messages: [{ id: 'q', questions: ['부분 환불을 허용할까요?'] }, { id: 'u' }], brief: { next: ['부분 환불을 허용할까요?'], done: ['정책 조사'] } };
-  context.renderBrief();
-  assert.equal(document.getElementById('room-brief-goal').textContent, '끝난 것정책 조사');
-  context.room.brief.done = [];
-  context.renderBrief();
-  assert.equal(strip.hidden, true, '남는 내용이 없으면 줄도 없다');
-
-  // 요청이 화면에 보이는 동안에는 같은 말을 되풀이하지 않습니다. 시킨 일은 나중에 물은 것이 아니라 그 요청의 자리를 봅니다.
-  const asks = [['u1', '@클로 할인을\n고쳐 주세요. 배송비는 그대로 둡니다.'], ['u2', '배송비는 얼마인가요?']];
-  for (const [id] of asks) messages.append(Object.assign(node('article'), { id: 'm-' + id }));
-  asks.forEach(([id], index) => { messages.children[index].dataset.id = id; });
-  context.room = { id: 'r', run: { id: 'c', status: 'done' }, messages: asks.map(([id, text]) => ({ id, author: 'user', text })), brief: { goal: '할인을 고쳐 주세요. 배송비는' } };
-  const shown = () => { context.renderBrief(); return !strip.hidden; };
-  seen.add('u1');
-  assert.equal(shown(), false);
-  seen.clear(); seen.add('u2');
-  assert.equal(shown(), true, '시킨 요청이 화면 밖에 있다');
-  open = true;
-  assert.equal(shown(), true);
-  seen.add('u1');
-  assert.deepEqual([shown(), open], [false, false], '펼친 채 사라졌다가 굴리는 중에 다시 펼쳐지지 않는다');
-  seen.clear();
+  assert.doesNotMatch($('room-brief-body').textContent, /남은 문제/u, '잘 끝난 뒤에는 예전 문제를 남기지 않는다');
+  $('room-brief-toggle').focus();
+  place(-900, -20);
   context.syncBriefPlace();
-  assert.equal(strip.hidden, false, '굴리기만 해도 다시 본다');
-  context.room.brief.goal = '모델이 고쳐 적은 할 일';
-  seen.add('u2');
-  assert.equal(shown(), false, '같은 말을 찾지 못하면 마지막 요청을 본다');
-  // 키보드로 띠에 서 있거나 펼쳐 읽는 동안에는 치우지 않습니다.
-  open = true;
-  document.getElementById('room-brief').append(document.getElementById('room-brief-toggle'));
-  document.activeElement = document.getElementById('room-brief-toggle');
-  assert.deepEqual([shown(), open], [true, true]);
+  assert.match($('room-brief-body').textContent, /시킨 일할인 고치기/u);
+  place(300, 900);
+  context.syncBriefPlace();
+  assert.deepEqual([$('room-brief').hidden, open()], [false, true]);
+  document.body.focus();
+  context.syncBriefPlace();
+  assert.deepEqual([strip(), open()], [null, false], '펼친 채 사라졌다가 굴리는 중에 다시 펼쳐지지 않는다');
+  // 질문은 대화의 ‘확인할 내용’이 묻습니다. 요약이 되풀이하거나 답한 뒤에도 할 일로 남기지 않습니다.
+  context.room.brief = { next: ['부분 환불을 허용할까요?'], done: [] };
+  context.room.messages.push({ id: 'q', author: 'claude', questions: ['부분 환불을 허용할까요?'] });
+  place(-600, 300);
+  context.renderBrief();
+  assert.equal($('room-brief-toggle').disabled, true);
+});
+
+test('대화에 요청이 없는 세션의 띠는 저장된 요약으로 말한다', async t => {
+  const { context, talk, strip } = await briefStrip(t);
+  talk([], { brief: { goal: '> 할인 고치기' } });
+  context.renderBrief();
+  assert.equal(strip(), '시킨 일할인 고치기');
+  context.room.brief = { done: ['정책 조사'] };
+  context.renderBrief();
+  assert.equal(strip(), '끝난 것정책 조사');
+  context.room.brief = { done: [] };
+  context.renderBrief();
+  assert.equal(strip(), null, '남는 내용이 없으면 줄도 없다');
 });

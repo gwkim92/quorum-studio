@@ -4051,7 +4051,7 @@ function renderPlan(follow = false) {
   $('approve-plan').textContent = selected ? '작업 ' + selected + '개 실행' : '선택한 작업 실행';
 }
 
-// 펼친 보드 묶음 순서: 시킨 일 → 남은 문제 → 다음 할 일 → 끝난 것. 시킨 일은 renderBrief가 맨 앞에 둡니다.
+// 펼친 보드 묶음 순서: 시킨 일 → 남은 문제 → 다음 할 일 → 끝난 것. 시킨 일은 drawBrief가 맨 앞에 둡니다.
 // 실패와 보류는 대화의 실행 카드가 말하므로 접힌 줄에는 올리지 않습니다.
 const briefGroups = [['blocked', '남은 문제'], ['next', '다음 할 일'], ['done', '끝난 것']];
 const briefOpenKey = id => 'quorum:brief-open:' + id;
@@ -4088,79 +4088,104 @@ function syncBriefFade() {
 $('room-brief-body').addEventListener('scroll', syncBriefFade, { passive: true });
 new ResizeObserver(syncBriefFade).observe($('room-brief-body'));
 
-// 접힌 한 줄입니다. 시킨 일이 없으면 다음 할 일, 그것도 없으면 마지막에 끝낸 것을 보입니다.
-function briefLead(brief) {
-  if (brief.goal) return ['시킨 일', brief.goal];
-  return brief.next.length ? ['다음 할 일', brief.next[0]] : ['끝난 것', brief.done.at(-1)];
-}
+// 접힌 띠의 높이입니다(styles.css의 --touch-h-sub와 선 1px).
+const briefHeight = 41;
+const inBriefLine = text => unquoted(String(text || '')).split(/\s+/u).filter(word => word && !word.startsWith('@')).join(' ');
 
-// 요약이 말하는 요청의 메시지입니다. 호스트는 요청의 앞부분에서 @이름만 빼고 시킨 일(goal)로 적습니다. 찾지 못하면 마지막 요청입니다.
-function briefRequest(goal) {
-  const asked = room.messages.filter(entry => entry.author === 'user');
-  const said = ({ text }) => unquoted(String(text || '').split(/\s+/u).filter(word => word && !word.startsWith('@')).join(' '));
-  return ((goal && asked.findLast(entry => said(entry).startsWith(goal))) || asked.at(-1))?.id;
-}
-
-// 요청이 화면에 보이면 되풀이하지 않습니다. 대화를 굴릴 때마다 다시 봅니다. 띠를 키보드로 쓰거나 펼쳐 읽는 동안에는 치우지 않습니다.
-let briefAsked = null;
-function syncBriefPlace() {
-  if (!room || briefAsked?.room !== room.id) return;
-  const section = $('room-brief'), open = briefOpen(room.id), at = document.activeElement;
-  const asked = briefAsked.id && $('messages').querySelector('[data-id="' + CSS.escape(briefAsked.id) + '"]');
-  const inUse = section.contains(at) && (open || at.matches(':focus-visible'));
-  section.hidden = !inUse && onScreen(asked, 24);
-  // 펼친 채 사라진 보드가 대화를 굴리는 중에 다시 펼쳐져 나오지 않게 합니다.
-  if (section.hidden && open) setBriefOpen(false);
-}
-
-function renderBrief() {
-  const brief = room && briefOf(currentBrief());
-  const [label, text] = brief ? briefLead(brief) : [];
-  const section = $('room-brief');
-  // 실행 중에는 진행 띠 하나만 둡니다.
-  briefAsked = text && !running() ? { room: room.id, id: briefRequest(brief.goal) } : null;
-  if (!briefAsked) {
-    section.hidden = true;
-    return;
+// 띠에 적을 요청입니다. 위로 지나간 요청 가운데 마지막 것이므로, 띠 바로 아래에 보이는 답을 시킨 말입니다.
+// 앞선 요청이 있으면 띠는 이미 나와 있어 띠에 가린 요청도 지나간 것입니다. 첫 요청은 거의 가려진 뒤에야 띠가 나옵니다.
+function passedRequest() {
+  const top = $('scroll').getBoundingClientRect().top;
+  const items = [...$('messages').querySelectorAll('.message.user[data-id]')];
+  const index = items.findLastIndex((item, order) => {
+    const box = item.getBoundingClientRect();
+    return box.height > 0 && box.bottom - top <= (order ? briefHeight : Math.min(24, box.height / 2));
+  });
+  // 글 없이 파일만 보낸 요청이면 그 앞의 것을 적습니다.
+  for (const item of items.slice(0, index + 1).reverse()) {
+    const entry = byId(room.messages, item.dataset.id), text = entry && inBriefLine(entry.text);
+    if (text) return { id: entry.id, label: '시킨 일', text, full: unquoted(entry.text).trim() };
   }
+  // 대화에 요청이 하나도 없는 세션(다른 앱에서 가져온 것 등)은 저장된 요약으로 말합니다.
+  const { goal, next = [], done = [] } = items.length ? {} : briefNow.brief || {};
+  if (goal) return { id: '', label: '시킨 일', text: goal, full: goal };
+  if (next.length || done.length) return { id: '', label: next.length ? '다음 할 일' : '끝난 것', text: next[0] || done.at(-1), full: '' };
+  return null;
+}
+
+// 지금 세션의 저장된 요약입니다. 실행 중에는 진행 띠 하나만 두므로 null입니다.
+let briefNow = null;
+let briefLine = null;
+let briefDrawn = '';
+function renderBrief() {
+  briefNow = room && !running() ? { room: room.id, brief: briefOf(currentBrief()) } : null;
+  if (briefNow) syncBriefPlace();
+  else $('room-brief').hidden = true;
+}
+
+// 대화를 굴릴 때마다 띠에 적을 요청을 다시 고릅니다. 띠를 키보드로 쓰거나 펼쳐 읽는 동안에는 바꾸거나 치우지 않습니다.
+function syncBriefPlace() {
+  if (!room || briefNow?.room !== room.id) return;
+  const section = $('room-brief'), at = document.activeElement;
+  const inUse = !section.hidden && section.contains(at) && (briefOpen(room.id) || at.matches(':focus-visible'));
+  if (!inUse || briefLine?.room !== room.id) briefLine = { room: room.id, ...passedRequest() };
+  section.hidden = !briefLine.text;
+  // 펼친 채 사라진 보드가 대화를 굴리는 중에 다시 펼쳐져 나오지 않게 합니다.
+  if (section.hidden) return briefOpen(room.id) && keepBriefOpen(false);
+  const groups = briefGroups.filter(([key]) => briefNow.brief?.[key].length);
+  const drawn = JSON.stringify([briefLine, briefNow, briefOpen(room.id), section.clientWidth]);
+  if (drawn === briefDrawn) return;
+  briefDrawn = drawn;
+  drawBrief(groups);
+}
+
+function drawBrief(groups) {
+  const { brief } = briefNow;
+  const toggle = $('room-brief-toggle'), goal = $('room-brief-goal'), status = $('room-brief-status');
+  const text = node('span', 'room-brief-text', briefLine.text);
+  goal.replaceChildren(node('span', 'room-brief-label', briefLine.label), text);
+  goal.hidden = false;
+  status.hidden = true;
+  // 줄이 다 보이고 남은 문제나 할 일도 없으면 펼쳐도 새로 볼 것이 없습니다.
+  const more = groups.length > 0 || text.scrollWidth > text.clientWidth;
+  if (!more) keepBriefOpen(false);
   const open = briefOpen(room.id);
-  const toggle = $('room-brief-toggle');
-  toggle.setAttribute('aria-expanded', String(open));
-  section.classList.toggle('is-open', open);
-  const goal = $('room-brief-goal');
-  goal.hidden = open;
-  goal.replaceChildren(node('span', 'room-brief-label', label), node('span', 'room-brief-text', text));
+  toggle.disabled = !more;
+  if (more) toggle.setAttribute('aria-expanded', String(open));
+  else toggle.removeAttribute('aria-expanded');
+  $('room-brief').classList.toggle('is-open', open);
   // 펼친 동안 접힌 줄은 같은 높이로 '세션 요약 · 마지막 갱신'만 보이고, 내용은 아래 목록에 한 번만 보입니다.
-  const updatedAt = Number.isFinite(Date.parse(brief.updatedAt)) ? ' · 마지막 갱신 ' + shortDate.format(new Date(brief.updatedAt)) : '';
-  const status = $('room-brief-status');
+  goal.hidden = open;
   status.hidden = !open;
+  const updatedAt = Number.isFinite(Date.parse(brief?.updatedAt)) ? ' · 마지막 갱신 ' + shortDate.format(new Date(brief.updatedAt)) : '';
   statusText(status, open ? '세션 요약' + updatedAt : '');
   const body = $('room-brief-body');
   body.hidden = !open;
-  syncBriefPlace();
   if (!open) return body.replaceChildren();
   // 펼친 보드는 접힌 줄과 같은 높이를 유지하고, 시킨 일 전체 문장은 겹쳐 열리는 목록의 첫 묶음에 둡니다.
-  const goalGroup = brief.goal ? [node('section', 'room-brief-group is-goal')] : [];
-  goalGroup[0]?.append(node('h3', 'room-brief-heading', '시킨 일'), node('p', 'room-brief-goal-text', brief.goal));
-  const groups = goalGroup.concat(briefGroups.filter(([key]) => brief[key].length).map(([key, name]) => {
+  const goalGroup = briefLine.full ? [node('section', 'room-brief-group is-goal')] : [];
+  goalGroup[0]?.append(node('h3', 'room-brief-heading', '시킨 일'), node('p', 'room-brief-goal-text', briefLine.full));
+  const grid = node('div', 'room-brief-groups');
+  grid.append(...goalGroup, ...groups.map(([key, name]) => {
     const group = node('section', 'room-brief-group is-' + key);
     const list = node('ul', 'room-brief-list');
     list.append(...brief[key].map(item => node('li', '', item)));
     group.append(node('h3', 'room-brief-heading', name), list);
     return group;
   }));
-  const grid = node('div', 'room-brief-groups');
-  grid.append(...groups);
   body.replaceChildren(grid);
   syncBriefFade();
 }
 
-function setBriefOpen(open) {
-  if (!room) return;
+function keepBriefOpen(open) {
   try {
     if (open) localStorage.setItem(briefOpenKey(room.id), '1');
     else localStorage.removeItem(briefOpenKey(room.id));
   } catch {}
+}
+function setBriefOpen(open) {
+  if (!room) return;
+  keepBriefOpen(open);
   renderBrief();
 }
 
@@ -4874,7 +4899,6 @@ function render(force = false) {
   draw('팀', renderMembers);
   draw('작업', renderTasks);
   draw('실행 기록', renderHistory);
-  draw('요약', renderBrief);
   draw('승인 요청', () => renderMcpPermissions('room-mcp-permissions'));
   draw('허용한 도구', renderMcpAllowed);
   draw('입력창', renderComposer);
@@ -4886,7 +4910,8 @@ function render(force = false) {
   if ($('run-dialog').open) draw('실행 기록', renderRunTaskStates);
   draw('작업 대화', renderTask);
   syncStateJump();
-  syncBriefPlace();
+  // 띠에 적을 요청은 대화가 놓인 자리를 보고 고릅니다.
+  draw('요약', renderBrief);
   updateJumpLatest();
 }
 

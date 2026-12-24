@@ -823,7 +823,8 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
 .plan-symbol { background: rgba(45, 212, 160, 0.16); color: var(--accent-ink); font-size: 18px; }
 
 /* Room brief board
-   접힌 보드는 시킨 요청이 화면 밖에 있을 때만 나오는 한 줄(40px + 선 1px)의 띠입니다. 글자 줄은 대화 열과 같은 폭에 맞춥니다.
+   접힌 보드는 위로 지나간 요청이 있을 때만 나오는 한 줄(40px + 선 1px)의 띠이고, 그 가운데 마지막 요청을 적습니다.
+   글자 줄은 대화 열과 같은 폭에 맞춥니다.
    제 높이만큼 아래의 대화를 끌어 올려 그 위에 겹치므로, 나타나거나 사라져도 대화가 움직이지 않습니다.
    펼친 내용도 대화 위에 겹쳐 열리는 불투명한 목록이며, 화면 높이의 40% 안에서 스크롤합니다. */
 .room-brief { position: relative; z-index: 1; flex: none; border-bottom: 1px solid var(--line); background: var(--paper); word-break: keep-all; }
@@ -844,10 +845,11 @@ body:not(.native-ready) .room-brief { margin-bottom: calc(-1px - var(--touch-h-s
 .conversation-stage > .conversation-scroll { scroll-padding-top: calc(var(--touch-h-sub) + 16px); }
 .room-brief-bar { position: relative; max-width: calc(var(--conversation-max) + 10px); margin: 0 auto; padding: 0 24px; }
 .room-brief-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: var(--touch-h-sub); padding: 6px 0; border: 0; background: transparent; color: var(--ink); font-size: 13px; line-height: 1.45; text-align: left; }
-.room-brief-toggle:hover .room-brief-text { color: var(--ink); }
+.room-brief-toggle:hover:not(:disabled) .room-brief-text { color: var(--ink); }
 .room-brief-toggle:focus-visible { outline-offset: 0; border-radius: 6px; }
-/* 펼침 표시는 참여자 의견 묶음(.message-opinions)과 같은 꺾쇠입니다. */
+/* 펼침 표시는 참여자 의견 묶음(.message-opinions)과 같은 꺾쇠입니다. 더 볼 것이 없으면 자리만 남깁니다(요청이 바뀔 때 글이 옆으로 움직이지 않습니다). */
 .room-brief-action { flex: none; width: 5px; height: 5px; margin-inline: 2px 1px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: translateX(-1px) rotate(-45deg); transition: transform .15s ease; }
+.room-brief-toggle:disabled .room-brief-action { visibility: hidden; }
 .room-brief.is-open .room-brief-action { transform: translateY(-2px) rotate(45deg); }
 .room-brief-toggle:hover .room-brief-action { border-color: var(--ink); }
 .room-brief-summary { flex: 1; display: flex; align-items: baseline; gap: 16px; min-width: 0; }
@@ -891,7 +893,7 @@ body:not(.native-ready) .room-brief { margin-bottom: calc(-1px - var(--touch-h-s
 .room-brief-heading { margin-bottom: 3px; font-size: 12px; font-weight: 500; color: var(--muted); }
 .room-brief-group.is-blocked .room-brief-heading { color: var(--red); }
 .room-brief-group.is-next .room-brief-heading { color: var(--accent-ink); }
-.room-brief-goal-text { font-size: 13px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+.room-brief-goal-text { font-size: 13px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; white-space: pre-line; }
 .room-brief-list { display: grid; gap: 2px; margin: 0; padding-left: 17px; list-style: disc outside; font-size: 13px; line-height: 1.5; color: var(--body); overflow-wrap: anywhere; }
 .room-brief-list li::marker { color: var(--muted); }
 .room-brief-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
