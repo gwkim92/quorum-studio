@@ -117,19 +117,21 @@ fn digest<'a>(root: &Path, entries: impl Iterator<Item = (&'a String, &'a Entry)
 fn busy(reason: &str) -> bool {
     matches!(
         reason,
-        "TIMEOUT" | "PROJECT_ACCESS" | "CLI_START" | "CLEANUP" | "GIT"
+        "TIMEOUT" | "PROJECT_ACCESS" | "CLI_START" | "CLEANUP"
     )
 }
 
 impl SourceState {
     pub(crate) async fn read(project: &Path) -> Read<Self> {
-        match Self::read_once(project).await {
-            Err(error) if busy(error.reason) => Self::read_once(project).await,
+        match Self::read_once(project, false).await {
+            Err(error) if busy(error.reason) || error.reason == "GIT" => {
+                Self::read_once(project, true).await
+            }
             state => state,
         }
     }
 
-    async fn read_once(project: &Path) -> Read<Self> {
+    async fn read_once(project: &Path, again: bool) -> Read<Self> {
         let root = project.to_owned();
         project_read(move || {
             (root.canonicalize().as_deref().ok() == Some(root.as_path()))
@@ -144,6 +146,7 @@ impl SourceState {
             entries: BTreeMap::new(),
             left_out: Vec::new(),
             bytes: MAX_TOTAL as u64,
+            again,
         };
         let mut folders = scan.folder("").await?;
         let mut inside = 0;
@@ -204,6 +207,8 @@ struct Scan {
     entries: BTreeMap<String, Entry>,
     left_out: Vec<String>,
     bytes: u64,
+    // The machine was busy the first time.
+    again: bool,
 }
 
 // Paths are relative to the folder that was listed.
@@ -233,8 +238,11 @@ impl Scan {
             Kind::Repository => match repository_files(&dir).await {
                 // Its settings or its state keep Git from listing it. Then all
                 // files count, also ignored and generated ones. A commit alone
-                // would hide edits.
-                Err(_) if nested => plain_files(&dir, false).await,
+                // would hide edits. After such a switch they all look changed,
+                // so a busy machine gets a second chance first.
+                Err(e) if nested && (self.again || !busy(e.reason)) => {
+                    plain_files(&dir, false).await
+                }
                 listing => listing,
             },
         }
@@ -1222,6 +1230,24 @@ mod tests {
             assert!(after.left_out().is_empty(), "{layout}");
             assert!(!inner.join("ran-remote").exists(), "{layout}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_nested_repository_that_answers_late_did_not_change() {
+        let (_tmp, root) = shop();
+        run(&root, &["clone", "-q", "../lib", "vendor"]);
+        let before = state(&root).await;
+        // Git waits for the end of this pipe until its time is over.
+        let index = root.join("vendor/.git/index");
+        let away = root.join("vendor/.git/away");
+        fs::rename(&index, &away).unwrap();
+        nix::unistd::mkfifo(&index, Mode::from_bits_truncate(0o600)).unwrap();
+        let (busy, ready) = tokio::join!(SourceState::read(&root), async {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            fs::rename(&away, &index)
+        });
+        ready.unwrap();
+        assert_eq!(busy.unwrap().changed_since(&before), [""; 0]);
     }
 
     #[tokio::test]
