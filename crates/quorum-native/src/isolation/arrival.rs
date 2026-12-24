@@ -50,11 +50,10 @@ pub(super) async fn stage(
         Ok(exchange) => exchange,
         Err(trouble) => return Ok(Err(trouble)),
     };
-    let coming = changes
-        .iter()
-        .filter(|change| file(&change.mode))
-        .map(|change| change.path.as_str());
-    write_beside(git, to, coming.collect(), &exchange.stock())
+    let coming = changes.iter().filter(|change| file(&change.mode));
+    let coming: Vec<_> = coming.map(|change| change.path.as_str()).collect();
+    let stock = exchange.stock();
+    once_more(|| write_beside(git, to, &coming, &stock))
         .await
         .map_err(|_| unwritten())?;
     blocking(move || {
@@ -79,7 +78,7 @@ fn file(mode: &str) -> bool {
 }
 
 /// Like a checkout, with line endings and links, but into a folder of its own.
-async fn write_beside(git: Git<'_>, tree: &str, names: Vec<&str>, stock: &Path) -> Result<()> {
+async fn write_beside(git: Git<'_>, tree: &str, names: &[&str], stock: &Path) -> Result<()> {
     if names.is_empty() {
         return Ok(());
     }
@@ -294,6 +293,10 @@ impl Advance {
     /// Whether Git would take over the files without losing anything that is
     /// not committed. It only looks, with a copy of the user's index.
     pub(super) async fn clear(&self, git: Git<'_>) -> Result<bool> {
+        once_more(|| self.look(git)).await
+    }
+
+    async fn look(&self, git: Git<'_>) -> Result<bool> {
         let folder = tempfile::tempdir().map_err(|_| FAILED)?;
         let copy = folder.path().join("index");
         let own = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
@@ -304,11 +307,12 @@ impl Advance {
         };
         git.exec(&["update-index", "-q", "--refresh"], None).await?;
         let look = ["read-tree", "-n", "-m", "-u", &self.from, &self.to];
-        Ok(git.exec(&look, None).await?.0 == 0)
+        Ok(self.step(git, &look).await)
     }
 
+    /// Git can say no, or fail for a moment. A second time does no harm.
     async fn step(&self, git: Git<'_>, args: &[&str]) -> bool {
-        matches!(git.exec(args, None).await, Ok((0, _)))
+        once_more(|| git.run(args)).await.is_ok()
     }
 
     async fn point(&self, git: Git<'_>, from: &str, to: &str, why: &str) -> bool {
@@ -321,7 +325,8 @@ impl Advance {
             args.push("--no-deref");
         }
         args.extend([name.as_str(), to, from]);
-        self.step(git, &args).await
+        // It can have moved although the answer got lost.
+        self.step(git, &args).await || git.oid(&name).await.as_deref() == Ok(to)
     }
 
     async fn forward(&self, git: Git<'_>) -> bool {
@@ -336,7 +341,8 @@ impl Advance {
             return false;
         }
         self.step(git, &["update-ref", "ORIG_HEAD", from]).await;
-        self.step(git, &["update-index", "-q", "--refresh"]).await;
+        // Tells of other changed files, which are none of its business.
+        let _ = git.exec(&["update-index", "-q", "--refresh"], None).await;
         true
     }
 
@@ -359,12 +365,8 @@ pub(crate) async fn unwind(root: &Path, about: &Value) -> bool {
     if let Some(commit) = Advance::of(&about["commit"])
         && head == commit.to
     {
-        let (_, branch) = git
-            .exec(&["symbolic-ref", "--quiet", "--short", "HEAD"], None)
-            .await
-            .unwrap_or_default();
-        let same = commit.branch.as_deref().unwrap_or_default() == branch.trim_end();
-        return same && commit.back(git).await;
+        let branch = once_more(|| git.branch()).await;
+        return branch == Ok(commit.branch.clone()) && commit.back(git).await;
     }
     about["head"].as_str().is_none_or(|before| before == head)
 }

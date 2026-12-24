@@ -104,13 +104,15 @@ export async function studio(t, {repository = true} = {}) {
       `exec "${binary}" "$@"`,
     ].join('\n') + '\n',{mode:0o700});
   };
-  // The next Git commands with these words fail, as on a busy machine.
-  const disturb = (words, times = 1) => {
-    const flags = Array.from({length:times},(_, i) => join(f.home,'disturb-' + i));
-    for (const flag of flags) writeFileSync(flag,'');
-    const fail = flags.map(flag => `/bin/rm "${flag}" 2>/dev/null`).join(' || ');
-    before(words,`if ${fail}; then exit 128; fi`);
-    return () => !flags.some(existsSync);
+  // The next Git commands with these words fail, as on a busy machine. The
+  // first ones can still work.
+  const disturb = (words, times = 1, first = 0) => {
+    const flags = (kind, length) => Array.from({length},(_, i) => join(f.home,kind + '-' + i));
+    const [good, bad] = [flags('undisturbed',first),flags('disturb',times)];
+    for (const flag of [...good,...bad]) writeFileSync(flag,'');
+    const taken = list => list.map(flag => `/bin/rm "${flag}" 2>/dev/null`).join(' || ') || 'false';
+    before(words,`if ${taken(good)}; then :; elif ${taken(bad)}; then exit 128; fi`);
+    return () => !bad.some(existsSync);
   };
   // The button that lets a run go on after a failure.
   const again = async id => {

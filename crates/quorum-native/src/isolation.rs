@@ -222,6 +222,9 @@ impl<'a> Git<'a> {
         }
     }
     async fn oid(self, name: &str) -> Result<String> {
+        once_more(|| self.id(name)).await
+    }
+    async fn id(self, name: &str) -> Result<String> {
         let result = self.run(&["rev-parse", "--verify", name]).await?;
         object(&result)?;
         Ok(result)
@@ -254,7 +257,8 @@ impl<'a> Git<'a> {
         .await
     }
     async fn settings(self) -> Result<()> {
-        let keys = self.run(&["config", "--name-only", "--list", "-z"]).await?;
+        let question = ["config", "--name-only", "--list", "-z"];
+        let keys = once_more(|| self.run(&question)).await?;
         for key in keys.split_terminator('\0') {
             let name = key.to_ascii_lowercase();
             // Hooks are disabled above. Filters, merge drivers and branch
@@ -279,7 +283,8 @@ impl<'a> Git<'a> {
     // Another Git command holds its lock for a moment. An unfinished merge or
     // rebase belongs to the user and has to be finished first.
     async fn idle(self) -> Result<()> {
-        let admin = PathBuf::from(self.run(&["rev-parse", "--absolute-git-dir"]).await?);
+        let question = ["rev-parse", "--absolute-git-dir"];
+        let admin = PathBuf::from(once_more(|| self.run(&question)).await?);
         let present = |names: &[&str]| -> Result<bool> {
             for name in names {
                 if admin.join(name).try_exists().map_err(|_| FAILED)? {
@@ -314,6 +319,18 @@ impl<'a> Git<'a> {
     async fn source(self) -> Result<(Option<String>, String)> {
         repeated(UNAVAILABLE, || self.position()).await
     }
+    /// None while a single commit is checked out.
+    async fn branch(self) -> Result<Option<String>> {
+        let question = ["symbolic-ref", "--quiet", "HEAD"];
+        match self.exec(&question, None).await? {
+            (0, name) => Ok(name
+                .trim_end()
+                .strip_prefix("refs/heads/")
+                .map(str::to_owned)),
+            (1, _) => Ok(None),
+            _ => Err(FAILED),
+        }
+    }
     async fn position(self) -> Result<(Option<String>, String)> {
         let root = self
             .run(&["rev-parse", "--show-toplevel"])
@@ -322,16 +339,8 @@ impl<'a> Git<'a> {
         if Path::new(&root) != self.cwd {
             return Err(UNAVAILABLE);
         }
-        let (named, branch) = self
-            .exec(&["symbolic-ref", "--quiet", "HEAD"], None)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        let branch = branch
-            .trim_end()
-            .strip_prefix("refs/heads/")
-            .filter(|_| named == 0)
-            .map(str::to_owned);
-        let head = self.oid("HEAD^{commit}").await.map_err(|_| UNAVAILABLE)?;
+        let branch = self.branch().await.map_err(|_| UNAVAILABLE)?;
+        let head = self.id("HEAD^{commit}").await.map_err(|_| UNAVAILABLE)?;
         self.settings().await?;
         self.idle().await?;
         Ok((branch, head))
@@ -380,17 +389,9 @@ fn undecided(changes: &[Change], confirmed: &Value) -> Vec<Value> {
 }
 
 async fn delta(git: Git<'_>, from: &str, to: &str) -> Result<Vec<Change>> {
-    let listed = git
-        .run(&[
-            "diff-tree",
-            "-r",
-            "--raw",
-            "--no-renames",
-            "-z",
-            object(from)?,
-            object(to)?,
-        ])
-        .await?;
+    let (from, to) = (object(from)?, object(to)?);
+    let question = ["diff-tree", "-r", "--raw", "--no-renames", "-z", from, to];
+    let listed = once_more(|| git.run(&question)).await?;
     let mut rows = listed.split_terminator('\0');
     let mut changes = Vec::new();
     while let (Some(entry), Some(path)) = (rows.next(), rows.next()) {
@@ -766,7 +767,7 @@ pub async fn seal(project: &Path, data: &Path, record: &Value) -> Result<String>
 pub(crate) async fn sealed(project: &Path, data: &Path, record: &Value) -> Result<Sealed> {
     let path = resume(project, data, record).await?;
     let base = object(string(record, "base")?)?;
-    let taken = once_more(|| Capture::take(&path, base, Owner::Run)).await?;
+    let taken = Capture::take(&path, base, Owner::Run).await?;
     Ok(Sealed {
         left_out: taken.left_out(),
         tree: taken.tree,

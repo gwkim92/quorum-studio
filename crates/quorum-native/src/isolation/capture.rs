@@ -38,6 +38,10 @@ struct Entry {
 
 impl Capture {
     pub(super) async fn take(path: &Path, base: &str, owner: Owner) -> Result<Self> {
+        once_more(|| Self::read(path, base, owner)).await
+    }
+
+    async fn read(path: &Path, base: &str, owner: Owner) -> Result<Self> {
         let folder = tempfile::tempdir().map_err(|e| {
             eprintln!("quorum-native isolation: tempdir failed: {e}");
             FAILED
@@ -182,10 +186,13 @@ impl Capture {
             cwd: path,
             index: Some(&index),
         };
-        // Fails for files that stayed out of the capture. They are changed.
-        git.exec(&["update-index", "-q", "--refresh"], None).await?;
         let list = ["diff-files", "--name-only", "-z", "--ignore-submodules=all"];
-        let listed = git.run(&list).await?;
+        let listed = once_more(|| async {
+            // Fails for files that stayed out of the capture. They are changed.
+            git.exec(&["update-index", "-q", "--refresh"], None).await?;
+            git.run(&list).await
+        });
+        let listed = listed.await?;
         let changed: BTreeSet<_> = listed.split_terminator('\0').collect();
         let ours = exchange.replaced().filter(|name| changed.contains(name));
         Ok(ours.map(str::to_owned).collect())

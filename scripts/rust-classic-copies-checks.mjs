@@ -60,6 +60,34 @@ test('a question to Git that fails once does not cost a session its copy', async
   }
 });
 
+test('a step of Git that fails once neither keeps a result out nor costs it its commit', async t => {
+  for (const [words, unsaved, first] of [
+    ['symbolic-ref --quiet HEAD'],
+    ['checkout --pathspec-from-file'],
+    ['read-tree -n -m'],
+    ['update-ref -m'],
+    ['read-tree -i -m'],
+    // The files of the user stay out of a commit, so there is none.
+    ['checkout --pathspec-from-file',true],
+    ['diff-files',true],
+    // What the review is about, and what gets into the project.
+    ['diff-tree',true,2],
+    ['diff-tree',true,9],
+  ]) {
+    const s = await studio(t);
+    if (unsaved) s.put('mine.txt','mine\n');
+    const id = await s.room('화면 정리');
+    s.job('alpha',{'shared.txt':'agent\n'});
+    const happened = s.disturb(words,1,first);
+    const {run} = await s.settled(id,await s.ask(id,'alpha',{isolate:true}));
+    assert.equal(run.status,'done',words + ' ' + run.error);
+    assert.ok(happened(),words);
+    assert.equal(s.text('shared.txt'),'agent\n');
+    assert.equal(s.git('rev-list','--count','HEAD'),unsaved ? '1' : '2',words);
+    assert.equal(s.git('status','--porcelain'),unsaved ? 'M shared.txt\n?? mine.txt' : '',words);
+  }
+});
+
 test('a copy beside a repeated run has what the user did since, and nothing half-finished', async t => {
   const s = await studio(t);
   const [first, second] = [await s.room('화면 정리'), await s.room('문서 정리')];

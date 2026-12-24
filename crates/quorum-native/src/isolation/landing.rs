@@ -84,6 +84,10 @@ impl Merged {
 }
 
 pub(super) async fn combined(git: Git<'_>, base: &str, now: &str, result: &str) -> Result<Merged> {
+    once_more(|| joined(git, base, now, result)).await
+}
+
+async fn joined(git: Git<'_>, base: &str, now: &str, result: &str) -> Result<Merged> {
     let start = git.oid(&format!("{base}^{{tree}}")).await?;
     let settled = if now == start || now == result {
         Some(result)
@@ -262,7 +266,7 @@ pub async fn merge(project: &Path, data: &Path, record: &Value, about: Value) ->
     let path = resume(project, data, record).await?;
     let base = object(string(record, "base")?)?;
     let review = object(string(record, "reviewTree").map_err(|_| REVIEW)?).map_err(|_| REVIEW)?;
-    let present = once_more(|| Capture::take(&path, base, Owner::Run)).await?;
+    let present = Capture::take(&path, base, Owner::Run).await?;
     if present.tree != review {
         return Err(REVIEW);
     }
