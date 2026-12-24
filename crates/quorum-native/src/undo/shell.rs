@@ -90,42 +90,110 @@ impl Simple {
             }
             _ => {}
         }
-        found.names.extend(manifests(self.program(), first));
+        let (action, named) = self.action();
+        found.names.extend(manifests(self.program(), action, named));
+    }
+
+    /// What a tool with many commands is told to do, and whether the command
+    /// names anything besides.
+    fn action(&self) -> (&str, bool) {
+        const TAKE_A_VALUE: &[&str] = &[
+            "-C",
+            "-F",
+            "--cwd",
+            "--dir",
+            "--directory",
+            "--filter",
+            "--manifest-path",
+            "--prefix",
+            "--project",
+            "--workspace",
+        ];
+        let mut words = self.words.iter().skip(1).map(String::as_str);
+        while let Some(word) = words.next() {
+            if TAKE_A_VALUE.contains(&word) {
+                words.next();
+            } else if !word.starts_with(['-', '>', '+']) {
+                return (word, words.any(|word| !word.starts_with(['-', '>'])));
+            }
+        }
+        ("", false)
     }
 }
 
-fn manifests(program: &str, action: &str) -> &'static [&'static str] {
-    match (program, action) {
-        (
-            "npm" | "pnpm" | "yarn" | "bun",
-            "" | "i" | "install" | "add" | "remove" | "rm" | "uninstall" | "un" | "update" | "up"
-            | "upgrade" | "dedupe" | "version" | "pkg" | "init",
-        ) => &[
-            "package.json",
-            "package-lock.json",
-            "npm-shrinkwrap.json",
-            "pnpm-lock.yaml",
-            "pnpm-workspace.yaml",
-            "yarn.lock",
-            "bun.lock",
-            "bun.lockb",
-        ],
-        ("cargo", _) => &["cargo.toml", "cargo.lock"],
-        ("go", "get" | "mod" | "work") => &["go.mod", "go.sum", "go.work", "go.work.sum"],
-        ("uv" | "poetry" | "pdm" | "pipenv", _) => &[
-            "pyproject.toml",
-            "uv.lock",
-            "poetry.lock",
-            "pdm.lock",
-            "pipfile",
-            "pipfile.lock",
-        ],
-        ("bundle", _) => &["gemfile", "gemfile.lock"],
-        ("composer", _) => &["composer.json", "composer.lock"],
-        ("pod", _) => &["podfile.lock"],
-        ("swift", "package" | "build" | "test") => &["package.resolved"],
-        _ => &[],
-    }
+/// The files a package manager writes without being told their names. Any
+/// command may settle the exact versions. The list of packages itself changes
+/// only on request, so a test run says nothing about it.
+fn manifests(program: &str, action: &str, named: bool) -> Vec<&'static str> {
+    let changes = |actions: &[&str]| {
+        actions.contains(&action) || named && matches!(action, "i" | "install" | "audit")
+    };
+    let (list, versions, changed): (&[_], &[_], _) = match program {
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            let changed = changes(&[
+                "add",
+                "remove",
+                "rm",
+                "uninstall",
+                "un",
+                "update",
+                "up",
+                "upgrade",
+                "version",
+                "pkg",
+                "init",
+            ]);
+            if !changed && !matches!(action, "" | "i" | "install" | "dedupe") {
+                return Vec::new();
+            }
+            let list = &["package.json", "pnpm-workspace.yaml"];
+            let versions = &[
+                "package-lock.json",
+                "npm-shrinkwrap.json",
+                "pnpm-lock.yaml",
+                "yarn.lock",
+                "bun.lock",
+                "bun.lockb",
+            ];
+            (list, versions, changed)
+        }
+        "cargo" => {
+            let changed = matches!(action, "add" | "remove" | "rm" | "init" | "new" | "upgrade");
+            (&["cargo.toml"], &["cargo.lock"], changed)
+        }
+        "go" if matches!(action, "get" | "mod" | "work") => {
+            (&["go.mod", "go.work"], &["go.sum", "go.work.sum"], true)
+        }
+        "uv" | "poetry" | "pdm" | "pipenv" => (
+            &["pyproject.toml", "pipfile"],
+            &["uv.lock", "poetry.lock", "pdm.lock", "pipfile.lock"],
+            changes(&[
+                "add",
+                "remove",
+                "uninstall",
+                "init",
+                "new",
+                "update",
+                "upgrade",
+                "version",
+            ]),
+        ),
+        "bundle" => {
+            let changed = matches!(action, "add" | "remove" | "init");
+            (&["gemfile"], &["gemfile.lock"], changed)
+        }
+        "composer" => {
+            let changed = matches!(action, "require" | "remove" | "init" | "config" | "bump");
+            (&["composer.json"], &["composer.lock"], changed)
+        }
+        "pod" => (&[], &["podfile.lock"], false),
+        "swift" if matches!(action, "package" | "build" | "test") => {
+            (&[], &["package.resolved"], false)
+        }
+        _ => return Vec::new(),
+    };
+    let list = if changed { list } else { &[] };
+    list.iter().chain(versions).copied().collect()
 }
 
 fn patched(patch: &str) -> impl Iterator<Item = String> {
@@ -336,12 +404,52 @@ mod tests {
     }
 
     #[test]
-    fn package_managers_rewrite_their_own_files() {
-        let mut found = Written::default();
-        written("cd web && npm install left-pad", &mut found);
-        assert!(found.names.contains(&"package-lock.json"));
-        let mut found = Written::default();
-        written("npm test && npm run build", &mut found);
-        assert!(found.names.is_empty());
+    fn a_package_manager_changes_its_list_only_on_request() {
+        let names = |command: &str| {
+            let mut found = Written::default();
+            written(command, &mut found);
+            found.names
+        };
+        for (command, list) in [
+            ("cd web && npm install left-pad", "package.json"),
+            ("pnpm --filter web add left-pad", "package.json"),
+            ("yarn --cwd web remove left-pad", "package.json"),
+            ("cargo add serde", "cargo.toml"),
+            ("uv add httpx", "pyproject.toml"),
+            ("poetry version patch", "pyproject.toml"),
+            ("pipenv install requests", "pipfile"),
+            ("bundle add rack", "gemfile"),
+            ("composer require a/b", "composer.json"),
+            ("go mod tidy", "go.mod"),
+        ] {
+            assert!(names(command).contains(&list), "{command}");
+        }
+        // These settle versions at most. The list may be the user's own edit.
+        for (command, versions) in [
+            ("npm install", "package-lock.json"),
+            ("cargo test", "cargo.lock"),
+            ("cargo +nightly fmt --check", "cargo.lock"),
+            ("cargo update", "cargo.lock"),
+            ("uv run pytest", "uv.lock"),
+            ("poetry run pytest", "poetry.lock"),
+            ("bundle exec rspec", "gemfile.lock"),
+            ("composer install", "composer.lock"),
+        ] {
+            let found = names(command);
+            assert!(found.contains(&versions), "{command}");
+            for list in [
+                "package.json",
+                "cargo.toml",
+                "pyproject.toml",
+                "pipfile",
+                "gemfile",
+            ] {
+                assert!(!found.contains(&list), "{command}");
+            }
+            assert!(!found.contains(&"composer.json"), "{command}");
+        }
+        for command in ["npm test && npm run build", "npm run add", "go test ./..."] {
+            assert!(names(command).is_empty(), "{command}");
+        }
     }
 }
