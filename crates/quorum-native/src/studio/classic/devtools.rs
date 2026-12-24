@@ -673,4 +673,55 @@ mod tests {
             assert_eq!(look("a.txt", place).await, Err("UNDO_NO_RECORD"));
         }
     }
+
+    #[tokio::test]
+    async fn a_folder_that_is_gone_in_a_copy_shows_none_of_its_files() {
+        let start = [
+            ("conf/.env", "TOKEN=1\n"),
+            ("conf/plain.txt", "one\n"),
+            ("a blob b/.env", "TOKEN=1\n"),
+        ];
+        let lab = Lab::new(&start).await;
+        let id = uuid::Uuid::new_v4().to_string();
+        let data = lab.data();
+        let tree = crate::isolation::prepare(&lab.project, &data, &id);
+        let tree = tree.await.unwrap();
+        let place = tree["path"].as_str().unwrap().to_owned();
+        for folder in ["conf", "a blob b"] {
+            std::fs::remove_dir_all(std::path::Path::new(&place).join(folder)).unwrap();
+        }
+        lab.run(
+            json!({"id":"run","batch":id,"isolated":true,"status":"done","worktree":tree,
+            "steps":[]}),
+        );
+        for path in [
+            "conf",
+            "conf/",
+            "./conf",
+            "conf/.",
+            ".",
+            "",
+            "conf/plain.txt/",
+            "conf//plain.txt",
+            "a blob b",
+        ] {
+            let query = format!("path={path}&runId=run&worktree={place}");
+            let found = lab.get("diff", &query).await;
+            let shown = found
+                .as_ref()
+                .map_or("", |found| found["content"].as_str().unwrap());
+            assert_eq!(shown, "", "{path}");
+        }
+        let query = format!("path=conf/plain.txt&runId=run&worktree={place}");
+        let found = lab.get("diff", &query).await.unwrap();
+        assert!(found["content"].as_str().unwrap().ends_with("-one\n"));
+        let query = format!("path=conf/.env&runId=run&worktree={place}");
+        assert_eq!(lab.get("diff", &query).await.unwrap()["kind"], "denied");
+        // A new file in the place of the folder is one like any other.
+        std::fs::write(std::path::Path::new(&place).join("conf"), "agent\n").unwrap();
+        let query = format!("path=conf&runId=run&worktree={place}");
+        let found = lab.get("diff", &query).await.unwrap();
+        assert_eq!(found["kind"], "new", "{found}");
+        assert!(found["content"].as_str().unwrap().ends_with("@@\n+agent"));
+    }
 }

@@ -472,16 +472,27 @@ pub(super) async fn diff_since(root: &Path, base: &str, path: &str) -> Result<Va
     if !file_rule::readable(path, true) {
         return Ok(no_diff(path, "denied"));
     }
+    // Git also takes a folder or another spelling of the path, and then shows
+    // files that nobody asked about.
+    let exact = |part: &str| !matches!(part, "" | "." | "..");
+    if !path.split('/').all(exact) {
+        return Ok(no_diff(path, "unavailable"));
+    }
     check(root).await?;
     let earlier = git(root, &["ls-tree", "-z", base, "--", path]).await?;
+    let earlier: Vec<_> = earlier.split_terminator('\0').collect();
     let folder = |meta: std::fs::Metadata| meta.is_dir();
-    let raw = if earlier.is_empty() {
-        format!("?? {path}\0")
-    } else if earlier.contains(" blob ") && !root.join(path).symlink_metadata().is_ok_and(folder) {
-        format!(" M {path}\0")
-    } else {
-        return Ok(no_diff(path, "unavailable"));
+    let folder = root.join(path).symlink_metadata().is_ok_and(folder);
+    let status = match earlier.as_slice() {
+        [] => "??",
+        [row] if !folder && row.ends_with(&format!("\t{path}")) => {
+            // A new file can also take the place of a folder.
+            let file = row.split(' ').nth(1) == Some("blob");
+            if file { " M" } else { "??" }
+        }
+        _ => return Ok(no_diff(path, "unavailable")),
     };
+    let raw = format!("{status} {path}\0");
     match inspected_since(root, base, &raw).await?.as_slice() {
         [entry] => compared(root, *entry, base).await,
         _ => Ok(no_diff(path, "unavailable")),
