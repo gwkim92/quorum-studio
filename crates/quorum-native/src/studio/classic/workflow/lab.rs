@@ -204,8 +204,16 @@ impl Lab {
 
     /// A click that changes the session and starts nothing.
     pub(super) fn settle(&self, run: &str) -> Result<Value> {
+        self.acknowledge(json!({"runId":run}))
+    }
+
+    /// The click that takes this back.
+    pub(super) fn unsettle(&self, run: &str) -> Result<Value> {
+        self.acknowledge(json!({"runId":run,"undo":true}))
+    }
+
+    fn acknowledge(&self, body: Value) -> Result<Value> {
         let entries = self.projects.entries().unwrap();
-        let body = json!({"runId":run});
         let call = self.call(&entries[0], "ack-failure", &body);
         rooms::handle(&mut entries[0].app.lock().unwrap(), &call, None)
     }
