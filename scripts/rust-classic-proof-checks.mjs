@@ -342,3 +342,15 @@ test('the second look at a result finds what is broken and repairs nothing by it
   assert.ok(!kinds(s).slice(looks).includes('write'));
   assert.match(told(run),/할인/u);
 });
+
+test('the second look remembers the checks from before the edit',async t => {
+  for (const scripts of [{...TESTS,test:'echo ok'},{build:TESTS.build}]) {
+    const s = await shop(t,{write:[{files:{'test/cart.test.js':BROKEN,'package.json':manifest(scripts)}}]});
+    const first = await s.say(FIX);
+    unproven(first,'first');
+    await s.set({allowTestShell:true});
+    const run = await s.act(first,'retry_review');
+    unproven(run,'second');
+    assert.ok(run.outcome.open.some(item => item.command === 'npm test'),told(run));
+  }
+});
