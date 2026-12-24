@@ -9,8 +9,8 @@ use std::{
 
 const DEVICE: &str = "0123456789abcdef0123456789abcdef";
 
-struct Mac {
-    app: Archive,
+pub(super) struct Mac {
+    pub(super) app: Archive,
     root: PathBuf,
     data: PathBuf,
     _dir: tempfile::TempDir,
@@ -18,7 +18,7 @@ struct Mac {
 
 impl Mac {
     /// A project with one commit and a session whose run has ended.
-    fn new(files: &[&str]) -> Self {
+    pub(super) fn new(files: &[&str]) -> Self {
         MAC.take();
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
@@ -31,14 +31,7 @@ impl Mac {
                 rooms: Bytes::new(),
                 projects: None,
                 accounts: Default::default(),
-                installed: Some(crate::installed::Host {
-                    events: Default::default(),
-                    port: 0,
-                    browsers: base.join("local-auth.json"),
-                    started: "test".into(),
-                    version: "asset".into(),
-                    binary_version: "runtime".into(),
-                }),
+                installed: Some(host(&base)),
             },
             data: base.join("data"),
             root,
@@ -59,7 +52,7 @@ impl Mac {
     }
 
     /// Changes the stored sessions while the app is closed.
-    fn record(mut self, change: impl FnOnce(&mut Value)) -> Self {
+    pub(super) fn record(mut self, change: impl FnOnce(&mut Value)) -> Self {
         let open = || {
             let roots = vec![self.root.clone()];
             Projects::from_args(&self.data, roots, true, None).unwrap()
@@ -121,7 +114,7 @@ impl Mac {
     }
 
     /// What the device gets, and what was asked at the Mac for it.
-    async fn send(&self, action: &str, body: Value) -> (u16, Value, Vec<String>) {
+    pub(super) async fn send(&self, action: &str, body: Value) -> (u16, Value, Vec<String>) {
         self.send_from(Arc::new(|| true), action, body).await
     }
 
@@ -146,6 +139,17 @@ impl Mac {
     }
 }
 
+pub(super) fn host(base: &Path) -> crate::installed::Host {
+    crate::installed::Host {
+        events: Default::default(),
+        port: 0,
+        browsers: base.join("local-auth.json"),
+        started: "test".into(),
+        version: "asset".into(),
+        binary_version: "runtime".into(),
+    }
+}
+
 fn git(root: &Path, args: &[&str]) {
     let done = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -157,12 +161,12 @@ fn git(root: &Path, args: &[&str]) {
     assert!(done.unwrap().status.success(), "{args:?}");
 }
 
-fn allow(answer: bool) {
+pub(super) fn allow(answer: bool) {
     MAC.with_borrow_mut(|screen| screen.answer = answer);
 }
 
 /// This happens while the next question is open.
-fn meanwhile(change: impl FnOnce() + 'static) {
+pub(super) fn meanwhile(change: impl FnOnce() + 'static) {
     MAC.with_borrow_mut(|screen| screen.meanwhile = Some(Box::new(change)));
 }
 

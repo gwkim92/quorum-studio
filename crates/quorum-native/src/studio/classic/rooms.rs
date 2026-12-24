@@ -657,7 +657,8 @@ pub(crate) fn run(r: &Value) -> Value {
     archived_run(imported)
 }
 
-fn pending_plan(r: &Value) -> bool {
+/// A plan waits and the page shows it.
+pub(super) fn pending_plan(r: &Value) -> bool {
     let plan = &r["plan"];
     let tasks = rows(&plan["tasks"]);
     visible(plan)

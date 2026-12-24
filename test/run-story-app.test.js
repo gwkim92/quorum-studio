@@ -12,6 +12,7 @@ import * as icons from '../public/uistacks-ui.js';
 import * as rules from '../public/layout-rules.js';
 import * as states from '../public/run-state.js';
 import * as attention from '../public/page-title.js';
+import { inlinePlanSelection } from '../public/composer-extras.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -29,6 +30,7 @@ function appWith(t, room, extra = {}) {
     ...cards, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, calls, studioPage: false, document: globalThis.document,
     agentIds: ['codex', 'claude', 'anti'], sending: false, taskRetrying: false, acceptedRun: undefined, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
     retryable: new Set(['error', 'blocked', 'unverified', 'stopped']),
+    inlinePlanSelection, inlinePlanId: '', inlinePlanDrafts: new Map(),
     running: () => ['running', 'stopping'].includes(context.room.run?.status), awaitingRun: () => false,
     taskById: id => context.room.tasks?.find(task => task.id === id),
     enabledAgentIds: () => ['codex', 'claude', 'anti'], isAgentUnavailable: () => false, isAgentQuotaLimited: () => false,
