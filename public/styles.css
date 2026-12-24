@@ -3137,6 +3137,10 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .mcp-fieldset[hidden] { display: none; }
 
 @media (max-width: 620px) {
+  /* 가운데의 글과 버튼을 가리지 않게 화살표만 오른쪽에 둡니다. 이름은 화면 읽기 프로그램에 남습니다. */
+  .chat-jump-latest { left: auto; right: 14px; justify-content: center; width: var(--touch-h); height: var(--touch-h); padding: 0; transform: none; }
+  .chat-jump-latest svg { width: 18px; height: 18px; }
+  .chat-jump-latest > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .update-banner { margin: 8px 12px 0; padding: 8px 10px; gap: 8px; flex-wrap: wrap; }
   .mcp-form-row { grid-template-columns: 1fr; }
   .remote-qr-img { width: 144px; height: 144px; }
@@ -4650,5 +4654,7 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
   .workflow-rail::after { inset: -10px calc(-1 * var(--space-2)); }
   .run-card { margin-inline-start: 0; }
   .run-card .disclosure, .run-card-file { min-height: var(--touch-h-sub); }
-  .run-card-actions:has(> .primary) > button { min-height: var(--touch-h); }
+  /* 기본 버튼이 한 줄을 다 쓰고, 나머지는 그 아래 한 줄을 똑같이 나눕니다. */
+  .run-card > .run-card-actions > button { flex: 1 1 0; min-width: max-content; min-height: var(--touch-h); }
+  .run-card > .run-card-actions > .primary { flex-basis: 100%; }
 }
