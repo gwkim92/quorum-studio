@@ -189,6 +189,42 @@ async fn data_that_the_user_asks_for_is_no_output_of_the_check() {
     assert!(round.ended_by(&["orders.json"]), "{}", round.step);
 }
 
+// Nobody compares what Git ignores and what is behind a link.
+#[tokio::test]
+async fn a_reviewer_that_writes_where_nobody_looks_leaves_a_note() {
+    const EDITED: &str = "파일 수정 도구를 썼지만";
+    const OUTSIDE: &str = "프로젝트 밖으로 연결된 항목은 비교하지 않았습니다: shared";
+    let elsewhere = tempfile::tempdir().unwrap();
+    for (edits, linked) in [(false, false), (true, false), (false, true)] {
+        let scene = Scene::new();
+        scene.save(".gitignore", "local.json");
+        scene.save("local.json", "{}");
+        let link = |target: &Path, name: &str| {
+            std::os::unix::fs::symlink(target, scene.project.join(name)).unwrap();
+        };
+        link(Path::new("cart.js"), "inside.js");
+        if linked {
+            link(elsewhere.path(), "shared");
+        }
+        scene.git(&["init", "-q"]);
+        let round = scene
+            .review(async |r| {
+                let trace = json!([{"kind":"editing","label":"파일 수정","detail":"local.json"}]);
+                if edits {
+                    r.scene.save("local.json", "[]");
+                    let edit = |room: &mut Value| room["nativeRun"]["steps"][1]["trace"] = trace;
+                    r.scene.change(edit);
+                }
+                None
+            })
+            .await;
+        assert!(round.passed(), "{}", round.step);
+        let told = notes(&scene.proof());
+        assert_eq!(told.contains(EDITED), edits, "{told}");
+        assert_eq!(told.contains(OUTSIDE), linked, "{told}");
+    }
+}
+
 #[tokio::test]
 async fn a_result_that_cannot_be_used_is_no_secret() {
     let Some(scene) = project("api.js") else {

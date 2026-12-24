@@ -6,7 +6,7 @@ use crate::{
     source,
     studio::classic::{devtools, project_read},
 };
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 mod apart;
 mod history;
 #[cfg(test)]
@@ -69,7 +69,7 @@ enum Entry {
     // The Git blob name. Outside a repository the SHA-256 of the bytes.
     File { executable: bool, id: String },
     // The text of a link. Where it leads is never read and may be elsewhere.
-    Link([u8; 32]),
+    Link { id: [u8; 32], outside: bool },
     // Secrets, large files and hard links are described without reading them.
     Metadata([u8; 32]),
 }
@@ -81,9 +81,9 @@ impl Entry {
                 hash.update([1, u8::from(*executable)]);
                 hash.update(id);
             }
-            Self::Link(digest) => {
+            Self::Link { id, .. } => {
                 hash.update([2]);
-                hash.update(digest);
+                hash.update(id);
             }
             Self::Metadata(digest) => {
                 hash.update([3]);
@@ -190,6 +190,13 @@ impl SourceState {
         &self.left_out
     }
 
+    /// Links to something that is not in the project. Changes there do not show.
+    pub(crate) fn outside(&self) -> impl Iterator<Item = &str> {
+        let links = self.entries.iter();
+        let links = links.filter(|(_, entry)| matches!(entry, Entry::Link { outside: true, .. }));
+        links.map(|(path, _)| path.as_str())
+    }
+
     /// The paths whose content differs between both moments, in order.
     pub(crate) fn changed_since(&self, before: &Self) -> Vec<String> {
         let names: BTreeSet<_> = before.entries.keys().chain(self.entries.keys()).collect();
@@ -266,13 +273,14 @@ impl Scan {
         let mut open = listing.open;
         while !open.is_empty() {
             let (place, mut budget, plain) = (dir.to_owned(), self.bytes, listing.git.is_none());
+            let project = self.root.clone();
             let (rest, entries, files, left) = project_read(move || {
                 let mut entries = Vec::new();
                 let mut files = Vec::new();
                 let limit = budget.saturating_sub(MAX_FILE);
                 for _ in 0..1024 {
                     let Some(name) = open.pop_first() else { break };
-                    match look(&place, &name, &mut budget) {
+                    match look(&project, &place, &name, &mut budget) {
                         Look::Nothing => {}
                         Look::Entry(entry) => entries.push((name, entry)),
                         Look::File { executable } if plain => {
@@ -579,7 +587,20 @@ enum Look {
     File { executable: bool },
 }
 
-fn look(root: &Path, path: &str, budget: &mut u64) -> Look {
+/// Whether a link at this place leads out of the project, by its text alone.
+fn leaves(project: &Path, link: &Path, target: &Path) -> bool {
+    let mut place = link.parent().unwrap_or(link).to_owned();
+    for part in target.components() {
+        match part {
+            Component::ParentDir => drop(place.pop()),
+            Component::CurDir => {}
+            part => place.push(part),
+        }
+    }
+    !place.starts_with(project)
+}
+
+fn look(project: &Path, root: &Path, path: &str, budget: &mut u64) -> Look {
     let Ok((dir, name)) = parent_no_links(root, path) else {
         return Look::Nothing;
     };
@@ -588,10 +609,10 @@ fn look(root: &Path, path: &str, budget: &mut u64) -> Look {
     };
     match SFlag::from_bits_truncate(stat.st_mode) {
         SFlag::S_IFLNK => match nix::fcntl::readlinkat(&dir, name) {
-            Ok(target) => {
-                let digest = Sha256::digest(target.as_encoded_bytes());
-                Look::Entry(Entry::Link(digest.into()))
-            }
+            Ok(target) => Look::Entry(Entry::Link {
+                id: Sha256::digest(target.as_encoded_bytes()).into(),
+                outside: leaves(project, &root.join(path), Path::new(&target)),
+            }),
             Err(_) => Look::Nothing,
         },
         SFlag::S_IFREG => {

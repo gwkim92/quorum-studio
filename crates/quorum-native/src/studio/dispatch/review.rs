@@ -273,13 +273,21 @@ impl Attempt<'_> {
         if !now.left_out().is_empty() {
             stats["leftOut"] = now.left_out().iter().take(8).cloned().collect();
         }
+        let outside: Vec<_> = now.outside().take(8).collect();
+        if !outside.is_empty() {
+            stats["outside"] = json!(outside);
+        }
+        let editing = self.reviewer_edited()?;
+        if editing && moved.all().is_empty() {
+            stats["editsNotFound"] = json!(true);
+        }
         let passes = matches!(outcome, ReviewOutcome::Pass);
         let late = passes.then(|| self.outdated(cache, results, &now));
         let drift = Observed {
             run,
             moved: &moved,
             proofs,
-            editing: self.reviewer_edited()?,
+            editing,
             late: late.flatten(),
         }
         .drift();

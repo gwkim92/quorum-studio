@@ -417,6 +417,14 @@ impl Review<'_> {
             "Git이 없는 프로젝트라서 생성 폴더의 변경은 비교하지 않았습니다",
             &words(rows(&self.step["reviewStats"]["leftOut"])),
         );
+        note(
+            "프로젝트 밖으로 연결된 항목은 비교하지 않았습니다",
+            &words(rows(&self.step["reviewStats"]["outside"])),
+        );
+        if self.step["reviewStats"]["editsNotFound"] == true {
+            let text = "검토자가 파일 수정 도구를 썼지만 바뀐 파일을 찾지 못했습니다. Git이 무시하는 파일과 프로젝트 밖은 비교하지 않습니다";
+            notes.push(text.into());
+        }
         let results = self.proofs.results().map(|(_, tally)| &tally.compared);
         notes.extend(before::notes(
             results.filter(|result| result.standing != Standing::Idle),
