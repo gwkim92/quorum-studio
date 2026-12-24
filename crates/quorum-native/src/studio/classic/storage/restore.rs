@@ -23,6 +23,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// The most characters that a session name can have.
 const NAME: usize = 48;
+/// In the message that begins a restored session: where it comes from.
+const SOURCE: &str = "nativeRestored";
 
 struct Backup {
     created: OffsetDateTime,
@@ -155,7 +157,8 @@ pub(super) fn restore(c: &Call<'_>) -> Result<Value> {
         return Err("CONFIRM_REQUIRED");
     }
     let id = c.body["id"].as_str().ok_or("INVALID_INPUT")?;
-    let backup = Backup::open(c.root, c.body["backup"].as_str().ok_or("INVALID_INPUT")?)?;
+    let name = c.body["backup"].as_str().ok_or("INVALID_INPUT")?;
+    let backup = Backup::open(c.root, name)?;
     let sections = backup.sections(c)?;
     let of_id = |section: &Section<'_>| {
         let mut rooms = section.rooms.iter();
@@ -169,14 +172,35 @@ pub(super) fn restore(c: &Call<'_>) -> Result<Value> {
         let s = entry.app.lock().map_err(|_| "STATE")?;
         taken |= s.draft_room(id).is_ok();
     }
+    let source = json!({"backup":name,"id":id});
     let mut s = project.app.lock().map_err(|_| "STATE")?;
-    let id = bring_back(&mut s, room, taken, backup.created)?;
+    let id = match untouched(&s, &source) {
+        Some(id) => id,
+        None => bring_back(&mut s, room, taken, backup.created, source)?,
+    };
     Ok(json!({"ok":true,"room":view(&s, &id)?}))
+}
+
+/// The session that the same request brought back before, as long as nothing
+/// has happened in it. A second click must not make a second one.
+fn untouched(s: &Studio, source: &Value) -> Option<String> {
+    let rooms = s.data["rooms"].as_array()?;
+    let room = rooms.iter().find(|room| {
+        let last = room["messages"].as_array().and_then(|all| all.last());
+        last.is_some_and(|last| last[SOURCE] == *source)
+    })?;
+    room["id"].as_str().map(str::to_owned)
 }
 
 /// Its conversation comes back without permissions, running work, private
 /// copies or armed schedules.
-fn bring_back(s: &mut Studio, mut room: Value, taken: bool, at: OffsetDateTime) -> Result<String> {
+fn bring_back(
+    s: &mut Studio,
+    mut room: Value,
+    taken: bool,
+    at: OffsetDateTime,
+    source: Value,
+) -> Result<String> {
     if room["nativeRun"]["status"] == "running" {
         cut_off(&mut room, "INTERRUPTED")?;
     }
@@ -201,14 +225,23 @@ fn bring_back(s: &mut Studio, mut room: Value, taken: bool, at: OffsetDateTime) 
         room["id"] = json!(uuid());
         room["name"] = json!(beside(room["name"].as_str().unwrap_or_default(), &day));
     }
-    let text = format!(
-        "{day} {:02}:{:02} 백업에서 복원한 세션입니다. 실행 권한과 예약은 꺼져 있습니다. 필요하면 설정에서 다시 켜세요.",
+    let mut text = format!(
+        "{day} {:02}:{:02} 백업에서 복원한 세션입니다. 실행 권한은 꺼져 있습니다. 필요하면 세션 설정에서 다시 켜세요.",
         at.hour(),
         at.minute()
     );
+    // Nobody has approved these for the session of today.
+    let schedules = room["automations"].as_array().map_or(0, Vec::len);
+    if schedules > 0 {
+        text.push_str(&format!(
+            " 예약 {schedules}개도 꺼져 있습니다. 예약 목록에서 시간과 내용을 확인한 뒤 다시 등록하세요."
+        ));
+    }
     let id = room["id"].as_str().ok_or("INVALID_BACKUP")?.to_owned();
     let messages = room["messages"].as_array_mut().ok_or("INVALID_BACKUP")?;
-    messages.push(message("system", &text));
+    let mut said = message("system", &text);
+    said[SOURCE] = source;
+    messages.push(said);
     let mut next = s.data.clone();
     let rooms = next["rooms"].as_array_mut().ok_or("INVALID_STORE")?;
     rooms.insert(0, room);

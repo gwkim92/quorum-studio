@@ -206,6 +206,37 @@ test('a session of today stays when an older state of it is restored', async t =
   assert.equal((await bringBack(s,missing,id,409)).code,'INVALID_BACKUP');
 });
 
+test('a second click opens the restored session again, and its schedules wait for a new approval', async t => {
+  const s = await studio(t);
+  const id = await s.room('문서 정리');
+  await s.api('rooms/' + id + '/automations',{
+    body:{name:'상태 확인',mode:'discuss',prompt:'확인',schedule:'interval:15m'},status:201,
+  });
+  await s.api('storage/backup',{body:{}});
+  const backup = await latest(s,'manual');
+  const twice = async () => {
+    const [one, two] = await Promise.all([bringBack(s,backup,id),bringBack(s,backup,id)]);
+    assert.equal(one.room.id,two.room.id);
+    assert.equal((await bringBack(s,backup,id)).room.id,one.room.id);
+    return one.room;
+  };
+  const beside = await twice();
+  assert.notEqual(beside.id,id);
+  assert.match(beside.messages.at(-1).text,/예약 1개도 꺼져 있습니다\. [^\n]+ 다시 등록하세요/u);
+  assert.equal(JSON.stringify(beside).includes('nativeRestored'),false);
+  const {automations:[schedule]} = await s.api('rooms/' + beside.id + '/automations');
+  assert.deepEqual([schedule.enabled,schedule.requiresApproval],[false,true]);
+
+  // Something happened in it. The state of the backup comes once more.
+  s.job('alpha',{'alpha.txt':'alpha\n'});
+  await s.settled(beside.id,await s.ask(beside.id,'alpha'));
+  const next = await twice();
+  assert.equal(new Set([id,beside.id,next.id]).size,3);
+  for (const gone of [id,beside.id,next.id]) await s.api('rooms/' + gone + '/delete',{body:{}});
+  assert.equal((await twice()).id,id);
+  assert.equal((await s.api('rooms')).length,1);
+});
+
 test('a backup from before a project folder moved still restores into that project', async t => {
   const f = fixture(t);
   const {classic} = await f.start();
