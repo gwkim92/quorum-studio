@@ -13,13 +13,48 @@ let studioAvailable=false;
 let token='',discovery=0,epoch=0,changing=false;
 let roomId,revision,signature,loading=false,running=false,submitting=false;
 const urls=new Set();
-const names={codex:'Codex',anti:'Antigravity',claude:'Claude',user:'나',mail:'세션 메시지'};
+const names={codex:'코덱',anti:'안티',claude:'클로',user:'나',mail:'세션 메시지'};
 const phases={running:'응답 중…',done:'응답 완료',failed:'작업 실패 · Mac에서 확인하세요.',stopped:'작업 중단'};
 const create=(tag,text='')=>{
   const el=document.createElement(tag);
   el.textContent=text;
   return el;
 };
+// 이 화면은 앱의 Markdown 모듈을 받지 않습니다. 답변에 자주 나오는 제목, 목록, 표, 코드, 굵은 글자만 요소로 바꾸고 나머지는 적힌 그대로 둡니다.
+// 글자는 텍스트로만 넣고, 링크와 그림은 만들지 않습니다.
+function inline(el,text){
+  for(const [index,part] of text.split(/(`[^`]+`|\*\*\S(?:.{0,300}?\S)??\*\*)/).entries()){
+    if(index%2)el.append(part[0]==='`'?create('code',part.slice(1,-1)):inline(create('b'),part.slice(2,-2)));
+    else if(part)el.append(part);
+  }
+  return el;
+}
+function prose(el,text){
+  let fence='',box=null;
+  const open=tag=>{
+    if(box?.tagName!==tag.toUpperCase())el.append(box=create(tag));
+    return box;
+  };
+  for(const line of text.split(/\r?\n/)){
+    const [,ticks,title,number,item,cells]=/^\s*(?:(`{3,}|~{3,}).*|#{1,6}\s+(.*?\S)\s*#*\s*|(?:[-*+]|(\d{1,9})[.)])\s+(\S.*)|\|(.+)\|\s*)$/.exec(line)||[];
+    if(fence){
+      if(line.trim()===ticks&&ticks.startsWith(fence))fence=box=null;
+      else box.append(line+'\n');
+    }else if(ticks){fence=ticks;box=null;open('pre');}
+    else if(title){box=null;inline(open('h2'),title);box=null;}
+    else if(item){
+      if(number&&box?.tagName!=='OL')open('ol').start=number;
+      open(number?'ol':'ul').append(inline(create('li'),item));
+    }else if(cells){
+      const cell=box?.tagName==='TABLE'?'td':'th',row=create('tr');
+      if(/^[\s:|-]+$/.test(cells))continue;
+      for(const value of cells.split('|'))row.append(inline(create(cell),value.trim()));
+      open('table').append(row);
+    }else if(!line.trim())box=null;
+    else if(/^[UO]L$/.test(box?.tagName)&&/^\s/.test(line))inline(box.lastElementChild,'\n'+line.trim());
+    else inline(open('p'),(box.childNodes.length?'\n':'')+line);
+  }
+}
 function clearMedia(){
   observer.disconnect();
   for(const url of urls)URL.revokeObjectURL(url);
@@ -91,7 +126,9 @@ const observer=new IntersectionObserver(entries=>{
 function message(row){
   const item=create('article');
   if(row.author==='user')item.className='user';
-  item.append(create('strong',row.deviceName?'원격 · '+row.deviceName:names[row.author]||row.author||'메시지'),document.createTextNode(row.text||''));
+  item.append(create('strong',row.deviceName?'원격 · '+row.deviceName:names[row.author]||row.author||'메시지'));
+  if(row.author==='user')item.append(row.text||'');
+  else prose(item,row.text||'');
   for(const file of row.attachments||[]){
     const figure=create('figure','첨부 파일 불러오는 중…');
     files.set(figure,file);
@@ -134,7 +171,8 @@ function draw(data){
     signature=next;
   }
   $('partial').hidden=!room.partial;
-  $('partial').textContent=room.partial||'';
+  $('partial').replaceChildren();
+  prose($('partial'),room.partial||'');
   $('progress').textContent=phases[room.run?.status]||'';
   revision=data.revision;
   if(stick)window.scrollTo(0,document.documentElement.scrollHeight);

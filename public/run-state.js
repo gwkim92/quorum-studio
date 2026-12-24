@@ -1,5 +1,5 @@
 // 실행·세션 상태의 공용 이름표입니다. DOM 없이 쓰며 화면과 테스트가 함께 읽습니다.
-// 사이드바, 상단 바, 대화, 작업 패널, 기록, 알림, 탭 제목이 모두 이 파일의 결과만 씁니다.
+// 사이드바, 대화, 작업 패널, 기록, 알림, 탭 제목이 모두 이 파일의 결과만 씁니다.
 // 서버가 보낸 단계 값(stage)과 오류 코드는 그대로 두고, 사람이 읽는 말은 여기서만 정합니다.
 
 // tone: live(진행 중) · good(완료) · attention(사용자가 볼 것) · danger(실패) · quiet(그 밖)
@@ -24,7 +24,7 @@ export const RUN_STATES = {
   idle: { word: '', tone: 'quiet', icon: 'idle' },
 };
 
-// 실행 단계(run.stage)입니다. 예전 기록에는 한국어 문장이 그대로 남아 있어 그 값은 바꾸지 않습니다.
+// 실행 단계(run.stage)입니다. 예전 호스트는 한국어 문장을 보내므로 그 문장은 두고, 작업을 부르던 옛말만 바꿉니다.
 const STAGES = {
   preparing: '준비 중', connecting: '연결 중', queued: '차례 기다리는 중', decide: '할 일 정하는 중',
   steer: '추가 지시 확인 중', plan: '계획 세우는 중', work: '작업 중', write: '작업 중', discuss: '의견 나누는 중',
@@ -36,41 +36,67 @@ export function stageText(stage, { ended = false } = {}) {
   const value = String(stage || '').trim();
   if (!value) return '';
   if (Object.hasOwn(STAGES, value)) return STAGES[value];
-  if (/[가-힣]/u.test(value)) return value;
+  if (/[가-힣]/u.test(value)) return value.replace(/하위 세션에서 /u, '').replace(/하위 (?:세션|작업)/u, '작업');
   return ended ? '' : '진행 중';
 }
+// 진행 중인 실행이 지금 하는 일입니다. 서버는 논의와 계획도 작업 단계(work)로 보내므로 요청한 방식을 함께 봅니다.
+const workStages = { plan: 'plan', discuss: 'discuss', consensus: 'consensus' };
+export function runStageText(run) {
+  if (run?.stage !== 'work' || !Object.hasOwn(workStages, run.mode || '')) return stageText(run?.stage);
+  const alone = run.mode === 'discuss' && Object.keys(run.progress || {}).length < 2;
+  return alone ? '답변 준비 중' : stageText(workStages[run.mode]);
+}
 
+// 여러 까닭이 함께 쓰는 안내입니다. lookText는 바뀐 파일이 있을 때만 적습니다.
+const resend = '요청을 다시 보내세요.';
+export const lookText = '바뀐 내용을 직접 확인하세요.';
 // 멈춘 까닭입니다. title은 카드 첫 줄, next는 기본 동작이 없을 때의 안내입니다.
+// again은 이어갈 버튼이 없을 때 next 대신 적는 안내입니다. again이 없는 까닭의 next는 그 버튼이 없어도 할 수 있는 일입니다.
+// always인 까닭의 안내는 버튼만으로는 알 수 없어 기본 동작이 있어도 적습니다.
 export const RUN_CAUSES = {
-  permission_tests: { title: '테스트 실행이 허용되지 않아 확인하지 못했습니다', next: '테스트 실행을 허용하면 검토만 이어서 합니다.' },
-  permission_full: { title: '이 작업에 필요한 권한이 없습니다', next: '필요한 권한을 허용한 뒤 이어서 진행하세요.' },
-  tests_unavailable: { title: '실행할 수 있는 테스트가 없어 확인하지 못했습니다', next: '바뀐 내용을 직접 확인하세요.' },
-  report_incomplete: { title: '검토 보고가 완전하지 않습니다', next: '검토만 다시 실행하세요.' },
-  source_changed: { title: '검토하는 동안 파일이 바뀌었습니다', next: '지금 파일로 검사를 다시 실행하세요.' },
-  defect: { title: '검토에서 고칠 점을 찾았습니다', next: '지적된 부분을 고친 뒤 다시 검토하세요.' },
-  check_failed: { title: '통과하지 못한 검사가 있습니다', next: '실패한 검사를 고친 뒤 다시 확인하세요.' },
+  permission_tests: { title: '테스트 실행이 허용되지 않아 확인하지 못했습니다', next: '테스트 실행을 허용하면 검토만 이어서 합니다.', again: '테스트 실행을 허용한 뒤 요청을 다시 보내세요.' },
+  permission_full: { title: '이 작업에 필요한 권한이 없습니다', next: '필요한 권한을 허용한 뒤 이어서 진행하세요.', again: '필요한 권한을 허용한 뒤 요청을 다시 보내세요.' },
+  unanswered: { title: '확인 요청에 답이 없어 멈췄습니다', next: '이어서 진행하세요.', again: resend },
+  tests_unavailable: { title: '실행할 수 있는 테스트가 없어 확인하지 못했습니다', next: lookText },
+  report_incomplete: { title: '검토 보고가 완전하지 않습니다', next: '검토만 다시 실행하세요.', again: resend },
+  source_changed: { title: '검토하는 동안 파일이 바뀌었습니다', next: '지금 파일로 검사를 다시 실행하세요.', again: resend },
+  defect: { title: '검토에서 고칠 점을 찾았습니다', next: '지적된 부분을 고친 뒤 다시 검토하세요.', again: '지적된 부분을 고쳐 달라고 요청하세요.' },
+  check_failed: { title: '통과하지 못한 검사가 있습니다', next: '실패한 검사를 고친 뒤 다시 확인하세요.', again: '실패한 검사를 고쳐 달라고 요청하세요.' },
   browser_check: { title: '화면 확인을 마치지 못했습니다', next: '미리보기 주소를 정하거나 직접 확인하세요.' },
-  quota: { title: '사용 한도에 도달했습니다', next: '한도가 풀리면 이어서 진행하거나 다른 에이전트로 바꾸세요.' },
-  login: { title: '로그인이 만료됐습니다', next: '다시 로그인한 뒤 이어서 진행하세요.' },
-  overloaded: { title: '제공사 서버가 혼잡합니다', next: '잠시 뒤 이어서 진행하세요.' },
-  offline: { title: '인터넷에 연결하지 못했습니다', next: '연결을 확인한 뒤 이어서 진행하세요.' },
-  context_full: { title: '대화가 너무 길어 이어갈 수 없습니다', next: '새 대화로 이어서 진행하세요.' },
+  quota: { title: '사용 한도에 도달했습니다', next: '한도가 풀리면 이어서 진행하세요.', again: '한도가 풀리면 요청을 다시 보내세요.' },
+  login: { title: '로그인이 만료됐습니다', next: '다시 로그인한 뒤 이어서 진행하세요.', again: '다시 로그인한 뒤 요청을 다시 보내세요.' },
+  overloaded: { title: '제공사 서버가 혼잡합니다', next: '잠시 뒤 이어서 진행하세요.', again: '잠시 뒤 요청을 다시 보내세요.' },
+  offline: { title: '인터넷에 연결하지 못했습니다', next: '연결을 확인한 뒤 이어서 진행하세요.', again: '연결을 확인한 뒤 요청을 다시 보내세요.' },
+  context_full: { title: '대화가 너무 길어 이어갈 수 없습니다', next: '새 대화로 이어서 진행하세요.', again: '새 세션에서 요청을 다시 보내세요.' },
   model_missing: { title: '선택한 모델을 쓸 수 없습니다', next: '다른 모델을 고르세요.' },
   cli: { title: '에이전트를 실행하지 못했습니다', next: '설치와 로그인 상태를 확인하세요.' },
-  timeout: { title: '제한 시간을 넘겼습니다', next: '멈춘 단계부터 이어서 진행하세요.' },
+  timeout: { title: '제한 시간을 넘겼습니다', next: '멈춘 작업부터 이어서 진행하세요.', again: resend },
   merge_conflict: { title: '다른 변경과 겹쳐 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
   merge_changed: { title: '그사이 프로젝트가 바뀌어 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
-  user_action: { title: '직접 하실 일이 있습니다', next: '아래 내용을 마친 뒤 이어서 진행하세요.' },
-  external: { title: '외부 조건을 기다리고 있습니다', next: '조건이 갖춰지면 이어서 진행하세요.' },
-  project: { title: '프로젝트에 필요한 항목이 없습니다', next: '빠진 항목을 갖춘 뒤 이어서 진행하세요.' },
-  interrupted: { title: '앱이 다시 시작되면서 끊겼습니다', next: '멈춘 단계부터 이어서 진행하세요.' },
+  user_action: { title: '답변이나 조치가 필요합니다', next: '답은 입력창에 적어 보내세요. 조치를 마쳤으면 이어서 진행하세요.', again: '답이나 조치한 내용을 입력창에 적어 보내세요.', always: true },
+  external: { title: '외부 조건을 기다리고 있습니다', next: '조건이 갖춰지면 이어서 진행하세요.', again: '조건이 갖춰지면 요청을 다시 보내세요.' },
+  project: { title: '프로젝트에 필요한 항목이 없습니다', next: '빠진 항목을 갖춘 뒤 이어서 진행하세요.', again: '빠진 항목을 갖춘 뒤 요청을 다시 보내세요.' },
+  interrupted: { title: '앱이 다시 시작되면서 끊겼습니다', next: '멈춘 작업부터 이어서 진행하세요.', again: resend },
   stopped_user: { title: '요청을 중단했습니다', next: '' },
-  unknown: { title: '작업을 마치지 못했습니다', next: '멈춘 단계부터 이어서 진행하세요.' },
+  unknown: { title: '작업을 마치지 못했습니다', next: '멈춘 작업부터 이어서 진행하세요.', again: resend },
+};
+// 서버가 보내지 않고 화면이 기록을 보고 정하는 까닭입니다. 위의 표에는 서버가 보내는 까닭만 둡니다.
+export const PAGE_CAUSES = {
+  // 서버는 permission_full로 보냅니다. 거절한 요청의 까닭을 보고 causeInfo가 나눕니다.
+  request_closed: { title: '허용할 수 없는 요청이 있어 멈췄습니다', next: '설정을 바꿔도 허용되지 않습니다. 이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '설정을 바꿔도 허용되지 않습니다. 이 요청 없이 진행해 달라고 보내세요.', always: true },
+  // 이것도 서버는 permission_full로 보냅니다. 도구를 어디에서 연결하는지는 화면마다 달라 카드가 덧붙입니다.
+  tool_missing: { title: '연결하지 않은 도구가 필요해 멈췄습니다', next: '이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '이 요청 없이 진행해 달라고 보내세요.', always: true },
+  // 보류된 실행의 마지막 답변에 질문이 남아 있을 때입니다.
+  question: { title: '답변이 필요합니다', next: '답은 입력창에 적어 보내세요.', always: true },
+  // 요청한 커밋만 남은 실행입니다. 서버는 답을 받아야 하는 실행과 같은 user_action으로 보내지만 실행은 완료(done)로 적습니다.
+  // 커밋 버튼이 있으면 그것으로 충분합니다. next는 다른 곳에서 커밋해 그 버튼이 없을 때의 안내입니다.
+  commit_left: { title: '직접 하실 일이 있습니다', next: '이미 커밋했으면 ‘이대로 완료’를 누르세요.' },
 };
 
 // 카드 버튼입니다. 서버가 outcome.actions로 보낸 id만 그립니다. path가 없는 동작은 화면 안에서 처리합니다.
+// effect는 누르면 달라지지만 버튼의 이름이 말하지 않는 것입니다. 카드에 함께 적습니다.
 export const RUN_ACTIONS = {
-  allow_tests_retry: { label: '테스트 허용하고 이어서', path: 'run-action' },
+  allow_tests_retry: { label: '테스트 허용하고 이어서', path: 'run-action', effect: '허용하면 이 세션에서 테스트·빌드 실행을 계속 켜 둡니다. 세션 설정에서 다시 끌 수 있습니다.' },
   retry_review: { label: '검토만 다시', path: 'run-action' },
   fix_findings: { label: '고치고 다시 검토', path: 'run-action' },
   resume: { label: '이어서 진행', path: 'run-action' },
@@ -78,6 +104,7 @@ export const RUN_ACTIONS = {
   accept: { label: '이대로 완료', path: 'run-action' },
   merge_retry: { label: '지금 프로젝트에 다시 반영', path: 'worktree-remerge' },
   keep_copy: { label: '따로 보관하고 새로 시작', path: 'worktree-keep' },
+  restore_copy: { label: '작업 다시 불러오기', path: 'worktree-remerge' },
   discard_copy: { label: '작업 결과 버리기', path: 'worktree-discard', confirm: true },
   undo: { label: '되돌리기', path: '' },
   redo: { label: '되돌리기 취소', path: '' },
@@ -86,8 +113,24 @@ export const RUN_ACTIONS = {
   login: { label: '다시 로그인', path: '' },
   environment: { label: '실행 환경 확인', path: '' },
 };
+export const discardWarning = '변경 내용을 파일로 저장한 뒤 작업 결과를 버립니다.';
+
+// 원격 접속에서 뺀 동작을 Mac에서 할 수 있다고 알리는 문장입니다. 여럿이면 위에 적은 것 하나로 말합니다.
+const macWork = [
+  ['merge_retry', '반영하거나 버리는 일은'], ['restore_copy', '작업을 다시 불러오거나 버리는 일은'],
+  ['keep_copy', '작업 결과를 따로 보관하거나 버리는 일은'], ['discard_copy', '작업 결과를 버리는 일은'],
+  ['undo', '되돌리기는'],
+];
+export function macWorkText(ids) {
+  const work = macWork.find(([id]) => ids.includes(id))?.[1];
+  return work ? work + ' Mac에서 할 수 있습니다.' : '';
+}
 
 const outcomeOf = run => (run?.outcome && typeof run.outcome === 'object' ? run.outcome : null);
+
+// outcome 없이 완료로 적힌 기록에서도, 스스로 돌린 검사가 통과하지 못했으면 완료로 읽히지 않게 합니다.
+const doneState = ({ verification, quality }) => (verification?.status === 'not_run' ? 'unverified'
+  : verification?.ok === false || quality?.ok === false ? 'needs_fix' : 'done');
 
 // 한 실행의 상태입니다. 서버가 outcome을 보내면 그 값을 따르고, 예전 기록이면 status만으로 정합니다.
 export function runStateKey(run, { approval = false, plan = false } = {}) {
@@ -97,36 +140,67 @@ export function runStateKey(run, { approval = false, plan = false } = {}) {
   if (status === 'running') return approval ? 'approval' : run.stage === 'queued' ? 'queued' : 'running';
   if (run.awaitingReply) return 'reply';
   if (plan) return 'plan';
+  if (run.copy === 'discarded') return 'reverted';
   const outcome = outcomeOf(run);
   if (outcome && Object.hasOwn(RUN_STATES, outcome.state)) return outcome.state;
-  if (status === 'done') return 'done';
-  if (status === 'stopped') return 'stopped';
+  if (status === 'done') return doneState(run);
+  if (status === 'stopped') return { RESTORED: 'reverted', INTERRUPTED: 'interrupted' }[run.error] || 'stopped';
   if (status === 'blocked') return 'blocked';
   if (status === 'partial') return 'needs_fix';
   if (status === 'error' || status === 'failed') return 'failed';
   return 'idle';
 }
 
-// 세션(방 목록의 한 줄) 상태입니다. 끝나지 않은 일(openRun)이 있으면 그 뒤에 질문만 주고받았어도 그 상태를 지킵니다.
+// 세션의 상태입니다. 목록의 한 줄과 방 전체를 모두 받습니다. 끝나지 않은 일(openRun)이 있으면 그 뒤에 질문만 주고받았어도 그 상태를 지킵니다.
 export function sessionStateKey(room) {
   if (!room) return 'idle';
   const run = room.run || room;
-  if (['running', 'stopping'].includes(run.status)) return runStateKey(run, { approval: room.attention === 'approval' });
+  if (['running', 'stopping'].includes(run.status)) return runStateKey(run, { approval: room.attention === 'approval' || Boolean(run.mcpPermissions?.length) });
+  // 결과(outcome) 없이 저장된 예전 실행은 새 호스트도 '완료'로만 알려 줍니다. 실행이 함께 있으면 결과 카드와 같은 규칙으로 읽습니다.
+  if (room.state === 'done' && room.run && !outcomeOf(room.run)) return runStateKey(room.run);
   if (Object.hasOwn(RUN_STATES, room.state)) return room.state;
+  if (room.attention === 'reply' || run.awaitingReply) return 'reply';
+  if (room.pendingPlan || room.plan?.status === 'pending') return 'plan';
+  const own = runStateKey(run);
+  if (run.outcome && needsUser(own)) return own;
   if (room.openRun) return runStateKey(room.openRun);
-  if (room.attention === 'approval') return 'approval';
-  if (room.attention === 'reply') return 'reply';
-  if (room.pendingPlan) return 'plan';
-  if (room.attention === 'failed') return 'failed';
-  if (room.attention === 'blocked') return 'blocked';
-  if (room.attention === 'review') return room.held ? 'blocked' : 'needs_fix';
-  return runStateKey(run);
+  if (['approval', 'failed', 'blocked'].includes(room.attention)) return room.attention;
+  if (room.attention === 'review') return room.held ? 'blocked' : own === 'needs_fix' ? own : 'unverified';
+  return own;
 }
 
 export const stateInfo = key => RUN_STATES[key] || RUN_STATES.idle;
-// 사용자가 볼 일이 있는 상태입니다. '확인 필요' 거르기, 앱 배지, 알림이 같은 기준을 씁니다.
-export const needsUser = key => ['approval', 'reply', 'plan', 'needs_fix', 'merge_pending', 'blocked', 'unverified', 'failed', 'interrupted'].includes(key);
+// 사용자가 볼 일이 있는 상태를 급한 순서로 적습니다. 상태 그림, 결과 카드의 테두리, 알림이 같은 기준을 씁니다.
+const attentionOrder = ['approval', 'reply', 'plan', 'failed', 'needs_fix', 'merge_pending', 'blocked', 'interrupted', 'unverified'];
+export const attentionRank = key => attentionOrder.indexOf(key);
+export const needsUser = key => attentionRank(key) >= 0;
+export const mostUrgent = keys => attentionOrder.find(key => keys.includes(key)) || '';
+// 답해야 이어지는 상태입니다. 끝난 실행의 결과와 달리 보는 것만으로는 해결되지 않습니다.
+export const waitsForAnswer = key => ['approval', 'reply', 'plan'].includes(key);
 
-export function causeInfo(outcome) {
-  return RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);
+// 볼 일이 있는 세션의 수(탭 제목, 앱 아이콘, 확인할 세션)에 넣을지 정합니다. 답할 것은 답할 때까지, 결과는 볼 때까지(seen) 셉니다.
+// 정리한 결과에는 서버가 attention을 비워 보냅니다. 수에서 빠져도 상태 그림은 남습니다.
+// attention은 마지막 실행만 말하므로, 질문 뒤에 남은 일(openRun)과 끊긴 실행은 본 것을 적어 두는(seen) 호스트에서만 따로 셉니다.
+export function needsLook(room) {
+  const key = sessionStateKey(room);
+  if (room.demo || !needsUser(key)) return false;
+  const left = typeof room.seen === 'boolean' && (room.openRun || key === 'interrupted');
+  return waitsForAnswer(key) || Boolean((room.attention || left) && room.seen !== true);
+}
+
+// 일은 끝났고 확인만 남은 결과입니다. 까닭을 몰라도 '마치지 못했다'고 하면 상태 말(완료 · 미확인)과 어긋납니다.
+const unproven = { title: '결과를 확인하지 못했습니다', next: lookText };
+// 세션의 권한을 모두 켜도 허용되지 않는 요청의 까닭입니다. 나머지(사용자의 거절, 꺼진 권한 등)는 권한을 켜면 달라집니다.
+const closedReasons = new Set(['forbidden', 'hidden', 'network', 'too_long', 'invisible', 'unreadable', 'lookup', 'read_only', 'question']);
+// 전체 권한을 켠 에이전트는 묻지 않고 하는 일입니다. 안티그래비티와 따로 둔 작업 사본(run.worktree)에는 그 권한이 적용되지 않아 켜도 같은 자리에서 거절됩니다.
+const wideReasons = new Set(['outside', 'file_outside', 'linked', 'moved', 'extra_access', 'too_many']);
+const isClosed = ({ agent, reason }, run) => closedReasons.has(reason) || wideReasons.has(reason) && Boolean(agent === 'anti' || run.worktree);
+// run은 그 실행입니다. 허용하지 않은 요청(refusedRequests)에 권한을 켜서 풀리는 것이 하나도 없으면 권한이 없다는 말은 사실이 아닙니다.
+export function causeInfo(outcome, run = {}) {
+  if (outcome?.cause === 'user_action' && outcome.state === 'blocked' && run.status === 'done') return PAGE_CAUSES.commit_left;
+  const refused = outcome?.cause === 'permission_full' && run.refusedRequests || [];
+  const unconnected = refused.filter(({ reason }) => reason === 'connector');
+  if (refused.length && refused.every(row => unconnected.includes(row) || isClosed(row, run))) return unconnected.length ? PAGE_CAUSES.tool_missing : PAGE_CAUSES.request_closed;
+  const cause = RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);
+  return cause === RUN_CAUSES.unknown && outcome.state === 'unverified' ? unproven : cause;
 }

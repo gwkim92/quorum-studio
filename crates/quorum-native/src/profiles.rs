@@ -152,6 +152,15 @@ pub fn active_dir(provider: &str) -> Result<(String, Option<PathBuf>)> {
     }
 }
 
+/// The folders of all accounts beside the default ones.
+pub(crate) fn folders(home: &Path) -> Result<Vec<PathBuf>> {
+    let Registry { codex, claude, .. } = registry(home)?;
+    let managed = crate::installed::settings_for(home).join("profiles");
+    let all = codex.into_iter().chain(claude);
+    let folders = all.map(|p| p.dir.unwrap_or_else(|| managed.join(&p.id)));
+    Ok(folders.collect())
+}
+
 pub fn account_list() -> Result<Value> {
     account_list_at(&tools::home()?)
 }
@@ -594,6 +603,23 @@ mod tests {
         )
         .unwrap();
         assert!(path.is_symlink() && protected.is_dir());
+    }
+
+    #[test]
+    fn the_folders_of_all_accounts_are_known_and_a_damaged_list_is_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path().canonicalize().unwrap();
+        assert_eq!(folders(&home), Ok(vec![]));
+        let own = home.join("team");
+        fs::DirBuilder::new().mode(0o700).create(&own).unwrap();
+        let new = json!({"action":"create","provider":"claude","name":"Team"});
+        change(&home, &new, Some(own.clone())).unwrap();
+        let made = add(&home, "codex", "Work").unwrap();
+        let made = resolve(&home, "codex", made["id"].as_str().unwrap()).unwrap();
+        assert_eq!(folders(&home), Ok(vec![made, own]));
+        let list = root(&home, false).unwrap().unwrap().join("profiles.json");
+        fs::write(list, "{").unwrap();
+        assert_eq!(folders(&home), Err(INVALID));
     }
 
     #[test]

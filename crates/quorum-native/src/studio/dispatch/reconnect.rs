@@ -44,7 +44,10 @@ fn candidate<'a>(room: &'a Value, index: usize, reason: &str) -> Option<&'a str>
         || (reason != "SILENT_STALL" && !run["verifyCommand"].is_null())
         || step["handoffFrom"].is_string()
         || step["silentRecovery"] == true
-        || step["trace"].as_array().is_some_and(|a| !a.is_empty())
+        // Waiting for the provider is not work of the agent.
+        || step["trace"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|row| row["kind"] != "waiting"))
         || room["nativeTurnPartials"][index.to_string()]["batch"] == run["batch"]
     {
         return None;
@@ -350,7 +353,9 @@ mod tests {
         named["nativeRun"]["named"] = json!(true);
         assert_eq!(candidate(&named, 0, "PROVIDER_REJECTED"), None);
         named["nativeRun"]["named"] = json!(false);
-        named["nativeRun"]["steps"][0]["trace"] = json!([{"kind":"executing"}]);
+        named["nativeRun"]["steps"][0]["trace"] = json!([{"kind":"waiting"}]);
+        assert_eq!(candidate(&named, 0, "QUOTA_INTERRUPTED"), Some("claude"));
+        named["nativeRun"]["steps"][0]["trace"] = json!([{"kind":"waiting"},{"kind":"executing"}]);
         assert_eq!(candidate(&named, 0, "QUOTA_INTERRUPTED"), None);
         room["nativeRun"]["steps"][0]["reconnected"] = json!(true);
         assert_eq!(candidate(&room, 0, "DISCONNECTED"), Some("claude"));

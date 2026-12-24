@@ -16,29 +16,82 @@ pub(super) struct Completion<'a> {
     pub elapsed: Duration,
 }
 
+/// A plan as the host is going to use it.
+struct Plan {
+    text: String,
+    decision: coordinator::Decision,
+    /// What its author has to change first.
+    faults: Vec<String>,
+    /// The request itself as one step, because a second plan had faults too.
+    plain: bool,
+}
+
 impl Attempt<'_> {
+    fn read_plan(&self, text: String) -> Result<Plan> {
+        let agents = pool(self.run)?;
+        let decide = |text: &str| coordinator::decide(text, &agents, self.plan_writes());
+        let mut plan = Plan {
+            decision: decide(&text)?,
+            text,
+            faults: Vec::new(),
+            plain: false,
+        };
+        if self.run["classic"] == true {
+            let parsed = !plan.decision.fallback;
+            plan.faults = workflow::slips::plan_faults(&plan.text, &agents, parsed);
+        }
+        if !plan.faults.is_empty() && workflow::slips::sent_back(self.run) {
+            let text = workflow::slips::plain_plan(self.run, &plan.text, &agents)?;
+            plan = Plan {
+                decision: decide(&text)?,
+                text,
+                faults: Vec::new(),
+                plain: true,
+            };
+        }
+        Ok(plan)
+    }
+
     fn finish_plan(&self, result: &str, usage: Option<Value>, elapsed: Duration) -> Result<()> {
         let Self {
             run, index, step, ..
         } = *self;
-        if run["classic"] == true && workflow::plan_question(result) {
+        let classic = run["classic"] == true;
+        let text = if classic {
+            workflow::slips::plan(run, result)
+        } else {
+            result.to_owned()
+        };
+        if classic && workflow::plan_question(&text) {
             return update(self.shared, self.id, |room| {
-                workflow::ask_plan(room, index, result, usage)
+                workflow::ask_plan(room, index, &text, usage)
             });
         }
-        let mut decision = coordinator::decide(result, &pool(run)?, self.plan_writes())?;
+        let Plan {
+            text,
+            mut decision,
+            faults,
+            plain,
+        } = self.read_plan(text)?;
+        if let Some(message) = workflow::slips::plan_message(run, result).filter(|_| classic) {
+            decision.summary = message;
+        }
         update(self.shared, self.id, |room| {
+            if !faults.is_empty() {
+                routing::observe(room, index, false, elapsed, usage.as_ref());
+                return workflow::slips::refuse_plan(room, index, &faults, &text);
+            }
             if !decision.fallback
                 && missing_implementation(&room["nativeRun"], index, &decision.steps)
             {
                 routing::observe(room, index, false, elapsed, usage.as_ref());
-                return reconcile_plan(room, index, usage);
+                return reconcile_plan(room, index, &text, usage);
             }
             if !decision.fallback
                 && !workflow::requirements::admit_plan(
                     &mut room["nativeRun"],
                     index,
-                    result,
+                    &text,
                     &mut decision.steps,
                 )?
             {
@@ -47,6 +100,9 @@ impl Attempt<'_> {
             }
             routing::assign(room, &mut decision.steps);
             routing::observe(room, index, !decision.fallback, elapsed, usage.as_ref());
+            if plain {
+                room["nativeRun"]["plainStep"] = json!(true);
+            }
             let mut msg = message(self.agent, &decision.summary);
             if run["classic"] == true {
                 msg["runId"] = run["id"].clone();
@@ -141,9 +197,11 @@ impl Attempt<'_> {
                 local::apply_brief(room, brief)
             })
         })?;
-        if result.trim().is_empty() {
+        // An empty answer to a note is a slip like any other.
+        if result.trim().is_empty() && self.phase != "steer" {
             return Err("INVALID_RESPONSE");
         }
+        let result = self.with_clear_result(result).await?;
         let direct = self
             .allow_answer()
             .then(|| coordinator::direct_answer(&result))
@@ -152,8 +210,9 @@ impl Attempt<'_> {
             return self.finish_plan(&result, usage, elapsed);
         }
         if run["classic"] == true && self.phase == "steer" {
-            return update(self.shared, id, |room| {
-                workflow::steer_decision(room, index, &result, usage)
+            return update_with(self.shared, id, |s, room| {
+                let may_edit = workflow::editing::may_join(s, room);
+                workflow::steer_decision(room, index, &result, usage, may_edit)
             });
         }
         if run["classic"] == true && self.phase == "decide" {
@@ -178,7 +237,7 @@ impl Attempt<'_> {
         if let Some(decision) = outcome {
             output["nativeReview"] = json!(decision == "PASS");
         }
-        update(self.shared, id, |room| {
+        update_with(self.shared, id, |s, room| {
             routing::observe(
                 room,
                 index,
@@ -224,13 +283,28 @@ impl Attempt<'_> {
                     *slot = Some(report);
                     return Ok(Ok(()));
                 }
-                let enabled = workflow::enabled(room);
-                if review::advance_live(&mut room["nativeRun"], index, report, &enabled)? {
+                let editors = workflow::editing::editors(s, room);
+                let report = workflow::approval::within_reach(s, id, index, self.project, report);
+                if review::advance_live(&mut room["nativeRun"], index, report, &editors)? {
                     workflow::sync(room)?;
                     return Ok(Ok(()));
                 }
-                proofs.preserve_unfinished(&mut room["nativeRun"]["steps"][index]);
-                return Ok(Err("REVIEW_BLOCKED"));
+                let run = &mut room["nativeRun"];
+                proofs.preserve_unfinished(&mut run["steps"][index]);
+                if !workflow::steering_due(run, &[index]) {
+                    return Ok(Err("REVIEW_BLOCKED"));
+                }
+                if editors.is_empty() {
+                    // The answer to a note cannot change what was reviewed.
+                    run["steps"][index]["status"] = json!("failed");
+                    run["steps"][index]["error"] = json!("REVIEW_BLOCKED");
+                } else {
+                    // What the user added meanwhile changes the work once
+                    // more. This review then has to start again in any case.
+                    workflow::follow_steering(run)?;
+                }
+                workflow::sync(room)?;
+                return Ok(Ok(()));
             }
             let run = &mut room["nativeRun"];
             let role = run["steps"][index]["role"]

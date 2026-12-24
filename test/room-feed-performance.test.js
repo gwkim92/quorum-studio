@@ -4,6 +4,9 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import * as groups from '../public/feed-groups.js';
 import * as format from '../public/ui-format.js';
+import * as cards from '../public/run-card.js';
+import * as states from '../public/run-state.js';
+import * as rules from '../public/layout-rules.js';
 
 // Exercise the actual feed and SSE handlers without booting the server or connecting providers.
 // Stand in for the browser only at the DOM, Markdown, unrelated panels and timer boundaries.
@@ -15,7 +18,7 @@ function code(first, next) {
   return app.slice(start, end);
 }
 
-function fixture(room) {
+function fixture(room, { tolerant = false } = {}) {
   let lookups = 0;
   const timers = [];
   const optional = new Set(['.quorum-card', '.message-attachments', '.message-trace', '.message-reviewers', '.message-questions']);
@@ -50,7 +53,7 @@ function fixture(room) {
       querySelector(selector) {
         lookups++;
         if (selector === ':scope > .message-opinions[open]') return this.children.find(child => child.className === 'message-opinions' && child.open);
-        if (['.message-held', '.message-failure', '.message-latest'].includes(selector)) return null;
+        if (['.reply-note', '.message-latest'].includes(selector)) return null;
         if (optional.has(selector)) return parts.get('.message-content')?.children.find(child => '.' + child.className === selector) || null;
         if (selector.includes(', .')) return this.children.find(child => selector.split(', ').includes('.' + child.className)) || null;
         const direct = this.children.find(child => child.className?.split(' ').includes(selector.slice(1)));
@@ -67,29 +70,33 @@ function fixture(room) {
   }
   const feed = node();
   const noop = () => {};
+  const faults = [];
   const context = {
-    ...groups, ...format, room, node, messageNode: () => node('article', 'message'),
+    draw: (part, paint) => { try { paint(); } catch (error) { if (!tolerant) throw error; faults.push(part); } },
+    ...groups, ...format, ...cards, ...states, ...rules, room, node, button: noop, messageNode: () => node('article', 'message'),
+    createRunCards: () => ({ render: () => node('section', 'run-card') }), createFilePicker: () => noop, openModal: noop,
     document: { createElement: node }, $: () => feed, performance: { now: () => 0 },
     composerExtras: {}, modelText: model => model.id,
     setTimeout: fn => timers.push(fn), sessionMail: { feed: () => [] },
     sending: false, acceptedRun: null, agentIds: ['codex', 'claude'], people: {},
     renderMarkdown: (body, value) => { body.textContent = value; },
-    renderLiveTasks: noop, renderLiveProgress: noop, renderMembers: noop, renderTask: noop,
-    renderDirectWorkDraft: noop, renderRoomModels: noop, taskResultBadge: () => null,
+    renderRunStrip: noop, renderMembers: noop, renderTask: noop,
+    renderDirectWorkDraft: noop, renderRoomModels: noop, createStateMark: (key, { text }) => ({ textContent: text || key }),
   };
   runInNewContext([
     code('function statusText(', 'function renderStatusParts('),
+    code('// 상태 그림과 말을 한자리에', 'const route ='),
     code('const running =', 'const preflight ='),
     code('function dayKey(', 'function fillAnswer('),
     code('const opinionOpen =', 'const hasSharedSession ='),
-    code('function activityFor(', 'function setActivityAge('),
+    code('// 이번 실행에서 작업을 맡은', '// 지금 실행이 하는 일을'),
     code('function roomFeedEntries(', 'function renderFullAccessToggle('),
     code('const streamingMessages =', 'function handleServerVersion('),
   ].join('\n'), context);
   context.renderFeed(feed, context.roomFeedEntries(), feed, false, undefined, true);
   lookups = 0;
   return {
-    context, feed, node, delta: context.applyRoomDelta,
+    context, feed, node, faults, delta: context.applyRoomDelta,
     flush() { assert.equal(timers.length, 1); timers.shift()(); },
     lookups: () => lookups,
   };
@@ -193,7 +200,7 @@ test('stream bursts keep history untouched and update text, copy data, activity 
   assert.ok(ui.lookups() < 12, 'only the pending reply needs DOM queries');
   assert.equal(body(reply).textContent, 'token 39');
   assert.equal(body(reply).dataset.copy, 'token 39');
-  assert.equal(reply.querySelector('.message-activity').textContent, 'writing');
+  assert.deepEqual(reply.querySelector('.message-activity').children.map(mark => mark.textContent), ['running'], '하는 일은 입력창 위 표시줄만 말한다');
   assert.equal(reply.querySelector('.message-trace').querySelector('.trace-list').children.length, 2);
   assert.equal(ui.feed.scrollTop, ui.feed.scrollHeight);
   ui.feed.scrollTop = 40;
@@ -223,7 +230,7 @@ test('a task stream updates the room mirror and its own pane with channel-local 
   const room = sample([request]);
   room.run.taskIds = ['t'];
   const messages = [request, pending('reply')];
-  room.tasks.push({ id: 't', messages });
+  room.tasks.push({ id: 't', agent: 'codex', messages });
   const ui = fixture(room);
   const pane = ui.node();
   ui.context.renderFeed(pane, messages, pane, false, undefined, false, 't');
@@ -245,7 +252,7 @@ test('a reply already streamed in both channels appears once and is removed by t
   const reply = { ...pending('room-0-stream'), taskId: 't' };
   const room = sample([request, reply]);
   room.run.taskIds = ['t'];
-  room.tasks.push({ id: 't', messages: structuredClone(room.messages) });
+  room.tasks.push({ id: 't', agent: 'codex', messages: structuredClone(room.messages) });
   const ui = fixture(room);
   const pane = ui.node();
   ui.context.renderFeed(pane, room.tasks[0].messages, pane, false, undefined, false, 't');
@@ -285,25 +292,34 @@ test('a full snapshot, a detached reply or an update to a completed message inva
   assert.equal(patch(), false);
 });
 
-test('full rendering finds the same last replies as a per-task reverse scan, in linear reads', () => {
+test('full rendering finds the last failed reply of each run in linear reads', () => {
   const ui = fixture(sample([]));
   const { context, node } = ui;
-  const held = new Map();
-  context.renderHeld = (_, entry, latest) => held.set(entry.id, latest);
-  context.taskResultBadge = () => null;
+  const covered = new Map();
+  context.renderReplyNote = (_, entry, state) => covered.set(entry.id, state.covered);
   let reads = 0;
   const entries = Array.from({ length: 500 }, (_, i) => ({
-    id: 'm' + i, author: ['codex', 'user', 'claude'][i % 3],
-    get taskId() { reads++; return i % 11 ? 't' + (i % 200) : undefined; },
+    id: 'm' + i, author: ['codex', 'user', 'claude'][i % 3], text: 'text ' + i + '\n\n멈췄습니다.', error: i % 5 === 0,
+    failure: i % 5 === 0 ? { kind: 'timeout' } : undefined,
+    get runId() { reads++; return 'r' + (i % 40); },
   }));
-  for (const scope of [undefined, 'split']) {
-    reads = 0;
-    context.renderFeed(node(), entries, node(), false, undefined, false, scope);
-    assert.ok(reads < entries.length * 10, 'the number of task lookups stays proportional to history');
-    for (const [i, entry] of entries.entries()) {
-      const taskId = entry.taskId || scope;
-      const last = entries.findLastIndex(other => context.agentIds.includes(other.author) && (other.taskId || scope) === taskId);
-      assert.equal(held.get(entry.id), Boolean(taskId) && last === i);
-    }
+  const models = new Map(Array.from({ length: 40 }, (_, i) => ['r' + i, { runId: 'r' + i, state: 'failed', title: '다른 까닭' }]));
+  context.renderFeed(node(), entries, node(), false, undefined, false, undefined, models);
+  assert.ok(reads < entries.length * 20, 'the number of run lookups stays proportional to history');
+  for (const [i, entry] of entries.entries()) {
+    const last = entries.findLastIndex(other => other.failure && other.runId === entry.runId);
+    assert.equal(covered.get(entry.id), Boolean(entry.failure) && last === i, entry.id);
   }
+});
+
+test('a message that cannot be drawn does not hide the ones after it', () => {
+  const ui = fixture(sample([{ id: 'a', author: 'user', text: '고쳐줘' }, { id: 'bad', author: 'codex', text: '깨진 기록', questions: ['무엇을 먼저 할까요?'], questionOptions: [null] }, { id: 'z', author: 'codex', text: '마지막 답' }]), { tolerant: true });
+  const refresh = () => ui.context.renderFeed(ui.feed, ui.context.roomFeedEntries(), ui.feed, false, undefined, true);
+  const message = ui.context.room.messages[1];
+  Object.defineProperty(message, 'reviewedBy', { get() { throw TypeError('bad record'); } });
+  message.text = '바뀐 글';
+  ui.context.room.messages[2].text = '새 마지막 답';
+  refresh();
+  assert.deepEqual(ui.faults, ['대화']);
+  assert.equal(body(ui.feed.children[2]).textContent, '새 마지막 답');
 });

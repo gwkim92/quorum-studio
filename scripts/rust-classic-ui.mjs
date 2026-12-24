@@ -207,7 +207,7 @@ esac
     assert.match(await run(review+'.innerText'),/검토 2\/4 통과 · 실패 1건 · 미확인 1건 · 요구사항 1\/3 확인 · 브라우저 확인 필요/);
     assert.match(await run(review+'.innerText'),/누적 1분 1초 .*0\.000041 USD/);
     await click('#run-review summary');
-    assert.match(await run(review+'.innerText'),/토큰 입력 15,000 · 출력 740 .*검증 결과 1건 재사용 · 수정 전에도 실패한 검사 1건/);
+    assert.match(await run(review+'.innerText'),/토큰 입력 15,000 · 출력 740 .*테스트 결과 1건 재사용 · 수정 전에도 실패한 검사 1건/);
     for(const width of [320,1350]){
       await viewport(width);
       assert.ok(await run(review+'.scrollWidth<='+review+'.clientWidth'),'review overflows '+width);
@@ -267,7 +267,12 @@ esac
     assert.equal(await run(pending+'.dataset.copy'),'First chunk then second');
     writeFileSync(join(home,'finish-stream'),'');
     await until('!'+pending+' && '+item('#messages')+'.textContent.includes("First chunk then second")');
-    const saved=await classic('rooms/'+room.id);
+    // The host stores a reply a moment before it ends the run.
+    let saved=await classic('rooms/'+room.id);
+    for(let i=0;i<40&&saved.run.status==='running';i++){
+      await wait(50);
+      saved=await classic('rooms/'+room.id);
+    }
     assert.equal(saved.run.status,'done');
     assert.equal(saved.messages.filter(m=>m.text==='First chunk then second').length,1);
     const files=saved.messages.findLast(m=>m.author==='user').attachments;
@@ -304,6 +309,18 @@ esac
       await until(item('#messages .message-actions:popover-open')+'?.getClientRects().length');
       await run(item('#messages .message-actions:popover-open')+'.hidePopover()');
     }
+
+    // A project's settings can only be used after every command has been in view.
+    mkdirSync(join(workspace,'.claude'));
+    writeFileSync(join(workspace,'.claude','settings.json'),JSON.stringify({hooks:{SessionStart:[{hooks:
+      Array.from({length:30},(_,i)=>({type:'command',command:'echo '+i}))}]}}));
+    await viewport(1200);
+    await run('window.beforeNavigation=true');
+    await page('Page.navigate',{url:new URL('/?room='+room.id,address).href});
+    const approval=item('#room-project-cli .primary')+'?.getAttribute("aria-disabled")';
+    await until('!window.beforeNavigation && '+approval+'==="true"');
+    await run(item('#room-project-cli .project-mcp-scroll')+'.scrollTop=1e6');
+    await until(approval+'==="false"');
     assert.deepEqual(failures,[]);
   }finally{
     client.send('Browser.close').catch(()=>{});

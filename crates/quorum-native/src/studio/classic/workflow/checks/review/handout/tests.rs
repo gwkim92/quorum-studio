@@ -161,7 +161,7 @@ async fn what_nobody_can_read_or_needs_to_read_is_named_only() {
 #[tokio::test]
 async fn a_file_with_secrets_is_marked_and_not_for_reading() {
     let (_tmp, root, head) = shop().await;
-    let secret = [".env.example.local", ".env1", ".npmrc~", "server.key"];
+    let secret = [".env.local", ".npmrc", "server.key"];
     let mut files = [&secret[..], &[".env.example", "logo.png"]].concat();
     files.sort_unstable();
     for path in &files {

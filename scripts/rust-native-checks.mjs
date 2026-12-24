@@ -411,7 +411,7 @@ test('native rollback and redo preserve the Git index, preexisting edits and fil
   assert.equal((await api('state')).rooms[0].run.status,'done');
 });
 
-test('native rollback rejects later modifications, replaced links and Git index drift',async t=>{
+test('native rollback rejects later modifications and replaced links, whatever is staged',async t=>{
   const {cwd,app:{api},request,run}=await checkpointFixture(t);
   const path=join(cwd,'source.txt');
   const req=await request(api,'source.txt');
@@ -419,9 +419,12 @@ test('native rollback rejects later modifications, replaced links and Git index 
   assert.equal((await api('git/restore',req,409)).error,'UNDO_CONFLICT');
   assert.equal(readFileSync(path,'utf8'),'later user change');
   writeFileSync(path,'agent edit');
+  // Staging another file changes nothing about the bytes of this one.
   run('add','keep');
-  assert.equal((await api('git/restore',req,409)).error,'UNDO_GIT_CHANGED');
-  run('restore','--staged','keep');
+  await api('git/restore',req);
+  assert.equal(readFileSync(path,'utf8'),'user edit');
+  await api('git/restore',await request(api,'source.txt',true));
+  Object.assign(req,await request(api,'source.txt'));
   renameSync(path,join(cwd,'original'));
   const {symlinkSync}=await import('node:fs');
   symlinkSync('original',path);

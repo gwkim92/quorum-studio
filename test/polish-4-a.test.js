@@ -95,7 +95,7 @@ test('A: 머리 줄은 이름·진행자 표시·시각만 늘 보이고, 숨긴
   assert.match(feed, /product\.classList\.toggle\('sr-only', !showMeta\);/, '숨길 때도 화면 읽기 프로그램은 읽는다');
   assert.match(feed, /model\.classList\.toggle\('sr-only', !showMeta\);/);
   assert.match(feed, /author\.title = \[people\[entry\.author\]\?\.product, entry\.model\?\.id \? modelText\(entry\.model\) : ''\]\.filter\(Boolean\)\.join\(' · '\);/);
-  assert.match(narrowCss(), /\.message-head:has\(> \.message-product:not\(\.sr-only\)\)::after \{ content: ""; order: 1; flex-basis: 100%;/, '좁은 화면에서 칩이 보일 때만 둘째 줄로 내린다');
+  assert.match(narrowCss(), /\.message-head > :is\(\.message-product, \.message-model\) \{ position: absolute; width: 1px;/, '좁은 화면에서는 읽기 글로만 남긴다');
 });
 
 test('A: 작업 라벨은 모든 폭에서 머리 줄 아래 왼쪽 한 자리다', () => {
@@ -107,15 +107,12 @@ test('A: 작업 라벨은 모든 폭에서 머리 줄 아래 왼쪽 한 자리�
   assert.doesNotMatch(narrowCss(), /\.message-task-label \{[^}]*order/, '좁은 화면에서도 자리를 옮기지 않는다');
 });
 
-test('A: 상태 한 줄(중단됨·도구 실행 타임라인)은 테두리 없이 배경만 두고 폭을 내용에 맞춘다', () => {
-  const failure = rule(css, '.message-failure');
-  assert.match(failure, /width: fit-content;/);
-  assert.match(failure, /border: 0;/);
+test('A: 상태 한 줄(답변 하나의 문제·도구 실행 타임라인)은 테두리를 두지 않는다', () => {
+  assert.doesNotMatch(rule(css, '.reply-note'), /border|background/);
   const trace = rule(css, '.message-trace');
   assert.match(trace, /width: fit-content;/);
   assert.match(trace, /border: 0;/);
   assert.match(rule(css, '.message-trace[open]'), /width: auto;/, '펼친 타임라인은 예외');
-  assert.doesNotMatch(css, /\.message-retries-list \.message-failure \{[^}]*border-color/, '이전 시도 안의 상자도 테두리를 다시 두지 않는다');
 });
 
 test('A: 사용자 말풍선은 본문만 감싸고 시각은 말풍선 밖에 둔다', () => {

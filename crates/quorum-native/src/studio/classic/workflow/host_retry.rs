@@ -147,7 +147,9 @@ pub(super) fn bind_attempt(s: &Studio, r: &Value, n: &mut Value, body: &Value) -
     // foreground confirmation, even for an otherwise authorized room.
     if n["retry"] == true
         && (body["preflightResume"] == true
-            || !body["taskId"].is_string() && !body["messageId"].is_string())
+            || ["taskId", "messageId", "action"]
+                .iter()
+                .all(|key| !body[*key].is_string()))
     {
         n.as_object_mut()
             .ok_or("INVALID_STORE")?

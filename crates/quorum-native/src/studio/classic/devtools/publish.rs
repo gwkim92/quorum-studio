@@ -1,16 +1,26 @@
 //! User-initiated Git actions. Keep process diagnostics, credentials and
 //! repository configuration out of the room, including on failed pushes.
 mod agent;
+mod intent;
 pub(crate) use agent::{publish_topic, push_topic, verify_topic};
+pub(crate) use intent::settle;
 
 use super::{
-    Call, Result, Value, code,
+    Call, Place, Result, Value, changes,
     git::{self, GIT, git, valid_ref},
-    json, save,
+    json, save, save_room,
 };
-use crate::{accounts, source, tools};
+use crate::{
+    accounts, git_call, refusal,
+    studio::{Shared, kept},
+    tools,
+};
+use intent::Intent;
 use quorum_process::child;
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 pub(super) async fn exec(
@@ -19,7 +29,11 @@ pub(super) async fn exec(
     args: &[&str],
     error: &'static str,
 ) -> Result<String> {
-    let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let args = if Path::new(cmd.as_std().get_program()).ends_with("git") {
+        git_call::complete(args)
+    } else {
+        args.iter().map(|s| s.to_string()).collect()
+    };
     let child::AgentChild {
         stdin,
         stdout,
@@ -78,45 +92,6 @@ fn write_git() -> Result<Command> {
     Ok(cmd)
 }
 
-fn selection<'a>(raw: &'a str, body: &Value) -> Result<Vec<&'a str>> {
-    let mut dirty = BTreeMap::new();
-    for row in raw.split_terminator('\0') {
-        let Some(path) = row.get(3..).filter(|s| code::allowed(s)) else {
-            continue;
-        };
-        if !matches!(
-            &row[..2],
-            " M" | "M " | "MM" | " D" | "D " | "A " | "AM" | "??"
-        ) {
-            return Err("GIT_UNMERGED");
-        }
-        dirty.insert(path, &row[..2]);
-    }
-    let mut paths = Vec::new();
-    if let Some(files) = body.get("files") {
-        let files = files.as_array().ok_or("INVALID_INPUT")?;
-        if files.len() > 512 {
-            return Err("TOO_LARGE");
-        }
-        for raw in files {
-            let path = raw.as_str().ok_or("INVALID_INPUT")?;
-            let (&key, _) = dirty.get_key_value(path).ok_or("STALE_RUN")?;
-            if !paths.contains(&key) {
-                paths.push(key);
-            }
-        }
-    } else {
-        paths.extend(dirty.keys().copied());
-    }
-    if paths.is_empty() {
-        return Err("NO_CHANGES");
-    }
-    if paths.len() > 512 || paths.iter().map(|s| s.len() + 1).sum::<usize>() > 90_000 {
-        return Err("TOO_LARGE");
-    }
-    Ok(paths)
-}
-
 async fn identity(root: &Path, key: &str) -> Result<String> {
     let mut cmd = command("git")?;
     cmd.env("GIT_OPTIONAL_LOCKS", "0");
@@ -127,105 +102,115 @@ async fn identity(root: &Path, key: &str) -> Result<String> {
     Ok(value)
 }
 
-pub(super) async fn commit(c: &Call<'_>, root: &Path) -> Result<Value> {
+/// A commit without a branch would be lost with the next switch.
+async fn current_branch(root: &Path) -> Result<String> {
+    let name = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await;
+    name.map_err(|code| match code {
+        git::GIT => refusal::explain(
+            code,
+            "선택된 브랜치가 없어 커밋하지 않았습니다. 브랜치를 만들거나 선택한 뒤 다시 커밋하세요.".into(),
+        ),
+        code => code,
+    })
+}
+
+/// `turn` keeps others out of the project until the commit is made or taken
+/// back, even if nobody waits for the answer any more.
+pub(super) async fn commit(c: &Call<'_>, root: PathBuf, turn: Place) -> Result<Value> {
     let message = c.body["message"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.chars().count() <= 500 && !s.contains('\0'))
-        .ok_or("INVALID_INPUT")?;
-    git::check(root).await?;
+        .ok_or("INVALID_INPUT")?
+        .to_owned();
+    git::check(&root).await?;
     let (status, branch, name, email) = tokio::try_join!(
-        git::raw_status(root),
-        git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]),
-        identity(root, "user.name"),
-        identity(root, "user.email")
+        git::raw_status(&root),
+        current_branch(&root),
+        identity(&root, "user.name"),
+        identity(&root, "user.email")
     )?;
-    let paths = selection(&status, c.body)?;
-    let mut new = Vec::new();
-    for row in status.split_terminator('\0') {
-        let Some(path) = row.get(3..).filter(|p| paths.contains(p)) else {
-            continue;
-        };
-        if row.starts_with("?? ") {
-            new.push(path);
-        }
-        if row.starts_with(" D ") || row.starts_with("D  ") {
-            if !matches!(root.join(path).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-            {
-                return Err("WORKTREE_UNSAFE");
-            }
-        } else if code::size(root, path).is_none() {
-            return Err("WORKTREE_UNSAFE");
+    let (taken, left_out) = changes::selection(git::inspected(&root, &status).await?, c.body)?;
+    for entry in &taken {
+        if root.join(entry.path).symlink_metadata().is_err() != entry.deleted() {
+            return Err(refusal::file("STALE_RUN", entry.path));
         }
     }
-    if !new.is_empty() {
-        // Intent-to-add makes new paths eligible for --only without staging
-        // the contents of new files or disturbing any existing staged hunk.
-        let mut add = vec!["add", "--intent-to-add", "--"];
-        add.extend(new);
-        exec(root, write_git()?, &add, GIT).await?;
-    }
-    let mut cmd = write_git()?;
-    cmd.env("GIT_AUTHOR_NAME", &name)
-        .env("GIT_COMMITTER_NAME", &name)
-        .env("GIT_AUTHOR_EMAIL", &email)
-        .env("GIT_COMMITTER_EMAIL", &email);
-    let mut args = vec!["commit", "--only", "--no-gpg-sign", "-m", message, "--"];
-    args.extend_from_slice(&paths);
-    exec(root, cmd, &args, "GIT_COMMIT").await?;
-    let sha = git(root, &["rev-parse", "--short", "HEAD"]).await?;
-    let text = format!("Git 커밋 완료 ({sha} · {branch}) {message}");
-    save(
-        c,
-        json!({"committed":true,"sha":sha,"branch":branch,"message":message,"filesCommitted":paths}),
-        Some(&text),
-        |_| Ok(()),
-    )
+    let new = taken.iter().filter(|entry| entry.untracked());
+    let work = Commit {
+        app: c.entry.app.clone(),
+        room: c.room.to_owned(),
+        root,
+        branch,
+        message,
+        name,
+        email,
+        new: new.map(|entry| entry.path.to_owned()).collect(),
+        paths: taken.iter().map(|entry| entry.path.to_owned()).collect(),
+        left_out,
+    };
+    refusal::detached(async move {
+        let _turn = turn;
+        work.run().await
+    })
+    .await
 }
 
-pub(super) async fn restore(root: &Path, body: &Value) -> Result<Value> {
-    let path = body["path"]
-        .as_str()
-        .filter(|s| code::allowed(s))
-        .ok_or("SOURCE_UNAVAILABLE")?;
-    git::check(root).await?;
-    let entry = git(root, &["ls-files", "--stage", "-z", "--", path]).await?;
-    let record = entry
-        .as_bytes()
-        .strip_suffix(&[0])
-        .and_then(source::regular);
-    if record != Some(path) {
-        return Err("SOURCE_UNAVAILABLE");
-    }
-    let head = git(root, &["ls-tree", "-z", "HEAD", "--", path]).await?;
-    if !(head.starts_with("100644 blob ") || head.starts_with("100755 blob "))
-        || head
-            .split_once('\t')
-            .map(|(_, name)| name.strip_suffix('\0'))
-            != Some(Some(path))
-    {
-        return Err("SOURCE_UNAVAILABLE");
-    }
-    if code::size(root, path).is_none()
-        && !matches!(root.join(path).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-    {
-        return Err("SOURCE_UNAVAILABLE");
-    }
-    exec(
-        root,
-        write_git()?,
-        &[
-            "restore",
-            "--source=HEAD",
-            "--staged",
-            "--worktree",
+/// One validated request, independent of the connection that asked for it.
+struct Commit {
+    app: Shared,
+    room: String,
+    root: PathBuf,
+    branch: String,
+    message: String,
+    name: String,
+    email: String,
+    /// The files that Git does not track yet.
+    new: Vec<String>,
+    paths: Vec<String>,
+    left_out: Vec<Value>,
+}
+
+impl Commit {
+    async fn run(self) -> Result<Value> {
+        let root = &self.root;
+        let data = {
+            let s = self.app.lock().map_err(|_| "STATE")?;
+            s.file.parent().ok_or("INVALID_STORE")?.to_owned()
+        };
+        let mut cmd = write_git()?;
+        cmd.env("GIT_AUTHOR_NAME", &self.name)
+            .env("GIT_COMMITTER_NAME", &self.name)
+            .env("GIT_AUTHOR_EMAIL", &self.email)
+            .env("GIT_COMMITTER_EMAIL", &self.email);
+        let mut args = vec![
+            "commit",
+            "--only",
+            "--no-gpg-sign",
+            "-m",
+            &self.message,
             "--",
-            path,
-        ],
-        GIT,
-    )
-    .await?;
-    Ok(json!({"restored":true,"path":path}))
+        ];
+        args.extend(self.paths.iter().map(String::as_str));
+        let intent = Intent::announce(root, &data, self.new.clone()).await?;
+        let made = exec(root, cmd, &args, "GIT_COMMIT").await;
+        intent.close().await;
+        made?;
+        let sha = git(root, &["rev-parse", "--short", "HEAD"]).await?;
+        let (branch, message) = (&self.branch, &self.message);
+        let mut text = format!("Git 커밋 완료 ({sha} · {branch}) {message}");
+        if !self.left_out.is_empty() {
+            text += &format!(" · 넣지 않은 파일: {}", refusal::names(&self.left_out));
+        }
+        let out = json!({"committed":true,"sha":sha,"branch":branch,"message":message,
+            "filesCommitted":self.paths,"leftOut":self.left_out});
+        let paths: Vec<_> = self.paths.iter().map(String::as_str).collect();
+        save_room(&self.app, &self.room, out, Some(&text), |room| {
+            kept::committed(room, &self.paths);
+            super::super::workflow::commit::made(room, &sha, message, &paths);
+            Ok(())
+        })
+    }
 }
 
 pub(super) fn github_repo(origin: &str) -> Option<&str> {
@@ -400,21 +385,6 @@ pub(super) async fn pull_request(c: &Call<'_>, root: &Path, account: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn selection_is_exact_and_protects_staged_secrets() {
-        let raw = "M  .env\0 M a/b\0?? c\0MM d\0";
-        assert_eq!(selection(raw, &json!({})).unwrap(), ["a/b", "c", "d"]);
-        assert_eq!(selection(raw, &json!({"files":["d","d"]})).unwrap(), ["d"]);
-        for v in [
-            json!([]),
-            json!([".env"]),
-            json!(["a"]),
-            json!(["*"]),
-            json!("c"),
-        ] {
-            assert!(selection(raw, &json!({"files":v})).is_err());
-        }
-    }
     #[test]
     fn publication_accepts_single_github_origin_only() {
         assert_eq!(github_repo("git@github.com:a/b.git"), Some("a/b"));

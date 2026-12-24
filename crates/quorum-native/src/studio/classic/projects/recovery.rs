@@ -115,7 +115,7 @@ pub(super) fn handle(
         return Err("EDIT_DISABLED");
     }
     if s.remote_room(r) {
-        return Err("BUSY");
+        return Err("ROOM_SHARED");
     }
     let view = preview(&s.data, r, &body["workflowId"], connections)?;
     if !resume {
@@ -186,6 +186,8 @@ pub(super) fn handle(
     }
     n["pool"] = json!(enabled(r));
     n["action"] = json!("resume");
+    // A new attempt owes its own review, whatever the user took before.
+    workflow::forget_attempt(&mut n);
     let mcp = n["mcp"].as_str().map(str::to_owned);
     if n["classic"] == true {
         n["retry"] = json!(true);

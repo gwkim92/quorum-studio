@@ -1,311 +1,231 @@
-//! Only the local, authenticated room API can resolve a live prompt. Neither
-//! the prompt nor the grant is loaded from, or persisted in, a room document.
+//! Only the local, authenticated room API can resolve a live prompt. Answers
+//! and grants live in memory. A room document keeps at most the request that
+//! was refused or that nobody answered.
+mod access;
+mod command;
+mod held;
+mod input;
+mod refusal;
+mod request;
+#[cfg(test)]
+mod tests;
+
 use crate::{
     Result,
     studio::{
         Shared, Studio,
-        classic::{Call, accounts, rooms, workflow},
+        classic::{Call, accounts, integrations::spell_out, rooms, silence, workflow},
         find, now, uuid,
     },
 };
+use access::{Answer, Grant, Pending, Turn, eligible, room};
+pub(crate) use access::{ToolAccess, decide};
+pub(crate) use command::Judged;
+use command::{Extra, Once, RunDir, Seen};
+pub(crate) use held::{ask_anew, earlier_requests, offer_held, unanswered};
+pub(crate) use input::typed_request;
+use quorum_process::child::watchdog::TurnWatch;
+pub(crate) use refusal::Refusal;
+use request::{Access, MOST, Request};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
+    sync::{Arc, Weak},
     time::Duration,
 };
-use tokio::{sync::oneshot, time::timeout};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::{
+    sync::{oneshot, watch},
+    time::timeout,
+};
 
-/// The names under which a provider tells the folder of a command.
-const CWD_KEYS: &[&str] = &[
-    "cwd",
-    "Cwd",
-    "CWD",
-    "workdir",
-    "workingDir",
-    "WorkingDir",
-    "workingDirectory",
-    "WorkingDirectory",
-    "working_directory",
-    "working_dir",
-];
+const SHELL: &str = "명령 실행";
+const DAEMON: &str = "백그라운드 서버";
+const INPUT: &str = "실행 중인 프로그램에 입력";
+// A second notice for a card that is still open.
+const REMIND_BEFORE: Duration = Duration::from_secs(120);
 
-#[derive(PartialEq, Clone)]
-struct Grant {
-    room: String,
-    workspace: String,
-    profile: String,
-    selection: String,
-    agent: String,
-    server: String,
-    tool: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Tool,
+    Shell,
+    /// Text for a program that an earlier command has left running.
+    Input,
+    Daemon,
+    Capability,
+    GitHub,
 }
-impl Grant {
-    fn matches(&self, room: &Value) -> bool {
-        room["id"] == self.room && room["workspace"] == self.workspace && room["demo"] != true
+impl Kind {
+    /// All that a later attempt can show again. The program that waits for
+    /// some text ends with its turn.
+    const KEPT: [Self; 5] = [
+        Self::Tool,
+        Self::Shell,
+        Self::Daemon,
+        Self::Capability,
+        Self::GitHub,
+    ];
+    /// Whether this goes through the provider's own shell.
+    fn in_shell(self) -> bool {
+        matches!(self, Self::Shell | Self::Input)
     }
-    fn public(&self) -> Value {
-        json!({"agent":self.agent,"server":self.server,"tool":self.tool})
-    }
-}
-
-struct Pending {
-    id: String,
-    batch: Value,
-    run_id: Value,
-    index: usize,
-    key: Grant,
-    request: Value,
-    sender: oneshot::Sender<bool>,
-}
-#[derive(Default)]
-pub(crate) struct ToolAccess {
-    pending: Vec<Pending>,
-    grants: Vec<Grant>,
-    // Only one direct writer can run in a project. This permits asking for a
-    // new decision, never executing a command or restoring a prior decision.
-    shell_retry: Option<(String, String, String)>,
-}
-impl ToolAccess {
-    pub(crate) fn retry_shell(&mut self, room: &str, run: &str, task: &str) {
-        self.shell_retry = Some((room.into(), run.into(), task.into()));
-    }
-
-    pub(crate) fn project(&self, room: &Value, run: &mut Value) {
-        if run["status"] != "running" {
-            return;
-        }
-        run["mcpPermissions"] = Value::Array(
-            self.pending
-                .iter()
-                .filter(|p| {
-                    p.key.matches(room)
-                        && p.batch == room["nativeRun"]["batch"]
-                        && p.run_id == room["nativeRun"]["id"]
-                        && !p.sender.is_closed()
-                })
-                .map(|p| p.request.clone())
-                .collect(),
-        );
-        for step in room["nativeRun"]["steps"].as_array().into_iter().flatten() {
-            if step["status"] != "running" {
-                continue;
-            }
-            let Some(agent) = step["agent"].as_str() else {
-                continue;
-            };
-            let Some(last) = step["trace"].as_array().and_then(|a| a.last()) else {
-                continue;
-            };
-            if run["progress"][agent].is_object() && last["kind"].is_string() {
-                run["progress"][agent]["kind"] = last["kind"].clone();
-                run["progress"][agent]["label"] = last["label"].clone();
-                run["progress"][agent]["updatedAt"] = last["at"].clone();
-            }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tool => "mcp",
+            // Screens show both in the same way.
+            Self::Shell | Self::Input => "shell",
+            Self::Daemon => "daemon",
+            Self::Capability => "capability",
+            Self::GitHub => "github",
         }
     }
-    pub(crate) fn allowed(&self, room: &Value) -> Value {
-        Value::Array(
-            self.grants
-                .iter()
-                .filter(|g| g.matches(room))
-                .map(Grant::public)
-                .collect(),
-        )
+    fn named(name: &Value) -> Option<Self> {
+        Self::KEPT.into_iter().find(|kind| *name == kind.name())
     }
 }
 
-fn room<'a>(s: &'a Studio, id: &str) -> Result<&'a Value> {
-    s.data["rooms"]
-        .as_array()
-        .and_then(|a| a.iter().find(|r| r["id"] == id))
-        .ok_or("ROOM_NOT_FOUND")
-}
-
-fn has_command_word(command: &str, predicate: fn(&str) -> bool) -> bool {
-    command
-        .to_ascii_lowercase()
-        .replace(['\'', '"', '\\'], "")
-        .split(|c: char| c.is_ascii_whitespace() || ";&|()`".contains(c))
-        .any(|word| word.rsplit('/').next().is_some_and(predicate))
-}
-
-fn opens_browser(command: &str) -> bool {
-    has_command_word(command, |base| {
-        matches!(
-            base,
-            "open" | "xdg-open" | "osascript" | "sensible-browser" | "webbrowser"
-        )
-    })
-}
-
-fn is_external_workspace_command(command: &str) -> bool {
-    has_command_word(command, |base| {
-        matches!(
-            base,
-            "curl"
-                | "wget"
-                | "ssh"
-                | "scp"
-                | "sftp"
-                | "rsync"
-                | "nc"
-                | "ncat"
-                | "telnet"
-                | "ftp"
-                | "docker"
-                | "podman"
-                | "kubectl"
-                | "helm"
-                | "terraform"
-                | "aws"
-                | "gcloud"
-                | "launchctl"
-                | "systemctl"
-                | "brew"
-                | "kill"
-                | "killall"
-                | "pkill"
-                | "reboot"
-                | "shutdown"
-        )
-    })
-}
-
-fn eligible(s: &Studio, r: &Value, index: usize, shell: bool) -> bool {
-    let run = &r["nativeRun"];
-    let step = &run["steps"][index];
-    if shell
-        && step["role"] == "review"
-        && step["write"] == false
-        && workflow::review_shell_access(r, step, &s.project)
-    {
-        return s.edits
-            && !s.fault
-            && !s.remote_room(r)
-            && run["status"] == "running"
-            && run["stopping"] != true
-            && step["status"] == "running";
+/// A permission as the screen calls it.
+fn permission(key: &str) -> Option<&'static str> {
+    match key {
+        "testShell" => Some("테스트·빌드 실행"),
+        "fullAccess" => Some("전체 권한"),
+        "computerUse" => Some("컴퓨터 사용"),
+        _ => None,
     }
-    s.edits
-        && !s.fault
-        && !s.remote_room(r)
-        && r["demo"] != true
-        && run["classic"] == true
-        && run["write"] == true
-        && run["status"] == "running"
-        && run["stopping"] != true
-        && step["role"] == "work"
-        && step["status"] == "running"
-        && step["write"] != false
-        && r["workspace"].as_str() == s.project.to_str()
-        && r["followup"]["status"] != "started"
-        && ["automationId", "followupId", "mailId", "mailCall"]
-            .iter()
-            .all(|k| run[*k].is_null())
-        && ["remote", "demo", "transfer", "computerUse"]
-            .iter()
-            .all(|k| run[*k] != true)
-        && (run["isolated"] != true
-            || (shell && run["selectedWorktree"].is_null() && run["mcp"].is_null() && {
-                let access = workflow::step_access(r, step, &s.project, true);
-                access.0 || access.1
-            }))
-        && (run["retry"] != true
-            || (shell && {
-                let access = workflow::step_access(r, step, &s.project, true);
-                access.0 || access.1
-            })
-            || (shell
-                && step["write"] == true
-                && step["agent"] == "anti"
-                && run["selectedWorktree"].is_null()
-                && run["mcp"].is_null()
-                && run["nativeAccess"]["allowTestShell"] == true
-                && run["nativeAccess"]["workspace"] == r["workspace"]
-                && rooms::access(r, &s.project, "allowTestShell")
-                && s.tool_access
-                    .shell_retry
-                    .as_ref()
-                    .is_some_and(|(room, attempt, task)| {
-                        r["id"] == *room && run["id"] == *attempt && step["taskId"] == *task
-                    })))
-        && s.active
-            .get(r["id"].as_str().unwrap_or(""))
-            .is_some_and(|live| !*live.stop.borrow())
 }
 
-pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
-    let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
-    let b = c.body;
-    if c.action == "mcp-allowed" {
-        let n = s.tool_access.grants.len();
-        s.tool_access.grants.retain(|g| {
-            !(g.room == c.room
-                && b["agent"] == g.agent
-                && b["server"] == g.server
-                && b["tool"] == g.tool)
-        });
-        if s.tool_access.grants.len() == n {
-            return Err("APPROVAL_EXPIRED");
-        }
-        s.changed();
-        return rooms::view(&s, c.room);
-    }
-    let allow = b["allow"].as_bool().ok_or("INVALID_INPUT")?;
-    let remember = match b.get("remember") {
-        None => false,
-        Some(v) => v.as_bool().ok_or("INVALID_INPUT")?,
-    };
-    let pos = s
-        .tool_access
-        .pending
-        .iter()
-        .position(|p| b["id"] == p.id && p.key.room == c.room && !p.sender.is_closed())
-        .ok_or("APPROVAL_EXPIRED")?;
-    let p = &s.tool_access.pending[pos];
-    let r = room(&s, c.room)?;
-    if !eligible(&s, r, p.index, p.request["kind"] == "shell")
-        || !p.key.matches(r)
-        || r["nativeRun"]["batch"] != p.batch
-        || r["nativeRun"]["id"] != p.run_id
-    {
-        return Err("APPROVAL_EXPIRED");
-    }
-    if remember && (!allow || p.request["rememberable"] != true) {
-        return Err("INVALID_INPUT");
-    }
-    let capability = p.request["kind"] == "capability";
-    if remember && capability {
-        let mut next = s.data.clone();
-        let room = find(&mut next, c.room)?;
-        let key = match p.request["capability"].as_str() {
-            Some("testShell") => "allowTestShell",
-            Some("fullAccess") => "fullAccess",
-            Some("computerUse") if cfg!(target_os = "macos") => "computerUse",
-            _ => return Err("INVALID_INPUT"),
+/// What the user decides about. The texts can come from an agent. The screen
+/// shows them as text and never as a link or markup.
+struct Ask<'a> {
+    kind: Kind,
+    server: &'a str,
+    tool: &'a str,
+    /// The command that has started the program which gets a typed text.
+    program: Option<&'a str>,
+    extra: Extra,
+    /// What the card names beside the words of the agent.
+    access: Vec<Access>,
+    why: Option<&'a str>,
+    /// The command it is for, and what an answer for this run alone is worth.
+    check: Option<&'a str>,
+    checks: Vec<String>,
+    dir: RunDir,
+    again: bool,
+    /// Why an answer counts for this one time only.
+    once: Option<Once>,
+}
+impl<'a> Ask<'a> {
+    fn new(kind: Kind, server: &'a str, tool: &'a str) -> Self {
+        let lasting = match kind {
+            Kind::Tool => true,
+            Kind::Capability => tool != "userAction",
+            // `within` finds out more about a command.
+            Kind::Shell | Kind::Daemon | Kind::GitHub => false,
+            // The next program can take the same text for something else.
+            Kind::Input => false,
         };
-        let mut grant = json!({"workspace":s.project,"roomId":room["id"]});
-        for field in ["allowTestShell", "fullAccess", "computerUse"] {
-            grant[field] = json!(field == key || rooms::access(room, &s.project, field));
+        Self {
+            kind,
+            server,
+            tool,
+            program: None,
+            extra: Extra::default(),
+            access: Vec::new(),
+            why: None,
+            check: None,
+            checks: Vec::new(),
+            dir: RunDir::Root,
+            again: false,
+            once: (!lasting).then_some(Once::Local),
         }
-        room["nativeClassicAccess"] = grant;
-        // Persist only the explicit room choice. A one-shot grant lives
-        // exclusively in the awaiting invocation and cannot survive restart.
-        s.commit(next)?;
     }
-    if remember && !capability && s.tool_access.grants.len() >= 512 {
-        return Err("CUSTOM_LIMIT");
+    /// What a card in this folder has to name, and whether an answer about
+    /// this command can be kept for the room.
+    fn within(mut self, root: &Path) -> Self {
+        let program = (self.kind == Kind::Input).then(|| input::into(self.program));
+        self.access = program.into_iter().chain(self.extra.opens(root)).collect();
+        let command = match self.kind {
+            Kind::Shell | Kind::Daemon => Once::reason(self.tool, &self.dir, root),
+            _ => self.once.take(),
+        };
+        self.once = match (command, self.extra.once(root)) {
+            // Of these reasons the place is the one that the user has to know.
+            (Some(Once::Joined | Once::Local), Some(Once::Outside)) => Some(Once::Outside),
+            (command, access) => command.or(access),
+        };
+        self
     }
-    let p = s.tool_access.pending.remove(pos);
-    s.changed();
-    p.sender.send(allow).map_err(|_| "APPROVAL_EXPIRED")?;
-    if remember && !capability {
-        s.tool_access
-            .grants
-            .retain(|g| g.room != p.key.room || g.public() != p.key.public());
-        s.tool_access.grants.push(p.key);
+    fn opens_too_much(&self) -> bool {
+        self.access.len() > MOST
     }
-    Ok(json!({"decided":true}))
+    /// Whether the answer to `shown` answers this as well: every name leads to
+    /// the same place, and nothing got stricter.
+    fn is_still(&self, shown: &Self) -> bool {
+        self.extra == shown.extra
+            && self.dir == shown.dir
+            && (self.once.is_none() || self.once == shown.once)
+    }
+    /// The request in words for the run card.
+    fn subject(&self) -> Request {
+        match self.kind {
+            Kind::Tool => format!("{} / {}", self.server, self.tool).into(),
+            Kind::Capability => permission(self.tool)
+                .or(self.why)
+                .unwrap_or_default()
+                .into(),
+            _ => self.request(),
+        }
+    }
+    /// The words of the agent, and what they would open or where they go.
+    fn request(&self) -> Request {
+        Request {
+            access: self.access.clone(),
+            words: match self.kind {
+                Kind::Input => input::shown(self.tool),
+                _ => self.tool.into(),
+            },
+        }
+    }
+    /// The same request as a line for the activity record. Of the commands
+    /// that were carried out it only names the known checks.
+    fn activity(&self) -> &str {
+        match self.kind {
+            Kind::Tool => self.tool,
+            Kind::Capability => "사용자 확인",
+            Kind::Shell | Kind::Daemon | Kind::GitHub => SHELL,
+            Kind::Input => INPUT,
+        }
+    }
+    fn remembered(&self) -> Allowed {
+        match self.kind {
+            Kind::Tool => Allowed::Known("계속 허용한 도구 실행", self.subject().in_one()),
+            _ => Allowed::Known("계속 허용한 명령 실행", String::new()),
+        }
+    }
+}
+
+/// What became of a request to run a command.
+pub(crate) struct Verdict {
+    /// None allows it.
+    pub(crate) refusal: Option<Refusal>,
+    /// The request as it was judged and shown. None if nobody can tell what it
+    /// was about, or if no other request can stand for it.
+    pub(crate) request: Option<Judged>,
+}
+
+enum Entry {
+    Allowed(Allowed),
+    Waiting(String, oneshot::Receiver<Answer>),
+}
+
+/// Why a request may be carried out. `Gate::note` writes it down.
+enum Allowed {
+    /// A permission of the room, as a line for the activity record.
+    Known(&'static str, String),
+    /// The answer to the same request of an earlier attempt.
+    Earlier,
+    /// The answer on a card, with what the user keeps for the room.
+    Card(Option<Box<Grant>>),
 }
 
 #[derive(Clone)]
@@ -319,6 +239,11 @@ pub(crate) struct Gate {
     run_id: Value,
     write: bool,
     shell: bool,
+    turn: Option<Arc<Turn>>,
+    limit: Duration,
+    /// Places that this turn hides. No card can open them. While they are not
+    /// known, every place could be one.
+    closed: Option<Vec<PathBuf>>,
 }
 
 struct Waiting(Shared, String);
@@ -342,6 +267,66 @@ pub(crate) fn tool_id(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
         && !name.starts_with("sk-")
         && !name.starts_with("ghp_")
+}
+
+/// How long a card stays open. A longer wait holds a run slot and the project.
+fn approval_limit(value: Option<&str>) -> Duration {
+    value
+        .and_then(|text| text.trim().parse().ok())
+        .filter(|ms| (1..=86_400_000).contains(ms))
+        .map_or(Duration::from_secs(600), Duration::from_millis)
+}
+
+/// Why a provider command needs no card, as a line for the activity record,
+/// with the command if it is a known check. It uses the same local,
+/// step-scoped grant as the managed terminal. Never reuse a previous one-time
+/// answer. A browser launch and a command that names a secret still need a
+/// confirmation. The access is full, then tests.
+fn automatic<'a>(
+    s: &Studio,
+    r: &Value,
+    step: &Value,
+    ask: &Ask<'a>,
+    access: (bool, bool),
+    root: &Path,
+) -> Result<Option<(&'static str, &'a str)>> {
+    let tool = ask.tool;
+    // The rules read what a running program gets, not how Codex writes it.
+    let typed = match ask.kind {
+        Kind::Input => input::lines(tool),
+        _ => None,
+    };
+    let text = typed.as_deref().unwrap_or(tool);
+    let folder = ask.dir.path(root);
+    let n = &r["nativeRun"];
+    let review = step["role"] == "review"
+        && step["write"] == false
+        && workflow::review_shell_access(r, step, &s.project);
+    let inspects = crate::terminal::is_read_only_verify_command(tool, folder);
+    // Provider commands have no check ID or receipt. During a targeted
+    // correction only Git inspection can bypass the managed runner.
+    if review && workflow::targeted_review(n, step) && !(tool.starts_with("git ") && inspects) {
+        return Err("WORKSPACE_COMMAND_BLOCKED");
+    }
+    if command::opens_browser(text) || command::names_secret(text) {
+        return Ok(None);
+    }
+    Ok(if access.0 {
+        Some(("전체 권한으로 명령 실행", ""))
+    } else if !ask.extra.is_empty() {
+        None
+    } else if workflow::sandboxed_shell_access(r, step, &s.project) && !command::is_external(text) {
+        Some(("작업 폴더 전체 권한으로 명령 실행", ""))
+    } else if review && inspects {
+        Some(("검토에 필요한 명령 실행", tool))
+    } else if access.1
+        && (workflow::workspace_only(n, step) && inspects
+            || crate::terminal::is_automatic_check(tool, folder))
+    {
+        Some(("테스트·빌드 실행 권한으로 명령 실행", tool))
+    } else {
+        None
+    })
 }
 
 impl Gate {
@@ -392,7 +377,37 @@ impl Gate {
             run_id: n["id"].clone(),
             write: writable,
             shell,
+            turn: s.tool_access.turn(id, &n["id"], index),
+            limit: approval_limit(std::env::var("QUORUM_APPROVAL_TIMEOUT").ok().as_deref()),
+            closed: None,
         }))
+    }
+
+    /// Make this the gate of a running turn: an open card stops the silence
+    /// clock, and a request that nobody answers ends the turn.
+    pub(crate) fn attend(&mut self, silence: Arc<TurnWatch>) -> Result<()> {
+        let turn = Arc::new(Turn {
+            room: self.room.clone(),
+            run_id: self.run_id.clone(),
+            index: self.index,
+            silence,
+            held: watch::channel(false).0,
+        });
+        let mut s = self.shared.lock().map_err(|_| "STATE")?;
+        s.tool_access.turns.retain(|t| t.strong_count() > 0);
+        s.tool_access.turns.push(Arc::downgrade(&turn));
+        self.turn = Some(turn);
+        Ok(())
+    }
+
+    pub(crate) fn close(&mut self, places: Vec<PathBuf>) {
+        self.closed = Some(places);
+    }
+    fn hides(&self, extra: &Extra) -> bool {
+        match &self.closed {
+            Some(closed) => extra.opens_hidden(closed, &self.cwd),
+            None => extra.names_places(),
+        }
     }
 
     fn current<'a>(&self, s: &'a Studio) -> Result<&'a Value> {
@@ -408,6 +423,14 @@ impl Gate {
             return Err("PERMISSION_REQUIRED");
         }
         Ok(r)
+    }
+    /// This gate's step, while it is still running in the same attempt.
+    fn step_mut<'a>(&self, s: &'a mut Studio) -> Option<&'a mut Value> {
+        let run = &mut find(&mut s.data, &self.room).ok()?["nativeRun"];
+        if run["batch"] != self.batch || run["id"] != self.run_id {
+            return None;
+        }
+        Some(&mut run["steps"][self.index]).filter(|step| step["status"] == "running")
     }
 
     pub(crate) fn interactive(&self) -> bool {
@@ -458,66 +481,110 @@ impl Gate {
         }
     }
 
-    pub(crate) fn permits_command(&self, raw: &Value) -> bool {
-        let Ok(s) = self.shared.lock() else {
-            return false;
-        };
-        let Ok(r) = self.current_for(&s, true) else {
-            return false;
-        };
-        let run = &r["nativeRun"];
-        let step = &run["steps"][self.index];
-        // A provider shell bypasses the host's restricted Git runner. Only
-        // a directly authorized full-access writer may use a related cwd.
-        let full = workflow::step_access(r, step, &s.project, true).0;
-        if !full {
-            for key in ["CommandLine", "commandLine", "command", "Command"] {
-                let Some(command) = raw[key].as_str() else {
-                    continue;
-                };
-                let plain = command.replace(['\'', '"', '\\'], "");
-                if self
-                    .extra_cwds
-                    .iter()
-                    .any(|path| path.to_str().is_some_and(|p| plain.contains(p)))
-                    || (has_command_word(&plain, |word| word == "git")
-                        && plain.split_ascii_whitespace().any(|arg| {
-                            arg.starts_with("-C")
-                                || arg.starts_with("--git-dir")
-                                || arg.starts_with("--work-tree")
-                        }))
-                {
-                    return false;
-                }
+    /// The other checkouts this step may use for a command. A provider shell
+    /// bypasses the host's restricted Git runner, so only a directly
+    /// authorized full-access writer has any.
+    fn related_dirs(&self) -> Result<Option<Vec<PathBuf>>> {
+        let s = self.shared.lock().map_err(|_| "STATE")?;
+        let r = self.current_for(&s, true)?;
+        let step = &r["nativeRun"]["steps"][self.index];
+        Ok(workflow::step_access(r, step, &s.project, true).0.then(|| {
+            rooms::related_workspaces(r, &s.project)
+                .into_iter()
+                .filter(|root| self.extra_cwds.contains(root))
+                .collect()
+        }))
+    }
+
+    /// The real folder behind a name that a provider gives.
+    fn real_dir(&self, text: &str) -> Option<PathBuf> {
+        let path = Path::new(text);
+        if path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return None;
+        }
+        // The folder of the step itself can have become a link by now.
+        let dir = self.cwd.join(path).canonicalize().ok()?;
+        dir.is_dir().then_some(dir)
+    }
+    fn permits_dir(&self, dir: &Path, related: &[PathBuf]) -> bool {
+        let mut roots = related.iter().chain([&self.cwd]);
+        roots.any(|root| dir.starts_with(root))
+    }
+
+    /// Every folder that a request names. None if one of them leads nowhere.
+    fn named_dirs(&self, raw: &Value) -> Option<Vec<PathBuf>> {
+        let mut dirs = Vec::new();
+        for value in CWD_KEYS.iter().filter_map(|key| raw.get(*key)) {
+            if !value.is_null() {
+                dirs.push(self.real_dir(value.as_str()?)?);
             }
         }
-        CWD_KEYS.iter().all(|k| match raw.get(*k) {
-            None | Some(Value::Null) => true,
-            Some(Value::String(v)) if v == "." || v.is_empty() => true,
-            Some(Value::String(v)) => {
-                let p = Path::new(v);
-                if p.components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-                {
-                    return false;
-                }
-                let candidate = self.cwd.join(p);
-                let Ok(resolved) = candidate.canonicalize() else {
-                    return false;
-                };
-                if !resolved.is_dir() {
-                    return false;
-                }
-                self.cwd
-                    .canonicalize()
-                    .is_ok_and(|base| resolved.starts_with(base))
-                    || (full
-                        && rooms::related_workspaces(r, &s.project).iter().any(|root| {
-                            self.extra_cwds.contains(root) && resolved.starts_with(root)
-                        }))
-            }
-            Some(_) => false,
+        dirs.dedup();
+        Some(dirs)
+    }
+
+    fn see(&self, raw: &Value, access: &Value) -> Seen {
+        Seen {
+            dirs: self.named_dirs(raw),
+            extra: Extra::parse(access),
+        }
+    }
+
+    /// The folder a provider names for a command, when this step may use it.
+    fn run_dir(
+        &self,
+        command: &str,
+        dirs: Option<&[PathBuf]>,
+    ) -> std::result::Result<RunDir, Refusal> {
+        let related = self.related_dirs().map_err(|_| self.unavailable())?;
+        let plain = command.replace(['\'', '"', '\\'], "");
+        if related.is_none()
+            && (command::redirects_git(command)
+                || self
+                    .extra_cwds
+                    .iter()
+                    .any(|path| path.to_str().is_some_and(|p| plain.contains(p))))
+        {
+            return Err(Refusal::Outside);
+        }
+        let related = related.unwrap_or_default();
+        let dirs = dirs
+            .filter(|dirs| dirs.iter().all(|dir| self.permits_dir(dir, &related)))
+            .ok_or(Refusal::Outside)?;
+        Ok(match dirs {
+            [dir] if *dir == self.cwd => RunDir::Root,
+            [dir] => RunDir::Other(dir.clone()),
+            _ => RunDir::Unknown,
         })
+    }
+
+    /// The request as the user can decide about it, or why nobody is asked.
+    fn look<'a>(&self, ask: &Ask<'a>, seen: &Seen) -> std::result::Result<Ask<'a>, Refusal> {
+        let dir = self.run_dir(ask.tool, seen.dirs.as_deref())?;
+        if let Some(why) = command::refusal(ask.kind, ask.tool) {
+            return Err(why);
+        }
+        let extra = seen.extra.clone().ok_or(Refusal::ExtraAccess)?;
+        if self.hides(&extra) {
+            return Err(Refusal::Hidden);
+        }
+        if extra.follows_link() {
+            return Err(Refusal::Linked);
+        }
+        let ask = Ask {
+            program: ask.program,
+            extra,
+            dir,
+            ..Ask::new(ask.kind, ask.server, ask.tool)
+        };
+        let ask = ask.within(&self.cwd);
+        if ask.opens_too_much() {
+            return Err(Refusal::TooMany);
+        }
+        Ok(ask)
     }
 
     pub(crate) fn validate_server(&self, server: &str) -> Result<()> {
@@ -534,16 +601,9 @@ impl Gate {
         let Ok(mut s) = self.shared.lock() else {
             return;
         };
-        let Ok(r) = find(&mut s.data, &self.room) else {
+        let Some(step) = self.step_mut(&mut s) else {
             return;
         };
-        if r["nativeRun"]["batch"] != self.batch || r["nativeRun"]["id"] != self.run_id {
-            return;
-        }
-        let step = &mut r["nativeRun"]["steps"][self.index];
-        if step["status"] != "running" {
-            return;
-        }
         if !step["trace"].is_array() {
             step["trace"] = json!([])
         }
@@ -558,415 +618,421 @@ impl Gate {
         s.changed();
     }
 
-    pub(crate) async fn capability(&self, key: &str, why: &str) -> Result<bool> {
-        {
-            let s = self.shared.lock().map_err(|_| "STATE")?;
-            let r = self.current(&s)?;
-            let n = &r["nativeRun"];
-            let step = &n["steps"][self.index];
-            match key {
-                "userAction" => (),
-                "fullAccess" | "computerUse" if workflow::workspace_only(n, step) => {
-                    return Err("PERMISSION_REQUIRED");
-                }
-                "testShell" | "fullAccess"
-                    if !n["mcp"].is_string() && n["selectedWorktree"].is_null() => {}
-                "computerUse"
-                    if cfg!(target_os = "macos")
-                        && n["mode"] == "work"
-                        && step["stepId"] == "execute"
-                        && step["write"] == true
-                        && !n["mcp"].is_string()
-                        && n["selectedWorktree"].is_null() => {}
-                _ => return Err("PERMISSION_REQUIRED"),
-            }
+    /// Keep a refused command with what it asked for on top of the sandbox.
+    /// Returns what the agent hears about it.
+    pub(crate) fn refused_command(
+        &self,
+        kind: &str,
+        request: Request,
+        access: &Value,
+        why: Refusal,
+    ) -> String {
+        let request = command::refused(request, access, why, &self.cwd);
+        self.record(kind, &request, why);
+        refusal::explained(&request, why)
+    }
+
+    /// Keep a refused request in the words of the agent.
+    pub(crate) fn refused(&self, kind: &str, words: &str, why: Refusal) {
+        self.record(kind, &words.into(), why);
+    }
+
+    /// Keep a refused request and its reason with the step.
+    fn record(&self, kind: &str, request: &Request, why: Refusal) {
+        let Ok(mut s) = self.shared.lock() else {
+            return;
+        };
+        let Some(step) = self.step_mut(&mut s) else {
+            return;
+        };
+        refusal::record(step, &self.run_id, kind, request, why);
+        s.changed();
+    }
+
+    /// `check` is the command that the agent wants to run with it.
+    pub(crate) async fn capability(
+        &self,
+        key: &str,
+        why: &str,
+        check: Option<&str>,
+    ) -> Result<bool> {
+        let ask = Ask {
+            why: Some(why),
+            check,
+            ..Ask::new(Kind::Capability, "Quorum", key)
+        };
+        self.request(&self.with_checks(ask).await?).await
+    }
+    /// The card names the checks that an answer for this run alone covers.
+    async fn with_checks<'a>(&self, mut ask: Ask<'a>) -> Result<Ask<'a>> {
+        if ask.kind == Kind::Capability && matches!(ask.tool, "testShell" | "fullAccess") {
+            ask.checks =
+                workflow::approval::offer(&self.shared, &self.room, &self.cwd, ask.check).await?;
         }
-        self.request("Quorum", key, true, Some(why), false, true)
-            .await
+        Ok(ask)
+    }
+    /// Whether this step may ask for a permission at all.
+    fn may_need(&self, key: &str) -> Result<()> {
+        let s = self.shared.lock().map_err(|_| "STATE")?;
+        let r = self.current(&s)?;
+        let n = &r["nativeRun"];
+        let step = &n["steps"][self.index];
+        match key {
+            "userAction" => Ok(()),
+            "fullAccess" | "computerUse" if workflow::workspace_only(n, step) => {
+                Err("PERMISSION_REQUIRED")
+            }
+            "testShell" | "fullAccess"
+                if !n["mcp"].is_string() && n["selectedWorktree"].is_null() =>
+            {
+                Ok(())
+            }
+            "computerUse"
+                if cfg!(target_os = "macos")
+                    && n["mode"] == "work"
+                    && n["retry"] != true
+                    && step["stepId"] == "execute"
+                    && step["write"] == true
+                    && !n["mcp"].is_string()
+                    && n["selectedWorktree"].is_null() =>
+            {
+                Ok(())
+            }
+            _ => Err("PERMISSION_REQUIRED"),
+        }
     }
     pub(crate) async fn ask(&self, server: &str, tool: &str, command: bool) -> Result<bool> {
-        let always =
-            command && crate::terminal::asks_every_time_in(tool, Some(&self.cwd), &self.cwd);
-        self.request(server, tool, command, None, false, always)
-            .await
+        let kind = match (command, server) {
+            (false, _) => Kind::Tool,
+            (true, DAEMON) => Kind::Daemon,
+            (true, _) => Kind::Shell,
+        };
+        let ask = Ask::new(kind, server, tool).within(&self.cwd);
+        self.request(&ask).await
+    }
+    /// Whether this is a check that the step could run if the user had
+    /// switched tests on for the room.
+    fn needs_tests(&self, command: &str) -> bool {
+        let Ok(s) = self.shared.lock() else {
+            return false;
+        };
+        let Ok(r) = room(&s, &self.room) else {
+            return false;
+        };
+        let run = &r["nativeRun"];
+        let step = &run["steps"][self.index];
+        let from_room = run["transfer"] != true
+            && run["computerUse"] != true
+            && [
+                "automationId",
+                "followupId",
+                "mailId",
+                "mailCall",
+                "selectedWorktree",
+            ]
+            .iter()
+            .all(|key| run[*key].is_null());
+        let on = |key| rooms::access(r, &s.project, key);
+        from_room
+            && (step["role"] == "review" || step["role"] == "work" && step["write"] == true)
+            && !on("allowTestShell")
+            && !on("fullAccess")
+            && crate::terminal::is_read_only_verify_command(command, &self.cwd)
+    }
+    /// Decide about a command of the provider's own shell and the access that
+    /// it wants on top of the sandbox.
+    pub(crate) async fn command(
+        &self,
+        raw: &Value,
+        command: &str,
+        access: &Value,
+    ) -> Result<Verdict> {
+        let command = crate::terminal::unwrap_shell(command);
+        let ask = Ask::new(Kind::Shell, SHELL, &command);
+        self.verdict(&ask, raw, access).await
+    }
+    /// The same about text for a program that an earlier command has left
+    /// running, in the words of Codex. The program is that command.
+    pub(crate) async fn input(
+        &self,
+        raw: &Value,
+        command: &str,
+        access: &Value,
+        program: Option<&str>,
+    ) -> Result<Verdict> {
+        let ask = Ask {
+            program,
+            ..Ask::new(Kind::Input, INPUT, command)
+        };
+        self.verdict(&ask, raw, access).await
     }
 
-    /// A command that the provider starts itself, after `permits_command` has
-    /// checked its request. What it deletes lies in the folder that it names.
-    pub(crate) async fn ask_command(&self, raw: &Value, command: &str) -> Result<bool> {
-        let folder = self.folder(raw);
-        let related = self.extra_cwds.iter();
-        let mut related =
-            related.filter(|root| folder.as_ref().is_some_and(|f| f.starts_with(root)));
-        let root = related.next().unwrap_or(&self.cwd);
-        let always = crate::terminal::asks_every_time_in(command, folder.as_deref(), root);
-        self.request("명령 실행", command, true, None, false, always)
-            .await
+    async fn verdict(&self, ask: &Ask<'_>, raw: &Value, access: &Value) -> Result<Verdict> {
+        let seen = self.see(raw, access);
+        let refusal = self.judge(ask, raw, access, &seen).await?;
+        // A hidden place stays closed, whatever is opened around it later.
+        let named = !matches!(refusal, Some(Refusal::Hidden | Refusal::Unreadable));
+        let request = seen.judged(ask.kind, ask.tool.to_owned());
+        Ok(Verdict {
+            refusal,
+            request: request.filter(|_| named),
+        })
     }
 
-    /// The one folder that a request names.
-    fn folder(&self, raw: &Value) -> Option<PathBuf> {
-        let named = CWD_KEYS.iter().filter_map(|key| raw.get(*key));
-        let folders = named.filter(|value| !value.is_null()).map(|value| {
-            let folder = self.cwd.join(value.as_str()?);
-            folder.canonicalize().ok()
+    /// Why this request is not carried out, by what it named at the start.
+    async fn judge(
+        &self,
+        request: &Ask<'_>,
+        raw: &Value,
+        access: &Value,
+        seen: &Seen,
+    ) -> Result<Option<Refusal>> {
+        let blocked = |why| {
+            let plain = seen.extra.as_ref().is_some_and(Extra::is_empty);
+            let tests = plain && self.needs_tests(request.tool);
+            Ok(Some(if tests { Refusal::TestsOff } else { why }))
+        };
+        let ask = match self.look(request, seen) {
+            Ok(ask) => ask,
+            Err(why @ (Refusal::PrivateCopy | Refusal::Unavailable)) => return blocked(why),
+            Err(why) => return Ok(Some(why)),
+        };
+        let allowed = match self.decide(&ask).await {
+            Ok(Some(allowed)) => allowed,
+            Ok(None) => return Ok(Some(Refusal::User)),
+            Err("APPROVAL_EXPIRED") => return Err("TASK_BLOCKED"),
+            Err("WORKSPACE_COMMAND_BLOCKED") => return blocked(Refusal::ChecksOnly),
+            Err(_) => return Ok(Some(Refusal::Unavailable)),
+        };
+        // The provider hears only yes or no and uses the names of its request,
+        // whatever they lead to by then. A card can be open for minutes.
+        match self.look(request, &self.see(raw, access)) {
+            Ok(now) if now.is_still(&ask) => {}
+            Err(why @ (Refusal::PrivateCopy | Refusal::Unavailable)) => return Ok(Some(why)),
+            _ => return Ok(Some(Refusal::Moved)),
+        }
+        let noted = self.note(&ask, allowed);
+        Ok(noted.is_err().then_some(Refusal::Unavailable))
+    }
+
+    /// Why no command of this turn gets a card. In a private copy it takes the
+    /// permission for tests, and the user has to know that.
+    fn unavailable(&self) -> Refusal {
+        let copied = self.shared.lock().is_ok_and(|s| {
+            room(&s, &self.room).is_ok_and(|room| room["nativeRun"]["isolated"] == true)
         });
-        let mut folders = folders.collect::<Option<Vec<_>>>()?;
-        folders.dedup();
-        folders.pop().filter(|_| folders.is_empty())
+        if copied && !self.shell {
+            Refusal::PrivateCopy
+        } else {
+            Refusal::Unavailable
+        }
     }
+
     // This is host-formatted review text, never an executable command.
     // It always needs a new one-time decision and cannot share shell grants.
     pub(crate) async fn github_approval(&self, summary: &str) -> Result<bool> {
-        self.request("GitHub", summary, true, None, true, true)
+        self.request(&Ask::new(Kind::GitHub, "GitHub", summary))
             .await
     }
-    async fn request(
-        &self,
-        server: &str,
-        tool: &str,
-        command: bool,
-        why: Option<&str>,
-        github: bool,
-        always: bool,
-    ) -> Result<bool> {
-        if command
-            && !github
-            && (crate::terminal::denied_agent_command(tool)
-                || (why.is_some() && !crate::custom::safe_arg(tool)))
-        {
-            return Err("PERMISSION_REQUIRED");
+
+    /// Decide about a request that names no place.
+    async fn request(&self, ask: &Ask<'_>) -> Result<bool> {
+        match self.decide(ask).await? {
+            Some(allowed) => self.note(ask, allowed).map(|()| true),
+            None => Ok(false),
         }
-        if !command {
-            if !tool_id(tool) {
+    }
+
+    /// Why this may be carried out. None if the user refuses it.
+    async fn decide(&self, ask: &Ask<'_>) -> Result<Option<Allowed>> {
+        match ask.kind {
+            Kind::Tool if !tool_id(ask.tool) => return Err("PERMISSION_REQUIRED"),
+            Kind::Tool => self.validate_server(ask.server)?,
+            Kind::Capability => self.may_need(ask.tool)?,
+            Kind::Shell | Kind::Input | Kind::Daemon
+                if command::refusal(ask.kind, ask.tool).is_some() =>
+            {
                 return Err("PERMISSION_REQUIRED");
             }
-            self.validate_server(server)?;
+            _ => {}
         }
-        let id = uuid();
-        let (sender, receiver) = oneshot::channel();
-        let shell = command && why.is_none() && server == "명령 실행";
-        {
-            let mut s = self.shared.lock().map_err(|_| "STATE")?;
-            let r = self.current_for(&s, shell)?;
-            let n = &r["nativeRun"];
-            let step = &n["steps"][self.index];
-            let agent = step["agent"].as_str().ok_or("INVALID_INPUT")?;
-            // A provider's own shell uses the same local, step-scoped grant
-            // as the managed terminal. Never reuse a previous one-shot reply.
-            // Browser launches and capability changes still need confirmation.
-            let access = workflow::step_access(r, step, &s.project, true);
-            let sandboxed_full = workflow::sandboxed_shell_access(r, step, &s.project);
-            let review_shell = step["role"] == "review"
-                && step["write"] == false
-                && workflow::review_shell_access(r, step, &s.project);
-            // Provider commands have no check ID or receipt. During a targeted
-            // correction only Git inspection can bypass the managed runner.
-            if shell
-                && review_shell
-                && workflow::targeted_review(n, step)
-                && !(tool.starts_with("git ")
-                    && crate::terminal::is_read_only_verify_command(tool, &s.project))
-            {
-                return Err("WORKSPACE_COMMAND_BLOCKED");
-            }
-            if shell
-                && !opens_browser(tool)
-                && !always
-                && (access.0
-                    || (sandboxed_full && !is_external_workspace_command(tool))
-                    || ((review_shell || (access.1 && workflow::workspace_only(n, step)))
-                        && crate::terminal::is_read_only_verify_command(tool, &s.project))
-                    || (access.1 && crate::terminal::is_automatic_check(tool, &s.project)))
-            {
-                let label = if access.0 {
-                    "전체 권한으로 명령 실행"
-                } else if sandboxed_full {
-                    "작업 폴더 전체 권한으로 명령 실행"
-                } else if review_shell {
-                    "검증 셸 권한으로 명령 실행"
-                } else {
-                    "테스트 셸 권한으로 명령 실행"
-                };
-                drop(s);
-                self.trace("approval", label, "");
-                return Ok(true);
-            }
-            if command && why.is_none() && workflow::workspace_only(n, step) {
-                // The restricted terminal path already admits known checks.
-                // No arbitrary command or background service can be promoted.
-                return Err("WORKSPACE_COMMAND_BLOCKED");
-            }
-            let key = Grant {
-                room: self.room.clone(),
-                workspace: r["workspace"].as_str().unwrap_or("").into(),
-                profile: n["profiles"][agent].as_str().unwrap_or_default().into(),
-                selection: n["mcp"].as_str().unwrap_or_default().into(),
-                agent: agent.into(),
-                server: server.into(),
-                tool: tool.into(),
-            };
-            if !command && s.tool_access.grants.contains(&key) {
-                drop(s);
-                self.trace(
-                    "approval",
-                    "계속 허용한 도구 실행",
-                    &format!("{server} / {tool}"),
-                );
-                return Ok(true);
-            }
-            if s.tool_access.pending.len() >= 64 {
-                return Err("CUSTOM_BUSY");
-            }
-            let kind = match (command, server) {
-                (false, _) => "mcp",
-                (true, "백그라운드 서버") => "daemon",
-                _ => "shell",
-            };
-            let mut request = json!({"id":id,"agent":agent,"taskId":step["taskId"],"kind":kind,
-                "server":server,"tool":tool,"rememberable":!command});
-            if let Some(why) = why {
-                request["kind"] = json!("capability");
-                request["capability"] = json!(tool);
-                request["rememberable"] = json!(tool != "userAction");
-                request["why"] = json!(why);
-            } else if command {
-                request["onceReason"] = json!("local-command")
-            }
-            accounts::notify_approval(r);
-            // A conflict fallback cannot cross an interactive decision. Keep only
-            // a revision marker, never the prompt, credentials or an approval.
-            let room = find(&mut s.data, &self.room)?;
-            room["nativeRun"]["steps"][self.index]["approvalRevision"] = json!(id);
-            s.tool_access.pending.push(Pending {
-                id: id.clone(),
-                batch: self.batch.clone(),
-                run_id: self.run_id.clone(),
-                index: self.index,
-                key,
-                request,
-                sender,
-            });
-            s.changed();
+        let (id, receiver) = match self.enter(ask)? {
+            Entry::Allowed(allowed) => return Ok(Some(allowed)),
+            Entry::Waiting(id, receiver) => (id, receiver),
+        };
+        let _card = Waiting(self.shared.clone(), id);
+        let _pause = self.turn.as_ref().map(|turn| turn.silence.wait());
+        let Some(answer) = self.answer(receiver).await else {
+            self.trace("approval", "승인 대기 시간 만료", ask.activity());
+            self.hold(ask)?;
+            return Err("APPROVAL_EXPIRED");
+        };
+        let Answer::Yes(kept) = answer else {
+            self.record(ask.kind.name(), &ask.subject(), Refusal::User);
+            self.trace("approval", "실행 거절", ask.activity());
+            return Ok(None);
+        };
+        if ask.kind == Kind::Tool {
+            self.validate_server(ask.server)?;
+        } else {
+            let s = self.shared.lock().map_err(|_| "STATE")?;
+            self.current_for(&s, ask.kind.in_shell())?;
         }
-        let _wait = Waiting(self.shared.clone(), id);
-        let response = timeout(Duration::from_secs(600), receiver).await;
-        let allowed = matches!(response, Ok(Ok(true)));
-        if allowed {
-            if command {
-                let s = self.shared.lock().map_err(|_| "STATE")?;
-                self.current_for(&s, shell)?;
-            } else {
-                self.validate_server(server)?;
-            }
-        }
-        self.trace(
-            "approval",
-            if allowed {
-                "실행 허용"
-            } else if response.is_err() {
-                "승인 대기 시간 만료"
-            } else {
-                "실행 거절"
-            },
-            if why.is_some() {
-                "사용자 확인"
-            } else if command {
-                "명령 실행"
-            } else {
-                tool
-            },
-        );
-        Ok(allowed)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{projects::Projects, studio::Live};
-    use tokio::sync::watch;
-
-    impl Gate {
-        pub(crate) fn test_related_workspace(root: &Path, extra: &Path, write: bool) -> Self {
-            let primary = root.join("primary");
-            std::fs::create_dir_all(&primary).unwrap();
-            let projects =
-                Projects::from_args(&root.join("state"), vec![primary.clone()], true, None)
-                    .unwrap();
-            let entry = projects.resolve(None).unwrap();
-            let shared = &entry.app;
-            {
-                let mut s = shared.lock().unwrap();
-                s.data["rooms"] = json!([{
-                    "id": "room",
-                    "name": "Room",
-                    "workspace": primary,
-                    "nativeClassicAccess": {"roomId": "room", "workspace": primary, "fullAccess": true, "allowTestShell": true},
-                    "nativeClassicRelated": {"roomId":"room", "workspace":primary, "paths":[extra], "allowSiblingRepos":false},
-                    "messages": [],
-                    "tasks": [],
-                    "nativeRun": {
-                        "id": "run",
-                        "batch": "batch",
-                        "classic": true,
-                        "nativeAccess": {"workspace":primary,"fullAccess":true,"allowTestShell":true},
-                        "write": write,
-                        "mode": "work",
-                        "status": "running",
-                        "steps": [{"role": if write {"work"} else {"review"}, "write": write, "agent": "anti", "status": "running"}]
-                    }
-                }]);
-                let (stop, _) = watch::channel(false);
-                s.active.insert("room".into(), Live::new(stop));
-            }
-
-            Self::open(shared, "room", 0, &primary, write)
-                .unwrap()
-                .unwrap()
-        }
+        Ok(Some(Allowed::Card(kept)))
     }
 
-    #[test]
-    fn permits_command_allows_approved_extra_cwds_and_rejects_outside() {
-        let tmp = tempfile::tempdir_in(crate::tools::home().unwrap()).unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let primary = root.join("primary");
-        let extra = root.join("sibling-infra");
-        let outside = root.join("outside");
-        for d in [&extra, &outside] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        let gate = Gate::test_related_workspace(&root, &extra, true);
-        assert!(gate.permits_command(&json!({"cwd": primary})));
-        assert!(gate.permits_command(&json!({"cwd": extra})));
-        assert!(gate.permits_command(&json!({"Cwd": extra, "CommandLine":"npm test"})));
-        assert!(!gate.permits_command(&json!({"cwd": outside})));
-        assert!(!gate.permits_command(&json!({"cwd": "../sibling-infra"})));
-        assert!(gate.permits_related_read(&extra.join("main.tf")));
-        assert!(!gate.permits_related_read(&outside));
-        gate.shared.lock().unwrap().data["rooms"][0]["nativeClassicRelated"]["paths"] =
-            json!([outside]);
-        assert!(!gate.permits_command(&json!({"cwd": extra})));
-        assert!(!gate.permits_command(&json!({"cwd": outside})));
-        assert!(!gate.permits_related_read(&extra));
-        assert!(!gate.permits_related_read(&outside));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_deletion_is_judged_in_the_folder_that_the_request_names() {
-        let tmp = tempfile::tempdir_in(crate::tools::home().unwrap()).unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let (primary, extra) = (root.join("primary"), root.join("extra"));
-        for folder in [
-            primary.join("src/inner"),
-            extra.join("dist"),
-            root.join("other"),
-        ] {
-            std::fs::create_dir_all(folder).unwrap();
-        }
-        let link = |at: PathBuf| std::os::unix::fs::symlink(root.join("other"), at).unwrap();
-        link(primary.join("src/away"));
-        link(extra.join("away"));
-        let gate = Gate::test_related_workspace(&root, &extra, true);
-        let waits = async |raw: Value, command: &str| {
-            assert!(gate.permits_command(&raw), "{raw}");
-            let answer = gate.ask_command(&raw, command);
-            match timeout(Duration::from_millis(200), answer).await {
-                Ok(answer) => {
-                    assert_eq!(answer, Ok(true), "{command}");
-                    false
+    /// Write down that a request is carried out. An answer that counts once is
+    /// used up by this, and one for the room begins to hold.
+    fn note(&self, ask: &Ask<'_>, allowed: Allowed) -> Result<()> {
+        let (label, detail) = match allowed {
+            Allowed::Known(label, detail) => (label, detail),
+            Allowed::Earlier => {
+                let mut s = self.shared.lock().map_err(|_| "STATE")?;
+                let permissions = s.tool_access.permissions(room(&s, &self.room)?);
+                let reply = s.tool_access.earlier(self, ask, &permissions);
+                reply.ok_or("STALE_RUN")?.spend();
+                ("실행 허용", ask.activity().to_owned())
+            }
+            Allowed::Card(kept) => {
+                if let Some(grant) = kept {
+                    let mut s = self.shared.lock().map_err(|_| "STATE")?;
+                    s.tool_access.keep(*grant);
+                    s.changed();
                 }
-                Err(_) => true,
+                ("실행 허용", ask.activity().to_owned())
             }
         };
-        let src = primary.join("src");
-        for (raw, command) in [
-            (json!({"cwd":src}), "rm -rf away/"),
-            (json!({"cwd":"src"}), "rm -rf away/"),
-            (json!({"cwd":extra}), "rm -rf away/"),
-            (json!({"cwd":src}), "mv away/a.txt b.txt"),
-            // Nobody knows in which folder this runs.
-            (json!({}), "rm -rf dist"),
-            (json!({"cwd":null}), "mv a.txt b.txt"),
-            (json!({"cwd":primary,"workdir":src}), "rm -rf dist"),
-        ] {
-            assert!(waits(raw.clone(), command).await, "{raw}: {command}");
+        self.trace("approval", label, &detail);
+        Ok(())
+    }
+
+    /// The answer, or None when nobody gave one in time.
+    async fn answer(&self, mut receiver: oneshot::Receiver<Answer>) -> Option<Answer> {
+        let mut left = self.limit;
+        if left > 2 * REMIND_BEFORE {
+            if let Ok(answer) = timeout(left - REMIND_BEFORE, &mut receiver).await {
+                return Some(answer.unwrap_or(Answer::No));
+            }
+            self.remind();
+            left = REMIND_BEFORE;
         }
-        for (raw, command) in [
-            (json!({"cwd":primary}), "rm -rf dist"),
-            (json!({"cwd":""}), "rm -rf dist"),
-            (json!({"cwd":src}), "rm -rf inner/"),
-            (json!({"cwd":src,"workdir":"src"}), "rm -rf inner/"),
-            (json!({"cwd":extra}), "rm -rf dist/"),
-            (json!({}), "ls src"),
-        ] {
-            assert!(!waits(raw.clone(), command).await, "{raw}: {command}");
+        let answer = timeout(left, receiver).await.ok()?;
+        Some(answer.unwrap_or(Answer::No))
+    }
+
+    fn remind(&self) {
+        if let Ok(s) = self.shared.lock() {
+            if let Ok(r) = room(&s, &self.room) {
+                accounts::notify_approval(r);
+            }
         }
     }
 
-    #[tokio::test]
-    async fn targeted_review_requires_managed_checks_but_keeps_git_inspection() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let gate = Gate::test_related_workspace(&root, &root.join("extra"), false);
+    /// Admit a request that is already allowed, or open a card for it.
+    fn enter(&self, ask: &Ask<'_>) -> Result<Entry> {
+        let mut s = self.shared.lock().map_err(|_| "STATE")?;
+        let r = self.current_for(&s, ask.kind.in_shell())?;
+        let n = &r["nativeRun"];
+        let step = &n["steps"][self.index];
+        let mut allowed = None;
+        if ask.kind.in_shell() {
+            let access = workflow::step_access(r, step, &s.project, true);
+            allowed = automatic(&s, r, step, ask, access, &self.cwd)?.map(|(label, check)| {
+                Allowed::Known(label, Request::from(check).recorded().unwrap_or_default())
+            });
+        }
+        if allowed.is_none()
+            && !matches!(ask.kind, Kind::Tool | Kind::Capability)
+            && workflow::workspace_only(n, step)
         {
-            let mut s = gate.shared.lock().unwrap();
-            let run = &mut s.data["rooms"][0]["nativeRun"];
-            run["requiresEdit"] = json!(true);
-            run["steps"][0]["stepId"] = json!("review");
+            // The restricted terminal path already admits known checks.
+            // No arbitrary command or background service can be promoted.
+            return Err("WORKSPACE_COMMAND_BLOCKED");
         }
-        let ask = |cmd| gate.ask("명령 실행", cmd, true);
-        assert_eq!(ask("npm test").await, Ok(true));
-        for issue in ["recheck", "insufficient_evidence"] {
-            gate.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][0]["reviewCorrection"] =
-                json!({"runId":"run","issue":issue,"checkIds":["review"]});
-            assert_eq!(ask("git status --short").await, Ok(true));
-            for cmd in [
-                "npm test",
-                "cargo build",
-                "npm run typecheck",
-                "node --test tests/example.js",
-                "git status && npm test",
-            ] {
-                assert_eq!(
-                    timeout(Duration::from_secs(1), ask(cmd)).await.unwrap(),
-                    Err("WORKSPACE_COMMAND_BLOCKED"),
-                    "{issue}: {cmd}"
-                );
-            }
-            assert!(gate.shared.lock().unwrap().tool_access.pending.is_empty());
+        let agent = step["agent"].as_str().ok_or("INVALID_INPUT")?;
+        let key = Grant {
+            room: self.room.clone(),
+            workspace: r["workspace"].as_str().unwrap_or("").into(),
+            profile: n["profiles"][agent].as_str().unwrap_or_default().into(),
+            selection: n["mcp"].as_str().unwrap_or_default().into(),
+            agent: agent.into(),
+            server: ask.server.into(),
+            request: ask.request(),
+            extra: ask.extra.clone(),
+        };
+        let task = step["taskId"].clone();
+        let permissions = s.tool_access.permissions(r);
+        if ask.once.is_none() && ask.why.is_none() && s.tool_access.grants.contains(&key) {
+            allowed = allowed.or_else(|| Some(ask.remembered()));
         }
-        gate.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][0]["reviewCorrection"]
-            ["runId"] = json!("previous");
-        assert_eq!(ask("cargo build").await, Ok(true));
-    }
+        if allowed.is_none() && s.tool_access.earlier(self, ask, &permissions).is_some() {
+            allowed = Some(Allowed::Earlier);
+        }
+        if let Some(allowed) = allowed {
+            return Ok(Entry::Allowed(allowed));
+        }
+        if s.tool_access.pending.len() >= 64 {
+            return Err("CUSTOM_BUSY");
+        }
 
-    #[test]
-    fn restricted_provider_shell_never_runs_in_a_related_checkout() {
-        for auto_work in [false, true] {
-            let tmp = tempfile::tempdir_in(crate::tools::home().unwrap()).unwrap();
-            let root = tmp.path().canonicalize().unwrap();
-            let extra = root.join("sibling-infra");
-            let nested = extra.join("terraform/dev");
-            std::fs::create_dir_all(&nested).unwrap();
-            let gate = Gate::test_related_workspace(&root, &extra, auto_work);
-            if auto_work {
-                gate.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["requestedMode"] =
-                    json!("auto");
-            }
-            assert!(gate.permits_command(&json!({"cwd":gate.cwd,"command":"git status"})));
-            for raw in [
-                json!({"Cwd":nested, "CommandLine":"npm test"}),
-                json!({"cwd":extra, "command":"git diff --stat"}),
-                json!({"workingDirectory":extra, "command":"git status --short"}),
-                json!({"cwd":gate.cwd, "Cwd":extra, "command":"git status"}),
-                json!({"CommandLine":format!("git -C '{}' status --short", extra.display())}),
-                json!({"command":format!("cd '{}' && npm test", nested.display())}),
-            ] {
-                assert!(!gate.permits_command(&raw), "{raw}");
+        let id = uuid();
+        let mut card = json!({"id":id,"agent":key.agent,"taskId":task,"server":ask.server,
+            "kind":if ask.kind == Kind::GitHub { "shell" } else { ask.kind.name() },
+            "tool":key.request.in_one(),"rememberable":ask.once.is_none(),"expiresAt":after(self.limit)});
+        if let Some(access) = key.request.card_access() {
+            card["access"] = access;
+            card["command"] = json!(key.request.words);
+        }
+        if let Some(once) = &ask.once {
+            once.describe(&mut card);
+        }
+        if let Some(why) = ask.why {
+            card["capability"] = json!(ask.tool);
+            let space = |c: char| c.is_whitespace() && c != '\n';
+            card["why"] = json!(why.replace(space, " "));
+            if matches!(ask.tool, "testShell" | "fullAccess") {
+                card["checks"] = json!(ask.checks);
             }
         }
+        if ask.again {
+            card["again"] = json!(true);
+        }
+        spell_out(&mut card);
+        accounts::notify_approval(room(&s, &self.room)?);
+        // A conflict fallback cannot cross an interactive decision. Keep only
+        // a revision marker, never the prompt, credentials or an approval.
+        let room = find(&mut s.data, &self.room)?;
+        room["nativeRun"]["steps"][self.index]["approvalRevision"] = json!(id);
+        let (sender, receiver) = oneshot::channel();
+        s.tool_access.pending.push(Pending {
+            id: id.clone(),
+            batch: self.batch.clone(),
+            run_id: self.run_id.clone(),
+            index: self.index,
+            key,
+            request: card,
+            sender,
+        });
+        s.changed();
+        Ok(Entry::Waiting(id, receiver))
     }
 }
+
+fn after(limit: Duration) -> String {
+    (OffsetDateTime::now_utc() + limit)
+        .format(&Rfc3339)
+        .unwrap_or_default()
+}
+
+const CWD_KEYS: &[&str] = &[
+    "cwd",
+    "Cwd",
+    "CWD",
+    "workdir",
+    "workingDir",
+    "WorkingDir",
+    "workingDirectory",
+    "WorkingDirectory",
+    "working_directory",
+    "working_dir",
+];

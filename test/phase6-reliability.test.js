@@ -586,28 +586,19 @@ test('규칙 3: 세 공급자 설정에 권한 요청 도구가 붙고 MCP 다�
   assert.equal(res.result.content[0].text, 'testShell 허용');
 });
 
-test('화면 알림: 실행이 보류로 끝나면 완료가 아니라 보류와 필요한 권한을 알린다', async t => {
-  // 화면 모듈은 데스크톱 알림 여부를 document.hidden으로 정하므로 보이는 창으로 흉내 냅니다.
-  const hadDocument = 'document' in globalThis;
-  if (!hadDocument) {
-    globalThis.document = { hidden: false };
-    t.after(() => { delete globalThis.document; });
-  }
-  const { maybeNotify } = await import('../public/quota-ui.js');
-  const toasts = [];
+test('화면 알림: 실행이 보류로 끝나면 완료가 아니라 보류와 필요한 권한을 알린다', async () => {
+  const { sessionNotice } = await import('../public/page-title.js');
   const tasks = [
     { id: 't1', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' },
     { id: 't2', status: 'done' },
   ];
   const previous = { id: 'r1', name: '방', run: { id: 'run1', status: 'running' }, tasks };
   const next = { id: 'r1', name: '방', run: { id: 'run1', status: 'partial', stage: '완료 · 일부 확인 필요', taskIds: ['t1', 't2'] }, tasks };
-  maybeNotify(previous, next, false, { onToast: toast => toasts.push(toast) });
-  assert.equal(toasts.length, 1);
-  assert.equal(toasts[0].body, '이번 실행: 작업 1개 보류 · 테스트 명령 실행 권한이 꺼져 있음');
-  assert.equal(toasts[0].title, '방', '앱 안 알림 제목에는 앱 이름을 붙이지 않는다');
-  assert.equal(toasts[0].held, 1);
-  maybeNotify(previous, { ...next, run: { ...next.run, status: 'done', stage: '완료', taskIds: ['t2'] } }, false, { onToast: toast => toasts.push(toast) });
-  assert.equal(toasts[1].body, '완료', '보류가 없으면 단계 문구 그대로');
+  const held = sessionNotice(previous, next);
+  assert.equal(held.body, '테스트 실행이 허용되지 않아 확인하지 못했습니다.');
+  assert.equal(held.title, '방', '앱 안 알림 제목에는 앱 이름을 붙이지 않는다');
+  assert.notEqual(held.key, 'done');
+  assert.equal(sessionNotice(previous, { ...next, run: { ...next.run, status: 'done', stage: '완료', taskIds: ['t2'] } }).body, '요청을 마쳤습니다.');
 });
 
 test('화면 다듬기: 알림은 상태 줄과 대화 사이의 한 줄로 끼어들어 대화를 덮지 않고, 입력창의 공용 앵커 이름(--composer)을 덮어쓰지 않는다', async () => {
@@ -625,11 +616,9 @@ test('화면 다듬기: 알림은 상태 줄과 대화 사이의 한 줄로 끼�
   assert.match(html, /id="app-toast-view" class="quiet-button" hidden>보기</);
 });
 
-test('화면 다듬기: 보류가 여러 개면 채움 복구 버튼은 가장 최근 보류 하나에만, 작업 패널은 보류를 따로 센다', async () => {
+test('화면 다듬기: 보류가 여러 개면 작업 패널의 채움 복구 버튼은 가장 최근 보류 하나에만 두고, 보류를 따로 센다', async () => {
   const { readFile } = await import('node:fs/promises');
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  assert.match(app, /const latestHeldId = entries\.findLast\(/);
-  assert.match(app, /feedTaskId, entry\.id === latestHeldId\);/);
   assert.match(app, /enableRetryButton\(task, 'task-enable-retry', task\.id === latestHeldTaskId\)/);
   assert.match(app, /const isHeldTask = task => plan \? steps\.get\(task\.id\)\?\.attention : task\.status === 'blocked';/);
   assert.match(app, /const isActiveTask = task => task\.status !== 'done' && !isHeldTask\(task\);/);
@@ -643,9 +632,9 @@ test('사이드바: 확인 필요의 까닭이 보류 작업이면 보류 수를
   assert.equal(roomHeldCount({ tasks, run: { id: 'r', status: 'running', taskIds: ['t1', 't2'] } }), 0, '진행 중이면 세지 않는다');
   assert.equal(roomHeldCount({ tasks: [{ id: 't1', status: 'error' }], run: { id: 'r', status: 'partial', taskIds: ['t1'] } }), 0, '실패가 먼저');
   const { collectNeedsYouItems } = await import('../public/needs-you-ui.js');
-  const [item] = collectNeedsYouItems([{ id: 'a', name: '방', attention: 'review', held: 1 }]);
-  assert.equal(item.label, '보류');
-  assert.equal(collectNeedsYouItems([{ id: 'b', name: '방', attention: 'review' }])[0].label, '확인 필요');
+  const kinds = rooms => collectNeedsYouItems(rooms).map(item => item.kind);
+  assert.deepEqual(kinds([{ id: 'a', name: '방', attention: 'review', held: 1 }]), ['blocked'], '줄의 상태도 보류다');
+  assert.equal(kinds([{ id: 'b', name: '방', attention: 'review' }]).length, 1);
 });
 
 test('화면 다듬기: 작업 목록은 모든 항목의 버튼을 본문 아래 줄에 둔다', async () => {
@@ -660,7 +649,7 @@ test('화면 다듬기: 좁은 화면의 권한·gh 계정 메뉴 시트 규칙�
   const { readFile } = await import('node:fs/promises');
   const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
   const base = css.indexOf('.gh-account-menu:popover-open {\n  position: fixed;');
-  const sheet = css.indexOf('.permission-menu:popover-open,\n  .gh-account-menu:popover-open {\n    inset: auto 0 0 0;');
+  const sheet = css.indexOf('.permission-menu:popover-open,\n  .gh-account-menu:popover-open {\n    inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px));');
   assert.ok(base > 0 && sheet > base, '시트 규칙이 기본 규칙 뒤에 있어야 390px에서 덮어쓴다');
   assert.equal(css.indexOf(css.slice(sheet, sheet + 60)), sheet, '시트 규칙은 한 곳에만 둔다');
 });

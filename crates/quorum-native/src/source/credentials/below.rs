@@ -1,269 +1,12 @@
-//! A text can end the line behind the name of a secret and go on with the value
-//! in a line below. Comments can stand in between, and a diff, a report or a
-//! quotation puts signs of its own in front of every line.
-use super::{BLANKS, QUOTES, REACH, reach};
+//! A value in the lines below its name. It belongs there if it stands further
+//! to the right, or if the line with the name ends with an opening quote, a
+//! backslash or the start of a here-document. Tools put signs of their own in
+//! front of every line.
+use super::{BLANKS, QUOTES, REACH, Range, reach};
 
-// So many lines without a value can follow the one with the name.
-const BETWEEN: usize = 8;
-// A word with a number is shorter.
+// A word with a number is shorter: in a line with more, and all that is in it
 pub(super) const LONG: usize = 12;
-const COMMENTS: &[&str] = &["#", "//", "/*", "--", "<!--"];
-// What code puts around a text that is the value itself.
-const WRAPPERS: &[&str] = &[
-    "bytes",
-    "from",
-    "new",
-    "secret",
-    "secretbytes",
-    "secretstr",
-    "secretstring",
-    "some",
-    "str",
-    "string",
-];
-
-/// A value that stands below its name
-#[derive(Clone, Copy)]
-pub(super) struct Below {
-    /// Where it begins
-    pub at: usize,
-    /// The quote that the line with the name has opened
-    pub quote: Option<char>,
-    /// `value: ` stands in front of it.
-    pub keyed: bool,
-    /// The line with the name cannot end there.
-    pub sure: bool,
-}
-
-/// Where the value of the name is that begins at `name`. The line has to end at
-/// `from`, behind the sign of that name. If any line may follow it is `sure`,
-/// and otherwise the line has to belong to the one with the name.
-pub(super) fn find(
-    text: &str,
-    name: usize,
-    from: usize,
-    quoted: bool,
-    sure: bool,
-) -> Option<Below> {
-    let near = reach(&text[from..]);
-    let rest = &near[..near.find(['\n', '\r'])?];
-    // The sign of a removed line counts as a letter of the first word.
-    let signs = text[name..].bytes().take_while(|c| *c == b'-').count();
-    let above = || start_of_line(&text[..name + signs]);
-    let is_open = |quote| !quoted && above().is_some_and(|above| is_open(above, quote));
-    let way = Way::of(rest, text[..from].ends_with(BLANKS), is_open)?;
-    let above = above();
-    let mut lines = lines(text, above.unwrap_or_default(), from).take(BETWEEN);
-    let (line, at) = lines.find_map(|line| line.value().map(|at| (line, at)))?;
-    let value = &line.text[at..];
-    let begins = value.starts_with(QUOTES);
-    let of_value = behind_key(value);
-    if way.object && of_value.is_none() || way.call && !begins {
-        return None;
-    }
-    let further = above.is_none() || line.deeper || line.in_item;
-    let belongs = sure || way.sure || further || begins || only_value(value);
-    // `${name}` in front of a text
-    let behind = |value: &str| {
-        let part = value.strip_prefix("${").filter(|_| way.quote == Some('`'));
-        part.and_then(|part| part.find('}')).map(|end| end + 3)
-    };
-    let more = of_value.or_else(|| behind(value)).unwrap_or(0);
-    belongs.then_some(Below {
-        at: line.at + at + more,
-        quote: way.quote,
-        keyed: of_value.is_some(),
-        sure: way.sure,
-    })
-}
-
-/// How the end of a line leads to the next one.
-struct Way {
-    /// It cannot end there.
-    sure: bool,
-    /// `name: {`
-    object: bool,
-    /// `name = Secret(`
-    call: bool,
-    quote: Option<char>,
-}
-
-impl Way {
-    /// None if something else than a way to the next line stands here.
-    fn of(rest: &str, apart: bool, is_open: impl Fn(char) -> bool) -> Option<Self> {
-        let rest = without_type(without_comment(rest, apart)).trim();
-        // A shell and a program go on behind this sign.
-        let broken = rest.strip_suffix(['\\', '^']);
-        let rest = broken.unwrap_or(rest).trim_end();
-        let mark = rest.strip_prefix(['|', '>']);
-        let block = mark.is_some_and(|mark| mark.bytes().all(|c| b"+-0123456789".contains(&c)));
-        let signs = ['|', '>', '-', '+', '(', '[', '{', ' ', '\t'];
-        let inner = rest.trim_start_matches(signs);
-        let mut way = Self {
-            sure: broken.is_some() || block || rest.contains(['(', '[']),
-            object: rest.ends_with('{'),
-            call: false,
-            quote: None,
-        };
-        if block || inner.is_empty() {
-            return Some(way);
-        }
-        if let Some(name) = inner.strip_suffix(['(', '[']) {
-            let name = name
-                .trim_end_matches('!')
-                .rsplit(['.', ':', ' ', '&'])
-                .next();
-            let name = name.unwrap_or_default().to_ascii_lowercase();
-            way.call = true;
-            return WRAPPERS.contains(&name.as_str()).then_some(way);
-        }
-        // `f"""`
-        let letters = inner.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '$');
-        let quote = letters.chars().next().filter(|c| QUOTES.contains(c))?;
-        let quotes = matches!(letters.len(), 1 | 3) && letters.chars().all(|c| c == quote);
-        if !quotes || inner.len() - letters.len() > 2 {
-            return None;
-        }
-        if !is_open(quote) {
-            way.quote = Some(quote);
-            way.sure = true;
-        }
-        Some(way)
-    }
-}
-
-/// A line below a name, without the signs that its tool puts in front of it
-pub(super) struct Line<'a> {
-    pub at: usize,
-    pub text: &'a str,
-    /// It stands further to the right than the one with the name.
-    pub deeper: bool,
-    /// Or further than the sign of a list in front of the name
-    in_item: bool,
-}
-
-/// The lines below the one that begins with `above` and goes on at `from`.
-pub(super) fn lines<'a>(
-    text: &'a str,
-    above: &'a str,
-    from: usize,
-) -> impl Iterator<Item = Line<'a>> {
-    let mut next = from;
-    std::iter::from_fn(move || {
-        let start = next + text[next..].find(['\n', '\r'])? + 1;
-        next = start;
-        let line = text[start..].split(['\n', '\r']).next()?.trim_end();
-        let (ahead, own, list) = signs(above, line);
-        let bare = &line[own..];
-        let inner = bare.trim_start_matches(BLANKS);
-        Some(Line {
-            at: start + line.len() - inner.len(),
-            text: inner,
-            deeper: column(bare) > column(&above[ahead..]),
-            in_item: list && column(line) > column(above),
-        })
-    })
-}
-
-impl Line<'_> {
-    /// Where the value of the line begins. An empty line and a comment have
-    /// none.
-    fn value(&self) -> Option<usize> {
-        let mut rest = self.text;
-        let item = ["- ", "* "].iter().find_map(|sign| rest.strip_prefix(sign));
-        rest = item.unwrap_or(rest).trim_start_matches(BLANKS);
-        if COMMENTS.iter().any(|sign| rest.starts_with(sign)) {
-            rest = rest.trim_start_matches(|c: char| "#/*-<! \t".contains(c));
-            rest = Some(rest).filter(|rest| only_value(rest))?;
-        }
-        (!rest.is_empty()).then_some(self.text.len() - rest.len())
-    }
-}
-
-/// How long the same signs of a tool are in front of both lines, and whether
-/// the first one can also be an item of a list. Numbers and times change from
-/// line to line.
-fn signs(above: &str, line: &str) -> (usize, usize, bool) {
-    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-    // Numbers stand at the right of their column.
-    let gap = |text: &str| {
-        let rest = text.trim_start_matches(' ');
-        (digits(rest) > 0).then_some(text.len() - rest.len())
-    };
-    let (mut ahead, mut own, mut both) = (0, 0, (0, 0));
-    loop {
-        let (a, b) = (&above[ahead..], &line[own..]);
-        if let (Some(first), Some(second)) = (gap(a), gap(b)) {
-            ahead += first + digits(&a[first..]);
-            own += second + digits(&b[second..]);
-            continue;
-        }
-        let next = a.chars().next().filter(|c| b.starts_with(*c));
-        let Some(c) = next.filter(|c| !QUOTES.contains(c) && !"({".contains(*c)) else {
-            break;
-        };
-        ahead += c.len_utf8();
-        own += c.len_utf8();
-        if !c.is_alphanumeric() {
-            both = (ahead, own);
-        }
-    }
-    // Nothing but these signs
-    if own == line.len() {
-        return (ahead, own, false);
-    }
-    // Only one of both lines is new in a diff.
-    let (a, b) = (&above[both.0..], &line[both.1..]);
-    let of_diff = |line: &str| line.starts_with(['+', '-', ' ']);
-    if !of_diff(a) || !of_diff(b) {
-        return (both.0, both.1, false);
-    }
-    (both.0 + 1, both.1 + 1, a[1..].starts_with(BLANKS))
-}
-
-fn column(line: &str) -> usize {
-    let blanks = line.chars().take_while(|c| BLANKS.contains(c));
-    blanks.map(|c| if c == '\t' { 4 } else { 1 }).sum()
-}
-
-/// `"value": …` below `"password": {`, and how long that is
-fn behind_key(line: &str) -> Option<usize> {
-    let rest = line.trim_start_matches(QUOTES).strip_prefix("value")?;
-    let rest = rest.trim_start_matches(QUOTES).trim_start_matches(BLANKS);
-    let rest = rest.strip_prefix([':', '='])?.trim_start_matches(BLANKS);
-    Some(line.len() - rest.len())
-}
-
-/// `9f86d081884c7d65`, but not `BUILD_ID=9f86d081884c7d65` or `version2:`
-fn only_value(line: &str) -> bool {
-    let line = line.trim_end();
-    let name = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
-    let behind = line.trim_start_matches(name);
-    let setting = behind.starts_with(':')
-        || behind.starts_with('=') && !behind.trim_start_matches('=').is_empty();
-    line.len() >= LONG
-        && line.contains(|c: char| c.is_ascii_digit())
-        && !line.contains(char::is_whitespace)
-        && !setting
-}
-
-fn without_comment(line: &str, apart: bool) -> &str {
-    let signs = COMMENTS.iter().flat_map(|sign| line.match_indices(sign));
-    let begins = |at: &usize| match line[..*at].chars().next_back() {
-        Some(before) => before.is_whitespace(),
-        None => apart,
-    };
-    let comment = signs.map(|(at, _)| at).filter(begins).min();
-    &line[..comment.unwrap_or(line.len())]
-}
-
-/// `Type = value` behind `name: `
-fn without_type(line: &str) -> &str {
-    let part = |c: char| c.is_ascii_alphanumeric() || " _<>&'?[],|.".contains(c);
-    let parts = line.split_once('=');
-    let parts = parts.filter(|(kind, _)| kind.ends_with(' ') && kind.chars().all(part));
-    parts.map_or(line, |(_, value)| value)
-}
+const ALONE: usize = 10;
 
 /// The line up to here, unless that is a long way.
 pub(super) fn start_of_line(front: &str) -> Option<&str> {
@@ -287,19 +30,198 @@ pub(super) fn is_open(line: &str, quote: char) -> bool {
     quotes.count() % 2 == 1
 }
 
-/// Whether the line up to here ends in a text in quotes. A quote behind a
-/// backslash belongs to that text. In a text in a text the last quote tells
-/// more than their number.
-pub(super) fn is_quoted(front: &str) -> bool {
-    let line = start_of_line(front).map(|line| line.replace("\\\"", "").replace("\\'", ""));
-    let Some(line) = line else {
-        return false;
+/// `Some(`, `&[` or `b`, which can stand in front of a quote
+pub(super) fn wraps(front: &str) -> bool {
+    let part = |c: u8| c.is_ascii_alphanumeric() || b"_:.!&([".contains(&c);
+    front.ends_with(['(', '[', '&']) && front.bytes().all(part)
+        || ["", "@", "b", "br", "f", "r", "rb", "u"].contains(&front)
+}
+
+/// Where the text of the next line begins if this one ends here or with an
+/// opening bracket. That line has to belong to it if nobody is `sure`. Behind a
+/// backslash it does.
+pub(super) fn next_line(above: &str, rest: &str, sure: bool) -> Option<usize> {
+    let line = this_line(rest)?.trim_end();
+    let goes_on = line == "\\";
+    // YAML and code write these in front of a text in the lines below.
+    let ends = line.trim_start_matches(['|', '>', '-', '+', '(', '[']);
+    let call = !ends.is_empty() && !goes_on;
+    if call && !(line.ends_with(['(', '[']) && wraps(line)) {
+        return None;
+    }
+    let next = lines(above, rest).next()?;
+    let quoted = || is_quoted(&rest[next.at.clone()]);
+    let there = goes_on || (sure || next.belongs) && (!call || quoted());
+    there.then_some(next.at.start)
+}
+
+/// Whether this line could open a text. Not each of its places has to be tried.
+pub(super) fn opens(rest: &str) -> bool {
+    let quoted = |line: &str| line.trim_end_matches('\\').ends_with(QUOTES);
+    this_line(rest).is_some_and(|line| quoted(line.trim_end()) || line.contains("<<"))
+}
+
+/// The lines of a text that begins below this place: behind `"""`, `Some("\`
+/// or `$(cat <<EOF`. An `open` quote is the end of a text around the name.
+pub(super) fn opened(
+    above: &str,
+    rest: &str,
+    open: impl Fn(char) -> bool,
+) -> Option<Vec<Range<usize>>> {
+    let end = End::of(this_line(rest)?.trim_end(), open)?;
+    let mut found = Vec::new();
+    for Line { at, .. } in lines(above, rest).take_while(|line| line.at.start < REACH) {
+        let text = &rest[at.clone()];
+        if let Some(last) = end.find(text) {
+            let last = text[..last].trim_end().len();
+            found.extend((last > 0).then_some(at.start..at.start + last));
+            return Some(found);
+        }
+        found.push(at);
+    }
+    // Its end is missing or far away.
+    found.truncate(1);
+    Some(found)
+}
+
+/// What ends a text that begins in the next line
+enum End<'a> {
+    Quotes(&'a str),
+    Word(&'a str),
+}
+
+impl<'a> End<'a> {
+    fn of(line: &'a str, open: impl Fn(char) -> bool) -> Option<Self> {
+        if let Some(word) = document(line) {
+            return Some(Self::Word(word));
+        }
+        let line = line.strip_suffix('\\').unwrap_or(line);
+        let quote = line.chars().next_back().filter(|c| QUOTES.contains(c))?;
+        let (front, quotes) = line.split_at(line.trim_end_matches(quote).len());
+        // Two or six of them are an empty text.
+        let begins = !matches!(quotes.len(), 2 | 6) && wraps(front) && !open(quote);
+        begins.then(|| Self::Quotes(&quotes[..quotes.len().min(3)]))
+    }
+
+    fn find(&self, line: &str) -> Option<usize> {
+        match self {
+            Self::Quotes(quotes) => {
+                let mut ends = line.match_indices(quotes).map(|(at, _)| at);
+                ends.find(|at| !line[..*at].ends_with('\\'))
+            }
+            Self::Word(word) => {
+                let rest = line.strip_prefix(word)?;
+                (!rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')).then_some(0)
+            }
+        }
+    }
+}
+
+/// The word at the end of a here-document that begins in this line
+fn document(line: &str) -> Option<&str> {
+    let (command, word) = line.split_once("<<")?;
+    let called = command.trim_start_matches('"');
+    let word = match command {
+        // PHP has one more of these signs.
+        "" => word.trim_start_matches(['<', '-', '~']),
+        _ if called.starts_with("$(") || called.starts_with('`') => {
+            word.trim_start_matches(['-', '~', ' '])
+        }
+        _ => return None,
     };
-    let begins = |at: usize| {
-        let before = line[..at].chars().next_back();
-        let behind = line[at + 1..].chars().next();
-        before.is_none_or(|c| c.is_whitespace() || "=:,([{".contains(c))
-            && !behind.is_some_and(char::is_whitespace)
+    let word = word.trim_start_matches(['"', '\'', '\\']);
+    let end = word.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    let (word, rest) = word.split_at(end.unwrap_or(word.len()));
+    let named = word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    // The end of the document can stand in the same line of a text in a text.
+    (named && !rest.contains(word)).then_some(word)
+}
+
+/// The rest of this line if there is one below
+fn this_line(rest: &str) -> Option<&str> {
+    let near = reach(rest);
+    Some(&near[..near.find(['\n', '\r'])?])
+}
+
+/// The text of a line without what stands in front of it
+struct Line {
+    at: Range<usize>,
+    belongs: bool,
+}
+
+/// The lines below that are not empty
+fn lines<'a>(above: &'a str, rest: &'a str) -> impl Iterator<Item = Line> + 'a {
+    let mut end = 0;
+    let lines = rest.split_inclusive(['\n', '\r']).map(move |line| {
+        end += line.len();
+        (end - line.len(), line)
+    });
+    lines.skip(1).filter_map(move |(start, line)| {
+        let front = front(above, line);
+        // A changed line has a sign where the one above can have another front.
+        let rest = line[front..].strip_prefix(['+', '-']);
+        let rest = rest.unwrap_or(&line[front..]);
+        let text = rest.trim();
+        let at = start + line.len() - rest.trim_start().len();
+        // A message has its values between two of these lines.
+        let fence = text.starts_with("```");
+        (!text.is_empty() && !fence).then(|| Line {
+            at: at..at + text.len(),
+            belongs: belongs(&above[front..], rest) || in_list(above, line),
+        })
+    })
+}
+
+/// How much a tool has put in front of both lines: the sign of a diff, a number,
+/// a time or a name.
+pub(super) fn front(above: &str, line: &str) -> usize {
+    let same = |a: char, b: char| {
+        let both = |kind: fn(char) -> bool| kind(a) && kind(b);
+        a == b || both(|c| c.is_ascii_digit()) || both(|c| " +-:".contains(c))
     };
-    QUOTES.iter().any(|quote| is_open(&line, *quote)) || line.rfind(QUOTES).is_some_and(begins)
+    let (mut front, mut end) = (0, 0);
+    for (a, b) in above.chars().zip(line.chars()) {
+        if !same(a, b) {
+            break;
+        }
+        end += b.len_utf8();
+        if " \t+-:|>#*/".contains(b) {
+            front = end;
+        }
+    }
+    front
+}
+
+/// A line belongs to the one above if it stands further to the right, begins
+/// with a quote or is nothing but a value.
+fn belongs(above: &str, line: &str) -> bool {
+    let text = line.trim();
+    let value = text.len() >= ALONE
+        && text.contains(|c: char| c.is_ascii_digit())
+        && !text.contains(char::is_whitespace);
+    column(line) > column(above) || is_quoted(text) || value && !is_setting(text)
+}
+
+fn is_quoted(text: &str) -> bool {
+    let text = text.trim_start_matches(['b', 'f', 'r', 'u']);
+    text.starts_with(QUOTES)
+}
+
+/// Below `- name:` the text of the list stands under the name.
+fn in_list(above: &str, line: &str) -> bool {
+    let item = above.trim_start().starts_with("- ");
+    item && column(line) > column(above) && !is_setting(line.trim())
+}
+
+fn column(line: &str) -> usize {
+    let blanks = line.chars().take_while(|c| BLANKS.contains(c));
+    blanks.map(|c| if c == '\t' { 4 } else { 1 }).sum()
+}
+
+/// `BUILD_ID=9f86d081884c7d65` or `version2:`, but not `9f86d081884c7d65==`
+fn is_setting(text: &str) -> bool {
+    let name = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
+    let behind = text.trim_start_matches(name);
+    let assigned = behind.starts_with('=') && !behind.trim_start_matches('=').is_empty();
+    assigned || behind.starts_with(':')
 }

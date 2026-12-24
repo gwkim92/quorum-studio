@@ -26,11 +26,10 @@ test('citations-ui and diff-review-ui pure formatters format quotes, terminal ou
   assert.equal(isTestFilePath('src/index.js'), false);
 
   const reviewPrompt = formatDiffReviewPrompt([
-    { path: 'lib/app.js', lineNo: 42, code: 'const x = y;', note: 'null 가드 필요' },
+    { path: 'lib/app.js', lineNo: 42, code: '  const x = `y`;', note: 'null 가드 필요' }, { path: 'a.js', note: '지워 주세요' },
   ]);
-  assert.match(reviewPrompt, /1건/);
-  assert.match(reviewPrompt, /`lib\/app\.js:42`/);
-  assert.match(reviewPrompt, /null 가드 필요/);
+  // 파일 이름과 코드는 인용이고 의견만 사용자의 말입니다.
+  assert.equal(reviewPrompt, '변경 내용에 남긴 의견 2건을 반영해 고치고 확인해 주세요.\n\n> lib/app.js:42\n> const x = `y`;\n\nnull 가드 필요\n\n> a.js\n\n지워 주세요');
 });
 
 test('collectDiffRailEntries gathers chronological diff runs, deduplicates, and includes working tree', () => {

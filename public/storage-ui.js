@@ -1,7 +1,8 @@
-// 데이터 저장 상태 배너·백업 다이얼로그 컨트롤러입니다.
+// 저장 상태 배너와 설정 창의 프로젝트·백업·실행 통계 묶음을 맡습니다.
 import { authUrl } from './api-client.js';
 import { renderDiagnosticsSummary } from './diagnostics-ui.js';
 import { createRunMetricsController } from './metrics-ui.js';
+import { placeChildren } from './sidebar-ui.js';
 
 export function storageWarnings(state) {
   const warnings = [];
@@ -15,30 +16,25 @@ export function storageWarnings(state) {
   return warnings;
 }
 
-export function createStorageController({ $, node, openModal, togglePanel, statusText, api, runDate, quantity }) {
+const joined = (...parts) => parts.filter(Boolean).join(' · ');
+// 폴더 없이 만든 세션은 앱이 만든 general 폴더에 있습니다. 사용자가 고른 폴더가 아니므로 이름을 보이지 않습니다.
+// 프로젝트 목록에 있는 폴더는 호스트가 알려 줍니다(general). 목록에 없는 폴더(뺀 프로젝트의 백업 등)만 경로로 짐작합니다.
+const looksOwn = (path, rooms) => path.endsWith('/general') && !rooms.some(room => room.workspace === path);
+
+export function createStorageController({
+  $, node, button, openModal, togglePanel, statusText, api, runDate, quantity, pathBase, getRooms, openSession, onSessions,
+  isOwn = path => looksOwn(path, getRooms()),
+}) {
   let storageState;
   let storageBusy = false;
-  let storageOpener;
+  // 작업 사본 목록을 함께 주는 호스트만 사본을 지우고 백업에서 세션 하나를 복원할 수 있습니다.
+  let copies;
+  const backupRows = new Map();
+  const projectName = path => (isOwn(path) ? '' : pathBase(path));
   const runMetrics = createRunMetricsController({ container: $('run-metrics'), api, node });
-  // 같은 창 안에서 "데이터 백업"과 "실행 결과" 화면을 바꿉니다. 제목·설명도 화면에 맞춥니다.
-  const storageHint = $('storage-title').nextElementSibling;
-  const storageCopy = { title: $('storage-title').textContent, hint: storageHint?.textContent || '' };
-  let storageView = 'storage';
-
-  function setStorageView(view) {
-    storageView = view === 'metrics' ? 'metrics' : 'storage';
-    const metrics = storageView === 'metrics';
-    $('storage-dialog').querySelector('.storage-content').hidden = metrics;
-    $('run-metrics-view').hidden = !metrics;
-    statusText($('storage-title'), metrics ? '실행 결과' : storageCopy.title);
-    if (storageHint) statusText(storageHint, metrics ? '맡긴 실행을 얼마나 끝냈는지, 끝내지 못한 이유는 무엇인지 봅니다.' : storageCopy.hint);
-    for (const tab of $('storage-dialog').querySelectorAll('[data-hub-target]')) {
-      if (tab.dataset.hubTarget === storageView) tab.setAttribute('aria-current', 'page');
-      else tab.removeAttribute('aria-current');
-    }
-  }
 
   function storageSize(bytes) {
+    if (bytes >= 1024 ** 3) return quantity.format(bytes / 1024 ** 3) + ' GiB';
     if (bytes >= 1024 * 1024) return quantity.format(bytes / (1024 * 1024)) + ' MiB';
     return quantity.format(bytes / 1024) + ' KiB';
   }
@@ -54,13 +50,7 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
     badge.hidden = !warning;
     badge.classList.toggle('is-error', Boolean(warning?.error));
     badge.classList.toggle('is-recovered', Boolean(warning && !warning.error));
-    statusText(badge, warning ? '!' : '');
-    const trigger = $('open-storage');
-    if (trigger) {
-      const label = warning ? '데이터 백업 · 확인 필요' : '데이터 백업';
-      trigger.title = label;
-      trigger.setAttribute('aria-label', label);
-    }
+    statusText(badge, warning ? '확인 필요' : '');
     statusText($('storage-banner-title'), warning?.title || '');
     statusText($('storage-banner-detail'), warning?.detail || '');
 
@@ -86,15 +76,154 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
     }));
     statusText($('storage-backup-count'), String(backups.length));
     $('storage-backups-empty').hidden = backups.length > 0;
-    $('storage-backups').replaceChildren(...backups.map(backup => {
-      const item = node('li', 'storage-backup-item');
-      const link = node('a', 'message-task', '내려받기');
-      link.href = authUrl('/api/storage/backups/' + encodeURIComponent(backup.name));
-      link.download = backup.name;
-      link.setAttribute('aria-label', runDate(backup.createdAt) + ' 백업 내려받기');
-      item.append(node('strong', '', runDate(backup.createdAt)), node('span', 'storage-backup-meta', storageSize(backup.bytes)), link);
-      return item;
+    if (state.copies) {
+      if (!copies) backupRows.clear();
+      copies = state.copies;
+      renderCopies();
+    }
+    placeChildren($('storage-backups'), backups.map(backup => {
+      const row = backupRow(backup);
+      row.link.href = authUrl('/api/storage/backups/' + encodeURIComponent(backup.name));
+      return row.item;
     }));
+    for (const [name, row] of backupRows) if (!row.item.isConnected) backupRows.delete(name);
+  }
+
+  // 저장 소식이 올 때마다 같은 줄을 다시 써서, 펼쳐 둔 세션 목록과 초점이 그대로 남습니다.
+  function backupRow(backup) {
+    if (backupRows.has(backup.name)) return backupRows.get(backup.name);
+    const when = runDate(backup.createdAt);
+    const item = node('li', 'storage-backup-item');
+    const link = node('a', '', '내려받기');
+    link.download = backup.name;
+    link.setAttribute('aria-label', when + ' 백업 내려받기');
+    item.append(node('strong', '', when), node('span', 'storage-backup-meta', storageSize(backup.bytes)));
+    if (copies) {
+      const { toggle, panel } = sessionPicker(backup, when);
+      item.append(toggle, link, panel);
+    } else item.append(link);
+    backupRows.set(backup.name, { item, link });
+    return backupRows.get(backup.name);
+  }
+
+  // 백업에 든 세션 중 지금과 다른 것만 보입니다. 호스트는 지금 세션을 덮어쓰지 않고, 권한과 예약을 끈 세션을 따로 추가합니다.
+  function sessionPicker(backup, when) {
+    const panel = node('div', 'storage-sessions'), list = node('ul', 'storage-backups');
+    const note = node('p', 'field-hint'), problem = node('p', 'form-error');
+    note.setAttribute('role', 'status');
+    problem.setAttribute('role', 'alert');
+    panel.append(note, problem, list);
+    panel.hidden = true;
+    const toggle = button('quiet-button', '세션 복원', () => {
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+      if (!panel.hidden) load();
+    });
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-label', when + ' 백업에서 세션 복원');
+
+    async function load() {
+      list.replaceChildren();
+      statusText(problem, '');
+      statusText(note, '세션을 불러오는 중입니다…');
+      try {
+        const { sessions } = await api('/api/storage/sessions?backup=' + encodeURIComponent(backup.name));
+        const changed = sessions.filter(row => row.state !== 'same');
+        const same = sessions.length - changed.length;
+        list.replaceChildren(...changed.map(sessionRow));
+        statusText(note, changed.length
+          ? '지금 있는 세션은 바꾸지 않고 따로 추가합니다. 복원한 세션의 권한과 예약은 꺼져 있습니다.' + (same ? ` 지금과 같은 세션 ${same}개는 뺐습니다.` : '')
+          : same ? '이 백업의 세션은 모두 지금과 같습니다.' : '이 백업에는 세션이 없습니다.');
+      } catch (error) {
+        statusText(note, '');
+        statusText(problem, error.message || '백업을 읽지 못했습니다. 다른 백업을 골라 보세요.');
+      }
+    }
+
+    function sessionRow(row) {
+      const item = node('li', 'storage-backup-item');
+      const state = node('p', 'field-hint storage-item-note', row.text);
+      item.append(node('strong', '', row.name), node('span', 'storage-backup-meta', joined(projectName(row.project), `메시지 ${row.messages}개`, runDate(row.at))));
+      if (row.actions.includes('restore')) {
+        let restored = '';
+        const action = button('quiet-button', '복원', async () => {
+          if (restored) return openSession(restored);
+          action.disabled = true;
+          statusText(problem, '');
+          try {
+            const { room } = await api('/api/storage/sessions/restore', { backup: backup.name, id: row.id, confirmed: true });
+            await onSessions();
+            restored = room.id;
+            action.textContent = '세션 열기';
+            action.setAttribute('aria-label', room.name + ' 세션 열기');
+            state.textContent = '복원했습니다.';
+            statusText(note, `‘${room.name}’ 세션을 복원했습니다.`);
+          } catch (error) {
+            statusText(problem, error.message || '세션을 복원하지 못했습니다. 잠시 후 다시 시도하세요.');
+          } finally {
+            action.disabled = false;
+          }
+        });
+        action.setAttribute('aria-label', row.name + ' 세션 복원');
+        const actions = node('div', 'storage-item-actions');
+        actions.append(action);
+        item.append(actions);
+      }
+      item.append(state);
+      return item;
+    }
+    return { toggle, panel };
+  }
+
+  function renderCopies() {
+    const bytes = copies.reduce((sum, row) => sum + row.bytes, 0);
+    // 마지막 사본을 지운 뒤에는 무엇을 어디에 보관했는지 읽을 때까지 자리를 남깁니다.
+    $('storage-copies-section').hidden = !copies.length && !$('storage-copies-status').textContent;
+    statusText($('storage-copies-size'), copies.length ? copies.length + '개 · ' + copySize(bytes, copies.some(row => row.partial)) : '');
+    $('storage-copies').replaceChildren(...copies.map(copyRow));
+  }
+
+  // 큰 폴더는 다 재기 전에 답이 옵니다.
+  const copySize = (bytes, partial) => storageSize(bytes) + (partial ? ' 이상' : '');
+
+  function copyRow(row) {
+    const item = node('li', 'storage-backup-item');
+    const name = row.room || '세션 없음';
+    item.append(node('strong', '', name), node('span', 'storage-backup-meta', joined(projectName(row.project), runDate(row.at), copySize(row.bytes, row.partial))));
+    const actions = node('div', 'storage-item-actions');
+    if (row.state === 'waiting' && getRooms().some(room => room.id === row.roomId)) {
+      const open = button('quiet-button', '세션 열기', () => openSession(row.roomId));
+      open.setAttribute('aria-label', name + ' 세션 열기');
+      actions.append(open);
+    }
+    if (row.actions.includes('remove')) {
+      const remove = button('quiet-button', '지우기', () => removeCopy(row, name, remove));
+      remove.setAttribute('aria-label', name + ' 작업 사본 지우기');
+      actions.append(remove);
+    }
+    if (actions.childNodes.length) item.append(actions);
+    if (row.request) item.append(node('p', 'storage-item-request', row.request));
+    item.append(node('p', 'field-hint storage-item-note', row.text));
+    return item;
+  }
+
+  async function removeCopy(row, name, trigger) {
+    const waiting = row.state === 'waiting' ? '아직 프로젝트에 반영하지 않은 결과입니다. ' : '';
+    if (!window.confirm(`${waiting}‘${name}’의 작업 사본을 지울까요? 프로젝트에 없는 변경 내용은 복구용 파일로 보관합니다.`)) return;
+    trigger.disabled = true;
+    statusText($('storage-copies-error'), '');
+    statusText($('storage-copies-status'), '작업 사본을 지우는 중입니다…');
+    try {
+      const state = await api('/api/storage/copies/remove', { id: row.id, confirmed: true });
+      statusText($('storage-copies-status'), state.recoveryCopy
+        ? `작업 사본을 지웠습니다. 변경 내용은 앱 데이터 폴더의 ${state.recoveryCopy}에 보관했습니다.`
+        : '작업 사본을 지웠습니다. 프로젝트에 없는 변경 내용은 없었습니다.');
+      setStorageState(state);
+    } catch (error) {
+      trigger.disabled = false;
+      statusText($('storage-copies-status'), '');
+      statusText($('storage-copies-error'), error.message || '작업 사본을 지우지 못했습니다. 잠시 후 다시 시도하세요.');
+    }
   }
 
   async function refreshStorage(create = false) {
@@ -103,7 +232,6 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
     $('refresh-storage').disabled = $('create-backup').disabled = true;
     statusText($('storage-status'), create ? '백업을 만드는 중입니다…' : '');
     statusText($('storage-error'), '');
-    if (!create && storageView === 'metrics' && $('storage-dialog').open) runMetrics.refresh();
     try {
       const previous = storageState?.backups?.[0]?.name;
       const diagContainer = $('runtime-diagnostics-meta');
@@ -121,44 +249,126 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
         : '');
     } catch (error) {
       statusText($('storage-status'), '');
-      statusText($('storage-error'), error.message || '데이터 상태를 불러오지 못했습니다.');
+      statusText($('storage-error'), error.message || '백업 상태를 불러오지 못했습니다.');
     } finally {
       storageBusy = false;
       $('refresh-storage').disabled = $('create-backup').disabled = false;
     }
   }
 
-  function showStorage(event, view = 'storage') {
-    storageOpener = event?.currentTarget;
-    setStorageView(view);
+  function showStorage() {
     openModal($('storage-dialog'));
     togglePanel(null);
+    for (const id of ['storage-copies-status', 'storage-copies-error']) statusText($(id), '');
     refreshStorage();
   }
 
   $('open-storage').onclick = showStorage;
   $('open-storage-banner').onclick = showStorage;
   $('refresh-storage').onclick = () => refreshStorage();
-  // 설정 창들의 "실행 결과" 탭입니다. 다른 창에서 누르면 그 창을 닫고 이 창을 실행 결과 화면으로 엽니다.
-  for (const tab of document.querySelectorAll('[data-hub-target="metrics"]')) {
-    tab.addEventListener('click', event => {
-      const current = tab.closest('dialog');
-      if (current?.id === 'storage-dialog') {
-        if (storageView === 'metrics') return;
-        setStorageView('metrics');
-        runMetrics.refresh();
-        return;
-      }
-      current?.close();
-      showStorage(event, 'metrics');
-    });
-  }
-  $('storage-dialog').querySelector('[data-hub-target="storage"]')?.addEventListener('click', () => setStorageView('storage'));
   $('create-backup').onclick = () => refreshStorage(true);
-  $('storage-dialog').addEventListener('close', () => {
-    const opener = storageOpener?.getClientRects().length ? storageOpener : $('toggle-rooms');
-    opener.focus();
-  });
+  $('open-run-metrics').onclick = () => {
+    openModal($('run-metrics-view'));
+    runMetrics.refresh();
+  };
 
-  return { setStorageState, refreshStorage, showStorage };
+  return { setStorageState, refreshStorage, showStorage, canRestore: () => Boolean(copies) };
+}
+
+// 설정 창의 프로젝트 묶음입니다. 폴더를 찾지 못한 프로젝트를 다시 잇고, 쓰지 않는 프로젝트를 목록에서 뺍니다.
+// onProjects(목록)는 목록을 받을 때마다 부릅니다. 폴더가 없어지거나 돌아온 것을 호스트가 이때 알아냅니다.
+export function createProjectListController({ $, node, button, openModal, togglePanel, statusText, api, pathBase, canChoose, getRooms, onProjects }) {
+  let busy = false;
+  // 목록에 있는 폴더의 경로와, 앱이 만든 폴더인지입니다.
+  const known = new Map();
+  const isOwn = path => known.get(path) ?? looksOwn(path, getRooms());
+
+  function render(all) {
+    known.clear();
+    for (const { path, general } of all) known.set(path, general === true);
+    const projects = all.filter(project => project.actions.length || !project.general);
+    const missing = projects.some(project => project.status === 'missing');
+    $('open-projects').hidden = false;
+    $('projects-sidebar-badge').hidden = !missing;
+    statusText($('projects-sidebar-badge'), missing ? '확인 필요' : '');
+    $('projects-empty').hidden = projects.length > 0;
+    $('projects-list').replaceChildren(...projects.map(projectRow));
+    return onProjects(all);
+  }
+
+  function projectRow(project) {
+    const item = node('li', 'storage-backup-item');
+    const name = project.name || pathBase(project.path);
+    const act = (label, spoken, run) => {
+      const action = button('quiet-button', label, run);
+      action.setAttribute('aria-label', name + ' ' + spoken);
+      return action;
+    };
+    item.append(node('strong', '', name), node('span', 'storage-backup-meta', joined(`세션 ${project.rooms}개`, project.edits ? '편집 허용' : '읽기 전용')));
+    if (project.actions.includes('remove')) item.append(act('목록에서 빼기', '프로젝트를 목록에서 빼기', () => remove(project, name)));
+    item.append(node('p', 'field-hint storage-item-note', project.path));
+    if (project.status !== 'missing') return item;
+    item.append(node('p', 'project-problem', project.text));
+    const ways = node('div', 'project-ways');
+    if (project.actions.includes('relocate')) {
+      if (project.movedTo) {
+        ways.append(node('p', 'field-hint storage-item-note', '옮긴 폴더를 찾았습니다. ' + project.movedTo),
+          act('이 폴더로 연결', '프로젝트를 찾은 폴더로 연결', () => relocate(project, project.movedTo)));
+      }
+      if (canChoose) ways.append(act('다른 폴더 선택…', '프로젝트의 폴더 선택', () => relocate(project)));
+    }
+    if (project.actions.includes('reopen')) ways.append(act('다시 열기', '프로젝트 다시 열기', () => change(() => api('/api/projects/reopen', { id: project.id }), '프로젝트를 여는 중입니다…', '프로젝트를 다시 확인했습니다.')));
+    if (ways.childNodes.length) item.append(ways);
+    return item;
+  }
+
+  // 폴더가 바뀌면 이름도 바뀔 수 있어 문장에는 이름을 적지 않습니다.
+  function relocate(project, workspace) {
+    return change(() => api('/api/projects/relocate', { id: project.id, ...(workspace ? { workspace } : {}) }),
+      workspace ? '폴더를 연결하는 중입니다…' : 'Mac의 폴더 선택 창에서 폴더를 고르세요.', '프로젝트를 다시 연결했습니다.');
+  }
+
+  function remove(project, name) {
+    const sessions = project.rooms ? ` 세션 ${project.rooms}개도 목록에서 사라집니다.` : '';
+    if (!window.confirm(`‘${name}’ 프로젝트를 목록에서 뺄까요?${sessions} 폴더와 대화 기록은 지우지 않으며, 같은 폴더를 다시 추가하면 세션도 돌아옵니다.`)) return;
+    return change(() => api('/api/projects/remove', { id: project.id, confirmed: true }), '목록에서 빼는 중입니다…', `‘${name}’ 프로젝트를 목록에서 뺐습니다.`);
+  }
+
+  async function change(work, waiting, done) {
+    if (busy) return;
+    busy = true;
+    const controls = [$('refresh-projects'), ...$('projects-list').querySelectorAll('button')];
+    for (const control of controls) control.disabled = true;
+    statusText($('projects-error'), '');
+    statusText($('projects-status'), waiting);
+    try {
+      const answer = await work();
+      // 폴더 선택 창을 닫으면 바뀐 것이 없습니다.
+      if (answer.projects) await render(answer.projects);
+      statusText($('projects-status'), answer.projects ? done : '');
+    } catch (error) {
+      statusText($('projects-status'), '');
+      statusText($('projects-error'), error.message || '프로젝트 목록을 바꾸지 못했습니다. 잠시 후 다시 시도하세요.');
+    } finally {
+      busy = false;
+      for (const control of controls) control.disabled = false;
+    }
+  }
+
+  const refresh = () => change(() => api('/api/projects/list'), '', '');
+
+  function show() {
+    openModal($('projects-settings'));
+    togglePanel(null);
+    return refresh();
+  }
+
+  $('open-projects').onclick = show;
+  $('refresh-projects').onclick = refresh;
+
+  return {
+    show, isOwn,
+    // 이 목록을 주지 않는 호스트에서는 묶음을 숨긴 채로 둡니다.
+    start: () => api('/api/projects/list').then(({ projects }) => render(projects)).catch(() => {}),
+  };
 }

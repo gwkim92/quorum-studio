@@ -3,7 +3,7 @@ use crate::studio::classic;
 mod markdown;
 mod remote_policy;
 mod studio_access;
-use crate::{Result, media, projects::Projects, studio::Studio};
+use crate::{Result, errors, media, projects::Projects, studio::Studio};
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{Request, Response, body::Bytes, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -93,6 +93,7 @@ fn module_source(path: &str) -> Option<&'static str> {
         "/search-ui.js" => include_str!("../../../public/search-ui.js"),
         "/layout-rules.js" => include_str!("../../../public/layout-rules.js"),
         "/ui-format.js" => include_str!("../../../public/ui-format.js"),
+        "/run-state.js" => include_str!("../../../public/run-state.js"),
         "/markdown-text.js" => include_str!("../../../public/markdown-text.js"),
         "/api-client.js" => include_str!("../../../public/api-client.js"),
         "/markdown-it.js" => markdown::library()?,
@@ -142,6 +143,7 @@ fn classic_source(path: &str) -> Option<&'static str> {
         "page-title.js",
         "preview-ui.js",
         "project-board.js",
+        "project-cli-ui.js",
         "project-coordination.js",
         "project-followups.js",
         "project-mcp-ui.js",
@@ -155,6 +157,7 @@ fn classic_source(path: &str) -> Option<&'static str> {
         "search-ui.js",
         "session-mail.js",
         "sidebar-ui.js",
+        "silence-setting.js",
         "sound-ui.js",
         "storage-ui.js",
         "terminal-drawer-ui.js",
@@ -182,7 +185,7 @@ fn pairing_page(projects: &Projects, query: &str) -> Reply {
     let error = if query.is_empty() {
         ""
     } else {
-        r#"<p class="form-error" role="alert">연결 코드가 만료되었거나 이미 사용되었습니다. 맥에서 새 QR 코드를 생성하세요.</p>"#
+        r#"<p class="form-error" role="alert">연결 코드가 만료되었거나 이미 사용되었습니다. Mac에서 새 QR 코드를 만드세요.</p>"#
     };
     let page = include_str!("pair.html")
         .replace("${appVersion}", markdown::version())
@@ -310,13 +313,13 @@ impl Archive {
                                 .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
                         })
                 {
-                    return reply(403, "application/json", r#"{"error":"Forbidden"}"#);
+                    return classic::fail("FORBIDDEN");
                 }
                 let Ok(buf) = Limited::new(req.into_body(), 1024).collect().await else {
-                    return reply(413, "application/json", r#"{"error":"SIZE"}"#);
+                    return classic::fail("SIZE");
                 };
                 let Ok(body) = serde_json::from_slice::<Value>(&buf.to_bytes()) else {
-                    return reply(400, "application/json", r#"{"error":"INVALID_INPUT"}"#);
+                    return classic::fail("INVALID_INPUT");
                 };
                 return crate::installed_pair::pair(host, &path, &body).await;
             }
@@ -331,7 +334,8 @@ impl Archive {
                     return reply(
                         401,
                         "application/json",
-                        r#"{"error":"AUTH","localAuthRequired":true}"#,
+                        json!({"error":errors::text("AUTH"),"code":"AUTH","localAuthRequired":true})
+                            .to_string(),
                     );
                 }
                 let pass = if authenticated {
@@ -363,7 +367,7 @@ impl Archive {
                                 .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
                         })
                     {
-                        return reply(415, "application/json", r#"{"error":"CONTENT_TYPE"}"#);
+                        return classic::fail("CONTENT_TYPE");
                     }
                     let limit = if path.ends_with("/attachments") || path.contains("/mail") {
                         9 * 1024 * 1024
@@ -373,11 +377,11 @@ impl Archive {
                         48_000
                     };
                     let Ok(buf) = Limited::new(req.into_body(), limit).collect().await else {
-                        return reply(413, "application/json", r#"{"error":"SIZE"}"#);
+                        return classic::fail("SIZE");
                     };
                     match serde_json::from_slice::<Value>(&buf.to_bytes()) {
                         Ok(v) if v.is_object() => v,
-                        _ => return reply(400, "application/json", r#"{"error":"INVALID_INPUT"}"#),
+                        _ => return classic::fail("INVALID_INPUT"),
                     }
                 } else {
                     Value::Null
@@ -999,6 +1003,19 @@ mod tests {
         let text = std::str::from_utf8(&bytes).unwrap();
         assert!(!text.contains("private"));
         assert!(text.contains("검증") && text.contains("ok"));
+    }
+
+    #[tokio::test]
+    async fn an_old_pairing_code_names_the_place_of_the_next_one() {
+        let page = async |query: &str| {
+            let reply = pairing_page(&Projects::installed(), query);
+            let bytes = reply.into_body().collect().await.unwrap().to_bytes();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+        let error = "Mac에서 새 QR 코드를 만드세요.";
+        assert!(!page("").await.contains(error));
+        let old = page("code=0123456789ab").await;
+        assert!(old.contains(error) && !old.contains("맥에서"));
     }
 
     #[test]

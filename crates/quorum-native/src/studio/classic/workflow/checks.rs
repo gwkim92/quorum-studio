@@ -47,9 +47,9 @@ fn hook_grant(shared: &Shared, id: &str, n: &Value, cmd: &str) -> bool {
     {
         return false;
     }
-    let grant = current_access(room, live, &s.project);
+    let grant = held_access(room, live, &s.project);
     (n["verifyCommand"] == cmd && rooms::verification(room) == cmd)
-        || grant == n["nativeAccess"]
+        || grant.is_object()
             && ["allowTestShell", "fullAccess"].iter().any(|key| {
                 grant[*key] == true
                     && (!n["retryScope"].is_object() || n["retryScope"]["prior"][*key] == true)
@@ -78,6 +78,8 @@ pub(crate) async fn hooks(
     {
         return Ok(vec![]);
     }
+    // The work is finished by then. A stop only ends these commands.
+    let last = event == "postRun";
     let mut lines = Vec::new();
     for cmd in rows(&n["projectHooks"][event])
         .iter()
@@ -85,6 +87,10 @@ pub(crate) async fn hooks(
         .take(3)
     {
         if *rx.borrow() {
+            if last {
+                lines.push(format!("중단 · {cmd}"));
+                continue;
+            }
             return Err("STOPPED");
         }
         if cmd.is_empty()
@@ -105,6 +111,7 @@ pub(crate) async fn hooks(
                 Ok(v) if v["ok"] == true => "통과".to_owned(),
                 Ok(v) if v["status"] == "not_run" => "미완료".to_owned(),
                 Ok(v) => format!("실패 (종료 코드 {})", v["exitCode"].as_i64().unwrap_or(1)),
+                Err("STOPPED") if last => "중단".to_owned(),
                 Err("STOPPED") => return Err("STOPPED"),
                 Err(e) => format!("실행 실패 ({e})"),
             };
@@ -170,7 +177,7 @@ pub(in crate::studio) use receipts::ProofView;
 pub(crate) use receipts::{Handover, Offer, Ran, ReviewCache, ReviewProofs, Stamp, Target, Unrun};
 mod report;
 mod screen;
-pub(crate) use screen::look_again;
+pub(crate) use screen::{browser_review, look_again};
 mod tally;
 mod verdict;
 pub(super) use verdict::has_marker;
@@ -264,8 +271,21 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize, enabled: &[String]) ->
     } else {
         owner
     };
-    let key = format!("repair-quality-{}", count + 1);
+    // A round the user asked for keeps the earlier repair steps in the plan.
+    let number = rows(&n["steps"])
+        .iter()
+        .filter_map(|s| {
+            s["stepId"]
+                .as_str()?
+                .strip_prefix("repair-quality-")?
+                .parse()
+                .ok()
+        })
+        .max()
+        .unwrap_or(count);
+    let key = format!("repair-quality-{}", number.max(count) + 1);
     let report = json!({"verification":n["verification"],"outputs":n["quality"]});
+    let peer = json!(owner);
     let mut fix = step(
         &key,
         next,
@@ -282,6 +302,10 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize, enabled: &[String]) ->
         return Ok(false);
     }
     fix["dependsOn"] = steps[index]["dependsOn"].clone();
+    // Nobody reviews their own fix.
+    if steps[index]["agent"] == fix["agent"] {
+        steps[index]["agent"] = peer;
+    }
     link_repair(&mut steps[index], &key, None)?;
     steps.insert(index, fix);
     n["qualityRepairs"] = json!(count + 1);

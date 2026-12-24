@@ -1,12 +1,14 @@
 //! Own one CLI and its private Unix process group. The bridge supplies the
 //! provider's environment and keeps exclusive control of the three pipes.
 
+pub mod family;
 pub mod reaper;
 pub mod watchdog;
 
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use nix::errno::Errno;
@@ -19,11 +21,24 @@ const TERM_GRACE: Duration = Duration::from_millis(1200);
 const REAP_LIMIT: Duration = Duration::from_secs(1);
 const GROUP_POLL: Duration = Duration::from_millis(20);
 
+// macOS keeps a new pipe from other children only in a second step. A child
+// that starts in between holds it open, so one starts after the other.
+static START: Mutex<()> = Mutex::new(());
+
 pub struct AgentChild {
     pub stdin: ChildStdin,
     pub stdout: ChildStdout,
     pub stderr: ChildStderr,
     pub guard: ChildGuard,
+}
+
+/// What a signal to the owned group met.
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    Gone,
+    /// Every remaining member has exited and waits for its parent to collect it.
+    Dead,
+    Alive,
 }
 
 pub struct ChildGuard {
@@ -38,6 +53,7 @@ pub fn spawn(program: &Path, args: &[String], cwd: &Path) -> io::Result<AgentChi
 }
 
 pub fn spawn_command(mut command: Command, args: &[String], cwd: &Path) -> io::Result<AgentChild> {
+    let alone = START.lock().unwrap_or_else(PoisonError::into_inner);
     let child = command
         .args(args)
         .current_dir(cwd)
@@ -47,6 +63,7 @@ pub fn spawn_command(mut command: Command, args: &[String], cwd: &Path) -> io::R
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    drop(alone);
     // Never accept a group ID from the request or signal the bridge's group.
     let pid = child
         .id()
@@ -82,16 +99,21 @@ impl ChildGuard {
 
     // Once a group disappears its numeric ID could be reused. Disarm on
     // ESRCH instead of scheduling an unconditional delayed kill.
-    fn signal(&mut self, signal: Option<Signal>) -> io::Result<bool> {
+    fn signal(&mut self, signal: Option<Signal>) -> io::Result<Group> {
         let Some(group) = self.group else {
-            return Ok(false);
+            return Ok(Group::Gone);
         };
         match killpg(group, signal) {
-            Ok(()) => Ok(true),
+            Ok(()) => Ok(Group::Alive),
             Err(Errno::ESRCH) => {
                 self.disarm();
-                Ok(false)
+                Ok(Group::Gone)
             }
+            // macOS refuses a group in which every process has exited. While
+            // our own child is not reaped that is an open question for the
+            // caller. Afterwards only dead helpers are left, and on a busy
+            // machine launchd can need tens of milliseconds to collect them.
+            Err(Errno::EPERM) if self.child.id().is_none() => Ok(Group::Dead),
             Err(err) => Err(err.into()),
         }
     }
@@ -115,20 +137,18 @@ impl ChildGuard {
         let deadline = match self.kill_at {
             Some(deadline) => deadline,
             None => {
-                // macOS may return EPERM when the only group member is a
-                // zombie. Reap it and retry, never ignore a live group error.
+                let deadline = Instant::now() + TERM_GRACE;
+                // Our own child may be the dead member that macOS refuses to
+                // signal. Reap it and ask again, never ignore a live group.
                 if let Err(err) = self.signal(Some(Signal::SIGTERM)) {
                     if err.kind() != io::ErrorKind::PermissionDenied
-                        || !matches!(
-                            timeout_at(Instant::now() + GROUP_POLL, self.child.wait()).await,
-                            Ok(Ok(_))
-                        )
+                        || !matches!(timeout_at(deadline, self.child.wait()).await, Ok(Ok(_)))
                     {
                         return Err(err);
                     }
                     self.signal(Some(Signal::SIGTERM))?;
                 }
-                *self.kill_at.insert(Instant::now() + TERM_GRACE)
+                *self.kill_at.insert(deadline)
             }
         };
         if self.group.is_some() {
@@ -136,7 +156,7 @@ impl ChildGuard {
                 let status = result?;
                 // The leader exited. Give its helpers the rest of the same
                 // grace period, returning immediately when the group is gone.
-                while self.signal(None)? {
+                while self.signal(None)? != Group::Gone {
                     let now = Instant::now();
                     if now >= deadline {
                         break;
@@ -147,7 +167,10 @@ impl ChildGuard {
                     return Ok(status);
                 }
             }
-            self.signal(Some(Signal::SIGKILL))?;
+            // The command itself has finished, so this is no failure of it.
+            if self.signal(Some(Signal::SIGKILL))? == Group::Dead {
+                eprintln!("quorum process: finished helpers were not collected in time");
+            }
             self.disarm();
         }
         timeout_at(deadline + REAP_LIMIT, self.child.wait())

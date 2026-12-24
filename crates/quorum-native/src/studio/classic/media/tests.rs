@@ -248,6 +248,39 @@ fn room_local_save_detects_cross_room_mail_and_recovers_legacy_posts() {
     assert!(needs_settlement(&s.data, &next));
 }
 
+#[tokio::test]
+async fn an_answer_to_another_session_leaves_the_open_run_in_sight() {
+    let (_tmp, app) = fixture();
+    {
+        let mut s = app.lock().unwrap();
+        let mut data = s.data.clone();
+        find(&mut data, "room").unwrap()["nativeRun"] = json!({"id":"work","batch":"work",
+            "classic":true,"mode":"work","write":true,"status":"failed","error":"REVIEW_BLOCKED",
+            "steps":[{"stepId":"edit","role":"work","agent":"codex","write":true,"status":"done"},
+                {"stepId":"review","role":"review","agent":"claude","status":"failed",
+                 "error":"REVIEW_BLOCKED","dependsOn":["edit"]}]});
+        s.commit(data).unwrap();
+    }
+    let before = super::super::rooms::view(&app.lock().unwrap(), "room").unwrap();
+    let ask = json!({"action":"send","to":"room","kind":"question","text":"할인은 어디에 적용합니까?",
+        "requestReply":true});
+    mail::action(&app, "peer", &ask).unwrap();
+
+    // No CLI answers here. The driver had no turn on this thread yet.
+    let mut s = app.lock().unwrap();
+    let driver = s.active.remove("room").unwrap();
+    driver.stop.send_replace(true);
+    let mut data = s.data.clone();
+    let room = find(&mut data, "room").unwrap();
+    assert_eq!(room["nativeRun"]["mode"], "discuss");
+    room["nativeRun"]["status"] = json!("done");
+    s.commit(data).unwrap();
+    let after = super::super::rooms::view(&s, "room").unwrap();
+    assert_eq!(after["openRun"]["id"], "work");
+    assert_eq!(after["state"], before["state"]);
+    assert_eq!(after["openRun"]["outcome"], before["run"]["outcome"]);
+}
+
 #[test]
 fn mail_settles_only_the_approved_batch_once() {
     let mut data = json!({"rooms":[{"id":"room","messages":[]},{"id":"peer","messages":[

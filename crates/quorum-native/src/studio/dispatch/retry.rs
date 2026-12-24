@@ -64,10 +64,11 @@ impl Attempt<'_> {
         if room["nativeRun"]["batch"] == run["batch"]
             && room["nativeRun"]["steps"][index]["status"] == "running"
         {
-            if interruptible && reconnect::can_interrupt(room, index) {
+            let starts_again = interruptible && reconnect::can_interrupt(room, index);
+            if starts_again {
                 watch.interrupt_silent_step();
             }
-            room["nativeRun"]["steps"][index]["health"] = json!(health);
+            classic::silence::report(room, index, watch, health, starts_again);
             studio.changed();
         }
     }
@@ -83,20 +84,18 @@ impl Attempt<'_> {
         let Self {
             index, run, step, ..
         } = *self;
-        if reason == "SILENT_STALL" {
-            // The child has been reaped. Re-check the snapshot and live room before
-            // claiming a single recovery, without ever changing the task owner.
-            if unchanged
-                && retry.scoped
-                && !retry.private_session
-                && !*self.rx.borrow()
-                && latest.is_none()
-                && watch.silent_stall()
-                && reconnect::claim(self.shared, self.id, run, index, "SILENT_STALL", None)?
-            {
-                return Err("RESUME_SILENT");
-            }
-            return Err("TIMEOUT");
+        // The child has been reaped. Re-check the snapshot and live room before
+        // claiming a single recovery, without ever changing the task owner.
+        if reason == "SILENT_STALL"
+            && unchanged
+            && retry.scoped
+            && !retry.private_session
+            && !*self.rx.borrow()
+            && latest.is_none()
+            && watch.silent_stall()
+            && reconnect::claim(self.shared, self.id, run, index, "SILENT_STALL", None)?
+        {
+            return Err("RESUME_SILENT");
         }
 
         if unchanged
@@ -110,7 +109,8 @@ impl Attempt<'_> {
         }
         let failure = match reason {
             "QUOTA_LIMIT" => "QUOTA_INTERRUPTED",
-            "PROVIDER_ERROR" => "PROVIDER_REJECTED",
+            "PROVIDER_ERROR" | "LOGIN_REQUIRED" | "OVERLOADED" | "OFFLINE" | "CONTEXT_FULL"
+            | "MODEL_UNAVAILABLE" => "PROVIDER_REJECTED",
             _ => return Ok(()),
         };
         if unchanged
@@ -205,8 +205,10 @@ impl Attempt<'_> {
         if matches!(
             result,
             Err("PROVIDER_ERROR"
+                | "OVERLOADED"
                 | "INCOMPLETE"
                 | "TIMEOUT"
+                | "SILENT_STALL"
                 | "EMPTY_RESPONSE"
                 | "INVALID_RESPONSE"
                 | "OUTPUT_LIMIT")

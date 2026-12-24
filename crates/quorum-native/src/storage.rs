@@ -5,6 +5,7 @@ mod cloud;
 mod combined;
 mod encoding;
 mod import;
+mod ladder;
 mod snapshots;
 // These Rust-only modules have no dependency on the development N-API bridge.
 #[path = "../../quorum-storage/src/records.rs"]
@@ -18,10 +19,12 @@ use crate::{
 };
 use combined::{Combined, Member};
 use encoding::Encoded;
-pub(crate) use import::{import_room, prepare_import};
+pub(crate) use import::{import_room, prepare_import, share, share_room};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use snapshots::Kind;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, Weak},
@@ -64,7 +67,7 @@ struct HostEntry {
     status: Weak<Mutex<StatusSnapshot>>,
 }
 
-type Shared = Arc<Mutex<Group>>;
+pub(crate) type Shared = Arc<Mutex<Group>>;
 static HOSTS: LazyLock<Mutex<HashMap<PathBuf, HostEntry>>> = LazyLock::new(Default::default);
 
 fn host(root: &Path) -> Option<Shared> {
@@ -144,29 +147,42 @@ impl Group {
         crate::encode(combined.data(), true)
     }
 
+    fn position(&self, file: &Path) -> Result<usize> {
+        self.members
+            .iter()
+            .position(|member| member.file == file)
+            .ok_or("WRONG_PROJECT")
+    }
+
     fn sync(&mut self, file: &Path, data: &Value, encoded: Encoded) -> Result<()> {
-        let grouped = !self.members.is_empty();
-        let mut edited = None;
+        if self.members.is_empty() {
+            return self.write_common(Some(data), None, Encoded::default());
+        }
+        let position = self.position(file)?;
+        let change = self.members[position].accept(data, encoded);
+        let bytes = Encoded::combined(&self.members);
+        if bytes.bytes() > encoding::MAX_CACHED_BYTES {
+            self.members[position].encoded = Encoded::default();
+        }
+        // The prior aggregate must have reached disk before its database
+        // is eligible for a delta. Failed publishes leave all rows dirty.
+        let edited = change.filter(|_| !self.combined_error);
+        self.write_common(None, edited, bytes)
+    }
+
+    // A standalone store brings its own data. A host writes the common file
+    // first, once every registered project has reported its records.
+    fn write_common(
+        &mut self,
+        alone: Option<&Value>,
+        edited: Option<String>,
+        bytes: Encoded,
+    ) -> Result<()> {
+        let grouped = alone.is_none();
+        if grouped && !self.members.iter().all(Member::ready) {
+            return Ok(());
+        }
         let combined = if grouped {
-            let position = self
-                .members
-                .iter()
-                .position(|member| member.file == file)
-                .ok_or("WRONG_PROJECT")?;
-            let change = self.members[position].accept(data, encoded);
-            let ready = self.members.iter().all(Member::ready);
-            let bytes = Encoded::combined(&self.members);
-            if bytes.bytes() > encoding::MAX_CACHED_BYTES {
-                self.members[position].encoded = Encoded::default();
-            }
-            if !ready {
-                return Ok(());
-            }
-            // The prior aggregate must have reached disk before its database
-            // is eligible for a delta. Failed publishes leave all rows dirty.
-            if !self.combined_error {
-                edited = change;
-            }
             let combined = Combined::new(&mut self.members, HashMap::new())?;
             let destination = self.root.join("rooms.json");
             let text = bytes.envelope(combined.data())?;
@@ -179,7 +195,11 @@ impl Group {
         } else {
             None
         };
-        let snapshot = combined.as_ref().map_or(data, Combined::data);
+        let snapshot = combined
+            .as_ref()
+            .map(Combined::data)
+            .or(alone)
+            .ok_or("INVALID_STORE")?;
         if self.mirror.is_none() {
             self.mirror = snapshots::open_mirror(&self.root).ok();
         }
@@ -204,7 +224,7 @@ impl Group {
         if !self.interrupted.is_empty() {
             let originals = std::mem::take(&mut self.interrupted);
             if let Ok(text) = self.aggregate_backup(originals) {
-                let _ = self.checkpoint(&text);
+                let _ = self.checkpoint(&text, Kind::Automatic);
             }
         }
         // An empty installed host starts its hourly timer without storing
@@ -216,25 +236,35 @@ impl Group {
         if self.catalog.due(OffsetDateTime::now_utc())
             && (self.seen_rooms || self.catalog.has_entries())
         {
-            let backup = if grouped {
-                self.aggregate_backup(HashMap::new())
-            } else {
-                crate::encode(data, true)
+            let backup = match alone {
+                Some(data) => crate::encode(data, true),
+                None => self.aggregate_backup(HashMap::new()),
             };
             if let Ok(text) = backup {
-                let _ = self.checkpoint(&text);
+                let _ = self.checkpoint(&text, Kind::Automatic);
             }
         }
         Ok(())
     }
 
-    fn checkpoint(&mut self, text: &str) -> Result<()> {
+    // The list of projects changed without a new commit in any of them.
+    fn refresh(&mut self) {
+        if self.members.is_empty() {
+            return;
+        }
+        let bytes = Encoded::combined(&self.members);
+        self.combined_error = self.write_common(None, None, bytes).is_err();
+        self.publish_status();
+    }
+
+    fn checkpoint(&mut self, text: &str, kind: Kind) -> Result<()> {
         if self.mirror.is_none() {
-            self.catalog.error = "복구 기록을 저장할 수 없습니다. SQLite 저장소를 확인하세요.";
+            self.catalog.error =
+                "백업 파일(quorum.sqlite)을 열 수 없습니다. 저장 공간과 폴더 권한을 확인하세요.";
             self.publish_status();
             return Err("SAVE_FAILED");
         }
-        match self.catalog.create(&self.root, text) {
+        match self.catalog.create(&self.root, text, kind) {
             Ok(created) => {
                 if created || self.cloud.status() == "failed" {
                     self.cloud.submit(text);
@@ -290,20 +320,6 @@ pub(crate) fn register_host(root: &Path, selections: &[Selection]) -> Result<Sha
         Err("ENOENT") => (),
         Err(error) => return Err(error),
     }
-    // A matching, checksum-verified revision or an existing complete project
-    // roster must exist before replacing any corrupt aggregate. Keep the
-    // original inode for investigation once every project lock is held.
-    if group.preserve_combined
-        && !selections.iter().all(|s| {
-            s.data
-                .join("native-rooms.json")
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file())
-                || snapshots::recover(root, &s.root).is_some()
-        })
-    {
-        return Err("INVALID_STORE");
-    }
     if let Some(path) = selections.iter().find_map(|s| s.import.as_deref()) {
         group.imports = import::split(path, selections)?;
     }
@@ -322,6 +338,101 @@ pub(crate) fn register_host(root: &Path, selections: &[Selection]) -> Result<Sha
         },
     );
     Ok(shared)
+}
+
+fn record(root: &Path, project: &Path) -> PathBuf {
+    root.join("projects")
+        .join(folder_key(project))
+        .join("native-rooms.json")
+}
+
+fn change_members(root: &Path, change: impl FnOnce(&mut Group) -> Result<()>) -> Result<()> {
+    let shared = host(root).ok_or("STATE")?;
+    let mut group = shared.lock().map_err(|_| "STATE")?;
+    change(&mut group)
+}
+
+/// A project is about to open. Until it reported its records, or was set
+/// aside, the common file keeps its last complete state.
+pub(crate) fn enroll(root: &Path, project: &Path) -> Result<()> {
+    change_members(root, |group| {
+        let file = record(root, project);
+        if group.position(&file).is_err() {
+            group.members.push(Member::new(project, file));
+        }
+        Ok(())
+    })
+}
+
+/// The records of this project cannot be opened. Its last known section stays
+/// in the common file, so a save of another project never drops it.
+pub(crate) fn set_aside(root: &Path, project: &Path) -> Result<()> {
+    change_members(root, |group| {
+        let index = group.position(&record(root, project))?;
+        match recover(root, project, true) {
+            Some(known) => {
+                let rooms = known["rooms"].as_array().ok_or("INVALID_STORE")?;
+                let encoded = Encoded::prepare(rooms, vec![], encoding::MAX_CACHED_BYTES);
+                group.members[index].accept(&known, encoded);
+            }
+            None => {
+                group.members.remove(index);
+            }
+        }
+        group.refresh();
+        Ok(())
+    })
+}
+
+/// The project was removed from the list. Its own files stay where they are.
+pub(crate) fn forget(root: &Path, project: &Path) -> Result<()> {
+    change_members(root, |group| {
+        let file = record(root, project);
+        group.members.retain(|member| member.file != file);
+        group.refresh();
+        Ok(())
+    })
+}
+
+/// How many conversations of a set aside project the common file still has.
+pub(crate) fn known_rooms(root: &Path, project: &Path) -> usize {
+    let file = record(root, project);
+    host(root)
+        .and_then(|shared| {
+            let group = shared.lock().ok()?;
+            Some(group.members[group.position(&file).ok()?].rooms())
+        })
+        .unwrap_or_default()
+}
+
+/// The sessions of a backup by the folder of their project. Those of a
+/// backup from the Node host name it themselves, or belong to `general`.
+pub(crate) fn sessions<'a>(data: &'a Value, general: &Path) -> Vec<(PathBuf, Vec<&'a Value>)> {
+    let rooms = data["rooms"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut found: Vec<(PathBuf, Vec<&Value>)> = Vec::new();
+    if let Some(sources) = data["nativeSources"].as_object() {
+        for path in data["projects"].as_object().into_iter().flatten() {
+            let path = PathBuf::from(path.0);
+            let at = &sources.get(&folder_key(&path)).unwrap_or(&Value::Null);
+            let bound = |key: &str| at[key].as_u64().and_then(|at| usize::try_from(at).ok());
+            let range = bound("first").zip(bound("end"));
+            if let Some(rooms) = range.and_then(|(first, end)| rooms.get(first..end)) {
+                found.push((path, rooms.iter().collect()));
+            }
+        }
+        return found;
+    }
+    for room in rooms {
+        let path = match room["workspace"].as_str() {
+            Some(path) if !path.is_empty() => Path::new(path),
+            _ => general,
+        };
+        match found.iter_mut().find(|(known, _)| known == path) {
+            Some((_, rooms)) => rooms.push(room),
+            None => found.push((path.to_owned(), vec![room])),
+        }
+    }
+    found
 }
 
 fn extract(data: &mut Value, project: &Path) -> Result<Value> {
@@ -375,19 +486,23 @@ fn recover(root: &Path, project: &Path, grouped: bool) -> Option<Value> {
     snapshots::recover(root, project)
 }
 
-pub(crate) fn recoverable(store: &Path, project: &Path) -> bool {
-    let Some(root) = store.parent().and_then(Path::parent) else {
-        return false;
-    };
-    store == root.join("projects").join(folder_key(project))
-        && recover(root, project, true).is_some()
-}
-
 pub(crate) struct Store {
     file: PathBuf,
     group: Shared,
     grouped: bool,
+    /// What the file held after the last successful read or write, and what a
+    /// failed write may have left there.
+    known: String,
+    attempted: String,
     pub save_error: &'static str,
+}
+
+// The checksum inside a valid file, else that of the whole text.
+fn fingerprint(raw: &str) -> String {
+    quorum_store::validate_store(raw)
+        .ok()
+        .and_then(|value| value["checksum"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{:x}", Sha256::digest(raw)))
 }
 
 impl Store {
@@ -406,15 +521,32 @@ impl Store {
             file: file.to_owned(),
             group: shared.unwrap_or_else(|| Arc::new(Mutex::new(Group::new(dir)))),
             grouped,
+            known: String::new(),
+            attempted: String::new(),
             save_error: "",
         }
     }
-    pub fn open(&self, project: &Path, import: bool) -> Result<Option<Value>> {
+
+    /// For a project without records. It keeps the common file of the host in
+    /// use, but has no part in it.
+    pub fn none(file: &Path, group: Shared) -> Self {
+        Self {
+            file: file.to_owned(),
+            group,
+            grouped: true,
+            known: String::new(),
+            attempted: String::new(),
+            save_error: "",
+        }
+    }
+
+    pub fn open(&mut self, project: &Path, import: bool) -> Result<Option<Value>> {
         let missing = match quorum_files::read(&self.file) {
             Ok(raw) => {
                 if import {
                     return Err("NOT_EMPTY");
                 }
+                self.known = fingerprint(&raw);
                 match quorum_store::validate_store(&raw) {
                     Ok(mut value) => {
                         if value["nativeProject"].as_str() != project.to_str() {
@@ -515,38 +647,43 @@ impl Store {
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub fn attach_host(&mut self, root: &Path, project: &Path, data: &Value) -> Result<()> {
-        let file = root
-            .join("projects")
-            .join(folder_key(project))
-            .join("native-rooms.json");
-        if self.file != file {
+        if self.file != record(root, project) {
             return Err("WRONG_PROJECT");
         }
-        let shared = host(root).ok_or("STATE")?;
-        {
-            let mut group = shared.lock().map_err(|_| "STATE")?;
-            if !group.members.iter().any(|member| member.file == file) {
-                group.members.push(Member::new(project, file));
-            }
-        }
-        self.group = shared;
+        enroll(root, project)?;
+        self.group = host(root).ok_or("STATE")?;
         self.grouped = true;
         self.saved(data);
         Ok(())
     }
 
-    pub fn verify_retry(&self, committed: &Value) -> Result<()> {
-        let raw = quorum_files::read(&self.file).map_err(|_| "SAVE_FAILED")?;
-        let mut disk = quorum_store::validate_store(&raw).map_err(|_| "SAVE_FAILED")?;
-        disk.as_object_mut()
-            .ok_or("SAVE_FAILED")?
-            .shift_remove("checksum");
-        if &disk != committed {
-            return Err("SAVE_FAILED");
+    /// These saved records moved to the place of the new project folder.
+    pub fn relocate(&mut self, project: &Path, file: &Path, data: &Value) -> Result<()> {
+        if self.grouped {
+            let mut group = self.group.lock().map_err(|_| "STATE")?;
+            let index = group.position(&self.file)?;
+            group.members[index] = Member::new(project, file.to_owned());
         }
+        self.file = file.to_owned();
+        self.known = fingerprint(&quorum_files::read(file)?);
+        self.saved(data);
         Ok(())
+    }
+
+    /// Only records that this process wrote or read may be replaced. Memory
+    /// is no measure for that: live progress changes it without a save.
+    pub fn verify_retry(&self) -> Result<()> {
+        let found = match quorum_files::read(&self.file) {
+            Ok(raw) => fingerprint(&raw),
+            Err("ENOENT") => return Ok(()),
+            Err(_) => return Err("SAVE_FAILED"),
+        };
+        if found == self.known || found == self.attempted {
+            Ok(())
+        } else {
+            Err("SAVE_FAILED")
+        }
     }
 
     pub fn failed(&mut self, code: &str) {
@@ -578,14 +715,39 @@ impl Store {
         };
         // No other Studio may publish this project while we hold its lock.
         // Retain no candidate bytes if the authoritative write fails.
-        quorum_files::write(&self.file, &encoded.envelope(data)?)?;
+        let text = encoded.envelope(data)?;
+        let (_, checksum) = text.rsplit_once(r#""checksum":""#).ok_or("INVALID_STORE")?;
+        let checksum = checksum.trim_end_matches(r#""}"#).to_owned();
+        if let Err(code) = quorum_files::write(&self.file, &text) {
+            self.attempted = checksum;
+            return Err(code);
+        }
+        self.known = checksum;
         self.publish(data, encoded);
         Ok(())
     }
 
-    #[cfg(any(test, target_os = "macos"))]
     pub fn saved(&mut self, data: &Value) {
         self.publish(data, Encoded::default());
+    }
+
+    /// This session is about to go. Only a backup can bring it back.
+    pub fn preserve(&self, data: &Value, room: &Value) {
+        let empty = |key: &str| room[key].as_array().is_none_or(Vec::is_empty);
+        let Ok(mut group) = self.group.lock() else {
+            return;
+        };
+        if empty("messages") && empty("tasks") || group.catalog.holds(&group.root, room) {
+            return;
+        }
+        let text = if self.grouped {
+            group.aggregate_backup(HashMap::new())
+        } else {
+            crate::encode(data, true)
+        };
+        if let Ok(text) = text {
+            let _ = group.checkpoint(&text, Kind::Automatic);
+        }
     }
 
     fn publish(&mut self, data: &Value, encoded: Encoded) {
@@ -608,10 +770,11 @@ pub(crate) fn status(root: &Path) -> Result<Value> {
     let snap = snapshot.lock().map_err(|_| "STATE")?;
     Ok(snap.render())
 }
+/// A backup that the user asked for.
 pub(crate) fn backup(root: &Path, text: &str) -> Result<()> {
     let shared = host(root).ok_or("STATE")?;
     let mut group = shared.lock().map_err(|_| "STATE")?;
-    group.checkpoint(text)
+    group.checkpoint(text, Kind::Manual)
 }
 pub(crate) fn export(root: &Path) -> Result<String> {
     let shared = host(root).ok_or("STATE")?;

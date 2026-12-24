@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn digest(bytes: impl AsRef<[u8]>) -> String {
+pub(super) fn digest(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -23,7 +23,7 @@ fn read(path: &Path) -> Result<Value> {
     }
 }
 
-fn room(s: &Studio, id: &str) -> Result<bool> {
+pub(super) fn room(s: &Studio, id: &str) -> Result<bool> {
     let r = s.data["rooms"]
         .as_array()
         .ok_or("INVALID_STORE")?
@@ -84,6 +84,11 @@ fn describe(mut info: Value, choice: &Value) -> Result<Value> {
             }
         }
     }
+    for shown in ["servers", "localFiles"] {
+        if let Some(value) = info.get_mut(shown) {
+            spell_out(value);
+        }
+    }
     info["fingerprints"] = choice["fingerprints"].clone();
     Ok(info)
 }
@@ -99,7 +104,7 @@ pub(super) fn chosen_blender(s: &Studio, id: &str) -> Result<bool> {
 // File identity and timestamps alone miss same-size rewrites within the
 // filesystem's clock granularity. Bind every reviewed local file to its
 // actual contents and location, including command-line script arguments.
-fn file_stamp(root: &Path, path: &Path) -> Result<(String, String)> {
+pub(super) fn file_stamp(root: &Path, path: &Path) -> Result<(String, String)> {
     use nix::fcntl::OFlag;
     let target = path.canonicalize().map_err(|_| "CUSTOM_CHANGED")?;
     let relative = target
@@ -545,6 +550,33 @@ mod tests {
             append_project(&changed, &prior["hash"], &mut vec![]),
             Err("CUSTOM_CHANGED")
         );
+    }
+
+    #[test]
+    fn the_card_of_a_server_spells_out_characters_that_nobody_can_see() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let runner = root.join("runner");
+        fs::write(&runner, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&runner, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join("ser\u{200b}ver.js"), "").unwrap();
+        let spec = json!({"mcpServers":{
+            "local":{"command":"./runner","args":["ser\u{200b}ver.js","--as=\u{2060}x"]}}});
+        fs::write(root.join(".mcp.json"), spec.to_string()).unwrap();
+        let info = inspect(&root, &Value::Null).unwrap();
+        let card = describe(info.clone(), &Value::Null).unwrap();
+        let shown = root.join("ser\\u{200b}ver.js");
+        assert_eq!(
+            card["servers"][0]["args"],
+            json!([shown, "--as=\\u{2060}x"])
+        );
+        assert_eq!(card["localFiles"][1]["path"], "ser\\u{200b}ver.js");
+        // The decision and the start keep the exact text.
+        assert_eq!(
+            info["servers"][0]["args"],
+            json!([root.join("ser\u{200b}ver.js"), "--as=\u{2060}x"])
+        );
+        assert_eq!(card["hash"], info["hash"]);
     }
 
     #[test]

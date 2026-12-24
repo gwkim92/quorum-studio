@@ -83,7 +83,7 @@ test('isolated mixed review repairs a confirmed defect once and keeps the skippe
     assert.fail('Timed out waiting for the isolated review');
   }
   function retry(room) {
-    assert.equal(room.run.error,'REVIEW_BLOCKED');
+    assert.equal(room.run.outcome.code,'REVIEW_BLOCKED');
     assert.equal(git('rev-parse','HEAD'),base);
     assert.equal(ledger(workspace),'initial\n');
     const failure = room.messages.findLast(m => m.runId === room.run.id && m.failure?.retryable);

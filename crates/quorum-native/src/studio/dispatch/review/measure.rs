@@ -25,6 +25,12 @@ impl Measured {
         self.ran.as_ref().map(|ran| ran.state.as_ref())
     }
 
+    /// How the output of a failure ends, for the agent that repairs it.
+    pub(super) fn ending(&self) -> Option<String> {
+        let output = &self.checked.output;
+        (self.result["status"] == "failed" && !output.is_empty()).then(|| output.clone())
+    }
+
     /// The next run then knows what was open before it, without a check of its
     /// own.
     pub(super) fn remember(&self, shared: &Shared, id: &str) -> Result<()> {

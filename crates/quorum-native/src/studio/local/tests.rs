@@ -1,4 +1,3 @@
-mod questions;
 use super::*;
 use crate::{
     projects::Projects,
@@ -32,6 +31,31 @@ fn fixture_in(tmp: tempfile::TempDir) -> (tempfile::TempDir, Shared, PathBuf, Va
     );
     drop(s);
     (tmp, app, project, run)
+}
+
+#[test]
+fn a_session_that_brings_its_result_in_takes_no_permission_from_another_one() {
+    let (_tmp, app, project, mut run) = fixture();
+    let mut grant = json!({"workspace":project,"fullAccess":false,"allowTestShell":true});
+    run["steps"][0] = json!({"role":"review","write":false,"status":"running","agent":"codex"});
+    run["nativeAccess"] = grant.clone();
+    grant["roomId"] = json!("one");
+    grant["computerUse"] = json!(true);
+    let mut s = app.lock().unwrap();
+    s.data["rooms"][0]["nativeRun"] = run;
+    s.data["rooms"][0]["nativeClassicAccess"] = grant;
+    s.active.insert(
+        "two".to_owned(),
+        Live::new(tokio::sync::watch::channel(false).0),
+    );
+    for stage in ["review", "preparing", "merging", "cleanup"] {
+        s.data["rooms"][1]["nativeRun"] = json!({"id":"other","status":"running","stage":stage});
+        assert_eq!(s.changing_checkout(), stage != "review", "{stage}");
+        let (scope, _) = devtools::agent_grant(&s, "one", 0, &project).expect(stage);
+        assert_eq!(scope, devtools::CommandScope::ReadOnlyVerify);
+        #[cfg(target_os = "macos")]
+        browser_run(&s, "one", &project).expect(stage);
+    }
 }
 
 #[tokio::test]
@@ -1334,8 +1358,13 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
             "expected allowed: {allowed}"
         );
     }
+    assert_eq!(
+        work_gate
+            .ask("명령 실행", "git push origin main", true)
+            .await,
+        Err("PERMISSION_REQUIRED")
+    );
     for blocked in [
-        "git push origin main",
         "./fixture-tool verify",
         "curl https://example.test",
         "node -e 'process.exit(0)'",
@@ -1382,7 +1411,6 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
         "ssh prod",
         "docker ps",
         "launchctl list",
-        "git push origin main",
     ] {
         assert_eq!(
             work_gate.ask("명령 실행", blocked, true).await,
@@ -1390,7 +1418,7 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
             "expected external command blocked: {blocked}"
         );
     }
-    for denied in ["git push --force origin main", "sudo ls"] {
+    for denied in ["git push origin main", "sudo ls"] {
         assert_eq!(
             work_gate.ask("명령 실행", denied, true).await,
             Err("PERMISSION_REQUIRED"),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { composeStage, isTaskRunning, runTasks, workflowGroups, workflowProgress } from '../public/layout-rules.js';
+import { isTaskRunning, runTasks, workflowGroups, workflowProgress } from '../public/layout-rules.js';
 
 function steps(statuses, workflowId = 'plan') {
   return statuses.map((status, index) => ({
@@ -48,9 +48,6 @@ test('독립 단계가 실행 중이면 별도로 표시하고 대기하는 후�
   assert.deepEqual(plan.steps[4].pending, ['s1', 's3']);
   tasks[3].status = 'done';
   assert.equal(workflowProgress(tasks).focus.number, 2);
-  const summary = composeStage({ run: { status: 'partial', stage: '확인 필요', workflowId: 'plan' }, tasks });
-  assert.equal(summary.text, '계획 2/5단계 완료 · 1개 확인 필요 · 2개 선행 단계 대기');
-  assert.equal(summary.failed, true);
 });
 
 test('선행 단계 수동 완료 후 종속 단계가 재개 가능해지고 누락된 선행 단계는 계속 대기한다', () => {
@@ -70,16 +67,4 @@ test('완료된 계획에는 재개할 단계가 없다', () => {
   const plan = workflowProgress(steps(['done', 'done']));
   assert.equal(plan.focus, undefined);
   assert.equal(plan.done, plan.total);
-});
-
-test('실행 상태는 권한 요청과 장시간 무응답, 모델 대기, 정상 작업을 구분한다', async () => {
-  const { executionHealth } = await import('../public/layout-rules.js');
-  const run = { status: 'running', progress: {
-    codex: { kind: 'executing', health: 'stalled' }, claude: { kind: 'waiting' }, anti: { kind: 'editing' },
-  } };
-  assert.deepEqual(executionHealth(run).map(s => s.state), ['stalled', 'waiting', 'active']);
-  run.mcpPermissions = [{agent:'codex'}];
-  assert.equal(executionHealth(run)[0].state, 'approval');
-  run.status = 'stopped';
-  assert.deepEqual(executionHealth(run), []);
 });

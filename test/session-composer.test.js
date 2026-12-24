@@ -3,7 +3,6 @@ import test from 'node:test';
 import { builtInConsensusCommands, matchConsensusSlash } from '../lib/consensus.js';
 import { builtInAutopilotCommands, matchAutopilotSlash } from '../lib/ship-pipeline.js';
 import { commandBodyStart, composerCommands, composerRequest, directWorkDraft } from '../public/composer-extras.js';
-import { composeStage } from '../public/layout-rules.js';
 
 const room = { workspace: '/project', enabledAgents: ['codex'] };
 const commands = [...builtInConsensusCommands, ...builtInAutopilotCommands, { name: 'local', description: '프로젝트 명령' }];
@@ -139,21 +138,3 @@ test('인용문은 명령이 되지 않고 명시적 검토·자동화·프로�
   assert.equal(matchConsensusSlash(composerRequest('/review', { room, citations }).text).preset, 'review');
 });
 
-test('검증 시작·통과·보류·실패를 구분하고 단순 완료나 일부 성공을 통과로 표시하지 않는다', () => {
-  const run = { mode: 'work', requestedMode: 'auto', workflowId: 'w', status: 'done', stage: '완료' };
-  const implement = { stepId: 'a', status: 'done' };
-  const check = { phase: 'verify', automaticCheck: true, stepId: 'b', dependsOn: ['a'] };
-  const result = (status, patch = {}) => composeStage({ run: { ...run, ...patch }, tasks: [implement, { ...check, status }] });
-  const busy = composeStage({ run: { ...run, status: 'running' }, tasks: [implement, { ...check, status: 'running' }], busy: true });
-  assert.equal(busy.text, '결과 검증 중');
-  assert.doesNotMatch(composeStage({ run, tasks: [implement] }).text, /검증 통과/);
-  assert.equal(result('done').text, '2/2단계 완료 · 검증 통과');
-  for (const status of ['queued', 'unverified', 'blocked', 'stopped']) {
-    assert.match(result(status, { status: 'partial' }).text, /검증 미완료/);
-  }
-  assert.equal(result('error').failed, true);
-  assert.match(result('done', { verification: { ok: false } }).text, /검증 실패/);
-  assert.match(result('done', { quality: { ok: false } }).text, /검증 실패/);
-  assert.match(result('done', { status: 'partial' }).text, /검증 미완료/);
-  assert.equal(composeStage({ run: { ...run, verification: { ok: true } } }).text, '검증 통과');
-});

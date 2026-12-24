@@ -104,8 +104,7 @@ pub(super) async fn isolated(
 
 async fn isolated_changes(root: &Path, base: &str) -> Result<Changes> {
     async fn list(root: &Path, args: &[&str]) -> Result<String> {
-        let args = crate::undo::up_to_inner(args);
-        let args = [devtools::VERIFY_GIT_OPTIONS, &args].concat();
+        let args = [devtools::VERIFY_GIT_OPTIONS, args].concat();
         let (raw, truncated) = crate::tools::git_bytes(root, &args, 256 * 1024).await?;
         if truncated {
             return Err(LIMIT);

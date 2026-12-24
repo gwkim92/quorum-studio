@@ -73,7 +73,7 @@ export async function connectBrowser(node, authorized, api) {
   head.append(node('span','등록 요청 · 5분간 유효'),copy);
   box.append(head,request);
   const command = node('code','quorum-native trust-browser PRIVATE_DIR','local-auth-command-text');
-  guide.append(text('이 컴퓨터의 터미널에서 PRIVATE_DIR을 호스트 설정 폴더 경로로 바꿔 실행하세요.'),
+  guide.append(text('이 Mac의 터미널에서 PRIVATE_DIR을 Quorum 설정 폴더 경로로 바꿔 실행하세요.'),
     command,text('터미널에 입력 안내가 나오면 아래 요청을 붙여넣고 Enter를 누르세요. 이 탭은 열어 두세요.'),box);
   const actions = node('div','','local-auth-actions');
   const reload = node('button','다시 불러오기','secondary');

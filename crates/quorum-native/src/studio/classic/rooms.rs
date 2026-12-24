@@ -5,7 +5,7 @@ use crate::{
     Result,
     projects::Projects,
     source::{contains_key, hide_credentials},
-    studio::{Studio, message, now, preference, uuid},
+    studio::{Studio, admission::Obstacle, kept, message, now, preference, uuid},
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,6 +18,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod briefs;
 mod context;
 mod projection;
+mod seen;
 mod transcript;
 pub(crate) use crate::source::contains_credential;
 pub(crate) use context::project_context;
@@ -487,6 +488,10 @@ fn public_value(v: &Value) -> Value {
         Value::Object(o) => Value::Object(
             o.iter()
                 .filter(|(k, v)| {
+                    // A number only says how many files are not shown.
+                    if *k == "hidden" && v.is_number() {
+                        return true;
+                    }
                     !k.starts_with("native")
                         && !matches!(
                             k.as_str(),
@@ -520,7 +525,8 @@ fn public_value(v: &Value) -> Value {
     }
 }
 
-fn fields(v: &Value, keys: &str) -> Value {
+/// The named fields of this record. A field that is not named stays private.
+pub(super) fn fields(v: &Value, keys: &str) -> Value {
     let mut output = json!({});
     for key in keys.split_ascii_whitespace() {
         if let Some(value) = v.get(key).filter(|item| visible(item)) {
@@ -536,10 +542,14 @@ fn archived_run(record: &Value) -> Value {
     }
     let mut out = fields(
         record,
-        "id mode phase stage startedAt endedAt status taskIds taskResults workflowId planId preset mailId mailCall request requestedMode autoReason lastErrorClass awaitingReply error blockedReason blockedNeed routing contexts agents progress changes checkpoint resumePoint computerUse quality verification worktree models coordinator steeringCount projectRevision followupId inputRuns outputPolicy action write",
+        "id mode phase stage startedAt endedAt status taskIds taskResults workflowId planId preset mailId mailCall request requestedMode autoReason lastErrorClass awaitingReply error blockedReason blockedNeed routing contexts agents progress changes checkpoint resumePoint computerUse quality verification worktree models coordinator steeringCount projectRevision followupId inputRuns outputPolicy action write copy lineageId outcome",
     );
     if let Some(progress) = workflow::metrics::safe(&record["reviewProgress"]) {
         out["reviewProgress"] = progress;
+    }
+    // The folder of a result that the user gave up was cleared out.
+    if out["copy"] == "discarded" {
+        out.as_object_mut().unwrap().shift_remove("worktree");
     }
     workflow::project_failure(&mut out);
     // Old hosts persisted a failed or queued indicator for the blocked
@@ -608,7 +618,7 @@ fn archived_run(record: &Value) -> Value {
     out
 }
 
-fn run(r: &Value) -> Value {
+pub(crate) fn run(r: &Value) -> Value {
     let native = &r["nativeRun"];
     if native["classic"] == true {
         return workflow::run(r);
@@ -632,12 +642,19 @@ fn run(r: &Value) -> Value {
                     "work"
                 })
         );
-        if let Some(path) = native["worktree"]["path"].as_str() {
+        if let Some(path) = workflow::own_copy(native) {
             out["worktree"] = json!(path);
         }
         return out;
     }
-    archived_run(&r["run"])
+    let (imported, history) = (&r["run"], rows(&r["history"]));
+    // The Node host keeps an ended run here and as the last record.
+    let known = history.iter().position(|h| h["id"] == imported["id"]);
+    if known.is_some_and(|at| at + 1 < history.len()) {
+        // Native runs came after it, even if none of them is current now.
+        return Value::Null;
+    }
+    archived_run(imported)
 }
 
 fn pending_plan(r: &Value) -> bool {
@@ -665,12 +682,17 @@ fn attention(r: &Value, current: &Value) -> (Option<&'static str>, usize) {
     if current["awaitingReply"] == true {
         return (Some("reply"), 0);
     }
-    if status == Some("stopped")
+    let state = current["outcome"]["state"].as_str();
+    if matches!(status, Some("stopped"))
+        || state == Some("accepted")
         || r["acknowledgedFailureRunId"] == current["id"].as_str().unwrap_or("legacy")
     {
         return (None, 0);
     }
-    if status == Some("blocked") {
+    if matches!(state, Some("unverified" | "needs_fix" | "merge_pending")) {
+        return (Some("review"), 0);
+    }
+    if status == Some("blocked") || state == Some("blocked") {
         let held = rows(&current["taskResults"])
             .iter()
             .filter(|t| t["status"] == "blocked" && t["blockedReason"] != "dependency")
@@ -729,11 +751,62 @@ fn attention(r: &Value, current: &Value) -> (Option<&'static str>, usize) {
     (review.then_some("review"), held)
 }
 
+// An older record has no outcome. It gets the word that the screen reads from
+// it when the room is open.
+fn ended_state(run: &Value) -> Option<&str> {
+    let proof = &run["verification"];
+    run["outcome"]["state"]
+        .as_str()
+        .or(match run["status"].as_str()? {
+            "error" => Some("failed"),
+            "partial" => Some("needs_fix"),
+            "done" if proof["status"] == "not_run" => Some("unverified"),
+            "done" if proof["ok"] == false || run["quality"]["ok"] == false => Some("needs_fix"),
+            "stopped" if run["error"] == "INTERRUPTED" => Some("interrupted"),
+            "stopped" if run["error"] == "RESTORED" => Some("reverted"),
+            known @ ("done" | "stopped" | "blocked") => Some(known),
+            _ => None,
+        })
+}
+
+// One word for the room list. A later answer does not hide work that still
+// needs the user, and opening the room does not change what happened in it.
+fn state(r: &Value, current: &Value, open: &Value) -> String {
+    // A session from a file has its latest run in the history only. One that
+    // the user set aside or threw away needs nobody.
+    let record = rows(&r["history"])
+        .last()
+        .filter(|h| current.is_null() && open.is_null() && !h["copy"].is_string());
+    let last = record.map(archived_run).unwrap_or_default();
+    state_of(r, current, if record.is_some() { &last } else { open }).to_owned()
+}
+
+fn state_of<'a>(r: &Value, current: &'a Value, open: &'a Value) -> &'a str {
+    match current["status"].as_str() {
+        Some("stopping") => return "stopping",
+        Some("running") if !rows(&current["mcpPermissions"]).is_empty() => return "approval",
+        Some("running") if current["stage"] == "queued" => return "queued",
+        Some("running") => return "running",
+        _ if current["awaitingReply"] == true => return "reply",
+        _ if pending_plan(r) => return "plan",
+        _ => {}
+    }
+    let own = ended_state(current);
+    own.filter(|state| workflow::needs_user(state))
+        .or_else(|| ended_state(open))
+        .or(own)
+        .unwrap_or("idle")
+}
+
 pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     let path = workspace(s, r);
     let mut current = run(r);
     s.tool_access.project(r, &mut current);
+    let waiting = s.waiting_for(r);
     let (attention, held) = attention(r, &current);
+    let open = workflow::open_run(s, r);
+    // Only a run that is still here can be named as seen.
+    let seen = current.is_null() && open.is_null() || seen::is_seen(r, &current);
     let last = rows(&r["messages"]).iter().rev().find(|m| visible(m));
     let at = current["endedAt"]
         .as_str()
@@ -752,10 +825,19 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     };
     let mut out = json!({"id":r["id"],"name":r["name"],"workspace":path,"demo":r["demo"]==true,
         "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
-        "pendingPlan":pending_plan(r),"attention":attention,"updatedAt":at,
+        "pendingPlan":pending_plan(r),"attention":attention,"state":state(r,&current,&open),"seen":seen,"updatedAt":at,
         "ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
+    if open.is_object() {
+        out["openRun"] = open;
+    }
     if held > 0 {
         out["held"] = json!(held);
+    }
+    if let Some(other) = waiting {
+        out["waitingFor"] = other;
+    }
+    if s.folder_missing() && !path.is_empty() {
+        out["projectStatus"] = json!("missing");
     }
     out
 }
@@ -773,7 +855,7 @@ pub(super) fn list(p: &Projects) -> Result<Value> {
 fn messages(id: &str, r: &Value, owner: &Value) -> Value {
     let mut seen = HashSet::new();
     let items = rows(&owner["messages"]).iter().filter(|m| visible(m)).enumerate().map(|(index,m)| {
-        let mut out = fields(m, "id author deviceName text at runId retryOf taskId taskStatus taskTitle agent model context usage error failure pending relayed steering coordinator opinion role questions questionOptions citations attachments blockedReason blockedNeed reviewPassed mode stepId automationId commandGate interrupted reviewedBy agentPlan vote quorum links mentions thinkingDurationMs elapsedMs durationMs");
+        let mut out = fields(m, "id author deviceName text at runId retryOf taskId taskStatus taskTitle agent model context usage error failure pending relayed steering coordinator opinion role questions questionOptions answer citations attachments blockedReason blockedNeed reviewPassed mode stepId automationId commandGate interrupted reviewedBy agentPlan vote quorum links mentions thinkingDurationMs elapsedMs durationMs");
         if !out["id"].as_str().is_some_and(|v| !v.is_empty() && seen.insert(v.to_owned())) {
             let mut generated = format!("legacy-{}-{index}", owner["id"].as_str().unwrap_or(id));
             while !seen.insert(generated.clone()) { generated.push('-'); }
@@ -794,6 +876,11 @@ fn messages(id: &str, r: &Value, owner: &Value) -> Value {
             out["failure"]["kind"] = json!(kind);
         }
         if m["computerUse"] == true { out["computerUse"] = json!(true); }
+        workflow::show_questions(&mut out);
+        if let Some(state) = workflow::steering_state(r, m) {
+            out["steeringState"] = json!(state);
+            out["steeredTo"] = m["steeredTo"].clone();
+        }
         if (out["opinion"] == true || out["coordinator"] == true) && m["nativeBatch"].is_string() {
             out["lineageId"] = m["nativeBatch"].clone();
         }
@@ -814,6 +901,7 @@ fn messages(id: &str, r: &Value, owner: &Value) -> Value {
             out["usage"] = usage;
         }
         if let Some(passed) = m["nativeReview"].as_bool() { out["reviewPassed"] = json!(passed); }
+        if let Some(text) = workflow::stored_report(m) { out["text"] = json!(text); }
         if m["trace"].is_array() {
             out["trace"] = Value::Array(rows(&m["trace"]).iter().filter(|v| visible(v))
                 .map(|entry| fields(entry,"label detail kind at")).collect());
@@ -872,7 +960,7 @@ fn journal(s: &Studio, r: &Value) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
+pub(in crate::studio) fn view(s: &Studio, id: &str) -> Result<Value> {
     let r = room(s, id)?;
     let mut data = messages(id, r, r);
     let mut out = current_view(s, id, r, &MessageInfo::from_rows(&data));
@@ -1040,6 +1128,41 @@ fn parse_related_workspaces_input(v: &Value, primary: &Path) -> Result<Vec<Strin
         }
     }
     Ok(out)
+}
+
+/// The record that the permission settings write, with the test permission
+/// added and everything else as it is. Only a click on "allow tests" calls it.
+pub(crate) fn allow_tests(r: &mut Value, project: &Path) -> Result<()> {
+    require_project(project)?;
+    let mut grant = json!({"workspace":project,"roomId":r["id"]});
+    for key in LOCAL_PERMISSIONS {
+        grant[key] = json!(key == "allowTestShell" || access(r, project, key));
+    }
+    r["nativeClassicAccess"] = grant;
+    Ok(())
+}
+
+/// While a run goes on, its room can lose permissions and nothing else can
+/// change. The next command of the run already finds them gone.
+fn withdraw(s: &mut Studio, id: &str, body: &Value) -> Result<Value> {
+    let mut draft = s.draft_room(id)?;
+    let has = |key: &str| access(&draft, &s.project, key);
+    let same = |(key, value): (&String, &Value)| match key.as_str() {
+        key if LOCAL_PERMISSIONS.contains(&key) => *value == false || *value == true && has(key),
+        "coordinator" => *value == coordinator(&draft),
+        key => *value == draft[key] || draft[key].is_null() && *value == "",
+    };
+    let less = LOCAL_PERMISSIONS
+        .iter()
+        .any(|key| has(key) && body[*key] == false);
+    if !less || !body.as_object().is_some_and(|all| all.iter().all(same)) {
+        return Err("BUSY");
+    }
+    local_settings(s, &mut draft, body)?;
+    workflow::approval::lower(&mut draft, &s.project);
+    s.commit_room(id, draft)?;
+    workflow::approval::forget(s, id);
+    view(s, id)
 }
 
 fn local_settings(s: &Studio, r: &mut Value, body: &Value) -> Result<()> {
@@ -1244,7 +1367,12 @@ fn settings(r: &mut Value, body: &Value, can_edit: bool) -> Result<()> {
     if let Some(v) = body.get("outputFiles") {
         r["outputFiles"] = outputs(v)?;
     }
-    for key in ["autoReview", "autoSessionMemory", "smartRouting"] {
+    for key in [
+        "autoReview",
+        "autoSessionMemory",
+        "smartRouting",
+        "webSearch",
+    ] {
         if let Some(v) = body.get(key) {
             let enabled = v.as_bool().ok_or(INVALID)?;
             r[key] = json!(enabled);
@@ -1252,6 +1380,9 @@ fn settings(r: &mut Value, body: &Value, can_edit: bool) -> Result<()> {
                 r["nativeSmartRouting"] = json!(enabled);
             }
         }
+    }
+    if let Some(minutes) = body.get("silenceLimit") {
+        super::silence::choose(r, minutes)?;
     }
     if let Some(v) = body.get("parallelWorktrees") {
         let enabled = v.as_bool().ok_or(INVALID)?;
@@ -1417,8 +1548,7 @@ fn compact(r: &mut Value) {
     let paths: Vec<_> = rows(&r["history"])
         .iter()
         .filter(|h| visible(h))
-        .flat_map(|h| rows(&h["changes"]["files"]))
-        .filter_map(|f| f["path"].as_str())
+        .flat_map(|h| workflow::changed(r, h))
         .rev()
         .take(12)
         .collect();
@@ -1515,6 +1645,8 @@ pub(crate) fn finish_memory(r: &mut Value) {
                     title,
                     if verified {
                         "검증 통과"
+                    } else if current["outcome"]["state"] == "unverified" {
+                        "구현 완료 · 미확인"
                     } else {
                         "구현 완료"
                     },
@@ -2301,17 +2433,23 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
     if c.method == "GET" {
         return Err("UNKNOWN_ROUTE");
     }
-    if s.recovery.available_permits() == 0 {
-        return Err("BUSY");
-    }
+    s.undisturbed()?;
     s.retry_persistence()?;
     if c.path == "/api/rooms" {
         return create(s, c.body);
     }
-    if s.active.contains_key(id) {
-        return Err("BUSY");
+    // Until its turn comes, a session can still get other permissions.
+    let in_line = c.action == "settings" && s.folders.waits(id);
+    if s.active.contains_key(id) && !in_line {
+        return match c.action {
+            "settings" => withdraw(s, id, c.body),
+            _ => Err(s.busy(Obstacle::Own, id)),
+        };
     }
     let mut draft = s.draft_room(id)?;
+    if c.action == "seen" {
+        return seen::seen(s, draft, c.body);
+    }
     let r = &mut draft;
     if c.action == "ack-failure"
         && (r["demo"] == true
@@ -2329,15 +2467,14 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
     let input = c.body;
     match c.action {
         "delete" => {
-            if r["nativeRun"]["worktree"].is_object() && r["nativeRun"]["status"] != "done" {
-                return Err("WORKTREE_PENDING");
-            }
             let mut next = s.data.clone();
+            kept::leave_behind(&mut next, id)?;
             media::remove(&mut next, id)?;
             next["rooms"]
                 .as_array_mut()
                 .ok_or("INVALID_STORE")?
                 .retain(|r| r["id"] != id);
+            s.storage.preserve(&s.data, room(s, id)?);
             s.commit(next)?;
             s.shared_rooms.retain(|v| v != id);
             return Ok(json!({"deleted":id}));
@@ -2390,8 +2527,8 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
                 if !s.edits {
                     return Err("EDIT_DISABLED");
                 }
-                if !s.active.is_empty() {
-                    return Err("BUSY");
+                if !s.folders.idle() {
+                    return Err(s.held(&s.project));
                 }
                 require_project(&s.project)?;
             }
@@ -2438,7 +2575,7 @@ pub(in crate::studio) fn has_gh_account(room: &Value) -> bool {
 }
 
 async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
-    let (root, revision, agent, prompt, count, isolate_gh) = {
+    let (root, revision, agent, prompt, count, options) = {
         let s = c.entry.app.lock().ok()?;
         let r = room(&s, c.room).ok()?;
         if r["demo"] == true
@@ -2480,7 +2617,12 @@ async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
             agent.to_owned(),
             prompt,
             count,
-            has_gh_account(r),
+            crate::agent::Options {
+                isolate_gh: has_gh_account(r),
+                records: s.file.parent().map(PathBuf::from),
+                no_web_search: true,
+                ..Default::default()
+            },
         )
     };
     require_project(&root).ok()?;
@@ -2488,10 +2630,7 @@ async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
     let inputs = crate::media::Inputs::prepare(&root, &Value::Null).ok()?;
     let resources = crate::agent::Resources {
         registered: &root,
-        options: crate::agent::Options {
-            isolate_gh,
-            ..Default::default()
-        },
+        options,
         inputs: &inputs,
         mcp: None,
         profile: Some(&profile),
@@ -2520,7 +2659,8 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
     }
     if c.path == "/api/rooms" {
         if c.method == "GET" {
-            return Some(list(c.projects));
+            let checked = c.projects.recheck().await;
+            return Some(checked.and_then(|()| list(c.projects)));
         }
         if c.method != "POST" {
             return Some(Err("METHOD"));
@@ -2536,6 +2676,7 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
                         | "rename"
                         | "reset-session"
                         | "ack-failure"
+                        | "seen"
                         | "delete"
                         | "adopt-session"
                         | "memory"
@@ -2664,8 +2805,10 @@ pub(crate) fn recover_moves(projects: &Projects) -> Result<()> {
                 publish = Some(room(&s, &id).is_err());
             }
         }
+        // Without the source nobody knows how far the move came.
+        let Some(publish) = publish else { continue };
         let mut target = entry.app.lock().map_err(|_| "STATE")?;
-        finish_move(&mut target, publish.ok_or("PROJECT_MISSING")?)?;
+        finish_move(&mut target, publish)?;
     }
     Ok(())
 }
@@ -2878,7 +3021,7 @@ fn change_workspace(c: &Call<'_>, proposed: &Value) -> Result<Value> {
         let mut dst = p.app.try_lock().map_err(|_| "BUSY")?;
         return transfer(&mut src, &mut dst, c.room, c.body, path);
     }
-    Err("PROJECT_MISSING")
+    Err(c.projects.absence(&target))
 }
 
 #[cfg(test)]
@@ -2895,6 +3038,13 @@ mod tests {
         }
         let projects = Projects::from_args(&root.join("data"), paths.into(), false, None).unwrap();
         (tmp, projects)
+    }
+
+    #[test]
+    fn a_number_of_hidden_files_is_shown_but_nothing_that_is_hidden() {
+        let shown =
+            public_value(&json!({"files":{"count":1,"hidden":2},"row":{"text":"a","hidden":true}}));
+        assert_eq!(shown, json!({"files":{"count":1,"hidden":2}}));
     }
 
     #[test]
@@ -2925,8 +3075,8 @@ mod tests {
             s.active.insert(
                 "r".to_string(),
                 crate::studio::Live {
-                    stop,
                     streams: [(0, "stream".to_string())].into(),
+                    ..crate::studio::Live::new(stop)
                 },
             );
             let projected = view(&s, "r").unwrap();
@@ -3012,6 +3162,97 @@ mod tests {
         assert_eq!(attention(&r, &current), (Some("approval"), 0));
         current["status"] = json!("stopped");
         assert_eq!(attention(&r, &current), (None, 0));
+    }
+
+    #[test]
+    fn an_older_record_is_not_done_when_its_own_check_failed() {
+        for (record, expected) in [
+            (json!({"status":"done"}), "done"),
+            (json!({"status":"done","verification":{"ok":true}}), "done"),
+            (
+                json!({"status":"done","verification":{"ok":false}}),
+                "needs_fix",
+            ),
+            (
+                json!({"status":"done","quality":{"ok":false,"files":[]}}),
+                "needs_fix",
+            ),
+            (
+                json!({"status":"done","verification":{"ok":false,"status":"not_run"}}),
+                "unverified",
+            ),
+            (json!({"status":"stopped"}), "stopped"),
+            (
+                json!({"status":"stopped","error":"INTERRUPTED"}),
+                "interrupted",
+            ),
+            (json!({"status":"stopped","error":"RESTORED"}), "reverted"),
+            (json!({"status":"error","error":"RESTORED"}), "failed"),
+            (
+                json!({"status":"done","verification":{"ok":false},"outcome":{"state":"accepted"}}),
+                "accepted",
+            ),
+        ] {
+            let room = json!({"run":record});
+            assert_eq!(
+                state(&room, &run(&room), &Value::Null),
+                expected,
+                "{record}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_from_another_host_keeps_the_state_of_its_last_run() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let s = entries[1].app.lock().unwrap();
+        let listed = |room: &Value| {
+            let row = summary(&s, room);
+            let field = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+            (field("state"), field("status"), row["seen"] == true)
+        };
+        let failed = json!({"id":"b","mode":"work","status":"error","error":"QUOTA_LIMIT"});
+        let earlier = json!({"id":"a","mode":"work","status":"done"});
+        // That host keeps an ended run in both places.
+        let mut room = json!({"id":"r","name":"R","messages":[],"tasks":[],"run":failed,"history":[earlier,failed]});
+        assert_eq!(listed(&room), ("failed".into(), "error".into(), false));
+        room["seenRunId"] = json!("b");
+        assert_eq!(listed(&room), ("failed".into(), "error".into(), true));
+        // A run of this host came after it and is not the current one any more.
+        for (copy, state) in [
+            (json!("kept"), "idle"),
+            (json!("discarded"), "idle"),
+            (Value::Null, "blocked"),
+        ] {
+            let later = json!({"id":"c","status":"error","error":"TASK_BLOCKED","copy":copy});
+            room["history"] = json!([earlier, failed, later]);
+            assert_eq!(listed(&room), (state.into(), String::new(), true));
+        }
+        // A session from a file has its runs in the history only. The page has no
+        // current run to report as seen, so these must not count as news.
+        room["run"] = Value::Null;
+        for (record, state) in [
+            (json!({"id":"b","status":"blocked"}), "blocked"),
+            (
+                json!({"id":"b","status":"done","outcome":{"state":"unverified"}}),
+                "unverified",
+            ),
+            (
+                json!({"id":"b","status":"done","awaitingReply":true}),
+                "done",
+            ),
+            (json!({"id":"b","status":"done","private":true}), "idle"),
+        ] {
+            room["history"] = json!([earlier, record]);
+            assert_eq!(
+                listed(&room),
+                (state.into(), String::new(), true),
+                "{record}"
+            );
+        }
+        room["history"] = json!([]);
+        assert_eq!(listed(&room).0, "idle");
     }
 
     #[test]
@@ -3254,6 +3495,36 @@ mod tests {
         assert_eq!(route(&request).await.unwrap().unwrap()["deleted"], id);
         assert_eq!(list(&projects).unwrap(), json!([]));
         assert!(workspace.exists());
+    }
+
+    #[test]
+    fn a_cut_off_report_that_was_stored_as_json_is_shown_as_text() {
+        let end = "요청을 중단했습니다.";
+        let row = |text: &str| {
+            json!({"author":"codex","interrupted":true,
+            "failure":{"kind":"stopped"},"text":format!("{text}\n\n{end}")})
+        };
+        let mut answer = row("{\"message\":\"예시\"}");
+        answer.as_object_mut().unwrap().shift_remove("failure");
+        let r = json!({"id":"r","messages":[
+            row(r#"{"message":"할인을 고쳤습니다.\n\n확인 중","status":"do"#),
+            row(r#"{"status":"done","r"#),
+            row(r#"{"name":"shop","message":"asked for"#),
+            row("고치는 중입니다."),
+            answer,
+        ]});
+        let shown = messages("r", &r, &r);
+        let texts: Vec<_> = rows(&shown).iter().map(|m| m["text"].as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                Some("할인을 고쳤습니다.\n\n확인 중\n\n요청을 중단했습니다."),
+                Some(end),
+                r["messages"][2]["text"].as_str(),
+                r["messages"][3]["text"].as_str(),
+                r["messages"][4]["text"].as_str(),
+            ]
+        );
     }
 
     #[test]
@@ -3547,6 +3818,78 @@ mod tests {
         assert_eq!(after["computerUse"], false);
         assert_eq!(after["allowTestShell"], true);
         assert_eq!(s.data["rooms"][0]["computerUse"], true);
+    }
+
+    #[test]
+    fn a_running_room_can_lose_permissions_and_change_in_no_other_way() {
+        let (tmp, projects) = fixture();
+        let entries = projects.entries().unwrap();
+        let entry = &entries[1];
+        let accounts = crate::accounts::Accounts::default();
+        let mut s = entry.app.lock().unwrap();
+        s.edits = true;
+        let access = json!({"roomId":"r","workspace":s.project,"allowTestShell":true,
+            "fullAccess":true,"computerUse":false});
+        s.data["rooms"] = json!([{"id":"r","name":"방","notes":"규칙","workspace":s.project,
+            "messages":[],"tasks":[],"history":[],"nativeClassicAccess":access,
+            "nativeRun":{"id":"run","classic":true,"write":true,"mode":"work","status":"running",
+                "nativeAccess":{"workspace":s.project,"allowTestShell":true,"fullAccess":true},
+                "steps":[{"role":"review","write":false,"agent":"codex","status":"running"}]}}]);
+        let live = crate::studio::Live::new(tokio::sync::watch::channel(false).0);
+        s.active.insert("r".into(), live);
+        let mut save = |change: Value| {
+            let mut body = json!({"name":"방","notes":"규칙","coordinator":"codex","ghAccount":"",
+                "fullAccess":true});
+            for (key, value) in change.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            let call = Call {
+                owner: "local",
+                method: "POST",
+                path: "/api/rooms/r/settings",
+                query: "",
+                room: "r",
+                action: "settings",
+                range: "",
+                body: &body,
+                projects: &projects,
+                entry,
+                accounts: &accounts,
+                root: tmp.path(),
+            };
+            let saved = handle(&mut s, &call, None);
+            let room = s.data["rooms"][0].clone();
+            (saved.map(|_| ()), room)
+        };
+        let (_, before) = save(json!({}));
+        for change in [
+            json!({}),
+            json!({"computerUse":true}),
+            json!({"computerUse":false}),
+            json!({"name":"다른 이름","allowTestShell":false}),
+            json!({"notes":"다른 규칙","allowTestShell":false}),
+            json!({"coordinator":"claude","allowTestShell":false}),
+            json!({"verifyCommand":"npm test","allowTestShell":false}),
+            json!({"relatedWorkspaces":["/tmp"],"allowTestShell":false}),
+            json!({"allowTestShell":"false"}),
+        ] {
+            let (saved, after) = save(change.clone());
+            assert_eq!(saved, Err("BUSY"), "{change}");
+            assert_eq!(after, before, "{change}");
+        }
+        let (saved, after) = save(json!({"allowTestShell":false}));
+        assert_eq!(saved, Ok(()));
+        let run = &after["nativeRun"];
+        assert_eq!(after["nativeClassicAccess"]["allowTestShell"], false);
+        assert_eq!(after["nativeClassicAccess"]["fullAccess"], true);
+        assert_eq!(run["nativeAccess"]["fullAccess"], true);
+        // The page sends the last value of full access together with it.
+        let (saved, after) = save(json!({"fullAccess":false}));
+        assert_eq!(saved, Ok(()));
+        assert!(after.get("nativeClassicAccess").is_none());
+        assert!(after["nativeRun"]["nativeAccess"].is_null());
+        assert_eq!(after["nativeRun"]["status"], "running");
+        assert_eq!(save(json!({"fullAccess":true})).0, Err("BUSY"));
     }
 
     #[test]

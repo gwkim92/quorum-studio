@@ -99,6 +99,7 @@ export function renderBillingBox({
     const form = node('form', 'billing-form');
     const row = node('div', 'billing-row');
     const modeSelect = node('select');
+    modeSelect.setAttribute('aria-label', t('billing.mode'));
     const optMonthly = node('option', '', t('billing.modeMonthly'));
     optMonthly.value = 'monthly';
     const optDate = node('option', '', t('billing.modeDate'));
@@ -109,6 +110,7 @@ export function renderBillingBox({
     const valueInput = node('input');
     const syncInputType = () => {
       const isDate = modeSelect.value === 'date';
+      valueInput.setAttribute('aria-label', t(isDate ? 'billing.modeDate' : 'billing.modeMonthly'));
       valueInput.type = isDate ? 'date' : 'number';
       if (isDate) {
         valueInput.removeAttribute('min');
@@ -129,6 +131,7 @@ export function renderBillingBox({
     const noteInput = node('input');
     noteInput.type = 'text';
     noteInput.maxLength = 80;
+    noteInput.setAttribute('aria-label', t('billing.note'));
     noteInput.placeholder = t('billing.notePlaceholder');
     noteInput.value = entry?.note || '';
 

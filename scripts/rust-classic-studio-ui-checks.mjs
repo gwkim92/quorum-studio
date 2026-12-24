@@ -118,7 +118,7 @@ test('studio binds only the selected remote device and can close independently o
   assert.equal($('remote-client-device-name').textContent, '내 폰');
   assert.equal($('remote-devices-title').parent.hidden, true);
   const [close, error] = $('remote-client-section').children;
-  assert.equal(close.textContent, '원격 세션 종료');
+  assert.equal(close.textContent, '원격 접속 끝내기');
   next.push([403, {error:'요청을 확인하세요.'}]);
   await close.handlers.click();
   assert.equal(close.disabled, false);

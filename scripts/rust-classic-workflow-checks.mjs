@@ -468,7 +468,7 @@ function autoProvider() {
   const available = schema?.properties?.action?.enum;
   const stage = available
     ? available.includes('decline') ? 'confirm' : 'decide'
-    : tools.includes('Edit') ? 'write' : 'review';
+    : tools.includes('Edit') ? 'write' : schema?.properties?.verdict ? 'review' : 'answer';
   const home = process.env.HOME;
   const prompt = fs.readFileSync(0, 'utf8');
   fs.appendFileSync(home + '/calls', JSON.stringify({
@@ -484,6 +484,7 @@ function autoProvider() {
     fs.appendFileSync('result.txt', 'written\n');
     return emit({type:'result', structured_output:{message:'문서 수정 완료',status:'done',reason:'none',need:''}});
   }
+  if (stage === 'answer') return emit({type:'result', structured_output:{message:'직접 답변'}});
   if (!fs.readFileSync('result.txt', 'utf8').endsWith('written\n')) process.exit(3);
   const checks = schema.properties.checks.items.properties.id.enum.map(id => ({id,status:'passed',evidence:'result.txt:1'}));
   emit({type:'result',structured_output:{message:'result.txt에서 추가한 줄 확인',verdict:'PASS',checks}});
@@ -558,7 +559,7 @@ test('project verification preserves completed work on incomplete reports and on
       body:{mode:'work',text:'@클로 result.txt에 한 줄을 추가하세요.'},status:202,
     });
     const ok = status === 'passed';
-    const room = await finished(classic, path, runId, ok ? 'done' : 'error');
+    const room = await finished(classic, path, runId, status === 'failed' ? 'blocked' : 'done');
     const gate = room.run.verification;
     assert.equal(gate.exitCode, 0);
     assert.equal(gate.ok, ok);
@@ -566,9 +567,16 @@ test('project verification preserves completed work on incomplete reports and on
     const board = await classic('projects/board?roomId=' + room.id);
     assert.equal(board.rooms.find(row => row.id === room.id).check, status);
     assert.deepEqual(gate.tests, {passed:0, skipped:0, failed:0, complete:ok, ...counts});
-    if (!ok) assert.equal(room.run.error, status === 'failed' ? 'VERIFY_FAILED' : 'VERIFY_INCOMPLETE');
+    const [state, code] = {
+      passed:['done', null], not_run:['unverified', 'VERIFY_INCOMPLETE'], failed:['needs_fix', 'VERIFY_FAILED'],
+    }[status];
+    assert.deepEqual([room.run.outcome.state, room.run.outcome.code], [state, code]);
     const calls = providerCalls(home);
-    assert.doesNotMatch(JSON.stringify([room, board, calls]), /PRIVATE_(CASE|REASON|LOG)/u);
+    const output = /PRIVATE_(CASE|REASON|LOG)/u;
+    assert.doesNotMatch(JSON.stringify([room, board]), output);
+    // Only the agent that repairs a failed check reads how its output ends.
+    const told = calls.filter(call => output.test(JSON.stringify(call)));
+    assert.deepEqual(told, status === 'failed' ? calls.filter(c => c.stage === 'write').slice(1) : []);
     assert.equal(JSON.stringify(gate).includes('OPEN_CASE'), Boolean(counts?.skipped || counts?.failed));
     if (ok) assert.deepEqual(calls.map(c => c.stage), ['write', 'review']);
     else if (status === 'not_run') assert.deepEqual(calls.map(c => c.stage), ['write']);
@@ -732,14 +740,32 @@ test('classic auto executes the original delivery request in one turn with only 
   assert.equal(content, 'original\nwritten\n');
 });
 
+// Nobody may edit, so the coordinator answers without any tools to do so.
+function assertAnswered({room, calls, content}) {
+  assert.deepEqual(calls.map(c => c.stage), ['decide','decide','answer']);
+  assert.equal(room.run.action, 'answer');
+  assert.equal(room.messages.at(-1).text, '직접 답변');
+  assert.equal(room.run.write, false);
+  assert.deepEqual(room.tasks, []);
+  assert.equal(content, 'original\n');
+}
+
+// Two decisions that cannot run start nothing. The host asks the user.
+function assertAsked({room, content}, question) {
+  assert.equal(room.run.action, 'ask');
+  assert.equal(room.run.awaitingReply, true);
+  assert.equal(room.run.outcome.state, 'answered');
+  assert.deepEqual(room.messages.at(-1).questions, [question]);
+  assert.equal(room.run.write, false);
+  assert.deepEqual(room.tasks, []);
+  assert.equal(content, 'original\n');
+}
+
 test('classic auto rejects a local work decision for confirmed delivery and retries only the coordinator', async t => {
   const send = await autoRoom(t);
-  const failed = await send(deliveryRequest, [confirmDirect, autoWork, autoWork], {expected:'error'});
-  assert.deepEqual(failed.calls.map(c => c.stage), ['confirm','decide','decide']);
-  assert.equal(failed.room.run.error, 'INVALID_RESPONSE');
-  assert.equal(failed.room.run.write, false);
-  assert.deepEqual(failed.room.tasks, []);
-  assert.equal(failed.content, 'original\n');
+  const asked = await send(deliveryRequest, [confirmDirect, autoWork, autoWork]);
+  assert.deepEqual(asked.calls.map(c => c.stage), ['confirm','decide','decide']);
+  assertAsked(asked, '무엇을 어디까지 반영할까요?');
   const {room, calls, content} = await send(deliveryRequest, [confirmDirect, autoWork, autoDirect]);
   assert.deepEqual(calls.map(c => c.stage), ['confirm','decide','decide','write','review']);
   assertDirectExecution(calls.slice(3), deliveryRequest);
@@ -789,30 +815,30 @@ test('classic auto rejects legacy offers, malformed direct decisions and model-s
   const send = await autoRoom(t);
   for (const patch of [{write:false}, {tasks:null}, {tasks:autoWork.tasks}]) {
     const invalid = {...autoDirect, ...patch};
-    const {room, calls, content} = await send(deliveryRequest, [confirmDirect, invalid, invalid], {expected:'error'});
-    assert.deepEqual(calls.map(c => c.stage), ['confirm','decide','decide']);
-    assert.equal(room.run.error, 'INVALID_RESPONSE');
-    assert.equal(room.run.write, false);
-    assert.deepEqual(room.tasks, []);
-    assert.ok(!room.messages.some(m => m.text === invalid.message));
-    assert.equal(content, 'original\n');
+    const asked = await send(deliveryRequest, [confirmDirect, invalid, invalid]);
+    assert.deepEqual(asked.calls.map(c => c.stage), ['confirm','decide','decide']);
+    assertAsked(asked, '무엇을 어디까지 반영할까요?');
+    assert.ok(!asked.room.messages.some(m => m.text === invalid.message));
   }
 });
 
 test('classic auto never offers or confirms delivery for quoted, isolated or read-only requests', async t => {
-  const send = await autoRoom(t);
   for (const [text, options] of [
     ['> ' + deliveryRequest, {}],
     [deliveryRequest, {isolate:true}],
     [deliveryRequest, {write:false}],
   ]) {
-    const {room, calls, content} = await send(text, [autoDirect, autoDirect], {...options,expected:'error'});
-    assert.deepEqual(calls.map(c => c.stage), ['decide','decide']);
-    assert.ok(calls.every(c => !c.available.includes('direct')));
-    assert.equal(room.run.error, 'INVALID_RESPONSE');
-    assert.equal(room.run.write, false);
-    assert.deepEqual(room.tasks, []);
-    assert.equal(content, 'original\n');
+    const send = await autoRoom(t);
+    const turn = await send(text, [autoDirect, autoDirect], options);
+    const decided = turn.calls.filter(c => c.stage === 'decide');
+    assert.equal(decided.length, 2);
+    assert.ok(decided.every(c => !c.available.includes('direct')));
+    if (options.write === false) {
+      assertAnswered(turn);
+    } else {
+      assert.equal(turn.calls.length, 2);
+      assertAsked(turn, '파일을 수정할까요, 확인만 할까요?');
+    }
   }
 });
 
@@ -821,10 +847,10 @@ test('classic revoking full access denies auto delivery and keeps a prepared /wo
   const {classic, path, home, room} = await send(deliveryRequest, [confirmDirect, autoDirect]);
   const {mode, text} = composerRequest('/work @클로 ' + deliveryRequest, {room});
   await classic(path + '/settings', {body:{name:room.name,workspace:room.workspace,enabledAgents:['claude'],fullAccess:false,allowTestShell:false}});
-  const denied = await send(deliveryRequest, [autoDirect, autoDirect], {expected:'error'});
+  const denied = await send(deliveryRequest, [autoDirect, autoDirect]);
   assert.deepEqual(denied.calls.map(c => c.stage), ['decide','decide']);
   assert.ok(denied.calls.every(c => !c.available.includes('direct')));
-  assert.equal(denied.room.run.error, 'INVALID_RESPONSE');
+  assert.deepEqual([denied.room.run.action, denied.room.run.write], ['ask', false]);
   assert.equal(denied.room.directWorkDraft, undefined);
   assert.equal(denied.content, 'original\nwritten\n');
   writeFileSync(join(home, 'calls'), '');
@@ -871,13 +897,11 @@ test('classic auto sends edits and varied follow-ups through a read-only coordin
 test('classic auto retries an invalid task once and only executes a validated replacement', async t => {
   const send = await autoRoom(t);
   const invalid = {...autoWork, message:'잘못된 작업', tasks:[{...autoWork.tasks[0], dependsOn:['missing']}]};
-  const failed = await send('파일을 수정해줘', [declineDirect, invalid, invalid], {expected:'error'});
-  assert.deepEqual(failed.calls.map(c => c.stage), ['confirm','decide','decide']);
-  assert.equal(failed.room.run.error, 'INVALID_RESPONSE');
-  assert.equal(failed.room.run.write, false);
-  assert.equal(failed.room.tasks.length, 0);
-  assert.ok(!failed.room.messages.some(m => m.text === invalid.message));
-  assert.equal(failed.content, 'original\n');
+  const asked = await send('파일을 수정해줘', [declineDirect, invalid, invalid]);
+  assert.deepEqual(asked.calls.map(c => c.stage), ['confirm','decide','decide']);
+  assert.match(asked.calls[2].prompt, /tasks\[0\]\.dependsOn: /u);
+  assertAsked(asked, '파일을 수정할까요, 확인만 할까요?');
+  assert.ok(!asked.room.messages.some(m => m.text === invalid.message));
   const recovered = await send('다시 부탁해', [declineDirect, invalid, autoWork]);
   assert.deepEqual(recovered.calls.map(c => c.stage), ['confirm','decide','decide','write','review']);
   assert.equal(recovered.room.run.action, 'work');
@@ -891,12 +915,7 @@ for (const [reason, edits, write, text] of [
 ]) {
   test('classic auto rejects work that conflicts with ' + reason, async t => {
     const send = await autoRoom(t, {edits});
-    const {room, calls, content} = await send(text, [autoWork, autoWork], {write, mayEdit:false, expected:'error'});
-    assert.deepEqual(calls.map(c => c.stage), ['decide','decide']);
-    assert.equal(room.run.error, 'INVALID_RESPONSE');
-    assert.equal(room.run.write, false);
-    assert.equal(room.tasks.length, 0);
-    assert.equal(content, 'original\n');
+    assertAnswered(await send(text, [autoWork, autoWork], {write, mayEdit:false}));
   });
 }
 
@@ -1003,12 +1022,12 @@ test('Claude and Codex review schemas bind the actual writer and reject conflict
     writeFileSync(join(workspace,'.fixture'), JSON.stringify(changes));
     const {runId} = await classic(path+'/message',{body:{mode:'work',text:'@'+agent+' 문서 수정'},status:202});
     const held = Object.keys(changes).length > 0;
-    const room = await finished(classic,path,runId,held ? 'error' : 'done');
-    if (changes.missingStatus) {
-      assert.equal(room.run.error,'TASK_UNVERIFIED');
-      assert.equal(room.tasks.at(-1).status,'unverified');
-    } else if (held) assert.equal(room.run.error,'REVIEW_BLOCKED');
-    else {
+    const room = await finished(classic,path,runId,'done');
+    // Without a status the written file decides that the review can look at it.
+    assert.equal(room.tasks.at(-1).status,'done');
+    if (held) {
+      assert.deepEqual([room.run.outcome.state,room.run.outcome.code],['unverified','REVIEW_BLOCKED']);
+    } else {
       assert.equal(room.messages.at(-1).reviewPassed,true);
       assert.equal(room.messages.at(-1).text,'문서 변경 확인');
     }
@@ -1366,7 +1385,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
       if (pending) {
         assert.equal(pending.kind,'shell');
         assert.equal(pending.tool,'git status -sb');
-        assert.equal(pending.rememberable,false);
+        assert.equal(pending.rememberable,true);
         return pending;
       }
       await delay(40);
@@ -1379,6 +1398,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   await decide(denied.id,false);
   const blocked=await finished(classic,path,first.runId,'blocked');
   assert.equal(blocked.run.error,'TASK_BLOCKED');
+  assert.deepEqual(blocked.run.refusedRequests.map(r=>[r.request,r.reason]),[['git status -sb','user']]);
   const taskId=denied.taskId;
   assert.equal(blocked.tasks.find(t=>t.id===taskId).blockedNeed,'testShell');
   const next=await classic(path+'/retry-task',{body:{taskId},status:202});
@@ -1386,7 +1406,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   assert.notEqual(again.id,denied.id);
   assert.equal(again.taskId,taskId);
   await decide(denied.id,true,false,409);
-  await decide(again.id,true,true,400);
+  await decide(again.id,false,true,400);
   await decide(again.id,true);
   const done=await finished(classic,path,next.runId);
   assert.equal(done.tasks.find(t=>t.id===taskId).status,'done');

@@ -14,9 +14,9 @@ const rule = (source, selector) => {
 };
 
 test('C: 하위 작업 한 줄 요약은 개수와 상태별 수를 처음 나온 순서로 센다', () => {
-  assert.equal(runTasksSummaryText(['완료', '완료', '확인 필요', '완료']), '하위 작업 4개 · 완료 3 · 확인 필요 1');
-  assert.equal(runTasksSummaryText(['실패']), '하위 작업 1개 · 실패 1');
-  assert.equal(runTasksSummaryText([]), '하위 작업 0개');
+  assert.equal(runTasksSummaryText(['완료', '완료', '확인 필요', '완료']), '작업 4개 · 완료 3 · 확인 필요 1');
+  assert.equal(runTasksSummaryText(['실패']), '작업 1개 · 실패 1');
+  assert.equal(runTasksSummaryText([]), '작업 0개');
 });
 
 test('C: 실행 상세의 하위 작업은 details 한 줄로 접고, 다시 그려도 펼친 상태를 기억한다', () => {
@@ -44,8 +44,8 @@ test('C: Diff 머리는 파일 이름이 첫 줄 전체 폭이고 버튼은 다�
 test('C: 파일을 고르면 Diff가 보이게 스크롤하고, 패널의 Diff 본문은 창 높이를 따라 커진다', () => {
   assert.match(app, /renderDiff\(targetViewer, \{ path: filePath, kind: 'unavailable', content: '', truncated: false \}\);\n  \}\n  revealDiff\(targetViewer, listEl\);/);
   assert.match(app, /const scroller = viewer\.closest\('\.studio-pane, \.run-content'\);/);
-  assert.match(app, /const anchors = \[listEl\.closest\('\.changes-section'\), listEl\.querySelector\('\.change-file-btn\.is-active'\)\]\.filter\(Boolean\);/, '달라진 파일 제목, 안 되면 고른 파일 줄을 위쪽에 남긴다');
-  assert.match(app, /if \(shown >= area\.height \/ 2\) break;/);
+  // 얼마나 내리는지는 run-story-app.test.js가 숫자로 확인합니다.
+  assert.match(app, /const section = listEl\.closest\('\.changes-section'\);\n[^\n]*\n  const stops = \[\[section, 1 \/ 2, 8\], \[section\?\.querySelector\('\.changes-switch'\), 1 \/ 3, 4\], \[listEl\.querySelector\('\.change-file-btn\.is-active'\), 0, 8\]\]/, '달라진 파일 제목, 어느 변경인지 알리는 버튼, 안 되면 고른 파일 줄을 위쪽에 남긴다');
   // 풀 리뉴얼: 기록 · Diff 탭이 드릴다운으로 전환되어 Diff 뷰어 최대 높이를 더 넉넉히 확보한다.
   assert.match(css, /#studio-diff-viewer \.diff-lines \{ max-height: max\(280px, calc\(100dvh - 240px\)\); \}/);
 });

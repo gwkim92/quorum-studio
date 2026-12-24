@@ -504,7 +504,7 @@ pub fn migrate(room: &mut Value, source: &Path, destination: &Path) {
 // must never mistake an incomplete folder for a restorable backup.
 pub fn bundle(source: &Path, destination: &Path) -> Result<Value> {
     use std::collections::HashMap;
-    let data = crate::load(source)?;
+    let mut data = crate::load(source)?;
     if !data["nativeProject"].is_string() {
         return Err("NATIVE_ONLY");
     }
@@ -546,10 +546,15 @@ pub fn bundle(source: &Path, destination: &Path) -> Result<Value> {
             return Err("COPY_FAILED");
         }
     }
-    let mail = crate::studio::classic::media::copy_mail(&data, source, destination)?;
+    let files = ids.len() + crate::studio::classic::media::copy_mail(&data, source, destination)?;
+    let fields = data.as_object_mut().ok_or("INVALID_STORE")?;
+    fields.shift_remove("nativeCopies");
+    for room in data["rooms"].as_array_mut().ok_or("INVALID_STORE")? {
+        crate::storage::share_room(room)?;
+    }
     let text = crate::encode(&data, true)?;
     quorum_files::create(&destination.join("backup.json"), &text)?;
-    Ok(json!({"rooms":count,"files":ids.len()+mail,"ok":true}))
+    Ok(json!({"rooms":count,"files":files,"ok":true}))
 }
 
 #[cfg(test)]

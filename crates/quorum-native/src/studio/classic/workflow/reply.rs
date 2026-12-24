@@ -1,5 +1,9 @@
 use super::*;
 
+mod preview;
+pub(crate) mod unfinished;
+pub(crate) use preview::{Form, readable, stored_report};
+
 pub(super) fn content(raw: &str) -> &str {
     let mut clean = raw.trim();
     if let Some(fenced) = clean
@@ -188,7 +192,7 @@ pub(crate) fn task_result(raw: &str) -> Value {
     json!(report)
 }
 
-fn compact(v: &Value, limit: usize) -> String {
+pub(super) fn compact(v: &Value, limit: usize) -> String {
     let source = v
         .as_str()
         .unwrap_or("")
@@ -219,7 +223,7 @@ pub(super) fn questions(row: &mut Value, d: &Value) {
     let mut questions = Vec::new();
     let mut choices = Vec::new();
     for (i, q) in raw.iter().enumerate() {
-        let text = compact(if q.is_string() { q } else { &q["question"] }, 500);
+        let text = answers::question(if q.is_string() { q } else { &q["question"] });
         if text.is_empty() || questions.contains(&text) {
             continue;
         }
@@ -232,7 +236,7 @@ pub(super) fn questions(row: &mut Value, d: &Value) {
         };
         let mut list = Vec::new();
         for option in opts {
-            let text = compact(option, 40);
+            let text = answers::option(option);
             if !text.is_empty() && !list.contains(&text) {
                 list.push(text);
             }
@@ -481,6 +485,7 @@ fn reviewers(room: &Value) -> Vec<Value> {
 
 pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
     let n = &room["nativeRun"];
+    unfinished::context(n, st, previous);
     if !rows(&st["steering"]).is_empty() {
         previous.push_str(&format!(
             "\n현재 요청에 추가한 사용자 지시입니다. 기존 권한은 유지합니다.\n{}",
@@ -498,7 +503,8 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
                 || m["stepId"]
                     .as_str()
                     .is_some_and(|s| s.starts_with("consult-"));
-            let steering = review && m["steering"] == true;
+            // A note that no editor got yet is no part of what was done.
+            let steering = review && m["steering"] == true && !steering::undelivered(m);
             // Most historical messages cannot be relayed. Only check lineage
             // and visibility for candidates, including legacy consultations.
             if !opinion && !steering && !carried {
@@ -585,6 +591,8 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
     }
 }
 
+pub(super) const RESULT_FORMAT: &str = "\n구조화 출력 형식이 있으면 message, status, reason, need 필드로 보고하세요. 완료 시 status는 done, reason은 none, need는 빈 문자열입니다. 구조화 출력이 없는 경우에만 다음 꼬리표를 쓰세요.\n마지막 줄에 완료 시 HABLYU_RESULT done, 보류 시 HABLYU_RESULT blocked 뒤에 permission, external, tool, conflict, other 중 한 가지 이유를 쓰세요. 필요한 권한은 그 뒤에 testShell, fullAccess, computerUse, userAction 중 하나로 표시하세요.";
+
 pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
     if st["role"] == "steer" {
         base.push_str(r#"
@@ -614,8 +622,36 @@ pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
     if st["write"] == true {
         requirements::prompt(n, st, base);
         base.push_str("\n막힌 방법과 요청 자체를 구분하세요. 기존 작업과 성공한 검사를 보존하고 실제로 남은 목표, 제한 조건, 현재 도구와 작업 지침을 대조하세요. 한 경로가 다른 변경과 충돌하면 같은 범위에서 목표를 달성할 다른 경로를 확인하세요. 안전하고 검증 가능한 방법이 있으면 직접 적용하고 결과를 확인하세요. 이미 실행했거나 결과가 불명확한 작업은 다시 실행하지 마세요. 거절된 작업을 다른 방법으로 우회하지 마세요. 해결할 수 없을 때만 충돌 근거, 살펴본 대안과 그 한계, 완료한 부분, 남은 최소 조치를 보고하세요. 사용자만 결정할 수 있는 사항이 있을 때만 need=userAction으로 두세요.");
-        base.push_str("\n구조화 출력 형식이 있으면 message, status, reason, need 필드로 보고하세요. 완료 시 status는 done, reason은 none, need는 빈 문자열입니다. 구조화 출력이 없는 경우에만 다음 꼬리표를 쓰세요.");
-        base.push_str("\n마지막 줄에 완료 시 HABLYU_RESULT done, 보류 시 HABLYU_RESULT blocked 뒤에 permission, external, tool, conflict, other 중 한 가지 이유를 쓰세요. 필요한 권한은 그 뒤에 testShell, fullAccess, computerUse, userAction 중 하나로 표시하세요.");
+        base.push_str(RESULT_FORMAT);
+        base.push_str("\n수정을 마쳤지만 테스트만 실행하지 못했다면 보류가 아니라 완료로 보고하고, 실행하지 못한 검사를 답에 적으세요. 이어지는 검토가 그 결과를 확인합니다.");
+    }
+}
+
+/// Votes and the second reading of a request are for the host alone.
+pub(crate) fn internal_step(n: &Value, st: &Value) -> bool {
+    match st["role"].as_str() {
+        Some("decide") => delivery::checking(n),
+        Some("steer") => false,
+        _ => protocol_step(n, st),
+    }
+}
+
+/// What a reply without a given form tells the host. JSON in it is for the
+/// person, unless the whole reply is an answer to the host.
+fn decode_free(raw: &str) -> Value {
+    let clean = content(raw);
+    match serde_json::from_str::<Value>(clean) {
+        Ok(v) if !preview::answers_the_host(&v, clean.len() < raw.trim().len()) => Value::Null,
+        _ => decode(raw),
+    }
+}
+
+/// The coordinator's words until the host accepts or rejects the decision.
+pub(crate) fn draft_step(n: &Value, st: &Value) -> bool {
+    match st["role"].as_str() {
+        Some("decide" | "steer") => !internal_step(n, st),
+        Some("plan") => n["automatic"] == true,
+        _ => false,
     }
 }
 
@@ -694,16 +730,20 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
     // A failed or empty consult is not a review, even if its step finished.
     let peers = reviewers(room);
     let n = &mut room["nativeRun"];
-    let d = if st["write"] == true {
-        task_result(&raw)
-    } else if st["role"] == "review" && n["requiresEdit"] == true {
-        extract_review_json(&raw)
+    let form = Form::of(n, &st);
+    let d = match form {
+        Form::Work => task_result(&raw),
+        Form::Review => extract_review_json(&raw)
             .map(decode)
-            .unwrap_or_else(|| decode(&raw))
-    } else {
-        decode(&raw)
+            .unwrap_or_else(|| decode(&raw)),
+        Form::Free => decode_free(&raw),
+        _ => decode(&raw),
     };
-    display_report(row, &d);
+    if d["message"].is_string() {
+        display_report(row, &d);
+    } else {
+        row["text"] = json!(preview::undecoded(&raw, form));
+    }
     mark_discussion(n, &st, row);
     if row["coordinator"] == true {
         if st["stepId"] == "answer"
@@ -793,7 +833,7 @@ pub(crate) fn review_schema(n: &Value, st: &Value) -> Option<Value> {
     Some(ReviewSpec::new(n, st).schema())
 }
 
-pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
+pub(crate) fn schema(n: &Value, st: &Value) -> Option<Value> {
     if n["demo"] == true || n["remote"] == true || n["computerUse"] == true || st["agent"] == "anti"
     {
         return None;
@@ -842,6 +882,17 @@ pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
                 "type":"array",
                 "items":object(json!({"agent":agent,"role":string}))
             });
+            let files = earlier_files::offered(n)
+                .into_iter()
+                .map(|f| f["id"].clone());
+            let files: Vec<_> = files.collect();
+            if !files.is_empty() && !delivery::routing(n) {
+                properties["files"] =
+                    json!({"type":"array","items":{"type":"string","enum":files}});
+            }
+            if n["uncommitted"].is_object() && !delivery::routing(n) {
+                properties["commit"] = json!({"type":"boolean"});
+            }
         }
         return Some(object(properties));
     }
@@ -868,6 +919,77 @@ mod tests {
 
     fn text_len(item: &Value) -> usize {
         item["text"].as_str().unwrap().chars().count()
+    }
+
+    #[test]
+    fn a_report_the_host_cannot_decode_never_reaches_the_chat_as_json() {
+        let mut room = json!({"nativeRun":{"classic":true,"requiresEdit":true,"mode":"work","steps":[
+            {"agent":"anti","stepId":"execute","role":"work","write":true},
+            {"agent":"anti","stepId":"check","role":"review","write":false},
+            {"agent":"anti","stepId":"answer","role":"work","write":false}
+        ]}});
+        for (index, raw, shown) in [
+            // Two required fields are missing, or the reply was cut off.
+            (
+                0,
+                r#"{"message":"고쳤습니다.","status":"done"}"#,
+                "고쳤습니다.",
+            ),
+            (0, r#"{"message":"고치는 "중"#, "고치는 "),
+            (
+                1,
+                "검토했습니다.\n{\"message\":\"통과\",\"verdict\":\"PASS\",\"checks\":[]}",
+                "검토했습니다.\n\n통과",
+            ),
+            // A plain question can be answered with JSON.
+            (2, r#"{"name":"shop"}"#, r#"{"name":"shop"}"#),
+        ] {
+            let mut row = json!({"author":"anti","text":raw});
+            interpret(&mut room, index, &mut row).unwrap();
+            assert_eq!(row["text"], shown);
+        }
+        let mut row = json!({"author":"codex","text":r#"{"status":"done","reason":"none"}"#});
+        interpret(&mut room, 0, &mut row).unwrap();
+        assert!(!row["text"].as_str().unwrap().contains(['{', '"']));
+        assert_eq!(row["taskStatus"], "unverified");
+    }
+
+    #[test]
+    fn an_answer_that_begins_with_json_is_stored_complete() {
+        let mut room = json!({"nativeRun":{"classic":true,"mode":"discuss","named":true,
+            "pool":["codex","claude","anti"],"steps":[]}});
+        let fence = "```json\n{ \"message\": \"Not found\", \"code\": 404 }\n```";
+        for agent in ["codex", "claude", "anti"] {
+            for id in ["answer", "consult-1"] {
+                room["nativeRun"]["steps"] = json!([{"agent":agent,"stepId":id,"role":"work"}]);
+                for text in [
+                    format!("{fence}\n\n찾는 주문이 없으면 위와 같이 응답합니다."),
+                    format!("```\n{{ \"summary\": \"A\" }}\n```\n둘째입니다.\n{fence}"),
+                    fence.to_owned(),
+                    r#"{"message":"안녕"} 형식으로 보내면 됩니다."#.to_owned(),
+                    "{\"message\":\"시작\"}\n{\"message\":\"실패\"}".to_owned(),
+                    r#"{"title":"회의","summary":"배포 일정","questions":["언제?"]}"#.to_owned(),
+                    r#"{"to":"고객","message":"늦어집니다"}"#.to_owned(),
+                ] {
+                    let mut row = json!({"author":agent,"text":text});
+                    interpret(&mut room, 0, &mut row).unwrap();
+                    assert_eq!(row["text"], text, "{agent} {id}");
+                    assert!(row["questions"].is_null());
+                }
+                // The form of an answer to the host still counts as one.
+                let answer = json!({"message":"어느 쪽인가요?","questions":["배포할까요?"]});
+                let mut row = json!({"author":agent,"text":answer.to_string()});
+                interpret(&mut room, 0, &mut row).unwrap();
+                assert_eq!(row["text"], "어느 쪽인가요?");
+                assert_eq!(row["questions"].is_array(), id == "answer");
+            }
+        }
+        room["nativeRun"] = json!({"classic":true,"requiresEdit":true,"mode":"work",
+            "steps":[{"agent":"anti","stepId":"execute","role":"work","write":true}]});
+        let text = r#"{ "message": "Not found" } 를 돌려주도록 바꿨습니다."#;
+        let mut row = json!({"author":"anti","text":format!("{text}\nHABLYU_RESULT done")});
+        interpret(&mut room, 0, &mut row).unwrap();
+        assert_eq!(row["text"], text);
     }
 
     #[test]

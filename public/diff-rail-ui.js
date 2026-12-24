@@ -1,10 +1,12 @@
 // Codex / Antigravity / Cursor style left vertical turn & diff minimap rail with pure-CSS hover tooltips (strict CSP safe).
+import { moveFocus } from './sidebar-ui.js';
+import { unquoted } from './ui-format.js';
 
 const MAX_RAIL_ITEMS = 32;
 const MAX_TOOLTIP_FILES = 6;
 
 function cleanOneLine(text, limit = 56) {
-  const flat = String(text || '').trim().replace(/\s+/g, ' ');
+  const flat = unquoted(text).trim().replace(/\s+/g, ' ');
   if (!flat) return '';
   return flat.length > limit ? flat.slice(0, limit - 1) + '…' : flat;
 }
@@ -106,7 +108,7 @@ export function collectDiffRailEntries(room, gitInfo = null) {
       msgId: '',
       runId: '__working_tree__',
       run: null,
-      label: `현재 작업 트리 (${gitInfo.branch || 'HEAD'})`,
+      label: `커밋하지 않은 변경 (${gitInfo.branch || 'HEAD'})`,
       startedAt: '',
       status: 'dirty',
       hasDiff: true,
@@ -146,6 +148,7 @@ export function syncActiveDiffRailDot(container, scrollEl, messagesEl) {
 
   for (const dot of dots) {
     dot.classList.toggle('is-current', dot === bestDot);
+    dot.tabIndex = dot === bestDot ? 0 : -1;
   }
 }
 
@@ -183,7 +186,12 @@ export function renderDiffRail({
   container.dataset.signature = signature;
   container.hidden = false;
 
+  // 점이 서른 개가 넘을 수 있어 Tab은 한 번만 멈추고, 점 사이는 화살표로 옮깁니다.
   const list = node('ol', 'diff-rail-list');
+  list.addEventListener('keydown', event => {
+    const dots = [...list.querySelectorAll('.diff-rail-dot')];
+    if (dots.includes(event.target)) moveFocus(event, dots);
+  });
   entries.forEach((entry, idx) => {
     const li = node('li', 'diff-rail-item');
     const isActive = Boolean(entry.runId && selectedRunId && selectedRunId === entry.runId);
@@ -194,6 +202,7 @@ export function renderDiffRail({
     if (entry.msgId) dot.dataset.msgId = entry.msgId;
     if (entry.runId) dot.dataset.runId = entry.runId;
     dot.setAttribute('aria-label', entry.hasDiff ? `${entry.label} · 변경 ${entry.changedCount}개` : entry.label);
+    dot.tabIndex = isActive || isLatestDefault ? 0 : -1;
     if (isActive) dot.setAttribute('aria-current', 'step');
     dot.addEventListener('click', () => {
       if (entry.kind === 'working-tree') {
@@ -211,15 +220,13 @@ export function renderDiffRail({
 
     const head = node('div', 'diff-rail-tip-head');
     const title = node('strong', 'diff-rail-tip-title', entry.label);
-    const timeText = entry.kind === 'working-tree'
-      ? '작업 트리'
-      : (entry.startedAt && runDate ? runDate(entry.startedAt) : '');
+    const timeText = entry.startedAt && runDate ? runDate(entry.startedAt) : '';
     head.append(title);
     if (timeText) head.append(node('span', 'diff-rail-tip-time', timeText));
 
     const metaText = entry.hasDiff
-      ? `변경 파일 ${entry.changedCount}개 · 클릭해 Diff 보기`
-      : '클릭해 해당 위치로 이동';
+      ? `변경 파일 ${entry.changedCount}개 · 눌러서 변경 내용 보기`
+      : '눌러서 이 요청으로 이동';
     const meta = node('div', 'diff-rail-tip-meta', metaText);
     tip.append(head, meta);
 

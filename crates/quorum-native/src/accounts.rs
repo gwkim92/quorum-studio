@@ -192,15 +192,6 @@ pub(crate) async fn capture(
     Ok((status.success(), out, err))
 }
 
-/// Logins of the host, which must not leak to a provider or one of its MCP
-/// children.
-pub(crate) const HOST_LOGINS: &[&str] = &[
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-];
-
 // A general shell must not silently use the host gh profile in a room
 // with a selected account. Only the mediated gh process receives a token.
 pub(crate) fn isolate_gh(cmd: &mut tokio::process::Command) {

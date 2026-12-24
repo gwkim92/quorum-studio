@@ -365,7 +365,7 @@ process.stdin.on('end', async () => {
   let results = null;
   for (let i = 0; i < 600 && !results; i += 1) {
     await new Promise(resolve => setTimeout(resolve, 50));
-    results = await readFile(report, 'utf8').then(JSON.parse, () => null);
+    results = await readFile(report, 'utf8').then(JSON.parse).catch(() => null);
   }
   assert.ok(results?.length, 'the fake CLI received at least one Quorum MCP endpoint');
   t.diagnostic('endpoints: ' + results.map(item => `${item.name}=${item.good.status}/${item.bad.status}`).join(', '));
@@ -530,9 +530,10 @@ test('connect window and approval card helpers pick the right wording', () => {
   assert.match(approvalShape([http]).lead, /주소의 MCP 서버로 요청/u);
   assert.match(approvalShape([stdio, http]).lead, /명령이 이 Mac에서 내 권한으로 실행되고, 아래 주소의 MCP 서버로/u);
   assert.match(approvalShape([stdio]).lead, /연결하기 전에는 어떤 실행에도 붙지 않습니다/u);
+  assert.match(approvalShape([stdio]).lead, /명령 없이 보낸 요청에는 연결하지 않습니다/u, 'automatic requests are named');
   assert.equal(localFilesShape([]), null);
   const shape = localFilesShape([{ path: 'tools/server.js', kind: 'file' }, { path: 'data', kind: 'dir' }]);
-  assert.equal(shape.title, '작업 폴더 안 파일을 실행합니다. 에이전트가 고칠 수 있는 파일입니다.');
+  assert.equal(shape.title, '프로젝트 안 파일을 실행합니다. 에이전트가 고칠 수 있는 파일입니다.');
   assert.deepEqual(shape.items, ['tools/server.js', 'data/ (폴더)']);
   assert.match(shape.note, /불러오는 다른 파일과 폴더 안 내용은 확인하지 않으므로/u, 'the card says what the hash does not cover');
   assert.match(changedMessage('files'), /^\.mcp\.json은 그대로이지만/u);
@@ -561,6 +562,11 @@ test('project MCP card: approval stays off until every server has been in view',
   // 서버 하나라도 명령이 잘리면 같은 규칙입니다.
   assert.deepEqual(createReviewTracker(1).update({ itemBottoms: [300], viewBottom: 150, scrollHeight: 320 }), { ready: false, message: '아래에 남은 내용이 있습니다. 목록을 끝까지 내려 확인하세요.' });
   assert.equal(reviewGate({ total: 0, seen: 0, atEnd: false }).ready, true);
+
+  // 다른 카드에 가려져 화면에 없는 목록은 높이가 모두 0입니다. 다시 보일 때까지 세지 않습니다.
+  const covered = createReviewTracker(2);
+  assert.equal(covered.update({ itemBottoms: [0, 0], viewBottom: 0, scrollHeight: 0 }).ready, false);
+  assert.equal(covered.update({ itemBottoms: [150, 330], viewBottom: 200, scrollHeight: 360 }).message, '서버 2개 중 1개만 보입니다. 목록을 아래까지 확인하세요.');
 });
 
 test('agent turns: file tools and auto-allowed commands cannot reach the auth folder', async t => {

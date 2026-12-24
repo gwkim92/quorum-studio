@@ -1,6 +1,7 @@
 //! Select the session and tool grants from the live room. A continuation
 //! must still own a running step and pass the interactive gate.
 use super::*;
+use classic::integrations::{Gate, earlier_requests, offer_held};
 use quorum_process::child::watchdog::TurnWatch;
 
 pub(super) struct Setup {
@@ -14,6 +15,36 @@ pub(super) struct Setup {
     pub binding: Option<String>,
 }
 
+/// Ask again for what nobody answered in the last attempt, before the agent
+/// starts. A permission approved this way opens the turn with it.
+pub(super) async fn answer_held(
+    shared: &Shared,
+    id: &str,
+    project: &Path,
+    index: usize,
+    mut stop: watch::Receiver<bool>,
+) -> Result<Option<Continuation>> {
+    let run = run_record(shared, id)?;
+    let step = &run["steps"][index];
+    if !step["heldRequest"].is_object() {
+        return Ok(None);
+    }
+    let write = run["write"] == true && step["role"] == "work" && step["write"] != false;
+    let key = tokio::select! {
+        biased;
+        _ = stop.wait_for(|stop| *stop) => return Err("STOPPED"),
+        key = offer_held(shared, id, index, project, write) => key?,
+    };
+    Ok(key.map(|key| Continuation {
+        key,
+        run_id: run["id"].clone(),
+        agent: step["agent"].as_str().unwrap_or_default().to_owned(),
+        session: None,
+        owned: false,
+        legacy: false,
+    }))
+}
+
 impl Attempt<'_> {
     pub(super) fn open_gate(
         &self,
@@ -22,14 +53,14 @@ impl Attempt<'_> {
         binding: Option<&workflow::Binding>,
     ) -> Result<()> {
         if !isolated_confirmation {
-            options.gate = classic::integrations::Gate::open(
-                self.shared,
-                self.id,
-                self.index,
-                self.project,
-                self.write,
-            )?;
+            options.gate = Gate::open(self.shared, self.id, self.index, self.project, self.write)?;
         }
+        if let (Some(gate), Some(watch)) = (&mut options.gate, &options.watchdog) {
+            gate.attend(watch.clone())?;
+        }
+        options.stop_after_refusal = self.stops_after_refusal();
+        let terminal = self.shared.lock().map_err(|_| "STATE")?.terminal.clone();
+        options.programs = Some(terminal.programs(self.id, self.agent));
         if let Some(binding) = binding.filter(|b| b.from_work_head && self.resumed.is_none()) {
             update(self.shared, self.id, |room| {
                 if room["nativeRun"]["id"] != self.run["id"]
@@ -41,6 +72,46 @@ impl Attempt<'_> {
             })?;
         }
         Ok(())
+    }
+
+    pub(super) fn silence_limit(&self) -> Result<Option<std::time::Duration>> {
+        let mut studio = self.shared.lock().map_err(|_| "STATE")?;
+        Ok(classic::silence::limit(find(&mut studio.data, self.id)?))
+    }
+
+    /// Keep the words of the provider with the step. A held request has left
+    /// its own, and those of an earlier attempt no longer count.
+    pub(super) fn note_failure(
+        &self,
+        result: &Result<agent::Answer>,
+        failure: Option<agent::Failure>,
+    ) -> Result<()> {
+        if matches!(result, Err("TASK_BLOCKED"))
+            || failure.is_none() && self.step["errorDetail"].is_null()
+        {
+            return Ok(());
+        }
+        let failure = failure.unwrap_or_default();
+        update(self.shared, self.id, |room| {
+            let run = &mut room["nativeRun"];
+            if run["id"] == self.run["id"] {
+                run["steps"][self.index]["errorDetail"] = json!(failure.detail);
+                run["quotaResetAt"] = json!(failure.resets_at);
+            }
+            Ok(())
+        })
+    }
+
+    /// Later work may build on what was refused. A reviewer reports missing
+    /// work by itself, but only a classic run has a place for that report.
+    fn stops_after_refusal(&self) -> bool {
+        let classic = self.run["classic"] == true;
+        let builds_on =
+            |step: &Value| step["status"] == "waiting" && !(classic && step["role"] == "review");
+        (self.write || !classic)
+            && self.run["steps"]
+                .as_array()
+                .is_some_and(|steps| steps.iter().any(builds_on))
     }
 
     pub(super) fn confirmation_dir(&self) -> Result<tempfile::TempDir> {
@@ -69,7 +140,7 @@ impl Attempt<'_> {
                 .find(|r| r["id"] == self.id)
                 .ok_or("ROOM_NOT_FOUND")?;
 
-            let (options, session_binding) = if s.remote_room(room) {
+            let (mut options, session_binding) = if s.remote_room(room) {
                 (
                     agent::Options {
                         isolate_gh: classic::rooms::has_gh_account(room),
@@ -80,6 +151,8 @@ impl Attempt<'_> {
             } else {
                 workflow::prepare_session(room, step, &s.project, self.write)
             };
+            options.records = s.file.parent().map(Path::to_owned);
+            options.no_web_search = room["webSearch"] == false;
             Setup {
                 history: if isolated_confirmation {
                     String::new()
@@ -115,7 +188,7 @@ impl Attempt<'_> {
             || prior.run_id != run["id"]
             || prior.agent != self.agent
             || step["status"] != "running"
-            || !classic::integrations::Gate::open(self.shared, self.id, index, self.project, true)?
+            || !Gate::open(self.shared, self.id, index, self.project, true)?
                 .is_some_and(|g| g.interactive())
         {
             return Err("PERMISSION_REQUIRED");
@@ -183,15 +256,24 @@ impl Attempt<'_> {
         Ok((browser_scope, mcp))
     }
 
+    fn request_notes(&self, options: &agent::Options) -> Result<String> {
+        let s = self.shared.lock().map_err(|_| "STATE")?;
+        let room = s.data["rooms"]
+            .as_array()
+            .and_then(|all| all.iter().find(|r| r["id"] == self.id))
+            .ok_or("ROOM_NOT_FOUND")?;
+        let access = (options.full_access, options.test_shell);
+        Ok(earlier_requests(&s, room, self.index, access))
+    }
+
     pub(super) async fn local_tools(
         &self,
         prompt: &mut String,
         setup: &mut Setup,
         watch: &Arc<TurnWatch>,
     ) -> Result<(local::Reports, Option<crate::browser::Review>)> {
-        let Self {
-            run, step, index, ..
-        } = *self;
+        let Self { run, index, .. } = *self;
+        prompt.push_str(&self.request_notes(&setup.options)?);
         let has_project = setup.has_project;
         let options = &mut setup.options;
         if !self.browser
@@ -213,11 +295,6 @@ impl Attempt<'_> {
                 run,
                 self.write,
             )? {
-                // Only a directly delegated writer can finish reporting after
-                // a declined call. Multi-stage plans still stop at the denial.
-                options.recover_direct_denial = self.resumed.is_none()
-                    && self.write
-                    && workflow::direct_executor(run, step, options.full_access);
                 let local = local
                     .continued(self.resumed.is_some())
                     .watch_delivery(watch.clone())
@@ -303,6 +380,51 @@ mod tests {
             assert_eq!(result, Err("PERMISSION_REQUIRED"));
             assert_eq!(app.lock().unwrap().data["rooms"], rooms);
         }
+    }
+
+    #[test]
+    fn the_words_of_the_provider_stay_with_the_step_until_its_next_attempt() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let app = Studio::open(data.path(), project.path(), true, None).unwrap();
+        app.lock().unwrap().data["rooms"] = json!([{"id":"r","name":"test","messages":[],
+            "tasks":[],"nativeRun":{"id":"run","steps":[{"agent":"claude","role":"work","status":"running"}]}}]);
+        let (_stop, rx) = watch::channel(false);
+        let note = |result: Result<agent::Answer>, failure| {
+            let run = run_record(&app, "r").unwrap();
+            let attempt = Attempt {
+                shared: &app,
+                id: "r",
+                project: project.path(),
+                index: 0,
+                rx: &rx,
+                run: &run,
+                step: &run["steps"][0],
+                agent: "claude",
+                phase: "work",
+                text: "",
+                resumed: None,
+                write: false,
+                browser: false,
+                remote: false,
+                planning: false,
+                review: false,
+            };
+            attempt.note_failure(&result, failure).unwrap();
+            let run = run_record(&app, "r").unwrap();
+            [&run["steps"][0]["errorDetail"], &run["quotaResetAt"]].map(Value::clone)
+        };
+        let limit = agent::Failure {
+            code: "QUOTA_LIMIT",
+            detail: Some("Weekly limit reached".into()),
+            resets_at: Some("2026-12-23T04:26:40Z".into()),
+            ..Default::default()
+        };
+        let kept = [json!("Weekly limit reached"), json!("2026-12-23T04:26:40Z")];
+        assert_eq!(note(Err("QUOTA_LIMIT"), Some(limit)), kept);
+        // The detail of a held request must survive the end of its turn.
+        assert_eq!(note(Err("TASK_BLOCKED"), None), kept);
+        assert_eq!(note(Err("STOPPED"), None), [Value::Null, Value::Null]);
     }
 
     #[test]

@@ -125,6 +125,7 @@ impl Scene {
     async fn check(&self) -> Result<Option<Value>> {
         let run = self.run();
         let result = gate::check(&self.app, "one", &run, 1, &self.project, &self.rx).await?;
+        let result = result.map(|(result, _)| result);
         if let Some(result) = &result {
             self.change(|room| room["nativeRun"]["verification"] = result.clone());
         }

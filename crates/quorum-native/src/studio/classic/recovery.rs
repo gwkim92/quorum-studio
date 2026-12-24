@@ -67,6 +67,19 @@ fn direct_reader(n: &Value) -> bool {
 
 const LIMIT_COOLDOWN_NS: i128 = 30 * 60 * 1_000_000_000;
 
+fn cooled_down(limit: &Value) -> bool {
+    limit["at"]
+        .as_str()
+        .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+        .is_some_and(|at| (OffsetDateTime::now_utc() - at).whole_nanoseconds() >= LIMIT_COOLDOWN_NS)
+}
+
+/// The agent used up its quota a short time ago.
+pub(super) fn limited(room: &Value, agent: &str) -> bool {
+    let limit = &room["limitedAgents"][agent];
+    limit.is_object() && !cooled_down(limit)
+}
+
 fn move_to_rejoined(room: &mut Value, agent: &str, via: &str) {
     if let Some(map) = room["limitedAgents"].as_object_mut() {
         map.shift_remove(agent);
@@ -99,6 +112,21 @@ pub(in crate::studio) fn mark_step_succeeded(room: &mut Value, agent: &str, role
     }
 }
 
+// Agents of the room that cannot answer now. One the user named still gets
+// the turn and reports what it lacks, but nobody else is sent to it.
+fn absent(r: &Value, accounts: &crate::accounts::Accounts) -> Vec<String> {
+    let down = super::accounts::unavailable(accounts);
+    let installed = |id: &str| {
+        crate::agent::program(id)
+            .and_then(crate::tools::locate)
+            .is_ok()
+    };
+    workflow::enabled(r)
+        .into_iter()
+        .filter(|id| down.contains(&id.as_str()) || !installed(id))
+        .collect()
+}
+
 /// Bind cached quota allowances, reconcile room limit/rejoin maps, and drop confirmed
 /// unavailable providers before `automatic_turn::arm` chooses a coordinator or wave.
 pub(super) fn prepare_runtime(r: &mut Value, n: &mut Value, accounts: &crate::accounts::Accounts) {
@@ -106,7 +134,6 @@ pub(super) fn prepare_runtime(r: &mut Value, n: &mut Value, accounts: &crate::ac
         return;
     }
     super::accounts::bind_allowances(n, accounts, &r["preferredModels"]);
-    let now_dt = OffsetDateTime::now_utc();
     for id in ["codex", "claude", "anti"] {
         if let Some(bal) = n["allowances"][id].as_f64() {
             if bal == 0.0 {
@@ -116,14 +143,11 @@ pub(super) fn prepare_runtime(r: &mut Value, n: &mut Value, accounts: &crate::ac
             }
             continue;
         }
-        let expired = r["limitedAgents"][id]["at"]
-            .as_str()
-            .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
-            .is_some_and(|at| (now_dt - at).whole_nanoseconds() >= LIMIT_COOLDOWN_NS);
-        if expired {
+        if cooled_down(&r["limitedAgents"][id]) {
             move_to_rejoined(r, id, "cooldown");
         }
     }
+    n["absentAgents"] = json!(absent(r, accounts));
     if n["named"] != true && n["target"].is_null() {
         let down = super::accounts::unavailable(accounts);
         if !down.is_empty() {
@@ -385,6 +409,53 @@ fn waiting(s: &Studio, r: &Value) -> bool {
         && tag["proof"] == proof(r, n, at, scope)
 }
 
+/// The run goes on by itself as soon as its agents may answer again. `tick`
+/// waits for nothing else, so the screen can promise it.
+pub(super) fn resumes(s: &Studio, r: &Value) -> bool {
+    !automation::disabled()
+        && waiting(s, r)
+        && in_time(&r["nativeRun"])
+        && profiles::active().is_ok_and(|active| same_place(s, r, &active))
+}
+
+/// The request lapses after a day, and a weekly limit may end later.
+fn in_time(n: &Value) -> bool {
+    let end = n["quotaResetAt"].as_str();
+    let end = end.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
+    let asked = n["nativeResumeRequest"]["at"].as_i64().unwrap_or_default();
+    end.is_none_or(|end| end.unix_timestamp() * 1000 < asked.saturating_add(DAY))
+}
+
+/// The project, the accounts and the inputs are still those of the request.
+fn same_place(s: &Studio, r: &Value, active: &Value) -> bool {
+    let n = &r["nativeRun"];
+    let scope = automation::scope(&s.file, &s.project);
+    let same = |agent: &str| active[agent] == n["profiles"][agent];
+    // `confirmations` asks for the quota of these accounts.
+    let accounts = if n["quotaContinuation"].is_u64() || n["mode"] == "consensus" {
+        candidates(n).all(same)
+    } else {
+        candidates(n).any(|agent| exhausted(n, agent) && same(agent))
+    };
+    accounts
+        && scope.is_ok_and(|scope| n["nativeResumeRequest"]["scope"] == scope)
+        && same_inputs(s, r)
+}
+
+/// Work goes on by itself only with what it was going to build on.
+fn same_inputs(s: &Studio, r: &Value) -> bool {
+    let n = &r["nativeRun"];
+    if n["write"] != true {
+        return true;
+    }
+    let id = r["id"].as_str().unwrap_or_default();
+    super::projects::admission(&s.data, id, &s.project, true).is_ok_and(|pin| {
+        n["inputRuns"] == pin["inputRuns"]
+            && n["projectRevision"] == pin["brief"]["revision"]
+            && n["outputPolicy"] == pin["outputPolicy"]
+    })
+}
+
 pub(crate) fn arm_interrupted(s: &Studio, r: &mut Value) {
     if automation::disabled() {
         return;
@@ -510,18 +581,8 @@ pub(crate) fn tick(shared: &Shared, report: &Value) -> Result<bool> {
         }
         let id = r["id"].as_str()?;
         let agents = confirmations(r, reports, &active, ALLOWANCE_TTL_MS - age)?;
-        let n = &r["nativeRun"];
-        if n["write"] == true {
-            // If the inputs changed, do not starve other eligible rooms.
-            let pin = super::projects::admission(&s.data, id, &s.project, true).ok()?;
-            if n["inputRuns"] != pin["inputRuns"]
-                || n["projectRevision"] != pin["brief"]["revision"]
-                || n["outputPolicy"] != pin["outputPolicy"]
-            {
-                return None;
-            }
-        }
-        Some((id.to_owned(), agents))
+        // If the inputs changed, do not starve other eligible rooms.
+        same_inputs(&s, r).then(|| (id.to_owned(), agents))
     }) else {
         return Ok(false);
     };
@@ -596,6 +657,11 @@ mod tests {
     }
 
     fn request(s: &Studio) -> Value {
+        request_of(s, json!({"claude":"selected"}))
+    }
+
+    /// A question that waits for the quota of the account in use.
+    fn request_of(s: &Studio, active: Value) -> Value {
         let mut r = json!({"id":"r","name":"R","workspace":s.project,"messages":[],"tasks":[],
             "nativeClassicResume":{"id":uuid(),"roomId":"r","workspace":s.project}});
         let mut n = workflow::prepare(
@@ -610,8 +676,9 @@ mod tests {
         n["stage"] = json!("connecting");
         n["error"] = json!("QUOTA_LIMIT");
         n["attachments"] = json!([]);
-        n["profiles"] = json!({"claude":"selected"});
-        bind(&mut n, "claude", report("selected", 0));
+        let profile = active["claude"].as_str().unwrap_or(profiles::DEFAULT);
+        bind(&mut n, "claude", report(profile, 0));
+        n["profiles"] = active;
         let at = automation::clock();
         let scope = automation::scope(&s.file, &s.project).unwrap();
         n["nativeResumeRequest"] = json!({"at":at,"scope":scope,"proof":proof(&r,&n,at,&scope)});
@@ -681,6 +748,83 @@ mod tests {
             n["steps"][0]["status"] = json!("running");
             assert!(!eligible(&s, &r, &n));
         }
+    }
+
+    #[test]
+    fn a_card_promises_only_a_resume_that_will_come() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let shared = Studio::open(data.path(), root.path(), true, None).unwrap();
+        let mut s = shared.lock().unwrap();
+        let active = json!({"claude":"selected"});
+        let r = request(&s);
+        assert!(same_place(&s, &r, &active));
+        // The user has changed to another account since, or the store came
+        // from another folder.
+        assert!(!same_place(&s, &r, &json!({"claude":"other"})));
+        assert!(!same_place(&s, &r, &json!({})));
+        let mut moved = r.clone();
+        let request = &moved["nativeRun"]["nativeResumeRequest"];
+        let signature = proof(
+            &r,
+            &r["nativeRun"],
+            request["at"].as_i64().unwrap(),
+            "elsewhere",
+        );
+        moved["nativeRun"]["nativeResumeRequest"]["scope"] = json!("elsewhere");
+        moved["nativeRun"]["nativeResumeRequest"]["proof"] = json!(signature);
+        assert!(waiting(&s, &moved));
+        assert!(!same_place(&s, &moved, &active));
+
+        // The same on the card, for the account in use.
+        let mut r = request_of(&s, profiles::active().unwrap());
+        let ends_in = |hours| {
+            let end = OffsetDateTime::now_utc() + time::Duration::hours(hours);
+            json!(end.format(&Rfc3339).unwrap())
+        };
+        r["nativeRun"]["quotaResetAt"] = ends_in(5);
+        let card = |s: &mut Studio, r: &Value| {
+            s.data["rooms"] = json!([r]);
+            rooms::view(s, "r").unwrap()["run"]["outcome"].clone()
+        };
+        let outcome = card(&mut s, &r);
+        assert_eq!(outcome["cause"], "quota");
+        assert_eq!(outcome["resumes"], true, "{outcome}");
+        let mut unknown = r.clone();
+        unknown["nativeRun"]["quotaResetAt"] = Value::Null;
+        assert_eq!(card(&mut s, &unknown)["resumes"], true);
+        // The request is kept for a day, but this limit ends later.
+        let mut weekly = r.clone();
+        weekly["nativeRun"]["quotaResetAt"] = ends_in(72);
+        let outcome = card(&mut s, &weekly);
+        assert!(outcome.get("resumes").is_none(), "{outcome}");
+        // An ordinary request is never resumed, although the setting is on.
+        let mut ordinary = r.clone();
+        let run = ordinary["nativeRun"].as_object_mut().unwrap();
+        run.shift_remove("nativeResumeRequest");
+        run.insert("requestedMode".into(), json!("auto"));
+        let outcome = card(&mut s, &ordinary);
+        assert!(outcome["resetAt"].is_string());
+        assert!(outcome.get("resumes").is_none(), "{outcome}");
+        let mut settled = r.clone();
+        settled["acknowledgedFailureRunId"] = r["nativeRun"]["id"].clone();
+        assert!(card(&mut s, &settled).get("resumes").is_none());
+        card(&mut s, &r);
+        s.set_shared(vec!["r".to_owned()]);
+        let shown = rooms::view(&s, "r").unwrap();
+        assert!(shown["run"]["outcome"].get("resumes").is_none());
+    }
+
+    #[test]
+    fn work_whose_inputs_have_changed_is_not_resumed() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let shared = Studio::open(data.path(), root.path(), true, None).unwrap();
+        let s = shared.lock().unwrap();
+        let mut r = request(&s);
+        assert!(same_inputs(&s, &r), "a question has none");
+        r["nativeRun"]["write"] = json!(true);
+        assert!(!same_inputs(&s, &r), "nobody noted what it builds on");
     }
 
     #[test]
@@ -791,6 +935,11 @@ mod tests {
             changed["nativeRun"][key] = json!(true);
             assert!(!waiting(&s, &changed), "{key}");
         }
+        let mut looked = r.clone();
+        looked["seenRunId"] = r["nativeRun"]["id"].clone();
+        assert!(waiting(&s, &looked), "Looking decides nothing.");
+        looked["acknowledgedFailureRunId"] = r["nativeRun"]["id"].clone();
+        assert!(!waiting(&s, &looked));
         let mut old = r.clone();
         old["nativeClassicResume"] = Value::Null;
         old["autoResumeOnLimit"] = json!(true);

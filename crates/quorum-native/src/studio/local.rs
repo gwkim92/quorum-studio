@@ -34,7 +34,6 @@ pub(crate) fn browser_run<'a>(
     if !s.edits
         || s.fault
         || s.project != project
-        || s.changing_checkout()
         || s.remote_room(current)
         || current["followup"]["status"] == "started"
         || s.active.get(room).is_none_or(|live| *live.stop.borrow())
@@ -85,6 +84,8 @@ pub(crate) struct Local {
     index: usize,
     shell: bool,
     review_shell: bool,
+    // The only checks of a review that has no permission of the room.
+    approved: Vec<String>,
     host: bool,
     tfvars: Option<tfvars::Grant>,
     isolated: bool,
@@ -138,8 +139,14 @@ impl Local {
             None
         };
         let host = matches!(grant, Some((devtools::CommandScope::HostRetry, _)));
-        let review_shell =
-            review && matches!(grant, Some((devtools::CommandScope::ReadOnlyVerify, _)));
+        let approved = if review && grant.is_none() {
+            workflow::approval::approved(&s, room, index, project).to_vec()
+        } else {
+            Vec::new()
+        };
+        let any_check = approved.is_empty();
+        let review_shell = !any_check
+            || review && matches!(grant, Some((devtools::CommandScope::ReadOnlyVerify, _)));
         if isolated && ((!write && !review_shell) || run["classic"] != true || reply.is_some()) {
             return Ok(None);
         }
@@ -196,7 +203,7 @@ impl Local {
                 reports.proofs.resume(run, &run["steps"][index]);
             }
         }
-        if review_shell {
+        if review_shell && any_check {
             reports.proofs.linked_roots = devtools::linked_test_roots(&s, room, index, project)?;
         }
         Ok(Some(Self {
@@ -208,6 +215,7 @@ impl Local {
             index,
             shell,
             review_shell,
+            approved,
             host,
             tfvars: grant.and_then(|(scope, live)| {
                 tfvars::Grant::open(current, run, index, &s.project, scope, live)
@@ -217,6 +225,7 @@ impl Local {
             automatic_delivery: run["requestedMode"] == "auto" && run["action"] == "direct",
             github: None,
             room_gh: shell
+                && any_check
                 && !host
                 && !isolated
                 && !workspace_only
@@ -252,20 +261,24 @@ impl Local {
         if self.memory {
             prompt.push_str("\n이 방에서 확정한 결정이나 제약은 quorum_save_memory로 같은 방의 참여자에게 공유할 수 있습니다. 인증 정보나 개인정보는 기록하지 마세요.");
         }
+        let any_check = self.approved.is_empty();
+        if !any_check {
+            prompt.push_str(&workflow::approval::guidance(&self.approved));
+        }
         if self.reports.proofs.targeted() {
             prompt.push_str("\n이번 보정에서는 quorum_run_command로 지정된 checkId의 누락된 검사만 실행하세요. 직접 셸을 사용하거나 완료한 검사까지 다시 실행하지 마세요.");
-        } else if self.review_shell {
+        } else if self.review_shell && any_check {
             prompt.push_str("\n검증 단계에서는 quorum_run_command로 읽기 전용 git diff/status/log/show 조회와 프로젝트 테스트·빌드·타입 검사(예: git status --short, git diff --stat, npm test, node --test, cargo test, pytest 등)를 직접 실행해 근거를 확인하세요. 증거 파일의 SHA-256은 quorum_run_command로 shasum -a 256 FILE 또는 sha256sum FILE을 요청하세요. 프로젝트 기준 경로로 일반 파일 하나(최대 8 MiB)를 지정하면 호스트가 직접 계산합니다. 격리 작업 사본에서는 프로젝트에 등록된 check:*, verify:*, lint:* 정적 검사를 npm run <이름>으로 요청할 수 있습니다. 파일 쓰기나 하위 프로세스가 필요한 검사는 이 경로에서 실행할 수 없습니다.");
         } else if self.workspace_only && self.shell {
             prompt.push_str(
                 "\n자동 모드에서는 테스트·빌드·타입 검사와 읽기 전용 Git 조회, 허용된 정적 검사만 실행하세요. 일반 파일 읽기와 검색은 내장 읽기/검색 도구를 사용하세요.",
             );
         }
-        if !self.reports.proofs.ids.is_empty() {
+        if any_check && !self.reports.proofs.ids.is_empty() {
             prompt.push_str("\nquorum_run_command로 테스트를 실행할 때 checkId에 필수 검사 ID를 지정하세요. 하나뿐이면 생략할 수 있습니다. discovery=true인 목록 조회는 실행한 테스트 수에 포함하지 마세요. 미완료 명령을 다시 실행한 경우 그 명령에서 받은 verification.id를 제출하세요. 미실행·건너뜀이 있으면 프로젝트의 테스트 코드, CI 설정, 마이그레이션에서 전제 조건을 확인하고 같은 명령으로 직접 재검증하세요. PostgreSQL이 필요하면 quorum_run_command의 testDatabase에 engine=postgres, major, 테스트용 포트 환경 변수 이름 portVariable(별도 이름이 없으면 PGPORT), 필요한 roles 배열을 지정하세요. 각 역할에는 name, login, connectionLimit을 넣고 SET ROLE 대상과 마이그레이션에 필요한 역할을 포함하세요. 호스트가 명령마다 임시 DB를 만들고 PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD를 설정하며 요청한 임시 역할로 전환할 수 있게 합니다. 테스트가 직접 initdb와 pg_ctl을 사용하면 binVariable에 프로젝트가 읽는 PostgreSQL 실행 폴더 환경 변수 이름을 추가하세요. 포트와 실행 폴더가 모두 필요한 묶음은 한 번의 호출에 함께 지정하세요. 호스트가 설치된 버전의 실제 경로를 제공합니다. 경로·접속 URL·비밀번호·기존 DB는 사용하지 마세요.");
             prompt.push_str("\nNode 검사에서 환경에 따라 건너뛰는 사례가 있으면 목록 조회와 reporter 지정 명령을 제외한 원래 테스트와 별도 실행 모두에 caseCoverage=true를 사용하세요. 검증 결과에 skippedFiles가 있으면 해당 파일과 CI 설정을 읽고 별도 환경에서 그 테스트를 직접 실행하세요. 일반 검사에 DB 접속 변수를 일괄 주입하지 마세요. 테스트가 자체 서버를 띄우면 testDatabase에 urlOnly=true와 필요한 binVariables를 함께 지정하여 공용 PG 변수를 생략할 수 있습니다. CI에서만 실행하는 DB 검사는 프로젝트에 선언된 절차에 따라 별도로 실행하세요. testDatabase에서 urlVariables는 DATABASE_URL 등의 변수명, testFlags는 로컬 DB 테스트 활성화 변수명 목록, migrationScript는 선행 초기화 npm 스크립트명입니다. CI의 고정 테스트 계정이 필요하면 fixtureFrom에 PostgreSQL 서비스가 선언된 .github/workflows/ 파일 경로를 지정하세요. 역할 생성이 필수인 경우에만 createRole=true를 사용하세요. URL과 비밀번호는 전달하지 마세요. 같은 테스트를 가져오는 상위 파일과 하위 파일의 동시 실행을 피하세요. verification.coverage.complete=true이면 같은 작업 사본에서 필요한 사례를 별도로 통과한 증거입니다. 이때도 해당 verification.id를 제출하세요. 미해결 실패는 계속 보고하세요.");
         }
-        if self.review_shell || self.workspace_only && self.shell {
+        if self.review_shell && any_check || self.workspace_only && self.shell {
             prompt.push_str("\n연결된 저장소에서는 quorum_run_command의 cwd에 해당 저장소 루트의 절대 경로를 지정하세요. 읽기 전용 Git 조회(예: git ls-files -- terraform/dev scripts/)와 허용된 정적 검사(예: bash -n scripts/check.sh, tofu fmt -check terraform/dev/main.tf)가 가능합니다. Git 조회에는 git -C <경로>도 사용할 수 있습니다.");
         }
         if !self.reports.proofs.linked_roots.is_empty() {
@@ -337,6 +350,9 @@ impl Local {
                         "idempotentHint": true,
                         "openWorldHint": false
                     });
+                    if !self.approved.is_empty() {
+                        workflow::approval::narrow(check, &self.approved);
+                    }
                 }
             } else if self.workspace_only {
                 for check in &mut tools {
@@ -487,6 +503,10 @@ impl Local {
                 .iter()
                 .any(|t| t["name"] == name)
         {
+            // What was not offered is no check that this review still owes.
+            if !self.approved.is_empty() && !workflow::approval::covers(&self.approved, args) {
+                return Err("PERMISSION_REQUIRED");
+            }
             if self.review_shell {
                 self.checks(room).run(args).await?
             } else {
@@ -524,7 +544,7 @@ impl Local {
                 if let Some(watch) = &self.delivery {
                     watch.pause(true);
                 }
-                let decision = gate.capability(key, why).await;
+                let decision = gate.capability(key, why, protocol::check(args)?).await;
                 if let Some(watch) = &self.delivery {
                     watch.pause(false);
                 }

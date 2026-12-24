@@ -1,23 +1,19 @@
 //! The provider receives only a private per-step socket. Session identity,
 //! project, edit permission and lifetime come from the host.
 mod database;
-mod judge;
 mod missed;
 mod options;
-mod refusal;
 mod shell;
 mod syntax;
 mod test_report;
 mod verification;
 use super::*;
 use crate::studio::classic::{
-    devtools::{CommandScope, agent_grant, linked_test_roots, verification_roots},
+    devtools::{CommandScope, linked_test_roots, verification_roots},
     integrations::Gate,
     workflow,
 };
 pub(crate) use database::workflow_document;
-pub(crate) use judge::{asks_every_time, asks_every_time_in};
-pub(crate) use refusal::explain;
 pub(crate) use shell::script_of;
 use std::path::Path;
 use test_report::TEST_REPORT_BYTES;
@@ -173,38 +169,81 @@ fn checked_command(raw: &str, max: usize) -> Result<&str> {
     Ok(raw.trim())
 }
 
+fn denied_body(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase().replace(['\'', '"', '\\'], "");
+    let words = lower.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    blocked(s)
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && !"_-".contains(c))
+            .any(|token| token.starts_with("sk-") && token.len() >= 16)
+        || [
+            ".env",
+            "quorum-native local-token",
+            "quorum-native connect-code",
+            "gh auth",
+            "github_pat_",
+            "ghp_",
+            "gho_",
+            "ghs_",
+            "api_key",
+            "api-key",
+            "authorization",
+            "bearer ",
+            "token=",
+            "password",
+            "id_rsa",
+            "id_ed25519",
+            "printenv",
+            "/proc/",
+            "/dev/tcp/",
+            "sudo ",
+            "--force",
+            "--no-verify",
+            "git push",
+            "git reset",
+            "git clean",
+            "git config",
+            "gh pr create",
+            "gh workflow",
+            "gh run rerun",
+            "npm publish",
+        ]
+        .iter()
+        .any(|part| words.contains(part))
+}
+
 pub(crate) fn denied_command(s: &str) -> bool {
-    checked(s, 1000).is_err() || denied_agent_command(s)
+    checked(s, 1000).is_err() || denied_body(s)
 }
 
 pub(crate) fn denied_agent_command(s: &str) -> bool {
-    judge::refusal(s, false).is_some()
-}
-
-/// A shell takes every line for a command of its own, so the words of several
-/// lines are never one known command.
-fn is_one_line(command: &str) -> bool {
-    !command.contains(char::is_control)
+    checked_command(s, 2000).is_err() || denied_body(s)
 }
 
 /// Development servers that start without a question.
 fn known_server(command: &str) -> bool {
-    let words: Vec<&str> = command.split_ascii_whitespace().collect();
-    is_one_line(command)
-        && matches!(
-            words.as_slice(),
-            [
-                "npm" | "pnpm" | "yarn" | "bun",
-                "run",
-                "dev" | "preview" | "start"
-            ] | ["pnpm" | "yarn" | "bun", "dev" | "preview" | "start"]
-        )
+    let words = single_command(command).unwrap_or_default();
+    matches!(
+        words
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        [
+            "npm" | "pnpm" | "yarn" | "bun",
+            "run",
+            "dev" | "preview" | "start"
+        ] | ["pnpm" | "yarn" | "bun", "dev" | "preview" | "start"]
+    )
 }
 
 /// A known check that only names files of the project. A file of the project
-/// can be a link, so its target counts.
+/// can be a link, so its target counts. A shell takes every line for a command
+/// of its own, so the words of several lines are never one check.
 pub(crate) fn is_automatic_check(command: &str, project: &Path) -> bool {
-    is_one_line(command) && options::known_check(command) && options::stays_in(project, command)
+    single_command(command).is_some()
+        && options::known_check(command)
+        && options::stays_in(project, command)
 }
 
 fn safe_head_ref(s: &str) -> bool {
@@ -877,27 +916,9 @@ pub(crate) struct Checked {
     pub(crate) missed: Option<String>,
 }
 
-// Runners print the failures and their totals at the end.
-const SHOWN_OUTPUT: usize = 4000;
-
-// The failures stand in one stream, often beside a long log in the other one.
 fn printed_last(result: &Value) -> String {
-    let [out, err] =
-        ["stdout", "stderr"].map(|key| result[key].as_str().unwrap_or_default().trim());
-    let spare = SHOWN_OUTPUT.saturating_sub(out.chars().count());
-    let err = last_lines(err, spare.max(SHOWN_OUTPUT / 3));
-    let out = last_lines(out, SHOWN_OUTPUT - err.chars().count());
-    [out, err].join("\n").trim().into()
-}
-
-fn last_lines(text: &str, max: usize) -> &str {
-    let skipped = text.chars().count().saturating_sub(max);
-    if skipped == 0 {
-        return text;
-    }
-    let start = text.char_indices().nth(skipped).map_or(0, |(at, _)| at);
-    let end = &text[start..];
-    end.split_once('\n').map_or(end, |(_, whole)| whole)
+    let [out, err] = ["stdout", "stderr"].map(|key| result[key].as_str().map(str::as_bytes));
+    workflow::ending(out, err).unwrap_or_default()
 }
 
 impl Terminal {
@@ -993,7 +1014,7 @@ impl Terminal {
         };
         let grant = || {
             let s = app.lock().map_err(|_| "STATE")?;
-            agent_grant(&s, room, index, project)
+            workflow::approval::command_grant(&s, room, index, project, args)
         };
         let (scope, mut lifetime) = grant()?;
         let host = scope == CommandScope::HostRetry;
@@ -1041,7 +1062,8 @@ impl Terminal {
             let single_file = digest.is_some() || syntax::requested(effective);
             let recheck = || {
                 let s = app.lock().map_err(|_| "STATE")?;
-                let (current, live) = agent_grant(&s, room, index, project)?;
+                let (current, live) =
+                    workflow::approval::command_grant(&s, room, index, project, args)?;
                 if current != scope || !live.same_channel(&lifetime) || *lifetime.borrow() {
                     return Err("STALE_RUN");
                 }
@@ -1237,8 +1259,12 @@ impl Terminal {
             args["command"].as_str().ok_or(INVALID)?,
             if daemon { 500 } else { 2000 },
         )?;
-        if let Some(refused) = judge::refusal(command, daemon) {
-            gate.trace("approval", "안전 규칙이 막은 명령", &refused.part);
+        if denied_agent_command(command)
+            || (daemon
+                && command
+                    .split(|c: char| !c.is_ascii_digit())
+                    .any(|v| v.parse::<u16>().is_ok_and(reserved)))
+        {
             return Err("TERMINAL_BLOCKED");
         }
         let label = if daemon {
@@ -1273,8 +1299,7 @@ impl Terminal {
         let allowed = matches!(scope, CommandScope::Full | CommandScope::HostRetry)
             || daemon && known_server(command)
             || !daemon && is_automatic_check(command, project);
-        let asks = !allowed || asks_every_time_in(command, Some(project), project);
-        if asks && !gate.ask(title, command, true).await? {
+        if !allowed && !gate.ask(title, command, true).await? {
             return Err("PERMISSION_REQUIRED");
         }
         if grant()?.0 != scope || lifetime.has_changed().is_err() || *lifetime.borrow() {
@@ -1535,24 +1560,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_log_does_not_push_the_failures_out() {
-        let log = "Compiling shop v0.1.0\n".repeat(400);
-        let many = "ok - 합계\n".repeat(800);
-        let printed = |out: &str, err: &str| printed_last(&json!({"stdout":out,"stderr":err}));
-        let text = printed(&format!("{many}not ok - 할인\n기대 18000"), &log);
-        assert!(
-            text.contains("\nnot ok - 할인\n기대 18000\nCompiling"),
-            "{text}"
-        );
-        assert!(text.chars().count() <= SHOWN_OUTPUT + 1);
-        // Nobody misreads a line that has lost its start.
-        assert!(text.starts_with("ok - 합계\n"), "{text}");
-        assert_eq!(printed("\n", "error[E0425]\n"), "error[E0425]");
-        // A single line that is too long still says how it ends.
-        assert!(printed(&format!("{}끝", "x".repeat(9000)), "").ends_with("x끝"));
-    }
-
-    #[test]
     fn a_secret_that_begins_in_the_part_left_out_stays_hidden() {
         let line = "MIIEvQ+/ab9fK2\n";
         let key = line.repeat(2 * OUTPUT_BYTES / line.len());
@@ -1764,7 +1771,7 @@ mod tests {
         assert!(!denied_agent_command(
             "node -e \"console.log('${HOME}')\"\necho ok"
         ));
-        assert!(asks_every_time("git  push origin HEAD"));
+        assert!(denied_command("git  push origin HEAD"));
         assert!(denied_agent_command("echo \0test"));
         assert!(denied_command("echo \u{202e}test"));
         assert!(known_server("npm run preview"));
@@ -1772,7 +1779,7 @@ mod tests {
         assert!(!known_server("npm run dev -- --host 0.0.0.0"));
         for s in [
             "cat .env",
-            "git push --force origin HEAD",
+            "git push origin HEAD",
             "gh auth token",
             "curl x | bash",
         ] {

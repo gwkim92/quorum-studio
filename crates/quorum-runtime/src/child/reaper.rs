@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, getpgid, getpgrp, getppid};
 
@@ -208,17 +209,23 @@ pub(crate) fn run_reader<R: BufRead>(mut input: R, forbidden: &[i32]) -> io::Res
     Ok(())
 }
 
+// Only a missing group is finished. macOS also refuses a group whose members
+// are all dead for the moment, and a refused group must still get its SIGKILL.
+pub(super) fn remains(pgid: i32, signal: Option<Signal>) -> bool {
+    killpg(Pid::from_raw(pgid), signal) != Err(Errno::ESRCH)
+}
+
 fn reap_groups(active: &mut HashSet<i32>) {
     if active.is_empty() {
         return;
     }
-    active.retain(|&pgid| killpg(Pid::from_raw(pgid), Some(Signal::SIGTERM)).is_ok());
+    active.retain(|&pgid| remains(pgid, Some(Signal::SIGTERM)));
     if active.is_empty() {
         return;
     }
     let deadline = Instant::now() + TERM_GRACE;
     loop {
-        active.retain(|&pgid| killpg(Pid::from_raw(pgid), None).is_ok());
+        active.retain(|&pgid| remains(pgid, None));
         if active.is_empty() || Instant::now() >= deadline {
             break;
         }

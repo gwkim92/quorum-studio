@@ -2,10 +2,7 @@
 //! every file has the same content, whatever Git commands ran in between. Only
 //! digests are kept. Never refresh the index or write an undo checkpoint.
 use super::*;
-use crate::{
-    source,
-    studio::classic::{devtools, project_read},
-};
+use crate::studio::classic::{devtools, project_read};
 use std::path::{Component, PathBuf};
 mod apart;
 mod history;
@@ -352,20 +349,9 @@ async fn git_out(
 ) -> Result<(Vec<u8>, bool)> {
     let mut all = [devtools::VERIFY_GIT_OPTIONS, STRICT].concat();
     all.extend(options.iter().map(String::as_str));
-    all.extend(up_to_inner(args));
-    git_bytes(dir, &all, limit).await
-}
-
-/// Git looks into a repository inside of the project with the settings of that
-/// one, and these can name programs. So a comparison ends at its commit.
-pub(crate) fn up_to_inner<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    let options: &[&str] = match args.first() {
-        Some(&"diff") => &["--ignore-submodules=dirty", "--submodule=short"],
-        Some(&"status") => &["--ignore-submodules=dirty"],
-        _ => &[],
-    };
-    let (action, rest) = args.split_at(args.len().min(1));
-    [action, options, rest].concat()
+    all.extend(args);
+    let all = crate::git_call::complete(&all);
+    crate::tools::git_output(dir, &all, limit).await
 }
 
 async fn git_text(dir: &Path, options: &[String], args: &[&str]) -> Result<String> {
@@ -618,7 +604,7 @@ fn look(project: &Path, root: &Path, path: &str, budget: &mut u64) -> Look {
         SFlag::S_IFREG => {
             let size = stat.st_size as u64;
             let flags = OFlag::O_NOFOLLOW | OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
-            if source::secret(path)
+            if !crate::file_rule::readable(path, false)
                 || stat.st_nlink != 1
                 || size > MAX_FILE.min(*budget)
                 || openat(&dir, name, flags, Mode::empty()).is_err()
@@ -830,6 +816,7 @@ fn walk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::git_bytes;
     use std::{fs, os::unix::fs::symlink};
 
     type Arrange = fn(&Path);

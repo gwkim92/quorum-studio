@@ -100,11 +100,13 @@ fn filename(file: &Value) -> Option<String> {
 
 fn attachment(id: &str, file: &Value) -> Option<Value> {
     let name = filename(file)?;
-    Some(
-        json!({"file":name,"name":file["name"].as_str().unwrap_or(&name),
+    let mut meta = json!({"file":name,"name":file["name"].as_str().unwrap_or(&name),
         "mimeType":file["mime"],"bytes":file["bytes"],
-        "url":format!("/api/rooms/{}/attachments/{name}", encode(id))}),
-    )
+        "url":format!("/api/rooms/{}/attachments/{name}", encode(id))});
+    if file["carried"] == true {
+        meta["carried"] = json!(true);
+    }
+    Some(meta)
 }
 
 // The attachment strip accepts images and documents. Standalone native videos
@@ -394,7 +396,7 @@ pub(super) async fn binary(c: &Call<'_>) -> Option<Reply> {
         if let Some(id) = c.action.strip_prefix("captures/live-") {
             return Some(match crate::browser::preview::image(c.room, id) {
                 Some((mime, bytes)) => reply(200, mime, bytes),
-                None => reply(404, "application/json", r#"{"error":"FRAME_EXPIRED"}"#),
+                None => super::fail("FRAME_EXPIRED"),
             });
         }
     }
@@ -468,7 +470,7 @@ pub(super) async fn binary(c: &Call<'_>) -> Option<Reply> {
     .await;
     Some(match res {
         Ok(Ok(r)) => r,
-        _ => reply(404, "application/json", r#"{"error":"MEDIA_MISSING"}"#),
+        _ => super::fail("MEDIA_MISSING"),
     })
 }
 

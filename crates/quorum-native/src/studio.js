@@ -31,9 +31,12 @@ const labels = new Map(Object.entries({
   DATA_DIR:'프로젝트 기록을 저장할 폴더의 권한을 확인하세요.',
   TERMINAL_BLOCKED:'위험하거나 민감한 정보에 접근하는 명령은 실행할 수 없습니다.',
   CONFIRM_REQUIRED:'실행하기 전에 확인이 필요합니다.',
-  LOGIN_REQUIRED:'로그인한 에이전트가 없습니다. 계정을 연결하고 이어가세요.',
+  LOGIN_REQUIRED:'로그인한 에이전트가 없거나 로그인이 만료됐습니다. 계정을 연결하고 이어가세요.',
+  OVERLOADED:'제공사 서버가 혼잡해 응답을 받지 못했습니다. 잠시 뒤 이어가세요.',
+  OFFLINE:'제공사 서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 이어가세요.',
+  CONTEXT_FULL:'대화가 너무 길어 이어갈 수 없습니다. 새 대화에서 요청하세요.',
+  MODEL_UNAVAILABLE:'선택한 모델을 쓸 수 없습니다. 다른 모델을 고르세요.',
   WORKTREE_GRANT:'원래 요청과 같은 Git 사본 설정으로 이어가세요.',
-  WORKTREE_PENDING:'보존 중인 사본이 있습니다. 이어가거나 사본을 따로 보관한 뒤 새 요청을 보내세요.',
   WORKTREE_UNAVAILABLE:'커밋이 있는 Git 저장소의 최상위 폴더에서 브랜치를 선택하세요.',
   WORKTREE_DIRTY:'원본에 수정 중인 파일이나 Git 작업이 있습니다. 정리 후 이어가세요.',
   WORKTREE_UNSAFE:'보호된 파일, 링크, 용량 제한 또는 지원하지 않는 Git 설정을 확인하세요.',
@@ -51,6 +54,9 @@ const labels = new Map(Object.entries({
   CUSTOM_CHANGED:'MCP 설정이나 실행 파일이 변경됐습니다. 도구 · Git에서 확인한 뒤 새 요청으로 진행하세요.',
   CUSTOM_DISABLED:'사용 중지된 MCP입니다.', CUSTOM_CONFIG:'사용자 MCP 설정 파일을 확인하세요.',
   CUSTOM_INPUT:'MCP 이름과 절대 실행 경로, 인수를 확인하세요. 인증 정보는 입력하지 마세요.',
+  CUSTOM_NAME:'MCP 이름은 영문자로 시작하고 영문자, 숫자, -, _만 쓸 수 있습니다.',
+  CUSTOM_PROGRAM:'실행 파일의 절대 경로를 입력하세요. 셸이나 sudo는 쓸 수 없습니다.',
+  CUSTOM_ARGUMENTS:'인수에 암호나 토큰을 넣을 수 없습니다.', CUSTOM_PAIRS:'쓸 수 없는 환경변수나 헤더가 있습니다.',
   CUSTOM_BUSY:'다른 창에서 MCP 설정을 사용 중입니다.', CUSTOM_EXISTS:'이미 사용 중인 MCP 이름입니다.',
   CUSTOM_LIMIT:'사용자 MCP는 최대 32개입니다.', CUSTOM_CONFIRM:'서버 주소나 실행 파일과 인수를 먼저 확인하세요.',
   codex: 'Codex', claude: 'Claude', anti: 'Antigravity', user: '나',
@@ -59,7 +65,7 @@ const labels = new Map(Object.entries({
   UNDO_CONFLICT:'기록 이후 파일이 변경됐습니다. 현재 내용을 보존했습니다.',
   UNDO_GIT_CHANGED:'브랜치, 커밋 또는 스테이징이 변경돼 복구를 중단했습니다.',
   UNDO_IO:'복구 기록과 파일 권한을 확인해 주세요.',
-  UNDO_RACE:'다른 프로그램이 동시에 파일을 변경했습니다. 같은 폴더의 .quorum-old- 파일을 확인하세요.',
+  UNDO_WRITE:'파일을 쓰지 못했습니다. 파일은 그대로입니다. 저장 공간과 폴더 권한을 확인하세요.',
   MISSING_MEDIA:'누락된 파일이 있어 전체 백업을 만들지 못했습니다.', COPY_FAILED:'백업 복사에 실패했습니다.',
   INVALID_EXE:'mcp-for-blender 실행 파일을 선택하세요.', CANCELLED:'선택을 취소했습니다.',
   SOURCE_UNAVAILABLE:'Git에서 추적하는 512 KiB 이하 일반 텍스트 파일만 열 수 있습니다.',
@@ -69,7 +75,7 @@ const labels = new Map(Object.entries({
   MEDIA_ID:'첨부 파일을 다시 선택해 주세요.', MEDIA_COUNT:'첨부는 최대 4개입니다.',
   plan: '계획', work: '실행', review: '검토',
   RETRY_GRANT: '원래 요청과 같은 편집 권한으로 다시 시도하세요.',
-  REVIEW_BLOCKED: '검증이 끝나지 않았습니다. 검토 결과를 확인하세요.',
+  REVIEW_BLOCKED: '검토가 끝나지 않았습니다. 검토 결과를 확인하세요.',
   LOGIN_EXPIRED:'로그인 요청이 만료됐습니다.', LOGIN_CODE:'인증 페이지의 코드를 확인해 주세요.',
   LOGIN_BUSY:'설치나 로그인이 진행 중입니다. 완료하거나 취소한 뒤 다시 시도하세요.',
   INSTALL_EXISTS:'기존 실행 파일이나 링크가 있습니다. 덮어쓰지 않았습니다. 경로를 확인하고 재확인하세요.',
@@ -199,7 +205,7 @@ function render() {
     messages.append(partial);
   }
   showPlan(r);
-  hint.textContent = '@로 참여자 지정 · /로 명령 검색';
+  hint.textContent = '@로 에이전트 지정 · /로 명령 검색';
   status.textContent = state.fault ? label('SAVE_FAILED') : label(r?.run?.error) || '';
   $('stop').hidden = !running || ['merging','cleanup'].includes(r.run.stage);
   retry.textContent=r?.run?.isolated && r.run.steps.every(s=>s.status==='done')?'병합 재시도':'이어하기';
@@ -520,7 +526,7 @@ function showPlan(room){
     list.append(row);
   }
   progressBody.append(list);
-  const tasks=node('button','작업대에서 보기','quiet-button');
+  const tasks=node('button','패널에서 보기','quiet-button');
   tasks.onclick=()=>{expandProgress(false);inspector.open('tasks');};
   progressBody.append(tasks);
   if(run?.repairCount>1)progressBody.append(node('p',`검토에서 확인된 문제를 수정하고 다시 검토합니다 (${run.repairCount}차).`));

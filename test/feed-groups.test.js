@@ -27,7 +27,7 @@ test('결론이 있는 실행은 의견을 결론 바로 앞의 접힌 묶음으
   assert.equal(group.running, false);
   assert.equal(group.defaultOpen, false, '끝난 실행은 기본으로 접는다');
   assert.deepEqual(group.authors, ['anti', 'claude']);
-  assert.equal(opinionSummary(group, nameOf), '참여자 의견 3건 · 안티, 클로');
+  assert.equal(opinionSummary(group, nameOf), '에이전트 의견 3건 · 안티, 클로');
 });
 
 test('진행 중인 실행은 결론 전에도 첫 의견 자리에 펼친 묶음으로 모으고, 결론이 와도 진행 중이면 펼쳐 둔다', () => {
@@ -86,8 +86,8 @@ test('실패한 의견은 요약에 실패 건수를 덧붙인다', () => {
   ];
   const group = opinionGroups(entries).groups.get('r1');
   assert.equal(group.failed, 1);
-  assert.equal(opinionSummary(group, nameOf), '참여자 의견 2건 · 실패 1건 · 안티, 클로');
-  assert.equal(opinionSummary({ ...group, authors: [] }), '참여자 의견 2건 · 실패 1건');
+  assert.equal(opinionSummary(group, nameOf), '에이전트 의견 2건 · 실패 1건 · 안티, 클로');
+  assert.equal(opinionSummary({ ...group, authors: [] }), '에이전트 의견 2건 · 실패 1건');
 });
 
 test('runId가 없는 예전 메시지, 하위 작업 결과, 사용자·시스템·진행자 메시지는 의견으로 보지 않는다', () => {

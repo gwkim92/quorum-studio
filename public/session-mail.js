@@ -3,11 +3,11 @@ import { videoExtension } from './markdown-text.js';
 import { fileToBase64 } from './composer-extras.js';
 
 const kinds = { message:'메시지', question:'질문', task:'작업 요청', result:'결과물', reply:'답장' };
-const states = { open:'대화 중', waiting:'답변 대기', running:'실행 중', replied:'회신 완료', blocked:'완료 보류', closed:'협의 종료' };
+const states = { open:'대화 중', waiting:'답장 대기', running:'진행 중', replied:'답장 받음', blocked:'보류', closed:'끝난 대화' };
 const path = id => '/api/rooms/' + encodeURIComponent(id) + '/mail';
 const time = at => new Date(at).toLocaleString('ko-KR', {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
 
-export function connectSessionMail({ $, node, button, openModal, api, authUrl, openImage, selectRoom, getRooms, getRoom, onFeed }) {
+export function connectSessionMail({ $, node, button, openModal, api, authUrl, openImage, selectRoom, getRooms, getRoom, onFeed, sendHint = '' }) {
   const dialog = $('session-mail'), picker = $('mail-room'), log = $('mail-log'), form = $('mail-compose');
   const target = $('mail-to'), kind = $('mail-kind'), body = $('mail-text'), files = $('mail-paths'), tree = $('mail-root');
   const drafts = new Map();
@@ -52,7 +52,7 @@ export function connectSessionMail({ $, node, button, openModal, api, authUrl, o
     direction.hidden = !enabled || !call;
     if (call && enabled) {
       direction.textContent = call.fromName + ' → ' + call.toName;
-      direction.title = '세션 호출 내역 보기';
+      direction.title = '세션 메시지 보기';
     }
     const rooms = enabled ? getRooms().filter(p => !p.demo && p.workspace === r.workspace) : [];
     syncFeed(r,enabled && r.mailVersion);
@@ -138,12 +138,12 @@ export function connectSessionMail({ $, node, button, openModal, api, authUrl, o
   }
   function help() {
     if (kind.value === 'result') $('mail-files').open = true;
-    $('mail-send').textContent = kind.value === 'question' && box.canArm ? '질문하고 답변 받기' : '보내기';
+    $('mail-send').textContent = kind.value === 'question' && box.canArm ? '질문하고 답장 받기' : '보내기';
     $('mail-help').textContent = ({
-      question:box.canArm ? '상대가 논의 모드로 한 번 답합니다. 모델 사용량이 발생합니다.' : '자동화가 꺼져 있습니다. 전송 후 직접 답변을 요청하세요.',
-      task:'전송 후 수락해야 상대 세션의 작업이 시작됩니다.',
+      question:box.canArm ? '상대가 논의 모드로 한 번 답합니다. 모델 사용량이 발생합니다.' : '자동으로 답하지 않습니다. 보낸 뒤 답장을 직접 요청하세요.',
+      task:'상대 세션에서 수락해야 작업을 시작합니다.',
       result:'받는 쪽에서 파일을 내려받고 검토할 수 있습니다.',
-    })[kind.value] || '⌘/Ctrl + Enter로 보내기';
+    })[kind.value] || sendHint;
   }
   function renderForm(t, to) {
     form.hidden = box.sessions.length < 2 || ['closed','running'].includes(t?.state) ||
@@ -176,7 +176,7 @@ export function connectSessionMail({ $, node, button, openModal, api, authUrl, o
     const from = $('mail-from');
     const prior = from.value;
     $('mail-auto').hidden = !box.canArm || box.sessions.length < 2;
-    $('mail-auto-title').textContent = box.auto ? '자동 회신 대기 · ' + member(box.auto.from).name : '자동 회신 설정';
+    $('mail-auto-title').textContent = box.auto ? '자동 답장 대기 · ' + member(box.auto.from).name : '자동 답장';
     clearTimeout(expiry);
     if (box.auto) expiry = setTimeout(() => { if (dialog.open && !busy) load(box.id,selected); }, Math.max(500,box.auto.expires-Date.now()+100));
     from.replaceChildren(...box.sessions.filter(p => p.id !== box.id).map(p => option(p.id,p.name)));
@@ -194,7 +194,7 @@ export function connectSessionMail({ $, node, button, openModal, api, authUrl, o
         node('span','',last.text), node('small','',kinds[last.kind] + ' · ' + states[item.state]));
       list.append(row);
     }
-    if (!box.threads.length) list.append(node('p','field-hint','아직 협의 이력이 없습니다.'));
+    if (!box.threads.length) list.append(node('p','field-hint','아직 대화가 없습니다.'));
     const head = $('mail-head'), actions = $('mail-actions');
     head.replaceChildren();
     actions.replaceChildren();
@@ -203,18 +203,18 @@ export function connectSessionMail({ $, node, button, openModal, api, authUrl, o
     if (!t) {
       head.append(node('strong','',box.name + '에서 새 대화 시작'));
       log.append(node('p','mail-empty',box.sessions.length < 2 ? '같은 프로젝트 폴더에 세션을 하나 더 만들면 대화를 시작할 수 있습니다.' :
-        '같은 프로젝트의 세션에 질문이나 작업을 보내고, 이곳에서 회신과 결과물을 확인하세요.'));
+        '같은 프로젝트의 세션에 질문이나 작업을 보내고, 여기에서 답장과 결과물을 확인하세요.'));
       return;
     }
     const first = t.posts[0].from;
     head.append(node('strong','',member(first).name + ' → ' + member(t.parties.find(p => p !== first)).name),node('span','mail-state',states[t.state]));
-    if (!['running','closed'].includes(t.state)) head.append(button('secondary','협의 종료',() => {
-      if (confirm('이 대화를 종료할까요? 기존 메시지와 결과물은 남습니다.')) submit(box.id,{action:'close',id:t.id,rev:t.rev});
+    if (!['running','closed'].includes(t.state)) head.append(button('secondary','대화 끝내기',() => {
+      if (confirm('이 대화를 끝낼까요? 메시지와 결과물은 그대로 남습니다.')) submit(box.id,{action:'close',id:t.id,rev:t.rev});
     }));
     for (const p of t.posts) {
       const self = p.from === box.id;
       const entry = node('article','mail-post' + (self ? ' mine' : ''));
-      const by = member(p.from).name + ' → ' + member(t.parties.find(id => id !== p.from)).name + (p.agent ? ' · ' + p.agent : '') + ' · ' + kinds[p.kind] + (p.auto ? ' · 자동 회신' : '');
+      const by = member(p.from).name + ' → ' + member(t.parties.find(id => id !== p.from)).name + (p.agent ? ' · ' + p.agent : '') + ' · ' + kinds[p.kind] + (p.auto ? ' · 자동 답장' : '');
       entry.append(node('small','',by + ' · ' + time(p.at)),node('p','',p.text));
       for (const f of p.files) {
         const src = path(box.id)+'/'+f.id+'?inline=1';
@@ -228,8 +228,8 @@ export function connectSessionMail({ $, node, button, openModal, api, authUrl, o
       }
       log.append(entry);
       for (const c of (t.calls || []).filter(x => x.after === p.id)) {
-        const outcome = c.outcome === 'done' ? '완료' : c.outcome ? '보류' : '실행 중';
-        const line = c.fromName + ' → ' + c.toName + ' · ' + (c.mode === 'work' ? '작업 호출' : c.auto ? '자동 답변 호출' : '답변 호출');
+        const outcome = c.outcome === 'done' ? '완료' : c.outcome ? '보류' : '진행 중';
+        const line = c.fromName + ' → ' + c.toName + ' · ' + (c.mode === 'work' ? '작업 요청' : c.auto ? '자동 답장' : '답장 요청');
         log.append(node('p','mail-call',line + ' · ' + outcome + ' · ' + time(c.at)));
       }
     }
@@ -243,9 +243,9 @@ export function connectSessionMail({ $, node, button, openModal, api, authUrl, o
     const active = ['running','stopping'].includes(dest.status);
     const jump = button('secondary',dest.name + ' 열기',() => { dialog.close(); selectRoom(dest.id); });
     if (t.state === 'running' || active) {
-      actions.append(node('span','field-hint',t.state === 'running' ? '실행이 끝나면 자동 회신합니다.' : '세션이 작업 중입니다. 종료 후 실행할 수 있습니다.'),jump);
+      actions.append(node('span','field-hint',t.state === 'running' ? '실행이 끝나면 답장합니다.' : '이 세션의 실행이 끝나면 시작할 수 있습니다.'),jump);
     } else {
-      const caption = (t.state === 'blocked' ? '다시 요청' : work ? '수락하고 작업 실행' : '에이전트 답변 요청');
+      const caption = (t.state === 'blocked' ? '다시 요청' : work ? '수락하고 작업 실행' : '에이전트에게 답장 요청');
       const call = button('secondary mail-run',caption,() => {
         const warning = work ? '작업 요청을 수락하면 프로젝트 파일이 변경될 수 있습니다.' +
           (dest.fullAccess ? ' 이 세션은 전체 권한을 사용합니다.' : '') : '논의 모드로 의견을 요청합니다.';

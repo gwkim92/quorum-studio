@@ -3,34 +3,51 @@
 use super::{Call, projects, rooms};
 use crate::{
     Result, agent, coordinator,
-    studio::{Shared, Studio, find, message, now, preference, uuid},
+    studio::{Shared, Studio, admission::Obstacle, find, kept, message, now, preference, uuid},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-// Reuse the pure session decisions without linking the Node-API wrapper.
+mod accept;
+mod answers;
+pub(crate) mod approval;
 mod authored;
+mod authority;
 mod automatic_turn;
 mod checks;
 pub(crate) mod conflict;
+mod continuation;
 mod continuity;
 pub(crate) mod metrics;
 pub(crate) mod pipeline;
 pub(in crate::studio) use checks::ProofView;
 pub(in crate::studio) use continuity::Binding;
 pub(super) use continuity::has_work_session;
+mod check_output;
+pub(crate) mod commit;
+pub(crate) use check_output::{check_feedback, ending, keep_output, repairs_check};
 mod delivery;
+mod earlier_files;
+pub(crate) mod edit_result;
+pub(crate) mod editing;
 mod host_retry;
+pub(crate) use answers::said;
+pub(super) use answers::show as show_questions;
 pub(super) use delivery::{available as direct_work_available, draft as direct_work_draft};
 pub(crate) use delivery::{
     confirmation as direct_confirmation, confirmation_schema, executor as direct_executor,
     proposal as direct_proposal,
 };
+pub(crate) use earlier_files::for_agents;
 pub(crate) use host_retry::{can_retry_host, can_retry_with_host, host_retry_active};
 mod failures;
 pub(super) use failures::{blocked, message_kind, project_failure};
 mod inspection;
+#[cfg(test)]
+mod lab;
+mod outcome;
+pub(super) use outcome::{changed, solved};
 #[cfg(test)]
 mod parallel_failure_tests;
 #[cfg(test)]
@@ -38,12 +55,25 @@ mod parity_tests;
 mod reply;
 pub(crate) mod requirements;
 mod retained;
+mod reviewer;
+mod run_action;
+mod shown_run;
+mod steering;
+pub(crate) use run_action::leave_open;
+pub(super) use run_action::{needs_user, offer, open_run, put_aside, settle_archived};
+pub(crate) use shown_run::shown_run;
+pub(super) use steering::steering_state;
+pub(crate) use steering::{deliver, follow_steering, review_ended, steer_decision, steering_due};
+// Reuse the pure session decisions without linking the Node-API wrapper.
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
+pub(crate) mod slips;
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/verification.rs"]
 mod verification;
+pub(crate) mod vote;
+pub(crate) use accept::{outdated, review_again, taken};
 pub(crate) use authored::direct_input;
 #[cfg(test)]
 use automatic_turn::decision;
@@ -51,20 +81,23 @@ pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
     Before, Declared, Ground, Handover, Hindrance, Judgement, Moved, NO_SCRIPT, Offer, Ran,
     Recalled, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp, Target,
-    Unrun, Witness, always_written, ask_reviewer, begin, check_minutes, check_result,
-    check_seconds, choose_limit, claims_pass, continues, data, declare, gone_for_reviewers,
-    governs_checks, hooks, judge, known_check, lacks_script, link_repair, look_again, note_writes,
-    open_question, outdate_proof, output, project_check_passed, project_hooks, project_test,
-    prove_project_check, prove_review, quality_repair, question_answered, recall, remember,
-    restart_review, review_can_restart, review_diff, review_prompt, rules, targeted_review,
-    witnessed,
+    Unrun, Witness, always_written, ask_reviewer, begin, browser_review, check_minutes,
+    check_result, check_seconds, choose_limit, claims_pass, continues, data, declare,
+    gone_for_reviewers, governs_checks, hooks, judge, known_check, lacks_script, link_repair,
+    look_again, note_writes, open_question, outdate_proof, output, project_check_passed,
+    project_hooks, project_test, prove_project_check, prove_review, quality_repair,
+    question_answered, recall, remember, restart_review, review_can_restart, review_diff,
+    review_prompt, rules, targeted_review, witnessed,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome, verified_outcome};
 pub(crate) use reply::{
-    RESULT_NEEDS, ask_plan, mark_discussion, plan_question, result_error, review_schema,
-    task_result, valid_outcome,
+    Form, RESULT_NEEDS, ask_plan, draft_step, internal_step, mark_discussion, plan_question,
+    readable, result_error, review_schema, schema as result_schema, stored_report, task_result,
+    unfinished, valid_outcome,
 };
+use reviewer::{ensure_independent_reviewer, select_reviewer};
+pub(crate) use vote::result as consensus;
 
 const INVALID: &str = "INVALID_INPUT";
 const AGENTS: [&str; 3] = ["codex", "claude", "anti"];
@@ -113,15 +146,21 @@ pub(crate) fn enabled(room: &Value) -> Vec<String> {
     pool.sort_by_key(|id| id != preference(room));
     pool
 }
+// What people and models call an agent.
+fn agent_id(name: &str) -> Option<&'static str> {
+    match name.trim().to_lowercase().as_str() {
+        "안티" | "안티그래비티" | "anti" | "antigravity" => Some("anti"),
+        "클로" | "클로드" | "claude" | "claude code" => Some("claude"),
+        "코덱" | "코덱스" | "codex" | "codex cli" => Some("codex"),
+        _ => None,
+    }
+}
 fn recipients(text: &str) -> Vec<String> {
     let mut names = Vec::new();
-    for alias in authored::references(text, '@') {
-        let name = match alias.as_str() {
-            "안티" | "안티그래비티" | "anti" | "antigravity" => "anti",
-            "클로" | "클로드" | "claude" => "claude",
-            "코덱" | "코덱스" | "codex" => "codex",
-            _ => continue,
-        };
+    for name in authored::references(text, '@')
+        .iter()
+        .filter_map(|alias| agent_id(alias))
+    {
         if !names.iter().any(|n| n == name) {
             names.push(name.to_owned());
         }
@@ -182,7 +221,42 @@ pub(crate) fn ci_target(ci: &Value) -> Result<String> {
 }
 
 pub(super) fn run(room: &Value) -> Value {
+    project_run(room, &room["nativeRun"])
+}
+
+/// How a run ended. An archived run keeps what its card said, and for the
+/// current one nothing is stored.
+pub(super) fn end_state<'a>(room: &Value, n: &'a Value) -> Option<&'a str> {
+    let current = || outcome::verdict(room, n).filter(|_| n["classic"] == true);
+    n["outcome"]["state"]
+        .as_str()
+        .or_else(|| current().map(|v| v.state))
+}
+
+/// The work exists, but it is not proven, not right, or not merged or
+/// committed yet. A run that was stopped is no news for the user.
+pub(super) fn needs_review(room: &Value) -> bool {
     let n = &room["nativeRun"];
+    n["status"] != "stopped"
+        && outcome::verdict(room, n).is_some_and(|v| {
+            matches!(v.state, "unverified" | "needs_fix" | "merge_pending")
+                || v.state == "blocked" && n["status"] == "done"
+        })
+}
+
+fn project_run(room: &Value, n: &Value) -> Value {
+    projected(room, n, &outcome::undone(room, &n["batch"]))
+}
+
+/// The same for the list of earlier runs. It keeps the files that were taken
+/// back, because they can come again. Whoever shows or reads the entry leaves
+/// them out as long as they are not there.
+fn stored_run(room: &Value, n: &Value) -> Value {
+    projected(room, n, &outcome::Undone::default())
+}
+
+/// A run without the files that count as taken back.
+fn projected(room: &Value, n: &Value, back: &outcome::Undone) -> Value {
     let mut out = json!({"id":n["id"],"lineageId":n["batch"],"status":status(n),"stage":n["stage"],"mode":n["mode"],
         "request":bounded(&n["text"],1000),"agents":{},"progress":{},"taskIds":[],"taskResults":[]});
     if let Some(progress) = metrics::project(n) {
@@ -210,7 +284,6 @@ pub(super) fn run(room: &Value) -> Value {
         "inputRuns",
         "outputPolicy",
         "quality",
-        "verification",
         "autoReview",
         "parallelWorktrees",
         "computerUse",
@@ -218,10 +291,18 @@ pub(super) fn run(room: &Value) -> Value {
         "ciTarget",
         "action",
         "write",
+        "beside",
     ] {
         if let Some(v) = n.get(field).filter(|v| !v.is_null()) {
             out[field] = v.clone();
         }
+    }
+    if n["write"] == true {
+        // The decision read the project, the work itself had its own turn.
+        out.as_object_mut().and_then(|m| m.shift_remove("beside"));
+    }
+    if n["verification"].is_object() {
+        out["verification"] = rooms::fields(&n["verification"], shown_run::CHECK);
     }
     let blocker = failures::blocked_step(n);
     if let Some(reason) = failures::review_stop(n) {
@@ -244,6 +325,7 @@ pub(super) fn run(room: &Value) -> Value {
             {
                 ("blocked", "보류")
             }
+            Some("done") if step["leftOut"].is_string() => ("failed", "오류"),
             Some("done") => ("done", "완료"),
             Some("running") => ("working", "진행 중"),
             Some("failed") => ("failed", "오류"),
@@ -273,6 +355,10 @@ pub(super) fn run(room: &Value) -> Value {
         }
     }
     project_failure(&mut out);
+    let undo = super::devtools::undo_state(room, &n["id"]);
+    if undo.is_object() {
+        out["undo"] = undo;
+    }
     if let Some(record) = rows(&room["nativeCheckpoints"]).iter().find(|r| {
         r["batch"] == n["batch"] && rows(&r["changes"]).iter().any(|f| f["undone"] != true)
     }) {
@@ -295,11 +381,14 @@ pub(super) fn run(room: &Value) -> Value {
                 "completed":completed,"interrupted":n["error"]=="INTERRUPTED"});
         }
         let mut seen = std::collections::HashSet::new();
-        let files: Vec<_> = rows(&room["nativeCheckpoints"])
+        let (there, gone): (Vec<_>, Vec<_>) = rows(&room["nativeCheckpoints"])
             .iter()
             .filter(|v| v["batch"] == n["batch"])
             .flat_map(|v| rows(&v["changes"]))
-            .filter(|v| v["undone"] != true)
+            .partition(|v| v["undone"] != true);
+        let files: Vec<_> = there
+            .into_iter()
+            .chain(gone.into_iter().filter(|v| !back.has(&v["path"])))
             .filter_map(|v| {
                 let path = v["path"].as_str()?;
                 let after = match v["kind"].as_str() {
@@ -313,10 +402,7 @@ pub(super) fn run(room: &Value) -> Value {
             .collect();
         out["changes"] = json!({"kind":"git","files":files,"preexisting":n["preexisting"].as_u64().map_or_else(||json!("미확인"),Value::from)});
     }
-    if let Some(path) = n["worktree"]["path"]
-        .as_str()
-        .filter(|_| n["status"] != "done" || n["merge"]["retained"] == true)
-    {
+    if let Some(path) = own_copy(n) {
         out["worktree"] = json!(path);
     }
     if n["selectedWorktree"].is_string() {
@@ -324,8 +410,17 @@ pub(super) fn run(room: &Value) -> Value {
     }
     if n["mergedChanges"].is_object() {
         out["changes"] = n["mergedChanges"].clone();
+        outcome::drop_undone(back, &mut out);
     }
+    outcome::attach(room, n, back, &mut out);
     out
+}
+
+/// Where the result of a run is as long as it is not in the project. After
+/// that, a folder that could not be removed yet says nothing any more.
+pub(super) fn own_copy(n: &Value) -> Option<&str> {
+    let left = n["status"] != "done" && !n["merge"]["head"].is_string();
+    n["worktree"]["path"].as_str().filter(|_| left)
 }
 
 pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
@@ -349,15 +444,19 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
                 | "steer"
                 | "consensus-decide"
                 | "continue"
+                | "run-action"
         )
     {
         return None;
     }
-    Some(
-        command_for_request(c)
-            .await
-            .and_then(|cmd| change(c, cmd.as_ref())),
-    )
+    Some(admit(c).await)
+}
+
+// Whatever takes time is read before the store is locked for the change.
+async fn admit(c: &Call<'_>) -> Result<Value> {
+    let command = command_for_request(c).await?;
+    let confirmed = run_action::ready(c).await?;
+    change(c, command.as_ref(), confirmed)
 }
 
 struct ProjectCommand {
@@ -425,6 +524,7 @@ async fn command_for_request(c: &Call<'_>) -> Result<Option<ProjectCommand>> {
     if !matches!(c.action, "message" | "messages")
         || c.body.get("taskId").is_some()
         || c.body["computerUse"] == true
+        || answers::clicked(c.body)
     {
         return Ok(None);
     }
@@ -487,6 +587,9 @@ fn request_mcp(c: &Call<'_>) -> Result<Option<String>> {
         return Err("PERMISSION_REQUIRED");
     }
     let direct = matches!(c.action, "message" | "messages");
+    if direct && answers::clicked(body) {
+        return Ok(None);
+    }
     if body["computerUse"] == true {
         // A private browser turn does not inherit MCP servers selected for
         // other work in this room. Browser transport is bound by dispatch.
@@ -507,21 +610,30 @@ fn request_mcp(c: &Call<'_>) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
+fn change(
+    c: &Call<'_>,
+    cmd: Option<&ProjectCommand>,
+    confirmed: Option<accept::Confirmed>,
+) -> Result<Value> {
     let id = c.room;
     let body = c.body;
     let shared = &c.entry.app;
     let mcp = request_mcp(c)?;
     let mut s = shared.lock().map_err(|_| "STATE")?;
-    if s.recovery.available_permits() == 0 {
-        return Err("BUSY");
-    }
+    s.undisturbed()?;
+    s.retry_persistence()?;
     if matches!(c.action, "message" | "messages") {
-        let room = s.draft_room(id)?;
+        let mut room = s.draft_room(id)?;
         if s.active.contains_key(id) {
-            return Err("BUSY");
+            return Err(s.busy(Obstacle::Own, id));
         }
-        return start_turn(&mut s, c, TurnDraft::Room(room), cmd, mcp);
+        let body = answers::draft(&mut room, body)?;
+        if let Some((run, action)) = continuation::direct(&s, &room, &body) {
+            let (next, said) = (s.data.clone(), body["text"].as_str().map(str::trim));
+            let run = run.as_str().ok_or("STALE_RUN")?;
+            return run_action::carry_out(&mut s, c, next, run, &action, said);
+        }
+        return start_turn(&mut s, c, &body, TurnDraft::Room(room), cmd, mcp);
     }
 
     let mut next = s.data.clone();
@@ -536,11 +648,11 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
             return Ok(json!({"stopped":stopped}));
         }
         "steer" => {
-            let count = steer_run(&s, r, c)?;
+            let count = steering::receive(&s, r, c)?;
             s.commit(next)?;
             return Ok(json!({"steered":true,"count":count}));
         }
-        _ if s.active.contains_key(id) => return Err("BUSY"),
+        _ if s.active.contains_key(id) => return Err(s.busy(Obstacle::Own, id)),
         "dismiss-plan" => dismiss_plan(r, body)?,
         "resolve-task" => resolve_task(r, body)?,
         "consensus-decide" => verdict = Some(human(r, body)?),
@@ -557,6 +669,7 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
             }
             return retry(&mut s, shared, next, id, c.action, body);
         }
+        "run-action" => return run_action::perform(&mut s, c, next, confirmed),
         _ => {
             if let Some(tid) = continuation_task(&s, r, c)? {
                 return retry(
@@ -568,7 +681,11 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
                     &json!({"taskId":tid}),
                 );
             }
-            return start_turn(&mut s, c, TurnDraft::Project(next), cmd, mcp);
+            let mut body = body.clone();
+            if body.get("text").is_none() {
+                body["text"] = json!("이어서 진행해 주세요.");
+            }
+            return start_turn(&mut s, c, &body, TurnDraft::Project(next), cmd, mcp);
         }
     }
     r["updatedAt"] = json!(now());
@@ -617,47 +734,6 @@ fn stop_run(s: &Studio, r: &mut Value, c: &Call<'_>) -> Result<bool> {
     Ok(true)
 }
 
-fn steer_run(s: &Studio, r: &mut Value, c: &Call<'_>) -> Result<usize> {
-    let body = c.body;
-    if r["demo"] == true {
-        return Err(INVALID);
-    }
-    let text = body["text"].as_str().unwrap_or("").trim();
-    if text.is_empty() || text.contains('\0') || text.encode_utf16().count() > 2000 {
-        return Err(INVALID);
-    }
-    let n = &mut r["nativeRun"];
-    if body.get("runId").is_some() && body["runId"] != n["id"] {
-        return Err("STALE_RUN");
-    }
-    if !s.active.contains_key(c.room)
-        || n["classic"] != true
-        || n["status"] != "running"
-        || n["stopping"] == true
-        || matches!(
-            n["stage"].as_str(),
-            Some("merging" | "mergeWait" | "cleanup" | "finishing")
-        )
-        || n["steerClosed"] == true
-    {
-        return Err("NOT_RUNNING");
-    }
-    let seq = n["steeringCount"]
-        .as_u64()
-        .unwrap_or_default()
-        .saturating_add(1);
-    n["steeringCount"] = json!(seq);
-    let queue = array(&mut n["steeringQueue"])?;
-    queue.push(json!(text));
-    let count = queue.len();
-    let mut row = message("user", text);
-    row["runId"] = n["id"].clone();
-    row["nativeBatch"] = n["batch"].clone();
-    row["steering"] = json!(true);
-    array(&mut r["messages"])?.push(row);
-    Ok(count)
-}
-
 fn dismiss_plan(r: &mut Value, body: &Value) -> Result<()> {
     if r["plan"]["status"] != "pending" || r["plan"]["id"] != input(body, "planId", 512)? {
         return Err("STALE_PLAN");
@@ -685,6 +761,7 @@ fn resolve_task(r: &mut Value, body: &Value) -> Result<()> {
     for k in ["blockedReason", "blockedNeed", "waitingFor"] {
         t.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(k);
     }
+    edit_result::close_step(&mut r["nativeRun"], &body["taskId"]);
     if r["nativeRun"]["classic"] == true
         && r["nativeRun"]["status"] == "failed"
         && rows(&r["nativeRun"]["steps"])
@@ -705,30 +782,28 @@ fn resolve_task(r: &mut Value, body: &Value) -> Result<()> {
 fn start_turn(
     s: &mut Studio,
     c: &Call<'_>,
+    body: &Value,
     mut next: TurnDraft,
     cmd: Option<&ProjectCommand>,
     mcp: Option<String>,
 ) -> Result<Value> {
     let id = c.room;
     let r = next.room(id)?;
-    let mut b = c.body.clone();
-    if c.action == "continue" && b.get("text").is_none() {
-        b["text"] = json!("이어서 진행해 주세요.");
-    }
     if cmd.is_some()
         && (s.remote_room(r) || r["demo"] == true || r["workspace"].as_str() != s.project.to_str())
     {
         return Err("WRONG_PROJECT");
     }
-    let mut n = prepare_turn(r, &b, s.edits, &s.project, cmd)?;
-    if n["selectedWorktree"].is_string() && (s.remote_room(r) || mcp.is_some()) {
+    let mut n = prepare_turn(r, body, s.edits, &s.project, cmd)?;
+    if n["selectedWorktree"].is_string() && mcp.is_some() {
         return Err("WORKTREE_GRANT");
     }
     if !s.remote_room(r) {
         super::recovery::prepare_runtime(r, &mut n, c.accounts);
     }
     if cmd.is_none() && !s.remote_room(r) && matches!(c.action, "message" | "messages") {
-        automatic_turn::arm(r, &mut n, &b, s.edits, &s.project)?;
+        automatic_turn::arm(r, &mut n, body, s.edits, &s.project)?;
+        continuation::describe(s, r, &mut n);
         if n["directEligible"] == true
             && (!delivery::available(s, id)
                 || rooms::catalog(&s.project, false)
@@ -737,12 +812,12 @@ fn start_turn(
         {
             n["directEligible"] = json!(false);
         }
-        if mcp.is_none() && s.active.is_empty() {
-            delivery::bind(r, &mut n, &b, &s.project)?;
+        if mcp.is_none() && s.editor(id).is_none() {
+            delivery::bind(r, &mut n, body, &s.project)?;
         }
     }
     super::recovery::bind_quota(r, &mut n, c.accounts, &s.project);
-    submit_draft(s, &c.entry.app, next, id, n, &b, mcp)
+    submit_draft(s, &c.entry.app, next, id, n, body, mcp)
 }
 
 fn check_deps(room: &Value, t: &Value) -> Result<()> {
@@ -869,6 +944,7 @@ fn prepare_turn(
     // Discuss stays in the current conversation unless the user selected
     // a task. Only the automatic coordinator can propose a contextual resume.
     let target = body["taskId"].as_str();
+    let typed = answers::typed(body);
     let original = text;
     let demo = room["demo"] == true;
     let pool = enabled(room);
@@ -882,7 +958,7 @@ fn prepare_turn(
         if requested == "auto" && !command.mode.is_empty() {
             mode = &command.mode;
         }
-    } else if target.is_none() {
+    } else if target.is_none() && typed {
         let (cmd, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let command = cmd.to_ascii_lowercase();
         if let Some(p) = match command.as_str() {
@@ -935,8 +1011,10 @@ fn prepare_turn(
         original
             .split_once(char::is_whitespace)
             .map_or("", |(_, args)| args.trim())
-    } else {
+    } else if typed {
         text
+    } else {
+        ""
     });
     // Keep command templates out of selection. Only their declared agent
     // is a default, and the caller's own mentions override it.
@@ -1035,6 +1113,7 @@ fn prepare_turn(
         "isolated":!demo && write && body["isolate"]==true,"named":!named.is_empty()});
     // Resolve from the actual arguments before any project template or agent text.
     n["authoredBrowserTarget"] = json!(single_target(&direct));
+    answers::mark(&mut n, body);
     if let Some(path) = selected_tree {
         if mode != "team" {
             return Err("WORKTREE_GRANT");
@@ -1048,36 +1127,25 @@ fn prepare_turn(
     if computer {
         n["computerUse"] = json!(true);
     }
-    if room["nativeRun"]["awaitingReply"] == true
-        && target.is_none()
-        && matches!(mode, "discuss" | "team" | "work" | "plan")
-    {
-        n["answering"] = json!(true);
-        n["carriedFrom"] = room["nativeRun"]["id"].clone();
-        let prior = &room["nativeRun"];
-        if prior["authoredBrowserTarget"].is_string() && !direct.contains("://") {
-            n["authoredBrowserTarget"] = prior["authoredBrowserTarget"].clone();
-        }
-        if prior["retry"] == true {
-            n["carriedBatch"] = prior["batch"].clone();
-        }
-        n["priorRequest"] = json!(bounded(
-            if prior["priorRequest"].is_string() {
-                &prior["priorRequest"]
-            } else {
-                &prior["text"]
-            },
-            9000
-        ));
-        let mut answers = rows(&prior["priorAnswers"]).to_vec();
-        answers.push(json!(utf16_prefix(text, 1800)));
-        answers.drain(..answers.len().saturating_sub(5));
-        n["priorAnswers"] = json!(answers);
-        if prior["mode"] == "team"
-            && matches!(requested, "team" | "auto")
-            && prior["status"] == "done"
-        {
-            n["priorOpinions"] = reply::prior_opinions(room);
+    if target.is_none() && matches!(mode, "discuss" | "team" | "work" | "plan") {
+        let latest = &room["nativeRun"];
+        let earlier = if latest["awaitingReply"] == true {
+            n["answering"] = json!(true);
+            if latest["mode"] == "team"
+                && matches!(requested, "team" | "auto")
+                && latest["status"] == "done"
+            {
+                n["priorOpinions"] = reply::prior_opinions(room);
+            }
+            Some(latest)
+        } else {
+            continuation::recall(room, &n)
+        };
+        if let Some(earlier) = earlier {
+            continuation::carry_run(&mut n, earlier);
+            if earlier["authoredBrowserTarget"].is_string() && !direct.contains("://") {
+                n["authoredBrowserTarget"] = earlier["authoredBrowserTarget"].clone();
+            }
         }
     }
     if room["nativeRun"]["status"] == "done" && room["nativeRun"]["computerUse"] == true {
@@ -1105,6 +1173,7 @@ fn prepare_turn(
         n["ghAccount"] = room["ghAccount"].clone();
         n["pushRequested"] = json!(push_requested);
     }
+    earlier_files::expect(room, &mut n);
     schedule(&mut n, &chosen)?;
     Ok(n)
 }
@@ -1291,6 +1360,15 @@ pub(super) fn pending_worktree_run(r: &Value) -> Option<&Value> {
 }
 
 pub(crate) fn restore_pending_worktree(room: &mut Value) -> Result<()> {
+    if room["nativeRun"]["mailId"].is_string() {
+        // The other session gets its answer from this record first.
+        return Ok(());
+    }
+    give_back(room)
+}
+
+/// A question is over. The unfinished result takes its place again.
+pub(crate) fn give_back(room: &mut Value) -> Result<()> {
     let Some(pending) = room["nativeRun"]
         .as_object_mut()
         .and_then(|run| run.shift_remove("pendingWorktreeRun"))
@@ -1358,13 +1436,16 @@ pub(super) fn prepare_pending_continue(r: &mut Value, body: &Value) -> Result<Op
 
 pub(crate) fn archive(r: &mut Value) -> Result<()> {
     let old = if r["nativeRun"]["classic"] == true {
-        run(r)
+        stored_run(r, &r["nativeRun"])
     } else {
         r["run"].clone()
     };
     if old["id"].is_string() {
         let history = array(&mut r["history"])?;
-        if !history.iter().any(|h| h["id"] == old["id"]) {
+        // An open run can end a second time, for example when it is accepted.
+        if let Some(entry) = history.iter_mut().find(|h| h["id"] == old["id"]) {
+            *entry = old;
+        } else {
             history.push(old);
             history.drain(..history.len().saturating_sub(80));
         }
@@ -1405,6 +1486,7 @@ fn submit_draft(
         n["followupId"] = r["followup"]["id"].clone();
     }
     n["id"] = json!(uuid());
+    accept::bind(&mut n);
     // Retries replace the attempt ID, but keep the one user message that
     // owns these inputs. Bind it before any attempt can be interrupted.
     if !retry && n["planId"].is_null() && !rows(&n["attachments"]).is_empty() {
@@ -1456,8 +1538,8 @@ fn admit_turn(
     }
     let mcp = mcp.filter(|_| write && !demo);
     let room = next.room(id)?;
-    if !s.active.is_empty()
-        && write
+    if write
+        && s.editor(id).is_some()
         && matches!(n["mode"].as_str(), Some("team" | "work"))
         && mcp.is_none()
         && n["retry"] != true
@@ -1465,12 +1547,14 @@ fn admit_turn(
         && n["selectedWorktree"].is_null()
         && !s.remote_room(room)
         && local_write(room, n, &s.project)
+        && n["isolated"] != true
     {
         n["isolated"] = json!(true);
+        n["automaticCopy"] = json!(true);
     }
     bind_settings(room, n, &s.project, s.remote_room(room), mcp.is_some())?;
     bind_browser_verification(n, body)?;
-    s.admit(id, write, n["isolated"] == true, mcp.as_deref())?;
+    s.admit(id, write, mcp.as_deref())?;
     if !demo {
         // A direct turn stages only quota bookkeeping before admission.
         // Read the entire dependency graph under the same Studio lock.
@@ -1520,18 +1604,10 @@ fn prepare_workspace(r: &mut Value, n: &mut Value) -> Result<()> {
         return Err("PROJECT");
     }
     n["withoutWorkspace"] = json!(r["workspace"] == "" && !demo);
-    if r["nativeRun"]["worktree"].is_object()
-        && r["nativeRun"]["status"] != "done"
-        && r["nativeRun"]["batch"] != n["batch"]
-        && !(n["deciding"] == true && n["pendingWorktreeRun"].is_object())
-    {
-        return Err("WORKTREE_PENDING");
+    if r["nativeRun"]["batch"] == n["batch"] || n["pendingWorktreeRun"].is_object() {
+        return Ok(());
     }
-    if r["nativeRun"]["merge"]["retained"] == true {
-        let saved = json!({"at":now(),"path":r["nativeRun"]["worktree"]["path"],"base":r["nativeRun"]["worktree"]["base"]});
-        array(&mut r["savedTrees"])?.push(saved);
-    }
-    Ok(())
+    kept::make_way(r, n, write)
 }
 
 fn reset_retry(r: &mut Value, n: &mut Value) -> Result<()> {
@@ -1539,7 +1615,11 @@ fn reset_retry(r: &mut Value, n: &mut Value) -> Result<()> {
     if n["quotaRetryOf"].is_string() && n["quotaRetryOf"] == r["nativeRun"]["id"] {
         retire_retries(r, &n["quotaRetryOf"], None)?;
     }
-    n["steerClosed"] = json!(false);
+    steering::reopen(n)?;
+    if n["accepted"].is_object() {
+        // Only the merge is left. The steps keep what the review said.
+        return Ok(());
+    }
     for st in array(&mut n["steps"])? {
         if st["status"] != "done" {
             retained::reset_step(st)?;
@@ -1574,6 +1654,7 @@ fn bind_providers(s: &Studio, r: &Value, n: &mut Value, body: &Value) -> Result<
     if !retry {
         let files = super::media::resolve(r, body)?;
         n["attachments"] = json!(crate::media::resolve_room(&s.media_root(), &files)?);
+        earlier_files::bind(r, n, &s.media_root());
         n["preferredModels"] = r["preferredModels"].clone();
         n["preferredEfforts"] = r["preferredEfforts"].clone();
     }
@@ -1591,7 +1672,8 @@ fn bind_providers(s: &Studio, r: &Value, n: &mut Value, body: &Value) -> Result<
 }
 
 fn record_attempt(s: &Studio, r: &mut Value, n: &mut Value, retry: bool) -> Result<()> {
-    if !(n["deciding"] == true && n["pendingWorktreeRun"].is_object()) {
+    if !n["pendingWorktreeRun"].is_object() {
+        run_action::keep_open(r, n);
         archive(r)?;
     }
     if retry {
@@ -1615,6 +1697,7 @@ fn append_request(r: &mut Value, n: &Value) -> Result<()> {
     if n["planId"].is_null() {
         let mut row = message("user", input(n, "text", 9000)?);
         row["runId"] = n["id"].clone();
+        answers::mark(&mut row, n);
         if n["computerUse"] == true {
             row["computerUse"] = json!(true);
         }
@@ -1640,17 +1723,25 @@ fn append_request(r: &mut Value, n: &Value) -> Result<()> {
 }
 
 fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
-    n.as_object_mut()
-        .ok_or("INVALID_STORE")?
-        .shift_remove("nativeResumeRequest");
+    let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
+    fields.shift_remove("nativeResumeRequest");
+    let continued = fields.shift_remove("continued").unwrap_or_default();
+    if let Some(text) = continued["said"].as_str() {
+        let mut row = message("user", text);
+        row["runId"] = n["id"].clone();
+        array(&mut r["messages"])?.push(row);
+    }
     let mut notice = message(
         "system",
         if n["quotaContinuation"].is_number() && n["quotaRetryOf"] == r["nativeRun"]["id"] {
             "사용 한도가 회복되어 중단된 단계부터 이어갑니다."
         } else if n["quotaRetryOf"] == r["nativeRun"]["id"] && n["quotaRetryOf"].is_string() {
             "사용 한도가 회복되어 전송하지 못한 요청을 시작합니다."
+        } else if continued["action"] == "merge_retry" {
+            "작업 결과를 지금 프로젝트에 다시 반영합니다."
         } else {
-            "이전 결과를 유지하고 남은 단계부터 다시 시작합니다."
+            let action = continued["action"].as_str().unwrap_or_default();
+            outcome::announced(&r["nativeRun"], action, run_action::notice(action))
         },
     );
     notice["runId"] = n["id"].clone();
@@ -1826,6 +1917,8 @@ pub(crate) fn approve(
         "planId":plan["id"],"transfer":plan["transfer"].is_object(),"requestedMode":Value::Null,"attachments":[],"discover":false});
     n["nativeSkills"] = plan["nativeSkills"].clone();
     n["authoredBrowserTarget"] = plan["authoredBrowserTarget"].clone();
+    answers::mark(&mut n, plan);
+    commit::inherit(&mut n, plan);
     requirements::approved(&mut n, plan, &steps)?;
     let roles = agent_roles(r);
     if roles.as_object().is_some_and(|m| !m.is_empty()) {
@@ -1964,7 +2057,11 @@ fn reopen_acp_consultation(r: &mut Value, n: &mut Value, message_id: &Value) -> 
 
 // A retry resumes all unfinished steps. A task retry also retires older
 // notices for the selected task, including legacy rows without a run ID.
-fn retire_retries(r: &mut Value, run_id: &Value, selected: Option<&Value>) -> Result<()> {
+pub(super) fn retire_retries(
+    r: &mut Value,
+    run_id: &Value,
+    selected: Option<&Value>,
+) -> Result<()> {
     let retire = |msg: &mut Value, same_task: bool| {
         if (same_task || msg["runId"] == *run_id) && msg["failure"]["retryable"] == true {
             msg["failure"]["retryable"] = json!(false);
@@ -2019,6 +2116,9 @@ pub(super) fn retry(
     body: &Value,
 ) -> Result<Value> {
     let r = find(&mut next, id)?;
+    if action == "retry-task" && !s.remote_room(r) {
+        kept::take_up_task(r, &body["taskId"])?;
+    }
     let mut n = r["nativeRun"].clone();
     if n["computerUse"] == true {
         return Err("PERMISSION_REQUIRED");
@@ -2108,12 +2208,59 @@ pub(super) fn retry(
         }
         retire_retries(r, &n["id"], None)?;
     }
-    inspection::narrow_access(&mut n);
-    n.as_object_mut()
-        .ok_or("INVALID_STORE")?
-        .shift_remove("browserRetry");
+    relaunch(s, shared, next, id, n, body, retry_shell)
+}
+
+/// Start the unfinished steps of a stored run again. The caller has checked
+/// that the user asked for exactly this run. When no step is left, only the way
+/// into the project is.
+pub(super) fn relaunch(
+    s: &mut Studio,
+    shared: &Shared,
+    mut next: Value,
+    id: &str,
+    mut n: Value,
+    body: &Value,
+    retry_shell: Option<String>,
+) -> Result<Value> {
+    let r = find(&mut next, id)?;
     let page = &body["browserVerification"]["url"];
-    look_again(r, &mut n, &s.project, s.remote_room(r), page)?;
+    rearm(s, r, &mut n, retry_shell.as_deref(), page)?;
+    let mcp = n["mcp"].as_str().map(String::from);
+    submit(s, shared, next, id, n, body, mcp)
+}
+
+/// What only the last attempt of a run could count on: the files that the user
+/// took as they were, and what its checks and its refusal were about.
+pub(super) fn forget_attempt(n: &mut Value) {
+    if let Some(fields) = n.as_object_mut() {
+        for key in ["accepted", "proof", "refused", "browserRetry"] {
+            fields.shift_remove(key);
+        }
+    }
+}
+
+/// Open the unfinished steps of a stored run again, without anything that
+/// belonged only to its last attempt.
+fn rearm(
+    s: &Studio,
+    r: &Value,
+    n: &mut Value,
+    retry_shell: Option<&str>,
+    page: &Value,
+) -> Result<()> {
+    inspection::narrow_access(n);
+    let accepted = accept::repeated(n);
+    forget_attempt(n);
+    let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
+    fields.shift_remove("rollback");
+    if let Some(accepted) = accepted {
+        // Only the merge is left. The steps keep what the review said.
+        fields.insert("accepted".into(), accepted);
+        fields.insert("retry".into(), json!(true));
+        return Ok(());
+    }
+    look_again(r, n, &s.project, s.remote_room(r), page)?;
     let pool = enabled(r);
     for st in array(&mut n["steps"])? {
         if st["status"] != "done" {
@@ -2122,29 +2269,18 @@ pub(super) fn retry(
             }
             // The cancelled ACP conversation can hang before accepting any
             // prompt. Keep the task history, and start only this CLI afresh.
-            if retry_shell.as_ref().is_some_and(|id| st["taskId"] == *id) {
+            if retry_shell.is_some_and(|id| st["taskId"] == id) {
                 st["freshSession"] = json!(true);
             }
             st["status"] = json!("waiting");
         }
     }
-    n.as_object_mut()
-        .ok_or("INVALID_STORE")?
-        .shift_remove("rollback");
-    if n["deciding"] == true {
-        n.as_object_mut()
-            .ok_or("INVALID_STORE")?
-            .shift_remove("decisionRetry");
+    let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
+    if fields.get("deciding").is_some_and(|v| *v == true) {
+        fields.shift_remove("decisionRetry");
     }
     n["retry"] = json!(true);
-    let mcp = n["mcp"].as_str().map(String::from);
-    let result = submit(s, shared, next, id, n, body, mcp)?;
-    // The launch and this binding share the Studio lock. No approval is
-    // carried over or written to disk, even for a retry of the same batch.
-    if let (Some(task), Some(run)) = (retry_shell, result["runId"].as_str()) {
-        s.tool_access.retry_shell(id, run, &task);
-    }
-    Ok(result)
+    Ok(())
 }
 
 fn materialize_assignment(r: &mut Value, n: &mut Value) -> Result<()> {
@@ -2213,6 +2349,9 @@ pub(crate) fn planned(r: &mut Value, mut steps: Vec<Value>) -> Result<()> {
     coordinator::ready(&graph)?;
     check_plan_scope(&steps)?;
     let mut n = r["nativeRun"].take();
+    n.as_object_mut()
+        .ok_or("INVALID_STORE")?
+        .shift_remove("refused");
     // An inspection-only graph cannot trigger the post-edit command. Keep
     // the structured review and its required checks, including on retries.
     if n["mode"] != "plan" && n["worktree"].is_null() && graph.iter().all(|st| st["write"] == false)
@@ -2236,6 +2375,7 @@ pub(crate) fn planned(r: &mut Value, mut steps: Vec<Value>) -> Result<()> {
           "createdAt":now(),"tasks":tasks,"nativePool":n["pool"],"requestedMode":n["requestedMode"]});
         r["plan"]["nativeSkills"] = n["nativeSkills"].clone();
         r["plan"]["authoredBrowserTarget"] = n["authoredBrowserTarget"].clone();
+        answers::mark(&mut r["plan"], &n);
         bind_plan_source(&mut r["plan"], &n);
         if n["requirements"].is_array() {
             r["plan"]["requirements"] = n["requirements"].clone();
@@ -2250,86 +2390,26 @@ pub(crate) fn planned(r: &mut Value, mut steps: Vec<Value>) -> Result<()> {
 }
 
 pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
-    match error {
-        "STOPPED" | "INTERRUPTED" => ("stopped", "요청을 중단했습니다."),
-        "LOGIN_REQUIRED" | "CLI_MISSING" | "CLI_START" | "DISCONNECTED" => (
-            "connection",
-            "참여자의 CLI 설치와 로그인 상태를 확인하세요.",
-        ),
-        "SESSION_UNAVAILABLE" => (
-            "session",
-            "기존 세션을 이어갈 수 없습니다. 세션을 초기화한 뒤 다시 시도하세요.",
-        ),
-        "TIMEOUT" => ("timeout", "응답 시간이 초과됐습니다."),
-        "QUOTA_LIMIT" => (
-            "quota",
-            "참여자의 사용 한도를 모두 소진했습니다. 한도가 갱신된 뒤 다시 시도하세요.",
-        ),
-        "PERMISSION_REQUIRED" => ("permission", "작업에 필요한 실행 권한을 확인하세요."),
-        "DOCUMENT_LOCKED" => ("input", "문서의 암호를 해제한 뒤 다시 첨부하세요."),
-        "DOCUMENT_LIMIT" => (
-            "input",
-            "문서를 처리할 수 있는 한도를 넘었습니다. 필요한 부분만 나눠서 첨부하세요.",
-        ),
-        "MISSING_MEDIA" | "MEDIA_ID" => (
-            "input",
-            "첨부 파일이 변경됐거나 없습니다. 원본을 다시 첨부하세요.",
-        ),
-        "MEDIA_FORMAT" => (
-            "input",
-            "첨부 파일을 읽지 못했습니다. 형식과 내용을 확인한 뒤 다시 첨부하세요.",
-        ),
-        "PROJECT_PREREQUISITES" => (
-            "project",
-            "프로젝트에 필요한 항목이 없습니다. 사전 검사에서 누락된 항목을 확인한 뒤 재개하세요.",
-        ),
-        "PROJECT_ACCESS" => (
-            "permission",
-            "프로젝트 폴더를 열지 못했습니다. 이 Mac에서 폴더 접근을 허용한 뒤 다시 시도하세요.",
-        ),
-        "EMPTY_RESPONSE" => ("empty", "응답 내용이 없습니다. 같은 요청을 다시 보내세요."),
-        "TASK_BLOCKED" => (
-            "blocked",
-            "작업을 보류했습니다. 필요한 조건을 확인한 뒤 다시 시도하세요.",
-        ),
-        "TASK_UNVERIFIED" => (
-            "unknown",
-            "작업 완료를 확인하지 못했습니다. 작업 결과를 검토하세요.",
-        ),
-        "INVALID_RESPONSE" => (
-            "unknown",
-            "참여자의 응답 형식을 확인할 수 없어 실행을 중단했습니다.",
-        ),
-        "INVALID_PLAN" => (
-            "plan",
-            "계획의 단계, 선행 조건 또는 배포 범위를 확인하세요.",
-        ),
-        "WORKTREE_APPROVED_CHANGED" => (
-            "conflict",
-            "검토한 새 파일과 원본 상태가 달라 반영을 멈췄습니다. 원본과 작업 사본의 변경을 확인하세요.",
-        ),
-        "VERIFY_FAILED" => (
-            "unknown",
-            "자동 검증에 실패했습니다. 실행 기록에서 검사 결과와 종료 코드를 확인하세요.",
-        ),
-        "VERIFY_INCOMPLETE" => (
-            "unknown",
-            "테스트 완료를 확인할 수 없어 자동 수정 없이 검토를 멈췄습니다. 건너뛴 테스트나 누락된 결과를 확인한 뒤 다시 시도하세요.",
-        ),
-        "REVIEW_BLOCKED" => (
-            "unknown",
-            "검증을 통과하지 못했습니다. 검토 결과를 확인하세요.",
-        ),
-        "CI_UNAVAILABLE" => (
-            "connection",
-            "GitHub Actions 실행 기록을 확인하지 못했습니다.",
-        ),
-        "NO_FAILED_CI" => (
-            "unknown",
-            "현재 커밋에 실패한 CI 실행이 없어 변경하지 않았습니다.",
-        ),
-        _ => ("unknown", "작업을 마치지 못했습니다."),
-    }
+    crate::errors::of_run(error)
+}
+
+/// How a step ended, for its message: the kind of failure, its cause and what
+/// the user reads.
+pub(crate) fn explain(
+    room: &Value,
+    n: &Value,
+    st: &Value,
+    code: &str,
+) -> (&'static str, &'static str, &'static str) {
+    let cause = outcome::step_cause(room, n, code);
+    let (kind, hint) = failures::details(code, st);
+    let landing = outcome::stopped_before_landing(n)
+        .then(|| failures::landing_result(code))
+        .flatten();
+    let text = landing
+        .or_else(|| failures::review_result(code, cause))
+        .unwrap_or(hint);
+    (kind, cause, text)
 }
 
 // A partial reply already reports its own failure. A different step or the
@@ -2355,6 +2435,7 @@ fn duplicate_error(r: &Value, n: &Value, st: &Value, author: &str) -> bool {
 // Run transitions are applied in the same transaction as visible messages.
 // Preserve the status of a completed task during a read-only follow-up.
 pub(crate) fn sync(r: &mut Value) -> Result<()> {
+    check_output::forget(r);
     if r["nativeRun"]["classic"] != true {
         return Ok(());
     }
@@ -2403,7 +2484,9 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
             }
             let t = task(r, &st["taskId"])?;
             if st["parallelTree"]["path"].is_string() {
-                if st["parallelTree"]["removed"] == true {
+                if st["parallelTree"]["removed"] == true
+                    || st["parallelTree"]["overlaps"].is_array()
+                {
                     t.as_object_mut()
                         .ok_or("INVALID_STORE")?
                         .shift_remove("worktree");
@@ -2460,7 +2543,11 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
         }
     }
     if (n["status"] == "failed" || n["status"] == "stopped") && n["error"] != "RESTORED" {
-        if failed.is_empty() {
+        if accept::taken(&n) {
+            // No step ran in this attempt. The review keeps its old failure,
+            // and that one was told before the user decided.
+            failed = vec![&Value::Null];
+        } else if failed.is_empty() {
             // Discovery or finalization can fail outside any step.
             failed.push(
                 rows(&n["steps"])
@@ -2482,14 +2569,17 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 .filter(|_| st["status"] == "failed")
                 .or(n["error"].as_str())
                 .unwrap_or("STEP_FAILED");
-            let (kind, hint) = failures::details(error, st);
-            let mut row = message(author, &format!("{hint} ({error})"));
+            let (kind, cause, text) = explain(r, &n, st, error);
+            let text = outcome::standing(&n)
+                .filter(|_| n["error"] == error)
+                .unwrap_or_else(|| crate::refusal::recorded(text, error, &n["refused"]));
+            let mut row = message(author, &text);
             row["error"] = json!(kind != "stopped");
             row["interrupted"] = json!(kind == "stopped");
             row["runId"] = n["id"].clone();
             row["stepId"] = st["stepId"].clone();
-            row["failure"] =
-                json!({"kind":kind,"retryable":error!="NO_FAILED_CI" && n["computerUse"]!=true});
+            row["failure"] = json!({"kind":kind,"code":error,"cause":cause,
+                "retryable":error!="NO_FAILED_CI" && n["computerUse"]!=true});
             if error == "PROJECT_PREREQUISITES" {
                 row["blockedReason"] = json!("project");
                 row["blockedNeed"] = json!("userAction");
@@ -2543,7 +2633,7 @@ pub(crate) fn browser_target(n: &Value) -> Option<String> {
             .filter(|s| crate::browser::valid_review_url(s))
             .map(str::to_owned);
     }
-    single_target(&direct_input(n["text"].as_str()?))
+    single_target(&answers::own_words(n))
 }
 
 fn single_target(authored: &str) -> Option<String> {
@@ -2558,7 +2648,7 @@ fn single_target(authored: &str) -> Option<String> {
     targets.all(|other| other == url).then(|| url.to_owned())
 }
 
-fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
+pub(super) fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
     if !local_write(room, n, project)
         || n["selectedWorktree"].is_string()
         || n["computerUse"] == true
@@ -2593,6 +2683,153 @@ fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
     } else {
         Value::Null
     }
+}
+
+/// An edit that had to wait starts with what its session allows by now. What
+/// the user took back is gone, and nothing is added.
+pub(crate) fn recheck_access(s: &Studio, room: &mut Value) -> Result<()> {
+    if !s.edits {
+        return Err("EDIT_DISABLED");
+    }
+    if room["nativeRun"]["automationId"].is_string() {
+        return s.validate_scheduled_retry(room);
+    }
+    let mut n = room["nativeRun"].take();
+    let team = enabled(room);
+    if n["classic"] == true
+        && rows(&n["steps"])
+            .iter()
+            .filter(|step| step["status"] != "done")
+            .any(|step| !team.iter().any(|agent| step["agent"] == agent.as_str()))
+    {
+        return Err("INVALID_AGENTS");
+    }
+    let local = !s.remote_room(room) && local_write(room, &n, &s.project);
+    if n["computerUse"] == true && !(local && rooms::access(room, &s.project, "computerUse")) {
+        return Err("PERMISSION_REQUIRED");
+    }
+    if n["nativeAccess"].is_object() {
+        n["nativeAccess"] = if local {
+            narrowed(current_access(room, &n, &s.project), &n["nativeAccess"])
+        } else {
+            Value::Null
+        };
+    }
+    if n["verifyCommand"].is_string() {
+        let command = rooms::verification(room);
+        n["verifyCommand"] = if local && !command.is_empty() {
+            json!(command)
+        } else {
+            Value::Null
+        };
+    }
+    room["nativeRun"] = n;
+    Ok(())
+}
+
+/// The same request without the private copy that the app chose for it.
+pub(crate) fn leave_copy(room: &mut Value, project: &Path) {
+    let mut n = room["nativeRun"].take();
+    n["isolated"] = json!(false);
+    if let Some(fields) = n.as_object_mut() {
+        fields.shift_remove("automaticCopy");
+    }
+    if n["nativeAccess"].is_object() {
+        n["nativeAccess"] = narrowed(current_access(room, &n, project), &n["nativeAccess"]);
+    }
+    room["nativeRun"] = n;
+}
+
+/// What the session allows now and also allowed when the run was admitted.
+fn narrowed(mut live: Value, admitted: &Value) -> Value {
+    let Some(grant) = live.as_object_mut() else {
+        return Value::Null;
+    };
+    for key in ["fullAccess", "allowTestShell"] {
+        grant[key] = json!(grant[key] == true && admitted[key] == true);
+    }
+    if admitted["computerUse"] != true {
+        grant.shift_remove("computerUse");
+    }
+    if grant.values().any(|allowed| *allowed == true) {
+        live
+    } else {
+        Value::Null
+    }
+}
+
+// Full access includes the right to run tests.
+fn permits_tests(grant: &Value) -> bool {
+    grant["allowTestShell"] == true || grant["fullAccess"] == true
+}
+
+/// What the run was admitted with and the room still allows. A permission
+/// that the room gained later belongs to new runs, and one that was taken
+/// away is gone at once. Neither is a reason to refuse the rest of the run.
+fn held_access(room: &Value, n: &Value, project: &Path) -> Value {
+    let live = current_access(room, n, project);
+    let saved = &n["nativeAccess"];
+    if !live.is_object()
+        || saved["workspace"] != live["workspace"]
+        || saved["isolated"] != live["isolated"]
+    {
+        return Value::Null;
+    }
+    let mut held = saved.clone();
+    let mut any = false;
+    for key in ["fullAccess", "allowTestShell", "computerUse"] {
+        if saved.get(key).is_none() {
+            continue;
+        }
+        let allowed = match key {
+            "allowTestShell" => permits_tests(saved) && permits_tests(&live),
+            _ => saved[key] == true && live[key] == true,
+        };
+        any |= allowed;
+        if allowed || key != "computerUse" {
+            held[key] = json!(allowed);
+        } else if let Some(fields) = held.as_object_mut() {
+            fields.shift_remove(key);
+        }
+    }
+    if any { held } else { Value::Null }
+}
+
+// A permission given to one task is not a property of the whole run. The
+// next retry starts from what every step had.
+fn shared_access(n: &Value) -> &Value {
+    if n["retryScope"].is_object() {
+        &n["retryScope"]["prior"]
+    } else {
+        &n["nativeAccess"]
+    }
+}
+
+fn renewed(n: &Value, st: &Value, key: &str) -> bool {
+    let scope = &n["retryScope"];
+    scope["key"] == key && scope["taskId"].is_string() && scope["taskId"] == st["taskId"]
+}
+
+/// The user permitted tests with a click while the run was stopped or while
+/// a card was waiting. The rest of the run may use them, and nothing else
+/// that the room gained in the meantime.
+fn admit_tests(room: &Value, n: &mut Value, project: &Path) -> Result<()> {
+    let mut grant = current_access(room, n, project);
+    if !permits_tests(&grant) {
+        return Err("PERMISSION_REQUIRED");
+    }
+    let before = shared_access(n);
+    grant["fullAccess"] = json!(before["fullAccess"] == true && grant["fullAccess"] == true);
+    grant["allowTestShell"] = json!(true);
+    let browser = before["computerUse"] == true;
+    if let (Some(fields), false) = (grant.as_object_mut(), browser) {
+        fields.shift_remove("computerUse");
+    }
+    n["nativeAccess"] = grant;
+    if let Some(fields) = n.as_object_mut() {
+        fields.shift_remove("retryScope");
+    }
+    Ok(())
 }
 
 // The user clicked "enable and retry" after a specific capability request.
@@ -2650,7 +2887,7 @@ fn renew_task_access(
     if grant[key] != true {
         return Err("RETRY_GRANT");
     }
-    let old = n["nativeAccess"].clone();
+    let old = shared_access(n).clone();
     if old[key] == true {
         return Ok(());
     }
@@ -2704,21 +2941,12 @@ pub(super) fn step_access(room: &Value, st: &Value, project: &Path, write: bool)
     if host_retry_active(run, st) {
         return (write && host_retry::current(room, run, project), false);
     }
-    let grant = &run["nativeAccess"];
-    if !write
-        || st["role"] != "work"
-        || st["write"] != true
-        || !grant.is_object()
-        || *grant != current_access(room, run, project)
-    {
+    if !write || st["role"] != "work" || st["write"] != true {
         return (false, false);
     }
-    let retry = &run["retryScope"];
+    let grant = held_access(room, run, project);
     let allowed = |key: &str| {
-        grant[key] == true
-            && (!retry.is_object()
-                || retry["prior"][key] == true
-                || retry["taskId"] == st["taskId"] && retry["key"] == key)
+        grant[key] == true && (shared_access(run)[key] == true || renewed(run, st, key))
     };
     (
         !workspace_only(run, st) && allowed("fullAccess"),
@@ -2730,50 +2958,48 @@ pub(super) fn step_access(room: &Value, st: &Value, project: &Path, write: bool)
 /// in Auto mode (enforced within the agent sandbox and workspace command boundary).
 pub(crate) fn sandboxed_shell_access(room: &Value, st: &Value, project: &Path) -> bool {
     let run = &room["nativeRun"];
-    let grant = &run["nativeAccess"];
-    if st["role"] != "work"
-        || st["write"] != true
-        || !grant.is_object()
-        || *grant != current_access(room, run, project)
-    {
-        return false;
-    }
-    let retry = &run["retryScope"];
-    grant["fullAccess"] == true
-        && (!retry.is_object()
-            || retry["prior"]["fullAccess"] == true
-            || retry["taskId"] == st["taskId"] && retry["key"] == "fullAccess")
+    st["role"] == "work"
+        && st["write"] == true
+        && held_access(room, run, project)["fullAccess"] == true
+        && (shared_access(run)["fullAccess"] == true || renewed(run, st, "fullAccess"))
 }
 
+// A run that nobody watches never executes project code to check itself.
+fn checks_possible(room: &Value, run: &Value) -> bool {
+    run["classic"] == true
+        && run["demo"] != true
+        && room["demo"] != true
+        && run["remote"] != true
+        && run["computerUse"] != true
+        && run["transfer"] != true
+        && !run["automationId"].is_string()
+        && !run["followupId"].is_string()
+        && !run["mailId"].is_string()
+        && !run["mailCall"].is_object()
+        && !run["selectedWorktree"].is_string()
+        && room["followup"]["status"] != "started"
+}
+
+/// A review that runs checks itself as far as the user permits them.
+fn runs_checks(room: &Value, st: &Value, project: &Path) -> bool {
+    st["role"] == "review"
+        && st["write"] == false
+        && checks_possible(room, &room["nativeRun"])
+        && project.is_absolute()
+        && room["workspace"].as_str() == project.to_str()
+}
+
+/// Whether the room permits this review to run checks. What a card allowed
+/// for one run is not part of it. See approval::command_grant.
 pub(crate) fn review_shell_access(room: &Value, st: &Value, project: &Path) -> bool {
     let run = &room["nativeRun"];
-    if st["role"] != "review"
-        || st["write"] != false
-        || run["classic"] != true
-        || run["demo"] == true
-        || room["demo"] == true
-        || run["remote"] == true
-        || run["computerUse"] == true
-        || run["transfer"] == true
-        || run["automationId"].is_string()
-        || run["followupId"].is_string()
-        || run["mailId"].is_string()
-        || run["mailCall"].is_object()
-        || run["selectedWorktree"].is_string()
-        || room["followup"]["status"] == "started"
-        || !project.is_absolute()
-        || room["workspace"].as_str() != project.to_str()
-    {
-        return false;
-    }
-    if run["write"] == true {
-        let grant = current_access(room, run, project);
-        grant.is_object()
-            && grant == run["nativeAccess"]
-            && (grant["allowTestShell"] == true || grant["fullAccess"] == true)
-    } else {
-        rooms::access(room, project, "allowTestShell") || rooms::access(room, project, "fullAccess")
-    }
+    runs_checks(room, st, project)
+        && if run["write"] == true {
+            permits_tests(&held_access(room, run, project))
+        } else {
+            rooms::access(room, project, "allowTestShell")
+                || rooms::access(room, project, "fullAccess")
+        }
 }
 
 pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> agent::Options {
@@ -2918,10 +3144,9 @@ fn quota_excerpt<'a>(room: &'a Value, st: &Value) -> Option<&'a str> {
     {
         return None;
     }
-    m["text"]
-        .as_str()?
-        .strip_suffix(failure_details("QUOTA_LIMIT").1)?
-        .strip_suffix("\n\n")
+    // The notice is the last paragraph. An older host may have worded it otherwise.
+    let (text, _) = m["text"].as_str()?.rsplit_once("\n\n")?;
+    Some(text)
 }
 
 pub(crate) fn context(room: &Value, st: &Value, history: String) -> String {
@@ -2935,7 +3160,8 @@ pub(crate) fn context(room: &Value, st: &Value, history: String) -> String {
     let mut previous = history;
     reply::context(room, st, &mut previous);
     delivery::prior_scope(room, st, &mut previous);
-    if let Some(fragment) = quota_excerpt(room, st) {
+    // Records of an older host have the unfinished reply only as a message.
+    if let Some(fragment) = quota_excerpt(room, st).filter(|_| st["unfinished"].is_null()) {
         previous
             .push_str("\n한도 회복 전 같은 단계의 미완성 답변입니다. 진행 상황만 참고하세요.\n");
         previous.extend(fragment.chars().take(4000));
@@ -2995,9 +3221,6 @@ pub(crate) fn prompt_with_access(n: &Value, st: &Value, base: &mut String, full_
     }
     if st["role"] == "plan" && n["action"] == "team" && n["write"] == true {
         base.push_str("\n이번 요청은 구현을 포함하는 협업으로 선택됐습니다. 요청한 수정에는 implement 단계와 독립적인 verify 단계를 배정하세요. 외부 작업을 수행할 수 없어도 로컬 구현을 누락하지 마세요. 사용자 요청이 실제로 조회 전용이면 수정 단계를 만들지 마세요.");
-        if st["scopeRetry"] == n["id"] && n["id"].is_string() {
-            base.push_str("\n직전 계획에 실행할 구현 단계가 없었습니다. 원래 요청을 다시 대조해 빠진 구현이 있으면 보완하고, 조회만 필요하면 그 범위를 명시하세요.");
-        }
     }
     if delivery::executor(n, st, full_access) {
         delivery::prompt(n, base);
@@ -3058,20 +3281,9 @@ pub(crate) fn prompt_with_access(n: &Value, st: &Value, base: &mut String, full_
             json!(v)
         ));
     }
+    answers::prompt(n, base);
     reply::prompt(n, st, base);
-    if n["mode"] == "consensus" {
-        let id = st["stepId"].as_str().unwrap_or_default();
-        let focus = match n["preset"].as_str() {
-            Some("review") => "현재 Git 변경의 버그, 회귀와 검증 누락을 평가하세요.",
-            Some("architecture") => "확장성, 장애와 일관성의 장단점을 검토하세요.",
-            Some("redteam") => "가정, 모호한 요구 사항과 실패 가능성을 검토하세요.",
-            _ => "근거와 위험을 평가하세요.",
-        };
-        base.push_str(focus);
-        base.push_str(if id.starts_with("draft-"){"\n독립적으로 의견과 근거를 적으세요. 파일은 수정하지 마세요."}
-        else if id.starts_with("vote-"){"\n각 초안을 교차 검토한 뒤 JSON 하나만 반환하세요. 형식은 {\"vote\":\"approve|concern|block\",\"summary\":\"근거\",\"confidence\":\"high|medium|low\",\"conditions\":[],\"critiques\":[]} 입니다."}
-        else{"\n투표 결과의 근거와 이견, 후속 작업을 정리하세요. 정족수는 호스트가 계산합니다."});
-    }
+    vote::prompt(n, st, base);
     if !matches!(st["role"].as_str(), Some("decide")) {
         let agent = st["agent"].as_str().unwrap_or_default();
         let active_role = |id: &str| -> Option<(&str, bool)> {
@@ -3127,74 +3339,8 @@ pub(crate) fn agent_roles(room: &Value) -> Value {
     rooms::roles(&room["agentRoles"]).unwrap_or_else(|_| json!({}))
 }
 
-pub(super) fn select_reviewer(
-    candidates: &[String],
-    writers: &[&str],
-    limited: &[&str],
-) -> Option<String> {
-    let write_count = |agent: &str| writers.iter().filter(|w| **w == agent).count();
-    let last_writer = writers.last().copied();
-    let healthy: Vec<&String> = candidates
-        .iter()
-        .filter(|a| !limited.contains(&a.as_str()))
-        .collect();
-    // 1. Strict non-writer among healthy candidates.
-    if let Some(id) = healthy.iter().find(|a| write_count(a.as_str()) == 0) {
-        return Some((*id).clone());
-    }
-    // 2. When every healthy candidate authored edits, pick the one with fewest write steps
-    // (avoiding the most recent writer on ties) so self-review is minimized.
-    if let Some(id) = healthy.iter().min_by_key(|a| {
-        let count = write_count(a.as_str());
-        let is_last = usize::from(last_writer == Some(a.as_str()));
-        (count, is_last)
-    }) {
-        return Some((*id).clone());
-    }
-    // 3. Fallback when all candidates are limited.
-    candidates
-        .iter()
-        .min_by_key(|a| {
-            let count = write_count(a.as_str());
-            let is_last = usize::from(last_writer == Some(a.as_str()));
-            (count, is_last)
-        })
-        .cloned()
-}
-
-pub(super) fn ensure_independent_reviewer(steps: &mut [Value], pool: &[String], limited: &[&str]) {
-    let review_count = steps.iter().filter(|s| s["role"] == "review").count();
-    if review_count != 1 {
-        return;
-    }
-    let writers: Vec<String> = steps
-        .iter()
-        .filter(|s| s["role"] == "work" && s["write"] == true)
-        .filter_map(|s| s["agent"].as_str().map(str::to_owned))
-        .collect();
-    if writers.is_empty() {
-        return;
-    }
-    let writer_refs: Vec<&str> = writers.iter().map(String::as_str).collect();
-    let Some(last) = steps.last_mut().filter(|s| s["role"] == "review") else {
-        return;
-    };
-    let current = last["agent"].as_str().unwrap_or_default();
-    if !writer_refs.contains(&current) {
-        return;
-    }
-    if let Some(candidate) = select_reviewer(pool, &writer_refs, limited) {
-        if !writer_refs.contains(&candidate.as_str()) {
-            last["agent"] = json!(candidate);
-        }
-    }
-}
 pub(crate) fn protocol_step(n: &Value, st: &Value) -> bool {
-    matches!(st["role"].as_str(), Some("decide" | "steer"))
-        || n["mode"] == "consensus"
-            && st["stepId"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("vote-"))
+    matches!(st["role"].as_str(), Some("decide" | "steer")) || vote::voting(n, st)
 }
 
 pub(crate) fn demo(n: &Value, st: &Value) -> Result<agent::Answer> {
@@ -3233,7 +3379,9 @@ pub(crate) fn demo(n: &Value, st: &Value) -> Result<agent::Answer> {
 
 pub(crate) fn record_output(room: &mut Value, index: usize, mut row: Value) -> Result<()> {
     reply::interpret(room, index, &mut row)?;
+    edit_result::keep_edit(&mut room["nativeRun"], index, &mut row);
     let n = &room["nativeRun"];
+    commit::correct(n, &mut row);
     row["nativeBatch"] = n["batch"].clone();
     if n["classic"] == true {
         let st = &n["steps"][index];
@@ -3258,39 +3406,10 @@ pub(crate) fn record_output(room: &mut Value, index: usize, mut row: Value) -> R
                 return Ok(());
             }
         } else if n["mode"] == "consensus" {
-            if protocol_step(n, st) {
-                let mut vote: Value = serde_json::from_str(
-                    row["text"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .trim()
-                        .trim_start_matches("```json")
-                        .trim_end_matches("```")
-                        .trim(),
-                )
-                .map_err(|_| "INVALID_RESPONSE")?;
-                if !matches!(vote["vote"].as_str(), Some("approve" | "concern" | "block")) {
-                    return Err("INVALID_RESPONSE");
-                }
-                let summary = input(&vote, "summary", 2000)?.to_owned();
-                let agent = input(st, "agent", 12)?;
-                let weight = n["weights"][agent].as_f64().unwrap_or(1.0);
-                let confidence = vote["confidence"]
-                    .as_str()
-                    .filter(|v| matches!(*v, "low" | "medium" | "high"))
-                    .unwrap_or("medium");
-                let name = match agent {
-                    "codex" => "코덱",
-                    "claude" => "클로",
-                    _ => "안티",
-                };
-                vote = json!({"agent":agent,"name":name,"vote":vote["vote"],"summary":summary,"confidence":confidence,
-                    "modelId":row["nativeUsage"]["model"].as_str().or(n["preferredModels"][agent].as_str()).unwrap_or(agent),"weight":weight,
-                    "conditions":list(&vote["conditions"]),"critiques":list(&vote["critiques"])});
-                row["text"] = json!(summary);
-                row["vote"] = vote;
+            if vote::voting(n, st) {
+                vote::count(n, st, &mut row)?;
             } else if st["stepId"] == "conclusion" {
-                let verdict = consensus(room, &row)?;
+                let verdict = vote::result(room, &row)?;
                 let record = append_record(room, &verdict, "verdict")?;
                 row["quorum"] = verdict;
                 row["quorum"]["contentHash"] = record["contentHash"].clone();
@@ -3309,103 +3428,6 @@ pub(crate) fn record_output(room: &mut Value, index: usize, mut row: Value) -> R
     Ok(())
 }
 
-pub(crate) fn follow_steering(n: &mut Value) -> Result<bool> {
-    let turn = n["steerTurns"].as_u64().unwrap_or_default();
-    if turn >= 2 || rows(&n["steeringQueue"]).is_empty() || rows(&n["steps"]).len() > 21 {
-        n["steerClosed"] = json!(true);
-        return Ok(false);
-    }
-    let lead = input(n, "coordinator", 12)?.to_owned();
-    let can_write = n["write"] == true && n["computerUse"] != true && n["mode"] != "consensus";
-    let steps = array(&mut n["steps"])?;
-    let key = format!("steer-{}", turn + 1);
-    let last = steps.last().ok_or("INVALID_PLAN")?;
-    let writer = steps
-        .iter()
-        .rev()
-        .find(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done")
-        .filter(|_| can_write);
-    let owner = writer.and_then(|s| s["agent"].as_str()).unwrap_or(&lead);
-    let mut st = step(
-        &key,
-        owner,
-        if writer.is_some() { "steer" } else { "work" },
-        "추가 요청의 범위 안에서 답변하세요.",
-        &[input(last, "stepId", 40)?.to_owned()],
-        false,
-    );
-    if let Some(w) = writer {
-        st["priorTask"] = w["taskId"].clone();
-        st["reviewer"] = steps
-            .iter()
-            .rev()
-            .find(|s| s["role"] == "review")
-            .unwrap_or(last)["agent"]
-            .clone();
-    }
-    steps.push(st);
-    n["steerTurns"] = json!(turn + 1);
-    Ok(true)
-}
-
-// Only the same previously admitted writer may continue, and only after a
-// read-only decision on the new user input. Reuse the original review gate.
-pub(crate) fn steer_decision(
-    room: &mut Value,
-    index: usize,
-    raw: &str,
-    usage: Option<Value>,
-) -> Result<()> {
-    let d = reply::decode(raw);
-    let write = d["write"].as_bool().ok_or("INVALID_RESPONSE")?;
-    let text = input(&d, "message", 48000).map_err(|_| "INVALID_RESPONSE")?;
-    let n = &mut room["nativeRun"];
-    if n["write"] != true
-        || n["steps"][index]["role"] != "steer"
-        || n["steps"][index]["status"] != "running"
-    {
-        return Err("STALE_RUN");
-    }
-    let mut row = message(input(&n["steps"][index], "agent", 12)?, text);
-    row["runId"] = n["id"].clone();
-    row["nativeBatch"] = n["batch"].clone();
-    row["nativeStep"] = n["steps"][index]["stepId"].clone();
-    if let Some(usage) = usage {
-        row["nativeUsage"] = usage;
-    }
-    let isolated = n["isolated"] == true;
-    let st = &mut n["steps"][index];
-    if write || isolated {
-        let key = input(st, "stepId", 40)?.to_owned();
-        let mut review = step(
-            &format!("{key}-check"),
-            input(st, "reviewer", 12)?,
-            "review",
-            "추가 지시가 제대로 반영되었는지 검증하세요.",
-            std::slice::from_ref(&key),
-            false,
-        );
-        if write {
-            requirements::assign(n, std::slice::from_mut(&mut review))?;
-        }
-        array(&mut n["steps"])?.push(review);
-    }
-    let st = &mut n["steps"][index];
-    if write {
-        st["role"] = json!("work");
-        st["status"] = json!("waiting");
-        st["instruction"] = json!("추가로 요청한 변경만 기존 범위 안에서 반영하고 검증하세요.");
-        st["taskId"] = st["priorTask"].clone();
-        st["write"] = json!(true);
-        n["verification"] = Value::Null;
-        n["quality"] = Value::Null;
-    } else {
-        st["status"] = json!("done");
-    }
-    array(&mut room["messages"])?.push(row);
-    sync(room)
-}
-
 fn list(value: &Value) -> Vec<String> {
     rows(value)
         .iter()
@@ -3413,69 +3435,6 @@ fn list(value: &Value) -> Vec<String> {
         .map(|v| bounded(v, 800))
         .filter(|s| !s.is_empty())
         .collect()
-}
-
-pub(crate) fn consensus(room: &Value, row: &Value) -> Result<Value> {
-    let n = &room["nativeRun"];
-    let mut votes = Vec::new();
-    for agent in rows(&n["pool"]) {
-        let v = rows(&room["messages"])
-            .iter()
-            .rev()
-            .find(|r| r["nativeBatch"] == n["batch"] && r["vote"]["agent"] == *agent)
-            .ok_or("INVALID_RESPONSE")?;
-        votes.push(v["vote"].clone());
-    }
-    let total = votes.len();
-    if total < 2 {
-        return Err("INVALID_AGENTS");
-    }
-    let approve = votes.iter().filter(|v| v["vote"] == "approve").count();
-    let block = votes.iter().filter(|v| v["vote"] == "block").count();
-    let concern = total - approve - block;
-    let threshold = (total * 2).div_ceil(3);
-    let sum = |key: &str| {
-        votes
-            .iter()
-            .filter(|v| v["vote"] == key)
-            .map(|v| (v["weight"].as_f64().unwrap_or(1.0).clamp(0.5, 2.0) * 100.0).round() as u64)
-            .sum::<u64>()
-    };
-    let approve_weight = sum("approve");
-    let block_weight = sum("block");
-    let concern_weight = sum("concern");
-    let weight = approve_weight + block_weight + concern_weight;
-    if weight == 0 {
-        return Err("INVALID_RESPONSE");
-    }
-    let required = (weight * 2 + 1) / 3;
-    let (status, label) = match (block > 0, approve_weight >= required) {
-        (true, false) => ("deadlock", "합의 불성립 · 차단"),
-        (true, true) => ("conditional", "조건부 합의 · 반대 의견 존재"),
-        (false, false) => ("conditional", "조건부 합의 · 보완 필요"),
-        (false, true) if approve == total => ("reached", "만장일치 합의"),
-        _ => ("reached", "정족수 합의"),
-    };
-    let conditions: Vec<_> = votes
-        .iter()
-        .flat_map(|v| list(&v["conditions"]))
-        .take(10)
-        .collect();
-    let critiques: Vec<_> = votes
-        .iter()
-        .flat_map(|v| list(&v["critiques"]))
-        .take(10)
-        .collect();
-    let dissenters:Vec<_>=votes.iter().filter(|v|v["vote"]!="approve").map(|v|json!({"agent":v["agent"],"modelId":v["modelId"],"vote":v["vote"],"weight":v["weight"],"reason":v["summary"]})).collect();
-    Ok(
-        json!({"runId":n["id"],"messageId":row["id"],"preset":n["preset"],"status":status,"statusLabel":label,
-        "threshold":threshold,"quorumCount":approve,"fastPath":false,"skeptic":"","counts":{"approve":approve,"block":block,"concern":concern,"total":total},
-        "weights":{"totalWeight":weight as f64/100.0,"approveWeight":approve_weight as f64/100.0,"blockWeight":block_weight as f64/100.0,"concernWeight":concern_weight as f64/100.0,
-        "weightThreshold":required as f64/100.0,"approvePercent":((approve_weight*100+weight/2)/weight)},
-        "votes":votes,"dissenters":dissenters,"conditions":conditions,"critiques":critiques,"requestText":bounded(&n["text"],1000),
-        "gitHead":n["fingerprint"]["head"].as_str().unwrap_or_default(),"diffHash":n["fingerprint"]["diffHash"].as_str().unwrap_or_default(),
-        "conclusion":bounded(&row["text"],6000),"actionItems":[],"openConflicts":[]}),
-    )
 }
 
 fn canonical(value: &Value) -> String {
@@ -3641,6 +3600,22 @@ pub(crate) fn verification_command(command: &str) -> bool {
         )
 }
 
+/// Other devices can see the session, and nothing that only the user of this
+/// Mac may do happens in it meanwhile.
+const SHARED: &str = "ROOM_SHARED";
+
+/// Another attempt of this run would use what was allowed on this Mac only: a
+/// permission, the check of the project, or folders beside it. A decision that
+/// is made again starts without any of it.
+fn needs_this_mac(n: &Value) -> bool {
+    n["decisionScope"].is_null()
+        && !inspection::only_reads(n)
+        && (n["nativeAccess"].is_object()
+            || n["verifyCommand"].is_string()
+            || n["selectedWorktree"].is_string()
+            || n["parallelWorktrees"] == true)
+}
+
 fn bind_settings(
     room: &Value,
     n: &mut Value,
@@ -3651,6 +3626,9 @@ fn bind_settings(
     let local = !shared && local_write(room, n, project);
     host_retry::bind_room(room, n, project, local && !mcp);
     if n["selectedWorktree"].is_string() {
+        if shared {
+            return Err(SHARED);
+        }
         if !local || mcp || n["isolated"] == true || n["mode"] != "team" || n["computerUse"] == true
         {
             return Err("WORKTREE_GRANT");
@@ -3685,15 +3663,30 @@ fn bind_settings(
     // Retrying the decision is still a first admission for its writer.
     // commit_decision compares the original permission snapshot first.
     if n["retry"] == true && n["decisionScope"].is_null() {
-        if !n["nativeAccess"].is_null()
-            && (!local || n["nativeAccess"] != current_access(room, n, project))
-        {
+        // Settings changed since then are no reason to refuse the click. The
+        // run keeps what both sides still allow, and the project check is
+        // the one the user configured last.
+        // Nothing but the merge is left of a result that the user took. No
+        // step runs, so nobody needs a permission or a folder of its own.
+        let taken = n["accepted"].is_object();
+        if taken && !local {
+            return Ok(());
+        }
+        if shared && needs_this_mac(n) {
+            return Err(SHARED);
+        }
+        let privileged = n["nativeAccess"].is_object() || n["verifyCommand"].is_string();
+        if privileged && !local {
             return Err("RETRY_GRANT");
         }
-        if n["verifyCommand"].is_string() && n["verifyCommand"].as_str() != command {
-            return Err("RETRY_GRANT");
+        if n["nativeAccess"].is_object() {
+            n["nativeAccess"] = held_access(room, n, project);
         }
-        if n["parallelWorktrees"] == true && (!local || !rooms::parallel(room)) {
+        if n["verifyCommand"].is_string() {
+            n["verifyCommand"] = json!(command);
+        }
+        let beside = n["parallelWorktrees"] == true && !taken;
+        if beside && (!local || !rooms::parallel(room)) {
             return Err("WORKTREE_GRANT");
         }
         return Ok(());
@@ -3741,34 +3734,8 @@ fn bind_settings(
     }
     if room["autoReview"] == true {
         n["autoReview"] = json!(true);
-        // A direct mention limits the writers. The configured cross-review
-        // is a separate, strictly read-only role.
-        let team = enabled(room);
-        if (n["named"] == true || n["target"].is_string()) && rows(&n["pool"]).len() < 2 {
-            let writers: Vec<_> = rows(&n["steps"])
-                .iter()
-                .filter(|s| s["write"] == true)
-                .filter_map(|s| s["agent"].as_str())
-                .collect();
-            let limited: Vec<_> = team
-                .iter()
-                .filter(|a| n["allowances"][a.as_str()].as_f64() == Some(0.0))
-                .map(String::as_str)
-                .collect();
-            if let Some(reviewer) = select_reviewer(&team, &writers, &limited) {
-                if let Some(review) = array(&mut n["steps"])?
-                    .last_mut()
-                    .filter(|st| st["role"] == "review")
-                {
-                    review["agent"] = json!(reviewer);
-                    if !rows(&n["pool"]).iter().any(|p| p == reviewer.as_str()) {
-                        array(&mut n["pool"])?.push(json!(reviewer));
-                    }
-                }
-            }
-        }
     }
-    Ok(())
+    reviewer::invite(room, n)
 }
 
 // Project gates, rechecks and history must agree, including on stored runs
@@ -4187,13 +4154,20 @@ mod tests {
         let mut shared = initial.clone();
         bind_settings(&r, &mut shared, root, true, false).unwrap();
         assert!(shared["nativeAccess"].is_null());
+        // Full access that the room gained later is for new runs. It neither
+        // reaches this one nor takes away what this one already had.
         r["nativeClassicAccess"]["fullAccess"] = json!(true);
-        assert_eq!(step_access(&r, &st, root, true), (false, false));
+        assert_eq!(step_access(&r, &st, root, true), (false, true));
         n["retry"] = json!(true);
-        assert_eq!(
-            bind_settings(&r, &mut n, root, false, false),
-            Err("RETRY_GRANT")
-        );
+        bind_settings(&r, &mut n, root, false, false).unwrap();
+        assert_eq!(n["nativeAccess"]["fullAccess"], false);
+        assert_eq!(n["nativeAccess"]["allowTestShell"], true);
+        // A permission that was taken away is gone for the retry as well.
+        let mut revoked = r.clone();
+        revoked["nativeClassicAccess"] = Value::Null;
+        let mut later = n.clone();
+        bind_settings(&revoked, &mut later, root, false, false).unwrap();
+        assert!(later["nativeAccess"].is_null());
         let mut authorized = initial;
         bind_settings(&r, &mut authorized, root, false, false).unwrap();
         r["nativeRun"] = authorized;
@@ -4302,15 +4276,17 @@ mod tests {
         assert_eq!(n["verifyCommand"], "npm test");
         assert_eq!(n["isolated"], true);
         n["retry"] = json!(true);
-        assert_eq!(
-            bind_settings(&r, &mut n, project, true, false),
-            Err("RETRY_GRANT")
-        );
+        assert_eq!(bind_settings(&r, &mut n, project, true, false), Err(SHARED));
+        // The retry runs the check that the project uses now, or none.
+        r["nativeClassicVerify"] = json!("cargo test");
         r["verifyCommand"] = json!("cargo test");
-        assert_eq!(
-            bind_settings(&r, &mut n, project, false, false),
-            Err("RETRY_GRANT")
-        );
+        bind_settings(&r, &mut n, project, false, false).unwrap();
+        assert_eq!(n["verifyCommand"], "cargo test");
+        r["nativeClassicVerify"] = Value::Null;
+        let mut unchecked = n.clone();
+        bind_settings(&r, &mut unchecked, project, false, false).unwrap();
+        assert!(unchecked["verifyCommand"].is_null());
+        r["nativeClassicVerify"] = json!("npm test");
         r["verifyCommand"] = json!("npm test");
         let mut f = initial;
         f["followupId"] = json!("job");
@@ -4590,10 +4566,10 @@ mod tests {
         s.active.insert(
             "r".into(),
             crate::studio::Live {
-                stop: tokio::sync::watch::channel(false).0,
                 streams: [(0, "opinion".into()), (1, "conclusion".into())]
                     .into_iter()
                     .collect(),
+                ..crate::studio::Live::new(tokio::sync::watch::channel(false).0)
             },
         );
         let view = rooms::view(&s, "r").unwrap();

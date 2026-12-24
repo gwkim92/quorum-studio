@@ -1,7 +1,7 @@
 //! The inbox is shared only by its two local participants. Messages and
 //! receipts stay out of the agent transcript until an explicit run request.
 use super::*;
-use crate::studio::{Origin, now, preference, uuid};
+use crate::studio::{Origin, classic::workflow, now, preference, uuid};
 use std::{path::PathBuf, sync::Mutex};
 use time::OffsetDateTime;
 
@@ -484,7 +484,6 @@ fn busy(s: &Studio, r: &Value, id: &str) -> bool {
             r["followup"]["status"].as_str(),
             Some("waiting" | "held" | "started")
         )
-        || r["nativeRun"]["worktree"].is_object() && r["nativeRun"]["status"] != "done"
 }
 fn agent(r: &Value, write: bool) -> Result<&'static str> {
     let mut pool = ["codex", "claude", "anti"];
@@ -762,6 +761,9 @@ pub(crate) fn settle(data: &mut Value) {
             t["turn"] = json!(dest);
         }
         let _ = put(data, t);
+        if let Some(r) = find(data, &dest).ok().filter(|_| matched) {
+            let _ = workflow::give_back(r);
+        }
     }
 }
 

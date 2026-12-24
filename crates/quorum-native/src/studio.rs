@@ -1,15 +1,24 @@
 //! One locked native store per project. The project path and maximum
 //! permissions come only from startup arguments, never from an imported room.
+pub(crate) mod admission;
 mod automation;
 pub(crate) mod classic;
 #[cfg(test)]
 mod cleanup_tests;
 mod dispatch;
+pub(crate) mod kept;
 mod listing;
 pub(crate) mod local;
+mod moved;
 mod preferences;
 mod routing;
-use crate::{Result, agent, coordinator, media, undo, web::local_messages as messages};
+mod saving;
+pub(crate) mod unfinished;
+use crate::{
+    Result, agent, coordinator, media, projects::folder, undo, web::local_messages as messages,
+};
+pub(crate) use dispatch::catch_up;
+pub(crate) use moved::carry_over;
 use nix::fcntl::{Flock, FlockArg};
 use preferences::{change_lead, preference, preferences};
 use serde_json::{Value, json};
@@ -33,12 +42,18 @@ enum Origin<'a> {
 struct Live {
     stop: watch::Sender<bool>,
     streams: std::collections::BTreeMap<usize, String>,
+    // Steps that write something nobody can read yet.
+    composing: std::collections::BTreeSet<usize>,
+    // What the user allowed on a card for the review of this turn alone.
+    checks: Vec<String>,
 }
 impl Live {
     fn new(stop: watch::Sender<bool>) -> Self {
         Self {
             stop,
             streams: Default::default(),
+            composing: Default::default(),
+            checks: Vec::new(),
         }
     }
 
@@ -56,9 +71,12 @@ pub struct Studio {
     pub(crate) terminal: crate::terminal::Terminal,
     storage: crate::storage::Store,
     tool_access: classic::integrations::ToolAccess,
-    _lock: Flock<File>,
+    /// Held while this project is registered. Nothing is saved without it.
+    lock: Option<Flock<File>>,
     file: PathBuf,
     project: PathBuf,
+    /// Set while the project folder cannot be used.
+    folder: Option<folder::Problem>,
     edits: bool,
     data: Value,
     transcripts: classic::rooms::TranscriptCache,
@@ -69,9 +87,11 @@ pub struct Studio {
     revision: u64,
     pub(crate) updates: Arc<crate::projects::Updates>,
     fault: bool,
+    /// By session: edits that ended while nothing could be saved.
+    unsaved_edits: Vec<(String, dispatch::copies::Edits)>,
     last_saved: Option<std::time::SystemTime>,
     recovery: Arc<tokio::sync::Semaphore>,
-    checkout: Arc<tokio::sync::RwLock<()>>,
+    folders: admission::Folders,
 }
 pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
     if tokio::runtime::Handle::try_current()
@@ -160,25 +180,51 @@ fn steps(body: &Value, write: bool) -> Result<Vec<Value>> {
     Ok(plan)
 }
 fn settle_interrupted(r: &mut Value, reason: &str, project: &Path, file: &Path) -> Result<()> {
-    if r["nativeRun"]["status"] == "running" && !dispatch::recover_cleanup(r, project, file)? {
-        let run = &mut r["nativeRun"];
-        run["status"] = json!("stopped");
-        run["error"] = json!(reason);
-        for step in run["steps"].as_array_mut().ok_or("INVALID_STORE")? {
-            if step["status"] == "running" {
-                step["status"] = json!("stopped");
-            }
+    if r["nativeRun"]["status"] == "running"
+        && !dispatch::recover_cleanup(r, project, file)?
+        && !dispatch::recover_finished(r, project)?
+    {
+        cut_off(r, reason)?;
+    }
+    Ok(())
+}
+
+/// The run ends here. What its agents had said so far stays.
+fn cut_off(r: &mut Value, reason: &str) -> Result<()> {
+    let run = &mut r["nativeRun"];
+    run["status"] = json!("stopped");
+    run["error"] = json!(reason);
+    for step in run["steps"].as_array_mut().ok_or("INVALID_STORE")? {
+        if step["status"] == "running" {
+            step["status"] = json!("stopped");
         }
-        dispatch::recover_partials(r)?;
-        automation::sync_status(r);
-        classic::workflow::sync(r)?;
-        classic::workflow::restore_pending_worktree(r)?;
+    }
+    dispatch::recover_partials(r)?;
+    automation::sync_status(r);
+    classic::workflow::sync(r)?;
+    classic::workflow::restore_pending_worktree(r)
+}
+
+/// Nothing that another store or an earlier time allowed, started or planned
+/// is valid here. Only the records that are named stay: one that nobody
+/// thought of cannot bring a permission along.
+fn disarm(r: &mut Value) -> Result<()> {
+    // The coordinator that the user chose, and files for the next message.
+    const KEPT: [&str; 2] = ["nativeCoordinator", "nativeUploads"];
+    let room = r.as_object_mut().ok_or("INVALID_STORE")?;
+    room.retain(|key, _| {
+        key != "savedTrees" && (!key.starts_with("native") || KEPT.contains(&key.as_str()))
+    });
+    let tasks = room.get_mut("tasks").and_then(Value::as_array_mut);
+    for task in tasks.into_iter().flatten() {
+        if let Some(task) = task.as_object_mut() {
+            task.shift_remove("nativeSession");
+        }
     }
     Ok(())
 }
 
 impl Studio {
-    #[cfg(target_os = "macos")]
     pub(crate) fn attach_host(&mut self, root: &Path) -> Result<()> {
         self.storage.attach_host(root, &self.project, &self.data)
     }
@@ -200,6 +246,22 @@ impl Studio {
             .mode(0o700)
             .create(dir)
             .map_err(|_| "DATA_DIR")?;
+        Self::load(dir, project, edits, import, false)
+    }
+
+    /// A registered project opens from its records alone. Its folder may have
+    /// another name or be on a disk that is not connected right now.
+    pub(crate) fn open_registered(dir: &Path, project: &Path, edits: bool) -> Result<Shared> {
+        Self::load(dir, project.to_owned(), edits, None, true)
+    }
+
+    fn load(
+        dir: &Path,
+        project: PathBuf,
+        edits: bool,
+        import: Option<&Path>,
+        registered: bool,
+    ) -> Result<Shared> {
         if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             return Err("DATA_DIR");
         }
@@ -216,6 +278,8 @@ impl Studio {
         let mut storage = crate::storage::Store::new(&file);
         let mut data = if let Some(data) = storage.open(&project, import.is_some())? {
             data
+        } else if registered {
+            return Err("MISSING_STORE");
         } else {
             if fs::read_dir(&dir).map_err(|_| "DATA_DIR")?.next().is_some() {
                 return Err("NOT_EMPTY");
@@ -241,27 +305,7 @@ impl Studio {
                     automation::detach_classic(r)?;
                     media::migrate(r, path, &media::root(&file));
                 }
-                let obj = r.as_object_mut().ok_or("INVALID_STORE")?;
-                obj.retain(|key, _| !key.starts_with("nativeClassic"));
-                if let Some(tasks) = obj.get_mut("tasks").and_then(Value::as_array_mut) {
-                    for task in tasks {
-                        if let Some(task) = task.as_object_mut() {
-                            task.shift_remove("nativeSession");
-                        }
-                    }
-                }
-                for key in [
-                    "nativeSessions",
-                    "nativeRun",
-                    "nativeCheckpoints",
-                    "savedTrees",
-                    "nativeAutomations",
-                    "nativeScheduleScope",
-                    "nativeSamples",
-                    "nativeSmartRouting",
-                ] {
-                    obj.shift_remove(key);
-                }
+                disarm(r)?;
             }
             if let Some(path) = import {
                 data.as_object_mut()
@@ -272,23 +316,58 @@ impl Studio {
             data["nativeProject"] = json!(project.to_str().ok_or("PROJECT")?);
             data
         };
+        let folder = folder::check(&project).err();
+        if folder.is_none() {
+            data["nativeFolder"] = json!(folder::identity(&project));
+        }
         for r in data["rooms"].as_array_mut().ok_or("INVALID_STORE")? {
             // Settle a committed merge before reopen disarms unfinished follow-ups.
             settle_interrupted(r, "INTERRUPTED", &project, &file)?;
             automation::reopen(r, &file, &project)?;
         }
+        kept::reopen(&mut data, &dir);
         classic::media::initialize(&mut data);
         classic::media::settle(&mut data);
-        storage.persist(&data)?;
+        let mut fault = false;
+        if let Err(code) = storage.persist(&data) {
+            if !registered {
+                return Err(code);
+            }
+            // A full disk is no reason to hide the conversations.
+            storage.failed(code);
+            fault = true;
+        }
         let last_saved = fs::symlink_metadata(&file).and_then(|f| f.modified()).ok();
-        Ok(Arc::new(Mutex::new(Self {
+        let mut app = Self::new(storage, file, project, data);
+        app.lock = Some(lock);
+        app.folder = folder;
+        app.edits = edits;
+        app.fault = fault;
+        app.last_saved = last_saved;
+        Ok(Arc::new(Mutex::new(app)))
+    }
+
+    /// Without records, while no project can be opened.
+    pub(crate) fn stand_in(dir: &Path, project: &Path, group: crate::storage::Shared) -> Shared {
+        let file = dir.join("native-rooms.json");
+        let mut data = json!({"version":1,"rooms":[],"nativeProject":project});
+        classic::media::initialize(&mut data);
+        let storage = crate::storage::Store::none(&file, group);
+        let mut app = Self::new(storage, file, project.to_owned(), data);
+        app.folder = Some(folder::Problem::Store);
+        Arc::new(Mutex::new(app))
+    }
+
+    fn new(storage: crate::storage::Store, file: PathBuf, project: PathBuf, data: Value) -> Self {
+        Self {
             storage,
             tool_access: Default::default(),
             terminal: Default::default(),
-            _lock: lock,
+            lock: None,
             file,
             project,
-            edits,
+            folder: None,
+            edits: false,
             data,
             transcripts: Default::default(),
             active: HashMap::new(),
@@ -298,23 +377,11 @@ impl Studio {
             revision: 1,
             updates: Default::default(),
             fault: false,
-            last_saved,
+            unsaved_edits: Vec::new(),
+            last_saved: None,
             recovery: Arc::new(tokio::sync::Semaphore::new(1)),
-            checkout: Default::default(),
-        })))
-    }
-
-    // A previous failure may have happened before the rename or while
-    // syncing the directory. A fresh user request can retry the last
-    // committed state, but must not replace a different on-disk snapshot.
-    fn retry_persistence(&mut self) -> Result<()> {
-        if !self.fault {
-            return Ok(());
+            folders: Default::default(),
         }
-        if !self.idle() {
-            return Err("BUSY");
-        }
-        self.commit(self.data.clone()).map_err(|_| "SAVE_FAILED")
     }
 
     fn changed(&mut self) {
@@ -332,97 +399,6 @@ impl Studio {
             .ok_or("ROOM_NOT_FOUND")
     }
 
-    // Only the requested row is mutable in a room draft. Callers hold the
-    // Studio lock from draft to commit, so no sibling state can be lost.
-    fn commit_room(&mut self, id: &str, draft: Value) -> Result<()> {
-        if draft["id"] != id {
-            return Err("INVALID_STORE");
-        }
-        if self.fault || classic::media::needs_settlement(&self.data, &draft) {
-            // Recovery and mail delivery are cross-room transactions.
-            let mut next = self.data.clone();
-            *find(&mut next, id)? = draft;
-            return self.commit(next);
-        }
-        let position = self.data["rooms"]
-            .as_array()
-            .ok_or("INVALID_STORE")?
-            .iter()
-            .position(|r| r["id"] == id)
-            .ok_or("ROOM_NOT_FOUND")?;
-        let previous = std::mem::replace(&mut self.data["rooms"][position], draft);
-        if let Err(e) = self.save_current() {
-            self.data["rooms"][position] = previous;
-            return Err(e);
-        }
-        self.transcripts.remove(id);
-        Ok(())
-    }
-
-    fn commit(&mut self, mut next: Value) -> Result<()> {
-        if self.fault {
-            self.storage.verify_retry(&self.data)?;
-            // Cancellation may have completed while there was no room to
-            // persist its terminal state. Do not resurrect a stopped job.
-            for room in next["rooms"].as_array_mut().ok_or("INVALID_STORE")? {
-                if room["nativeRun"]["status"] != "running" {
-                    continue;
-                }
-                let id = room["id"].as_str().ok_or("INVALID_STORE")?;
-                if !self.active.contains_key(id)
-                    && self.data["rooms"]
-                        .as_array()
-                        .ok_or("INVALID_STORE")?
-                        .iter()
-                        .any(|old| {
-                            old["id"] == id
-                                && old["nativeRun"]["status"] == "running"
-                                && old["nativeRun"]["id"] == room["nativeRun"]["id"]
-                        })
-                {
-                    settle_interrupted(room, "SAVE_FAILED", &self.project, &self.file)?;
-                }
-            }
-        }
-        classic::media::settle(&mut next);
-        let previous = std::mem::replace(&mut self.data, next);
-        if let Err(e) = self.save_current() {
-            self.data = previous;
-            return Err(e);
-        }
-        self.transcripts = Default::default();
-        Ok(())
-    }
-
-    // The candidate is installed only under the exclusive Studio lock.
-    // Restore the previous value before releasing that lock on failure.
-    fn save_current(&mut self) -> Result<()> {
-        // Keep the project lock and the original durability order. Let the
-        // installed host schedule unrelated requests during fsync and SQLite.
-        let result = blocking(|| {
-            self.storage.persist(&self.data)?;
-            Ok(fs::symlink_metadata(&self.file)
-                .and_then(|f| f.modified())
-                .ok()
-                .or_else(|| Some(std::time::SystemTime::now())))
-        });
-        let saved_at = match result {
-            Ok(saved_at) => saved_at,
-            Err(e) => {
-                self.storage.failed(e);
-                self.fault = true;
-                for live in self.active.values() {
-                    let _ = live.stop.send(true);
-                }
-                self.changed();
-                return Err(e);
-            }
-        };
-        self.fault = false;
-        self.last_saved = saved_at;
-        self.changed();
-        Ok(())
-    }
     #[cfg(target_os = "macos")]
     pub fn snapshot(&self) -> PathBuf {
         self.file.clone()
@@ -443,14 +419,16 @@ impl Studio {
                 let tasks:Vec<_>=r["tasks"].as_array().into_iter().flatten().map(|t|json!({
                     "title":t["title"].as_str(),"agent":t["agent"].as_str(),"status":t["status"].as_str(),"messages":messages(t)
                 })).collect();
-                let mut run=r["nativeRun"].clone();
-                if let Some(progress)=classic::workflow::metrics::project(&run) {
-                    run["reviewProgress"]=progress;
-                }
                 let mut row=json!({"id":r["id"],"name":r["name"],"coordinator":preference(r),
                     "createdAt":r["createdAt"].as_str(),"updatedAt":r["updatedAt"].as_str(),"messages":messages(r),"tasks":tasks,
-              "routing":routing::summary(r),"automationRemote":self.remote_room(r),"automations":r["nativeAutomations"].as_array(),"savedTrees":r["savedTrees"].as_array(),"checkpoints":r["nativeCheckpoints"].as_array(),"partial":live.map(Live::combined)});
-                row["run"]=run;
+              "routing":routing::summary(r),"automationRemote":self.remote_room(r),"automations":r["nativeAutomations"].as_array(),"savedTrees":kept::listed(r),"checkpoints":r["nativeCheckpoints"].as_array(),"partial":live.map(Live::combined)});
+                row["run"]=classic::workflow::shown_run(&r["nativeRun"]);
+                if let Some(other)=self.waiting_for(r) {
+                    row["run"]["waitingFor"]=other;
+                }
+                if let Some(progress)=classic::workflow::metrics::project(&r["nativeRun"]) {
+                    row["run"]["reviewProgress"]=progress;
+                }
                 row
             })
             .collect();
@@ -465,12 +443,13 @@ impl Studio {
         }
     }
     pub fn idle(&self) -> bool {
-        self.active.is_empty() && self.recovery.available_permits() > 0
+        self.active.is_empty() && self.recovery.available_permits() > 0 && self.folders.idle()
     }
     // A CLI can be interrupted. Publishing Git refs or changing the checkout
     // must finish before the runtime drops its outstanding futures.
     pub fn changing_checkout(&self) -> bool {
         self.recovery.available_permits() == 0
+            || self.folders.settling()
             || self.data["rooms"]
                 .as_array()
                 .into_iter()
@@ -545,8 +524,8 @@ impl Studio {
             if !preview && !s.edits {
                 return Err("EDIT_DISABLED");
             }
-            if !s.active.is_empty() {
-                return Err("BUSY");
+            if let Some(other) = s.active.keys().next() {
+                return Err(s.busy(admission::Obstacle::Working, other));
             }
             if body["revision"] != s.revision {
                 return Err("STALE_RUN");
@@ -573,45 +552,36 @@ impl Studio {
         } else {
             project.clone()
         };
-        undo::apply(&target, &path, record, file, redo).await?;
+        unfinished::settle(shared).await;
+        let mut plan = undo::plan(&path, std::slice::from_ref(record), redo).await?;
+        plan.retain(|entry| entry.cells == [(0, file)]);
+        if plan.is_empty() {
+            return Err("UNDO_CONFLICT");
+        }
+        let data = path.parent().ok_or("INVALID_STORE")?;
+        let own = record["worktree"].is_null();
+        let kind = if redo { "redo" } else { "undo" };
+        let about = json!({"kind":kind,"room":id,"head":undo::head(&target).await});
+        let done = undo::apply(&target, data, own, plan, about).await?;
         record["changes"][file]["undone"] = json!(!redo);
         let batch = record["batch"].clone();
-        let step = record["index"].as_u64().unwrap_or_default() as usize;
+        let step = record["index"].as_u64().unwrap_or_default();
         let run = &mut room["nativeRun"];
         if !batch.is_null() && batch == run["batch"] {
-            let token = format!("{checkpoint}/{file}");
-            if !redo {
-                if run["rollback"].is_null() {
-                    run["rollback"] = json!({"status":run["status"],"error":run["error"],"steps":run["steps"],"files":{}});
-                }
-                run["rollback"]["files"][&token] = json!(step);
-            } else if let Some(files) = run["rollback"]["files"].as_object_mut() {
-                files.shift_remove(&token);
-            }
-            if !run["rollback"].is_null() {
-                let saved = &run["rollback"];
-                let earliest = saved["files"]
-                    .as_object()
-                    .and_then(|files| files.values().filter_map(Value::as_u64).min());
-                let mut rows = saved["steps"].clone();
-                if let Some(index) = earliest {
-                    run["status"] = json!("stopped");
-                    run["error"] = json!("RESTORED");
-                    if let Some(rows) = rows.as_array_mut() {
-                        for row in rows.iter_mut().skip(index as usize) {
-                            row["status"] = json!("waiting");
-                        }
-                    }
-                } else {
-                    let saved = run["rollback"].take();
-                    run["status"] = saved["status"].clone();
-                    run["error"] = saved["error"].clone();
-                }
-                run["steps"] = rows;
+            let cell = (format!("{checkpoint}/{file}"), step);
+            if let Err(reason) = classic::devtools::settle(run, &[cell], redo, true) {
+                done.take_back().await?;
+                return Err(reason);
             }
         }
-        shared.lock().map_err(|_| "STATE")?.commit(next)?;
-        Ok(json!({"ok":true}))
+        done.sign(room);
+        let saved = shared.lock().map_err(|_| "STATE")?.commit(next);
+        if saved.is_ok() {
+            done.close().await;
+        } else {
+            done.take_back().await?;
+        }
+        saved.map(|()| json!({"ok":true}))
     }
     pub fn change(shared: &Shared, path: &str, body: Value) -> Result<Value> {
         Self::change_from(shared, path, body, None)
@@ -642,9 +612,7 @@ impl Studio {
     ) -> Result<Value> {
         let mut s = shared.lock().map_err(|_| "STATE")?;
         let mut next = s.data.clone();
-        if s.recovery.available_permits() == 0 {
-            return Err("BUSY");
-        }
+        s.undisturbed()?;
         if path == "/api/preferences" && device.is_none() {
             next["nativePreferences"] = preferences::patch(&preferences(&next), &body)?;
             s.commit(next)?;
@@ -717,41 +685,26 @@ impl Studio {
             }
             let live = s.active.get(id).ok_or("NOT_RUNNING")?;
             let _ = live.stop.send(true);
+            r["nativeRun"]["stopping"] = json!(true);
+            s.commit(next)?;
             return Ok(json!({"ok":true}));
         }
         if s.active.contains_key(id) {
-            return Err("BUSY");
+            return Err(s.busy(admission::Obstacle::Own, id));
         }
         if action == "keep" {
             let run = &r["nativeRun"];
             if !s.edits
                 || body["confirmed"] != true
                 || run["id"] != body["runId"]
-                || !run["worktree"].is_object()
-                || run["status"] == "done"
+                || !kept::unfinished(run)
             {
                 return Err("STALE_RUN");
             }
-            let record =
-                json!({"path":run["worktree"]["path"],"base":run["worktree"]["base"],"at":now()});
-            if r["savedTrees"].is_null() {
-                r["savedTrees"] = json!([]);
-            }
-            r["savedTrees"]
-                .as_array_mut()
-                .ok_or("INVALID_STORE")?
-                .push(record);
-            r.as_object_mut()
-                .ok_or("INVALID_STORE")?
-                .shift_remove("nativeRun");
+            let run = r["nativeRun"].take();
+            kept::set_aside(r, run, kept::ASKED)?;
             s.commit(next)?;
             return Ok(json!({"ok":true}));
-        }
-        if action == "message"
-            && r["nativeRun"]["worktree"].is_object()
-            && r["nativeRun"]["status"] != "done"
-        {
-            return Err("WORKTREE_PENDING");
         }
         if action == "settings" && device.is_none() {
             if !body.as_object().is_some_and(|fields| {
@@ -818,23 +771,10 @@ impl Studio {
             return Err("WORKTREE_GRANT");
         }
         let mcp = body["mcp"].as_str().filter(|name| !name.is_empty());
-        s.admit(id, write, isolated, mcp)?;
+        s.admit(id, write, mcp)?;
         let run_id = uuid();
         match action {
             "message" => {
-                if r["nativeRun"]["classic"] == true {
-                    classic::workflow::archive(r)?;
-                }
-                if r["nativeRun"]["merge"]["retained"] == true {
-                    let entry = json!({"at":now(),"base":r["nativeRun"]["worktree"]["base"],"path":r["nativeRun"]["worktree"]["path"]});
-                    if r["savedTrees"].is_null() {
-                        r["savedTrees"] = json!([]);
-                    }
-                    r["savedTrees"]
-                        .as_array_mut()
-                        .ok_or("INVALID_STORE")?
-                        .push(entry);
-                }
                 let text = field(&body, "text", 36000)?;
                 let automatic = body["auto"] == true && device.is_none();
                 let discover = automatic && body.get("agents").is_none();
@@ -888,12 +828,16 @@ impl Studio {
                 }
                 input["nativeMedia"] = json!(attachments);
                 r["messages"].as_array_mut().unwrap().push(input);
-                r["nativeRun"] = json!({"batch":uuid(),"steps":plan,"isolated":isolated,"automatic":automatic,"discover":discover,"pool":pool,"profiles":profiles,"remote":device.is_some(),"text":text,"requiresEdit":write,"attachments":attachments,
+                let mut run = json!({"batch":uuid(),"steps":plan,"isolated":isolated,"automatic":automatic,"discover":discover,"pool":pool,"profiles":profiles,"remote":device.is_some(),"text":text,"write":write,"requiresEdit":write,"attachments":attachments,
                     "routeByHistory":discover && r["nativeSmartRouting"] != false});
+                let earlier = r["nativeRun"].clone();
+                kept::make_way(r, &mut run, write)?;
+                r["nativeRun"] = run;
                 if let Origin::Schedule(job) = origin {
                     r["nativeRun"]["automationId"] = json!(job);
                     automation::configure_run(r, job)?;
                 }
+                classic::workflow::leave_open(r, earlier);
             }
             "retry" => {
                 let run = &r["nativeRun"];
@@ -933,34 +877,6 @@ impl Studio {
         automation::sync_status(r);
         s.launch(shared, next, id)?;
         Ok(json!({"runId":run_id}))
-    }
-    fn admit(&self, id: &str, write: bool, isolated: bool, mcp: Option<&str>) -> Result<()> {
-        let s = self;
-        if s.active.contains_key(id) || s.recovery.available_permits() == 0 {
-            return Err("BUSY");
-        }
-        if s.active.len() >= 4 {
-            return Err("BUSY");
-        }
-        if write && !s.edits {
-            return Err("EDIT_DISABLED");
-        }
-        if (write && !isolated && !s.active.is_empty())
-            || !isolated
-                && s.data["rooms"].as_array().unwrap().iter().any(|row| {
-                    let run = &row["nativeRun"];
-                    run["status"] == "running" && run["write"] == true && run["isolated"] != true
-                })
-        {
-            return Err("BUSY");
-        }
-        if let Some(name) = mcp {
-            if !write {
-                return Err("EDIT_DISABLED");
-            }
-            self.resolve_mcp(id, name, &self.project)?;
-        }
-        Ok(())
     }
     fn launch(&mut self, shared: &Shared, next: Value, id: &str) -> Result<()> {
         self.commit(next)?;
@@ -1073,7 +989,7 @@ fn context(room: &Value, step: &Value) -> String {
         if selected.contains(&Some(i)) || !visible(m) {
             continue;
         }
-        let text = m["text"].as_str().unwrap_or_default();
+        let text = &*classic::workflow::for_agents(m);
         let author = m["author"].as_str().unwrap_or("user");
         if author.len() + 2 + text.len() > remaining {
             if remaining > 256 {
@@ -1108,6 +1024,21 @@ fn context(room: &Value, step: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_from_elsewhere_keeps_only_the_records_that_are_named() {
+        let mut room = json!({"id":"r","name":"room","messages":[],"savedTrees":[{"id":"copy"}],
+            "tasks":[{"id":"t","nativeSession":{"id":"s"}}],
+            "nativeCoordinator":"codex","nativeUploads":[{"id":"file"}],
+            "nativeRun":{"id":"run"},"nativeOpenRun":{"id":"earlier"},
+            "nativeClassicAccess":{"fullAccess":true},"nativeFromALaterVersion":true});
+        disarm(&mut room).unwrap();
+        assert_eq!(
+            room,
+            json!({"id":"r","name":"room","messages":[],"tasks":[{"id":"t"}],
+                "nativeCoordinator":"codex","nativeUploads":[{"id":"file"}]})
+        );
+    }
 
     #[test]
     fn recent_history_keeps_the_latest_visible_prerequisite_outside_the_window() {

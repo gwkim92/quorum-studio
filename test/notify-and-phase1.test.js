@@ -121,12 +121,12 @@ test('remote-access translates cloudflared 429 rate-limit into clear Korean guid
   remote.shutdown();
 });
 
-test('Settings Hub tabs and #app-toast are present in index.html cleanly without CSP violations', () => {
+test('the one settings dialog and #app-toast are present in index.html cleanly without CSP violations', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /id="app-toast" class="app-toast" role="status"/);
-  assert.equal((html.match(/class="settings-hub-tabs"/g) || []).length, 4);
-  for (const target of ['connection', 'mcp', 'remote', 'storage']) {
-    assert.equal((html.match(new RegExp(`data-hub-target="${target}"`, 'g')) || []).length, 4);
+  assert.equal((html.match(/class="settings-nav"/g) || []).length, 1, 'one navigation instead of a copy in each dialog');
+  for (const target of ['connection-dialog', 'mcp-dialog', 'remote-dialog', 'storage-dialog']) {
+    assert.equal((html.match(new RegExp(`aria-controls="${target}"`, 'g')) || []).length, 1);
   }
   assert.doesNotMatch(html, /\sonclick=|\sstyle="/i);
 });

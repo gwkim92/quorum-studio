@@ -16,6 +16,11 @@ fn owed(run: &Value) -> Option<usize> {
     owed.then_some(earlier.len())
 }
 
+/// Only the final check in the browser is left.
+pub(crate) fn browser_review(run: &Value) -> bool {
+    owed(run).is_some()
+}
+
 /// The run as the user starts it again with this grant, if its review then gets
 /// a browser.
 fn reopened(run: &Value, index: usize, grant: &Value, project: &Path) -> Option<Value> {

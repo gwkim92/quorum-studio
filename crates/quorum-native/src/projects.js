@@ -21,7 +21,7 @@ export function mountProjects({node,api,report,canSwitch}){
   add.title='다른 프로젝트 열기';
   add.setAttribute('aria-label',add.title);
   add.hidden=true;
-  document.getElementById('open-project-board').before(add);
+  document.querySelector('.rooms-header').append(add);
   let rows=[],signature='',switching=false,pending;
   function visit(project,room){
     if(!project||project.active||switching||!canSwitch())return;

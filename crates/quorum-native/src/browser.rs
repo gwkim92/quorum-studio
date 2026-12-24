@@ -294,11 +294,9 @@ impl Session {
                                 "BROWSER_TIMEOUT"
                             }
                         };
-                        let mut content = vec![json!({"type":"text","text":error})];
-                        if let Some(text) = crate::terminal::explain(error, name, args) {
-                            content.push(json!({"type":"text","text":text}));
-                        }
-                        json!({"isError":true,"content":content})
+                        let reason = crate::errors::for_agent(error);
+                        json!({"isError":true,"content":[{"type":"text","text":error},
+                            {"type":"text","text":reason}]})
                     }
                 }
             }
@@ -374,37 +372,11 @@ mod tests {
         }});
         let denied = session.process(&request, &mut ready).await;
         assert_eq!(denied["result"]["isError"], true);
-        assert_eq!(denied["result"]["content"][0]["text"], "BROWSER_URL");
-        assert!(session.chrome.is_none());
-    }
-
-    #[tokio::test]
-    async fn a_refused_command_comes_with_its_reason_and_another_way() {
-        let (_dir, app, project, run) = crate::studio::local::fixture();
-        let access = json!({"workspace":project,"fullAccess":true,"allowTestShell":true});
-        crate::studio::local::change_room(&app, |room| {
-            room["nativeClassicAccess"] = access.clone();
-            room["nativeRun"]["nativeAccess"] = access;
-        });
-        let mut session = Session {
-            local: crate::studio::local::Local::open(&app, "one", 0, &project, &run, true).unwrap(),
-            mac_remaining: 0,
-            captures: screenshot::Captures::default(),
-            room: "one".to_owned(),
-            agent: "codex".to_owned(),
-            url: String::new(),
-            chrome: None,
-        };
-        let request = json!({"id":2,"method":"tools/call","params":{
-            "name":"quorum_run_command","arguments":{"command":"cat app/.env"}
-        }});
-        let refused = session.process(&request, &mut true).await["result"].take();
-        assert_eq!(refused["isError"], true);
-        assert_eq!(refused["content"][0]["text"], "TERMINAL_BLOCKED");
+        let reason = crate::errors::for_agent("BROWSER_URL");
         assert_eq!(
-            refused["content"][1]["text"],
-            "`app/.env`: 비밀 값이 들어 있는 파일이라 열거나 바꿀 수 없습니다. 값이 없는 예시 파일(`.env.example`)을 확인하거나 필요한 내용을 사용자에게 물어보세요."
+            denied["result"]["content"],
+            json!([{"type":"text","text":"BROWSER_URL"},{"type":"text","text":reason}])
         );
-        assert_eq!(refused["content"].as_array().unwrap().len(), 2);
+        assert!(session.chrome.is_none());
     }
 }

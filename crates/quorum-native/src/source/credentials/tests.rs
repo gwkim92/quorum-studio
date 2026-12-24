@@ -2,6 +2,7 @@ use super::*;
 pub(crate) use measured::measured;
 use measured::{FRONTS, LETTERS, Made, Measured, front};
 
+mod generated;
 mod measured;
 
 /// Each way to write down a secret, next to a harmless text in the same form.
@@ -54,10 +55,75 @@ const FORMS: &[(&str, &str)] = &[
         "\"password\":\n  \"hunter2hunter2\"",
         "\"password\":\n  \"string\"",
     ),
+    // The line with the name opens a text that begins below it.
+    (
+        "password = \"\"\"\nhunter2hunter2\n\"\"\"",
+        "password = \"\"\"\nEnter your password\n\"\"\"",
+    ),
+    (
+        "password = dedent('''\\\n    hunter2hunter2\n    ''')",
+        "password = dedent('''\\\n    ${body2}\n    ''')",
+    ),
+    (
+        "const passwd = `\n  hunter2hunter2\n`;",
+        "const passwd = ``;\nconst build = hunter2hunter2;",
+    ),
+    (
+        "PASSWD=\"\\\nhunter2hunter2\"",
+        "echo \"PASSWD=\"\nhunter2hunter2",
+    ),
+    (
+        "PASSWD=\\\n  hunter2hunter2",
+        "PASSWD=\\\n  ${OTHER2_PASSWD}",
+    ),
+    (
+        "PASSWD=$(cat <<'EOF'\nhunter2hunter2\nEOF\n)",
+        "PASSWD=$(cat <<'EOF'\n$PASSWD2\nEOF\n)\nhunter2hunter2",
+    ),
+    (
+        "passwd = <<-EOT\n  hunter2hunter2\nEOT",
+        "passwd = 1 << BITS;\nhunter2hunter2",
+    ),
+    (
+        "passwd = Some(\n  \"hunter2hunter2\")",
+        "passwd = hash2(\n  hunter2hunter2)",
+    ),
+    // Alone in its line, or with a comment behind it, a value can be short.
+    ("PASSWD=\nhunter2!ab", "PASSWD=\nstep2/3"),
+    ("passwd:\n  hunter2!ab  # local", "passwd:\n  step2 is next"),
+    (
+        "The passwd:\n```\nhunter2hunter2\n```",
+        "The passwd:\n```\nnpm run app2\n```",
+    ),
+    (
+        "class Login:\n  passwd = \"\"\"\n  hunter2hunter2\"\"\"",
+        "class Passwd:\n  \"\"\"Step2of2 of it\n  hunter2hunter2\"\"\"",
+    ),
+    // A tool puts signs of its own in front of each line.
+    (
+        "+  passwd = '''\n+    hunter2hunter2\n+  '''",
+        "+  passwd = ''\n+  user = 'hunter2hunter2'",
+    ),
+    (
+        " passwd = \"\"\"\n-Example\n+hunter2hunter2\n \"\"\"",
+        " passwd = \"\"\"\n-Example\n+Sample\n \"\"\"",
+    ),
+    (
+        "E   PASSWD=\nE     hunter2hunter2",
+        "E   PASSWD=\nE   BUILD=hunter2hunter2",
+    ),
+    (
+        " 12 | PASSWD=(\n 13 |   hunter2hunter2",
+        " 12 | PASSWD=()\n 13 |   hunter2hunter2",
+    ),
     // Headers
     (
         "Authorization: Bearer 9f86d081884c7d65",
         "Authorization: Bearer <token>",
+    ),
+    (
+        "Authorization: Bearer\n  9f86d081884c7d65",
+        "Authorization: Bearer\n  ${ACCESS2}",
     ),
     (
         "Authorization: Token 9f86d081884c7d65",
@@ -76,6 +142,14 @@ const FORMS: &[(&str, &str)] = &[
     (
         "[\"X-Api-Key\",\n \"9f86d081884c7d65\"]",
         "[\"password\",\n \"address1\"]",
+    ),
+    (
+        "(b'x-api-key', b'9f86d081884c7d65')",
+        "(b'x-api-key', b'required')",
+    ),
+    (
+        "['Cookie', 'theme=dark; sid=9f86d081884c7d65']",
+        "['Cookie', 'theme=dark; lang=ko']",
     ),
     (
         r#"{"name": "X-Api-Key", "value": "9f86d081884c7d65"}"#,
@@ -232,6 +306,34 @@ fn only_the_lines_with_a_secret_are_hidden() {
         format!("# 규칙\npassword: string\n{HIDDEN}\nenv:\n- name: DB_PASSWORD\n{HIDDEN}\n끝");
     assert_eq!(shown(text), (rest, 2));
     assert_eq!(shown("a\nb"), ("a\nb".into(), 0));
+}
+
+#[test]
+fn a_line_with_nothing_but_the_kind_of_a_login_is_no_value() {
+    for (open, close) in [
+        ("Authorization = \"\"\"", "\"\"\""),
+        ("token = '''", "'''"),
+        ("const token = `", "`;"),
+        ("password=\"\\", "\""),
+        ("token=$(cat <<EOF", "EOF\n)"),
+    ] {
+        for kind in ["Bearer", "key", "Token", "Digest"] {
+            for blanks in [" ", "\t", " \t  "] {
+                for end in ["\n", "\r\n"] {
+                    let text = format!("{open}{end}{kind}{blanks}{end}{close}");
+                    assert_eq!(shown::without_values(&text), text);
+                    assert_eq!(without_lines(&text).1, 0, "{text:?}");
+                    assert!(!holds_credential(&text), "{text:?}");
+                    // The value can stand below it.
+                    let value = "hunter2hunter2";
+                    let text = format!("{open}{end}{kind}{blanks}{end}{value}{end}{close}");
+                    let shown = shown::without_values(&text);
+                    assert_eq!(shown, text.replace(value, HIDDEN));
+                    assert!(holds_credential(&text), "{text:?}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -409,130 +511,8 @@ fn a_login_keeps_only_a_plain_name() {
             "curl -u 9f86d081884c7d65: https://h",
             "curl -u [redacted] https://h",
         ),
-        (
-            "curl -uapp:hunter https://h",
-            "curl -uapp:[redacted] https://h",
-        ),
-        (
-            "curl -X POST -u\"app:hunter\" https://h",
-            "curl -X POST -u\"app:[redacted]\" https://h",
-        ),
-        (
-            "curl -unix-socket x -u'app:hunter' https://h",
-            "curl -unix-socket x -u'app:[redacted]' https://h",
-        ),
-        (
-            "curl \\\n  -uapp:hunter \\\n  https://h",
-            "curl \\\n  -uapp:[redacted] \\\n  https://h",
-        ),
-        ("sort -uk1:2 a.txt", "sort -uk1:2 a.txt"),
-        // A mail address can be the user.
-        (
-            "https://kim@shop.example:hunter@db/a",
-            "https://kim@shop.example:[redacted]@db/a",
-        ),
-        (
-            "https://kim@shop.example@db/a",
-            "https://kim@shop.example@db/a",
-        ),
-        (
-            "smtp://9f86d081@shop.example:hunter@mail:587",
-            "smtp://[redacted]@mail:587",
-        ),
-        (
-            "ssh://git@github.com:22/owner/repo@v1.2",
-            "ssh://git@github.com:22/owner/repo@v1.2",
-        ),
-        // Without a scheme, and in JSON
-        ("//app:hunter@db/a", "//app:[redacted]@db/a"),
-        (
-            "app:hunter@tcp(db:3306)/shop",
-            "app:[redacted]@tcp(db:3306)/shop",
-        ),
-        (
-            r#"{"url":"https:\/\/app:hunter@db\/a"}"#,
-            r#"{"url":"https:\/\/app:[redacted]@db\/a"}"#,
-        ),
-        (
-            "curl app:hunter@db.example/a",
-            "curl app:[redacted]@db.example/a",
-        ),
-        (
-            "wget app:hunter@db.example:8443",
-            "wget app:[redacted]@db.example:8443",
-        ),
-        ("mailto:kim@shop.example", "mailto:kim@shop.example"),
-        ("npm:react@18.2.0/a.js", "npm:react@18.2.0/a.js"),
-        (
-            "git clone git@github.com:owner/repo.git",
-            "git clone git@github.com:owner/repo.git",
-        ),
-        // A table
-        ("| password | hunter2x |", "| password | [redacted] |"),
-        ("| password | string |", "| password | string |"),
     ] {
         assert_eq!(hide_values(text), shown);
-    }
-}
-
-#[test]
-fn a_login_is_found_wherever_it_is_hidden() {
-    let password = ["k7Q", "x2Vn", "9Lp4"].concat();
-    let forms = |login: &str, host: &str| {
-        [
-            format!("curl -u {login} https://{host}/a"),
-            format!("curl -u{login} https://{host}/a"),
-            format!("curl -u\"{login}\" https://{host}/a"),
-            format!("curl -u'{login}' https://{host}/a"),
-            format!("curl -s -unix x -u{login} https://{host}/a"),
-            format!("curl \\\n -u{login} \\\n https://{host}/a"),
-            format!("curl --user={login} https://{host}/a"),
-            format!("curl --proxy-user \"{login}\" https://{host}/a"),
-            format!("git clone {login}@{host}/a"),
-            format!("fetch('//{login}@{host}/a')"),
-            format!("db = \"{login}@tcp({host}:3306)/shop\""),
-        ]
-    };
-    for text in forms(&format!("app:{password}"), "api.example.com") {
-        assert!(contains_credential(&text), "{text}");
-        assert!(!hide_values(&text).contains(&password), "{text}");
-    }
-    // The way to this computer, a group, and a word for a password
-    for text in [
-        &forms("app:opensesame", "api.example.com")[..],
-        &forms(&format!("app:{password}"), "localhost")[..],
-        &["docker run -u1000:1000 app".to_owned()],
-        &["mailto:kim1992x@shop.example".to_owned()],
-        &["pkg:npm/app2@registry.example/a".to_owned()],
-    ]
-    .concat()
-    {
-        assert!(!contains_credential(&text), "{text}");
-    }
-}
-
-#[test]
-fn a_backslash_can_be_the_first_sign_of_a_value() {
-    let password = ["3wK", "9pLm", "2xQ"].concat();
-    for first in ["n", "r", "t", "k"] {
-        for text in [
-            format!("DB_PASSWORD=\\{first}{password}"),
-            format!("export DB_PASSWORD=\\{first}{password}\nnext"),
-            format!("password: \\{first}{password}"),
-            format!("it's old\nDB_PASSWORD=\\{first}{password}"),
-        ] {
-            assert!(contains_credential(&text), "{text}");
-            assert!(!hide_values(&text).contains(&password), "{text}");
-        }
-    }
-    // In a text in quotes these two signs end the line.
-    for text in [
-        "{\"text\":\"API_KEY=\\nBUILD_ID=9f86d081884c7d65\"}",
-        "{\"a\":\"{\\\"text\\\":\\\"API_KEY=\\\\nBUILD_ID=9f86d081884c7d65\\\"}\"}",
-        "print('API_KEY=\\r\\nBUILD_ID=9f86d081884c7d65')",
-    ] {
-        assert!(!contains_credential(text), "{text}");
-        assert_eq!(hide_values(text), text);
     }
 }
 
@@ -573,75 +553,11 @@ const NAMES: &[&str] = &[
     "인증코드",
 ];
 
-/// Signs that a tool puts in front of every line of a text
-const SIGNS: &[&str] = &[
-    "",
-    "+",
-    "-",
-    " ",
-    "> ",
-    "| ",
-    "E   ",
-    "E       ",
-    "# ",
-    "web-1  | ",
-];
-
-fn behind_signs(text: &str) -> Vec<String> {
-    let with = |sign: &&str| {
-        let lines = text.lines().map(|line| format!("{sign}{line}\n"));
-        lines.collect()
-    };
-    let mut texts: Vec<String> = SIGNS.iter().map(with).collect();
-    let json = serde_json::json!({ "text": text }).to_string();
-    texts.push(serde_json::json!({ "text": json }).to_string());
-    texts.push(json);
-    // The numbers and times of a listing and a log change.
-    let numbered = text.lines().zip(8..);
-    let numbered = numbered.map(|(line, at)| format!("{at:>4} | {line}\n"));
-    texts.push(numbered.collect());
-    let logged = text.lines().zip(8..);
-    let logged = logged.map(|(line, at)| format!("2026-12-24T08:{at:02}:11Z {line}\n"));
-    texts.push(logged.collect());
-    texts
-}
-
-/// The value stands in a line below its name.
-fn below(name: &str, value: &str) -> Vec<String> {
-    let mut texts = Vec::new();
-    for lines in [
-        format!("export {name}=\\\n{value}"),
-        format!("export {name}=\\\n    {value}\nnext"),
-        format!("{name} =\\\n    \"{value}\""),
-        format!("{name} = \"\"\"\n{value}\n\"\"\"\nnext()"),
-        format!("{name}: '''\\\n  {value}'''"),
-        format!("const {name} = `\n{value}\n`;\nnext()"),
-        format!("{name}=\"\n{value}\"\nnext"),
-        format!("{name}:\n  # the one of the shop\n  {value}\nnext: 1"),
-        format!("{name} = (\n    // the one of the shop\n\n    '{value}'\n)"),
-        format!("{name}: # the one of the shop\n    {value}"),
-        format!("{name}: (\n    \"{value}\"\n)"),
-        format!("{name}=\n    {value}\nnext=1"),
-        format!("{name}: >-\n    {value}\nnext: 1"),
-        format!("{name}: {{\n  \"value\": \"{value}\"\n}}"),
-        format!("{name} = Secret(\n    \"{value}\"\n)"),
-        format!("{name}:\n  - {value}\n"),
-    ] {
-        texts.extend(behind_signs(&lines));
-    }
-    // Only one of both lines is new.
-    texts.push(format!(
-        " {name}: (\n-    \"{value}\"\n+    \"changed\"\n )"
-    ));
-    texts.push(format!("-{name}=\n+    {value}\n"));
-    texts
-}
-
 #[test]
 fn a_real_value_that_was_refused_before_is_still_refused() {
     let mut made = Made(3);
     let mut texts = 0;
-    for round in 0..12 {
+    for _ in 0..12 {
         let hex = |made: &mut Made, length| made.text("0123456789abcdef", length);
         let values = [
             made.text(LETTERS, 12) + "7a",
@@ -655,12 +571,11 @@ fn a_real_value_that_was_refused_before_is_still_refused() {
             format!("hunter{}hunter2", made.number(100)),
             format!("{}7a-4c1d-9e2f", hex(&mut made, 8)),
         ];
-        for (at, value) in values.iter().enumerate() {
+        for value in &values {
             let mut check = |text: String| {
                 assert!(refused_before(&text), "{text}");
                 assert!(contains_credential(&text), "{text}");
-                let shown = hide_values(&text);
-                assert!(!shown.contains(value.as_str()), "{text}\n{shown}");
+                assert!(!hide_values(&text).contains(value.as_str()), "{text}");
                 texts += 1;
             };
             for name in NAMES {
@@ -677,9 +592,22 @@ fn a_real_value_that_was_refused_before_is_still_refused() {
                     ("=<", ">"),
                     (" => '", "'"),
                     ("=\\\"", "\\\""),
+                    (" = \"\"\"\n", "\n\"\"\""),
+                    (" = '''\\\n    ", "\n    '''"),
+                    (": `\n  ", "\n`"),
+                    ("=\"\n", "\""),
+                    ("=\\\n    ", ""),
+                    (" = \\\n    '", "'"),
+                    ("='\\\n", "'"),
+                    ("=$(cat <<E\n", "\nE\n)"),
+                    ("=\"$(cat <<-'END'\n\t", "\n\tEND\n)\""),
+                    (" = <<~EOS\n  ", "\nEOS"),
                 ] {
                     check(format!("- {name}{sign}{value}{close}\nnext: 1"));
                     check(format!("DB_{name}{sign}{value}{close}"));
+                    // The same lines in a diff
+                    let text = format!("    {name}{sign}{value}{close}");
+                    check(format!("+{}", text.replace('\n', "\n+")));
                 }
             }
             check(format!("Authorization: Bearer {value}"));
@@ -688,16 +616,7 @@ fn a_real_value_that_was_refused_before_is_still_refused() {
                 check(format!("https://{value}@github.com/a"));
                 check(format!("https://{value}:pass@example.com/a"));
                 check(format!("postgres://app:{value}@localhost:5432/app"));
-                check(format!("https://kim@shop.example:{value}@example.com/a"));
-                check(format!("smtp://kim@shop.example:{value}@example.com:587"));
             }
-            if (round + at) % 4 == 0 {
-                for name in ["API_KEY", "password", "authToken"] {
-                    below(name, value).into_iter().for_each(&mut check);
-                }
-            }
-            check(format!("Authorization:\n  Bearer {value}"));
-            check(format!("Authorization: Bearer \\\n  {value}"));
         }
         for start in [
             "ghp_",
@@ -720,65 +639,6 @@ fn a_real_value_that_was_refused_before_is_still_refused() {
 }
 
 #[test]
-fn a_harmless_text_below_a_name_stays() {
-    for text in [
-        "API_KEY=\nBUILD_ID=9f86d081884c7d65",
-        "export API_KEY=\nexport BUILD_ID=9f86d081884c7d65",
-        "password: \"\"\"\nEnter your password\n\"\"\"\nid = \"9f86d081884c7d65\"",
-        "const password = `\n  Enter your password here:\n`;\nconst id = 'app1';",
-        "password:\n  # at least 8 letters and 1 number\n  min_length: 8",
-        "password: # see rule 12\n  min_length: 8",
-        "\"password\": {\n  \"type\": \"string\",\n  \"minLength\": 8\n}",
-        "secret: {\n  \"value\": \"string\"\n}",
-        "token = get_token(\n    \"app1-client2\",\n)",
-        "token: str = \"\"\nbuild = \"9f86d081884c7d65\"",
-        "- name: DB_PASSWORD\n  valueFrom: app1-secrets2",
-        "- token: string\n- build: 9f86d081884c7d65",
-        "  audio/basic\n    message/rfc822",
-        "expect(text).toContain('password:')\n  && has('9f86d081884c7d65')",
-    ] {
-        for text in behind_signs(text) {
-            assert_eq!(hide_values(&text), text);
-            assert!(!contains_credential(&text), "{text}");
-        }
-    }
-    // An empty setting is new, and the one below it is not.
-    let text = "+API_KEY=\n BUILD_ID=9f86d081884c7d65";
-    assert!(!contains_credential(text) && hide_values(text) == text);
-}
-
-#[test]
-fn every_line_of_a_secret_in_quotes_is_hidden() {
-    for (text, shown) in [
-        (
-            "token = \"\"\"\none two\n  three\n\"\"\"\nnext()",
-            "token = \"\"\"\n[redacted]\n  [redacted]\n\"\"\"\nnext()",
-        ),
-        (
-            "+  password: |\n+    hunter two\n+    three\n+  user: app",
-            "+  password: |\n+    [redacted]\n+    [redacted]\n+  user: app",
-        ),
-        (
-            "- password: |\n    hunter two\n  user: app",
-            "- password: |\n    [redacted]\n  user: app",
-        ),
-        (
-            "export TOKEN=\"\nabc\ndef\" next",
-            "export TOKEN=\"\n[redacted]\n[redacted]\" next",
-        ),
-    ] {
-        assert_eq!(hide_values(text), shown);
-    }
-    let long = "ab1 ".repeat(1000);
-    for text in [
-        format!("password: |\n  {long}"),
-        format!("password = `\n{long}\n`"),
-    ] {
-        assert!(!hide_values(&text).contains("ab1"));
-    }
-}
-
-#[test]
 fn a_long_text_is_no_problem() {
     for part in [
         "-----BEGIN PRIVATE KEY-----",
@@ -787,10 +647,6 @@ fn a_long_text_is_no_problem() {
         "https://a:b@c ",
         "-u a:b ",
         "password = \n",
-        "password = \\\n",
-        "password = \"\"\"\n",
-        "token: {\n",
-        "\\ntoken=",
         "eyJab.x.",
     ] {
         let text = part.repeat(10_000);

@@ -19,6 +19,26 @@ pub(super) fn can_attempt(run: &Value, count: u64) -> bool {
         || count < coordinator::MAX_STEPS as u64 && run["lastRepairFeedback"]["count"] == count
 }
 
+/// The automatic rounds are over. A click by the user opens exactly one
+/// more at this place, and only measured progress can extend it.
+pub(in crate::studio) fn repair_again(
+    run: &mut Value,
+    index: usize,
+    report: Value,
+    writers: &[String],
+) -> Result<()> {
+    let fields = run.as_object_mut().ok_or("INVALID_PLAN")?;
+    for key in ["repairStalled", "lastRepairFeedback"] {
+        fields.shift_remove(key);
+    }
+    run["repairCount"] = json!(INSPECTION_LIMIT - 1);
+    if repair(run, index, report, writers)?.is_some() {
+        return Err("STALE_RUN");
+    }
+    run["steps"][index]["title"] = json!("검토에서 찾은 문제 다시 수정");
+    Ok(())
+}
+
 // Preserve only a recovery witness for a different, already checked ID
 // across a targeted correction. The verdict gate independently verifies
 // its checkout, run, current grants and the fresh command result.

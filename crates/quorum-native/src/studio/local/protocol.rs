@@ -114,7 +114,8 @@ pub(super) fn tools(reports: &Reports) -> Vec<Value> {
             "blockedNeed":{"type":"string","enum":RESULT_NEEDS,"description":"Legacy alias for need. Supply only one."},
             "message":text,"brief":brief})));
         tools.push(tool(PERMISSION,"Check alternatives within current permissions before asking the user to act or grant access. Stop work until authorized.",vec!["why","capability"],json!({
-            "capability":{"type":"string","enum":["testShell","fullAccess","computerUse","userAction"]},"why":{"type":"string","maxLength":300}})));
+            "capability":{"type":"string","enum":["testShell","fullAccess","computerUse","userAction"]},"why":{"type":"string","maxLength":300},
+            "command":{"type":"string","maxLength":300,"description":"For testShell and fullAccess, the exact test or build command that has to run. The user sees it and can allow it for the review of this run."}})));
     }
     tools
 }
@@ -155,6 +156,14 @@ pub(super) fn why(v: &Value) -> Result<&str> {
             !s.is_empty() && s.encode_utf16().count() <= 300 && !s.chars().any(char::is_control)
         })
         .ok_or(INVALID)
+}
+/// The check that the agent wants to run. The host decides whether it is one.
+pub(super) fn check(v: &Value) -> Result<Option<&str>> {
+    match &v["command"] {
+        Value::Null => Ok(None),
+        Value::String(command) => Ok(Some(command)),
+        _ => Err(INVALID),
+    }
 }
 fn brief(v: &Value) -> Result<Value> {
     let map = v.as_object().ok_or(INVALID)?;

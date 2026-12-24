@@ -45,20 +45,16 @@ test('H1: 퍼센트 칩은 컨텍스트 사용률임을 화면 읽기 프로그�
   assert.match(app, /badge\.title = '컨텍스트 사용률 · ' \+ ctx\.title;/);
 });
 
-test('H1: 에이전트 줄과 진행자 선택은 상단 바 안에 있고, 좁은 상단 바에서는 한 줄로 내려간다', () => {
+test('H1: 상단 바는 한 줄이고 폴더, 에이전트, 진행자는 단추로 여는 창 안에 있다', () => {
   const header = html.slice(html.indexOf('<header class="workspace-header">'), html.indexOf('</header>'));
-  for (const id of ['room-title', 'workspace-detail', 'telemetry-bar', 'room-models', 'room-coordinator-select']) assert.match(header, new RegExp('id="' + id + '"'));
-  const title = header.slice(header.indexOf('<div class="title-line">'), header.indexOf('</div>', header.indexOf('<div class="title-line">')));
-  assert.match(title, /id="workspace-detail"/, '넓은 상단 바에서는 폴더가 제목 줄에 붙는다');
+  const row = header.slice(0, header.search(/ popover(=|\s|>)/));
+  assert.match(row, /id="room-title"/);
+  for (const id of ['workspace-detail', 'telemetry-bar', 'room-models', 'room-coordinator-select']) {
+    assert.match(header, new RegExp('id="' + id + '"'));
+    assert.doesNotMatch(row, new RegExp('id="' + id + '"'), id + ': 제목이 줄어들지 않도록 상단 바 줄에는 두지 않는다');
+  }
   assert.match(rule(css, '.workspace-header'), /container: workspace-head \/ inline-size;/);
-  assert.match(rule(css, '.workspace-head'), /grid-template-areas: "menu title coord actions" "team team team team";/);
-  assert.match(css, /\.telemetry-bar \{ display: contents; \}/);
-  const narrowHead = block(css, '@container workspace-head (max-width: 699px)');
-  assert.match(narrowHead, /\.workspace-detail \{ flex-basis: 100%; \}/);
-  assert.match(narrowHead, /\.telemetry-bar \{ grid-area: team; display: flex;/);
-  assert.match(rule(css, '.room-models'), /flex-wrap: nowrap;/, '에이전트 줄은 줄바꿈하지 않는다');
-  const tiny = block(css, '@container workspace-head (max-width: 519px)');
-  assert.match(tiny, /\.room-model-id \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); \}/, '아주 좁으면 모델 이름은 화면 읽기 프로그램에만 남긴다');
+  assert.match(rule(css, '.workspace-head'), /display: flex;[^}]*height: calc\(var\(--head-h\) - 1px\);/, '줄바꿈 없는 한 줄');
 });
 
 test('C1: 보낼 대상은 도구 줄 맨 앞의 작은 선택이고, 입력 상자는 입력란과 도구 줄 2단이다', () => {
@@ -103,7 +99,7 @@ test('T1: 작업 카드는 제목·메타 한 줄·마지막 메시지 한 줄�
   const render = app.slice(app.indexOf('function renderTasks()'), app.indexOf('function renderMcpPermissions'));
   assert.doesNotMatch(render, /task-arrow|task-preview-meta|'마지막 · '/, '화살표와 따로 된 마지막 줄을 없앤다');
   assert.match(render, /node\('span', 'task-time', when\)/, '시각은 메타 줄 안의 보조 글자다');
-  assert.match(app, /function assignedName\(task\) \{\s*return people\[task\.agent\]\?\.name \|\| '담당자 미지정';/);
+  assert.match(app, /function assignedName\(task\) \{\s*return people\[task\.agent\]\?\.name \|\| '에이전트 미정';/);
   assert.match(render, /\[assignedName\(task\), taskStates\[task\.status\], modelText\(task\.model\)\]\.filter\(Boolean\)\.join\(' · '\)/);
   assert.match(rule(css, '.task-card'), /grid-template-columns: 18px minmax\(0, 1fr\);[^}]*align-items: start;/);
   assert.match(rule(css, '.task-mark'), /height: 18px;/);
@@ -167,7 +163,7 @@ test('D1: 파일 경로는 폴더·이름·확장자로 나눠 이름과 확장�
   assert.match(rule(css, '.path-dir'), /text-overflow: ellipsis; direction: rtl;/, '폴더는 앞쪽을 말줄임한다');
   assert.doesNotMatch(css, /\.path-(stem|ext|name) \{[^}]*text-overflow/, '이름과 확장자는 줄이지 않는다(4차 C)');
   assert.match(app, /return pathNode\(path\);/, '변경 파일 목록도 Diff 머리와 같은 규칙을 쓴다');
-  assert.match(html, /<h4>달라진 파일<\/h4>/);
+  assert.match(html, /<h4>바뀐 파일<\/h4>/);
   assert.doesNotMatch(html, /클릭하여 Diff 보기/);
 });
 

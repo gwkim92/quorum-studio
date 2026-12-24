@@ -4,10 +4,27 @@ use super::{Shared, interrupted, update, workflow};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+const CHECKPOINT: Duration = Duration::from_secs(5);
+
 enum Visibility {
     Internal,
+    Draft,
     LiveOnly,
     Recoverable,
+}
+
+impl Visibility {
+    fn of(run: &Value, step: &Value) -> Self {
+        if workflow::internal_step(run, step) {
+            Self::Internal
+        } else if workflow::draft_step(run, step) {
+            Self::Draft
+        } else if run["remote"] == true {
+            Self::LiveOnly
+        } else {
+            Self::Recoverable
+        }
+    }
 }
 
 pub(super) struct StepOutput<'a> {
@@ -15,45 +32,48 @@ pub(super) struct StepOutput<'a> {
     id: &'a str,
     index: usize,
     visibility: Visibility,
+    form: workflow::Form,
+    written: bool,
     checkpoint: Option<Instant>,
 }
 
 impl<'a> StepOutput<'a> {
-    pub(super) fn new(
-        shared: &'a Shared,
-        id: &'a str,
-        index: usize,
-        run: &Value,
-        planning: bool,
-    ) -> Self {
-        let visibility = if planning || workflow::protocol_step(run, &run["steps"][index]) {
-            Visibility::Internal
-        } else if run["remote"] == true {
-            Visibility::LiveOnly
-        } else {
-            Visibility::Recoverable
-        };
+    pub(super) fn new(shared: &'a Shared, id: &'a str, index: usize, run: &Value) -> Self {
+        let step = &run["steps"][index];
         Self {
             shared,
             id,
             index,
-            visibility,
+            visibility: Visibility::of(run, step),
+            form: workflow::Form::of(run, step),
+            written: false,
             checkpoint: None,
         }
     }
 
-    pub(super) fn receive(&mut self, text: &str) {
-        if matches!(self.visibility, Visibility::Internal) {
+    pub(super) fn receive(&mut self, raw: &str) {
+        if matches!(self.visibility, Visibility::Internal) || raw.trim().is_empty() {
             return;
         }
-        partial(self.shared, self.id, self.index, text);
-        if !matches!(self.visibility, Visibility::Recoverable) || text.is_empty() {
-            return;
+        self.written = true;
+        let text = workflow::readable(raw, self.form);
+        if let Some(text) = &text {
+            partial(self.shared, self.id, self.index, text);
+        } else {
+            composing(self.shared, self.id, self.index);
         }
+        // An empty checkpoint only tells that the agent has begun to write.
+        let new = text.is_some() || self.checkpoint.is_none();
+        if new && matches!(self.visibility, Visibility::Recoverable) {
+            self.checkpoint(text.as_deref().unwrap_or_default());
+        }
+    }
+
+    fn checkpoint(&mut self, text: &str) {
         let now = Instant::now();
         if self
             .checkpoint
-            .is_some_and(|at| now.duration_since(at) < Duration::from_secs(5))
+            .is_some_and(|at| now.duration_since(at) < CHECKPOINT)
         {
             return;
         }
@@ -64,15 +84,47 @@ impl<'a> StepOutput<'a> {
         });
     }
 
-    pub(super) fn finish(self) -> Option<String> {
-        partial(self.shared, self.id, self.index, "")
+    /// The last readable text. An empty one means that the agent has written
+    /// something nobody can read, so its turn must not be sent again. A
+    /// decision changes nothing: it can be asked again, and what was shown of
+    /// it only stays when the person stops the run.
+    pub(super) fn finish(self, stopped: bool) -> Option<String> {
+        let text = partial(self.shared, self.id, self.index, "");
+        match self.visibility {
+            Visibility::Internal => text,
+            Visibility::Draft => text.filter(|_| stopped),
+            _ => text.or(self.written.then(String::new)),
+        }
     }
 }
+
+fn composing(shared: &Shared, id: &str, index: usize) {
+    let Ok(mut s) = shared.lock() else {
+        return;
+    };
+    let Some(live) = s.active.get_mut(id) else {
+        return;
+    };
+    // What can be read already stays until there is more to read.
+    if live
+        .streams
+        .get(&index)
+        .is_some_and(|text| !text.is_empty())
+        || !live.composing.insert(index)
+    {
+        return;
+    }
+    live.streams.entry(index).or_default();
+    s.revision += 1;
+    s.updates.stream_changed();
+}
+
 // Used for transient host progress as well as model output. Only
 // StepOutput::receive can write an interruption checkpoint.
 pub(super) fn partial(shared: &Shared, id: &str, index: usize, text: &str) -> Option<String> {
     let mut s = shared.lock().ok()?;
     let live = s.active.get_mut(id)?;
+    live.composing.remove(&index);
     let previous = if text.is_empty() {
         Some(live.streams.remove(&index)?)
     } else {
@@ -97,32 +149,41 @@ mod tests {
     use serde_json::json;
     use tokio::sync::watch;
 
-    #[test]
-    fn only_changed_public_text_advances_the_stream_and_only_local_text_is_checkpointed() {
-        let data = tempfile::tempdir().unwrap();
-        let project = tempfile::tempdir().unwrap();
-        let app = Studio::open(data.path(), project.path(), true, None).unwrap();
-        let run = json!({"id":"run","batch":"b","steps":[{"role":"work"},{"role":"work"},{"role":"decide"}]});
-        let updates = {
+    fn open(run: &Value) -> ([tempfile::TempDir; 2], Shared) {
+        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let app = Studio::open(dirs[0].path(), dirs[1].path(), true, None).unwrap();
+        {
             let mut s = app.lock().unwrap();
-            s.data["rooms"] =
-                json!([{"id":"r","name":"Test","messages":[],"tasks":[],"nativeRun":run}]);
+            s.data["rooms"] = json!([{"id":"r","name":"Test","workspace":s.project,
+                "messages":[],"tasks":[],"nativeRun":run}]);
             s.active
                 .insert("r".into(), Live::new(watch::channel(false).0));
-            s.updates.clone()
-        };
+        }
+        (dirs, app)
+    }
+
+    fn pending(app: &Shared) -> Value {
+        let room = crate::studio::classic::rooms::view(&app.lock().unwrap(), "r").unwrap();
+        room["messages"].get(0).cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn only_changed_public_text_advances_the_stream_and_only_local_text_is_checkpointed() {
+        let run = json!({"id":"run","batch":"b","mode":"consensus",
+            "steps":[{"role":"work"},{"role":"work"},{"stepId":"vote-codex"}]});
+        let (_dirs, app) = open(&run);
+        let updates = app.lock().unwrap().updates.clone();
         let mut commits = updates.commits.subscribe();
-        StepOutput::new(&app, "r", 0, &run, true).receive("plan");
-        StepOutput::new(&app, "r", 2, &run, false).receive("decision");
+        StepOutput::new(&app, "r", 2, &run).receive("vote");
         assert_eq!(updates.stream_revision(), 0);
         let mut remote_run = run.clone();
         remote_run["remote"] = json!(true);
-        let mut remote = StepOutput::new(&app, "r", 1, &remote_run, false);
+        let mut remote = StepOutput::new(&app, "r", 1, &remote_run);
         remote.receive("second");
         remote.receive("second");
         assert_eq!(updates.stream_revision(), 1);
         assert!(!commits.has_changed().unwrap());
-        let mut local = StepOutput::new(&app, "r", 0, &run, false);
+        let mut local = StepOutput::new(&app, "r", 0, &run);
         local.receive("first");
         assert!(commits.has_changed().unwrap());
         commits.borrow_and_update();
@@ -136,9 +197,92 @@ mod tests {
                 json!({"0":{"batch":"b","text":"first"}})
             );
         }
-        assert_eq!(remote.finish().as_deref(), Some("second"));
-        assert_eq!(local.finish().as_deref(), Some("first updated"));
+        assert_eq!(remote.finish(false).as_deref(), Some("second"));
+        assert_eq!(local.finish(false).as_deref(), Some("first updated"));
         assert!(app.lock().unwrap().active["r"].streams.is_empty());
         assert_eq!(updates.stream_revision(), 5);
+    }
+
+    #[test]
+    fn a_report_is_shown_as_text_or_as_being_written_but_never_as_json() {
+        let run = json!({"id":"run","batch":"b","classic":true,"status":"running",
+            "steps":[{"agent":"codex","role":"work","write":true,"status":"running"}]});
+        let (_dirs, app) = open(&run);
+        let mut output = StepOutput::new(&app, "r", 0, &run);
+        output.receive(r#"{"status":"done","#);
+        let message = pending(&app);
+        assert_eq!(
+            (&message["text"], &message["composing"]),
+            (&json!(""), &json!(true))
+        );
+        // Another agent must not get a turn that has already produced something.
+        assert_eq!(
+            app.lock().unwrap().data["rooms"][0]["nativeTurnPartials"]["0"],
+            json!({"batch":"b","text":""})
+        );
+        output.checkpoint = output.checkpoint.map(|at| at - CHECKPOINT);
+        output.receive(r#"{"status":"done","message":"고쳤습니다.\n확인"#);
+        let message = pending(&app);
+        assert_eq!(message["text"], "고쳤습니다.\n확인");
+        assert!(message["composing"].is_null());
+        // The next message of the same turn has nothing to show yet.
+        output.checkpoint = output.checkpoint.map(|at| at - CHECKPOINT);
+        output.receive("{");
+        assert_eq!(pending(&app), message);
+        assert_eq!(
+            app.lock().unwrap().data["rooms"][0]["nativeTurnPartials"]["0"]["text"],
+            "고쳤습니다.\n확인"
+        );
+        assert_eq!(output.finish(false).as_deref(), Some("고쳤습니다.\n확인"));
+
+        let mut output = StepOutput::new(&app, "r", 0, &run);
+        output.receive(r#"{"status":"done","#);
+        assert_eq!(output.finish(false).as_deref(), Some(""));
+        assert_eq!(StepOutput::new(&app, "r", 0, &run).finish(false), None);
+    }
+
+    #[test]
+    fn json_in_an_answer_is_shown_and_kept_as_it_was_written() {
+        let run = json!({"id":"run","batch":"b","classic":true,"status":"running","mode":"discuss",
+            "named":true,"steps":[{"agent":"claude","role":"work","stepId":"answer","status":"running"}]});
+        let (_dirs, app) = open(&run);
+        let mut output = StepOutput::new(&app, "r", 0, &run);
+        let text = "```json\n{ \"message\": \"Not found\", \"code\": 404 }\n```\n\n찾는 주문이";
+        output.receive(text);
+        assert_eq!(pending(&app)["text"], text);
+        assert_eq!(
+            app.lock().unwrap().data["rooms"][0]["nativeTurnPartials"]["0"]["text"],
+            text
+        );
+        assert_eq!(output.finish(true).as_deref(), Some(text));
+    }
+
+    #[test]
+    fn a_decision_is_a_live_draft_that_only_a_stopped_run_keeps() {
+        let run = json!({"id":"run","batch":"b","classic":true,"status":"running","automatic":true,
+            "mode":"discuss","deciding":true,
+            "steps":[{"agent":"codex","role":"decide","stepId":"decide","status":"running"}]});
+        let (_dirs, app) = open(&run);
+        let reply = r#"{"message":"할인 순서가 바뀌었습니다.","action":"ans"#;
+        for (stopped, kept) in [(false, None), (true, Some("할인 순서가 바뀌었습니다."))]
+        {
+            let mut output = StepOutput::new(&app, "r", 0, &run);
+            output.receive(reply);
+            let message = pending(&app);
+            assert_eq!(message["text"], "할인 순서가 바뀌었습니다.");
+            assert_eq!(
+                (&message["draft"], &message["coordinator"]),
+                (&json!(true), &json!(true))
+            );
+            assert_eq!(output.finish(stopped).as_deref(), kept);
+            assert!(pending(&app).is_null());
+            // A decision can be asked again, so nothing marks it as written.
+            assert!(app.lock().unwrap().data["rooms"][0]["nativeTurnPartials"].is_null());
+        }
+
+        let mut second_reading = run.clone();
+        second_reading["directEligible"] = json!(true);
+        StepOutput::new(&app, "r", 0, &second_reading).receive(reply);
+        assert!(pending(&app).is_null());
     }
 }

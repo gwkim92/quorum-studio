@@ -72,6 +72,7 @@ pub(super) fn prepare(path: &Path, port: u16) -> Result<()> {
         projects: vec![Grant {
             root: root.clone(),
             edits: false,
+            from: None,
         }],
     };
     let config = serde_json::to_string(&config).map_err(|_| "HOST_CONFIG")?;

@@ -176,6 +176,26 @@ export function withRetryGroups(units, retry) {
   return out;
 }
 
+// 실행 카드를 둘 자리(단위 번호 → 실행 id)입니다. 실행의 마지막 메시지가 든 단위 바로 뒤에 둡니다.
+// 이미 다시 시도한 실패로 끝난 실행에는 카드를 두지 않습니다. 함께 접힌 다시 시도 알림만 남긴 실행은 그 알림이 있던 자리에,
+// 메시지를 하나도 남기지 못한 마지막 실행은 대화 끝에 둡니다.
+export function cardPlaces(entries, units, runIds) {
+  const unitOf = new Map();
+  units.forEach((unit, number) => { for (const index of unit.indexes || [unit.index]) unitOf.set(index, number); });
+  const last = new Map();
+  entries.forEach((entry, index) => { if (entry?.runId) last.set(entry.runId, index); });
+  const lastBefore = at => entries.slice(0, at).reduce((most, _, index) => Math.max(most, unitOf.get(index) ?? -1), -1);
+  const places = new Map();
+  for (const runId of runIds) {
+    const at = last.get(runId);
+    let number = last.has(runId) ? unitOf.get(at) : runId === runIds.at(-1) ? units.length - 1 : -1;
+    if (units[number]?.kind === 'retries') number = isRetryNote(entries[at]) ? lastBefore(at) : -1;
+    if (number < 0) continue;
+    places.set(number, [...(places.get(number) || []), runId]);
+  }
+  return places;
+}
+
 // 접힌 다시 시도 묶음의 문구입니다.
 export function retrySummary(group) {
   if (group.blocked) return `이전 시도 ${group.attempts}건 · 보류 내역`;
@@ -195,7 +215,7 @@ export function splitFailureText(entry) {
 
 // 접힌 줄의 문구입니다. nameOf(author)는 화면 이름을 돌려줍니다. 기본 문구 뒤에 참여자 이름을 덧붙입니다.
 export function opinionSummary(group, nameOf = author => author) {
-  const parts = [`참여자 의견 ${group.total}건`];
+  const parts = [`에이전트 의견 ${group.total}건`];
   if (group.failed) parts.push(`실패 ${group.failed}건`);
   if (group.blocked) parts.push(`보류 ${group.blocked}건`);
   const names = group.authors.map(author => nameOf(author)).filter(Boolean);

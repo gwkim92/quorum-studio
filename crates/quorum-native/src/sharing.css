@@ -12,7 +12,7 @@
 .native-share article { text-align:center }
 .native-share article strong { font:600 18px ui-monospace, monospace }
 .native-share p { margin-block:8px 12px; line-height:1.55 }
-.native-share .share-error { color:var(--danger, #c54838) }
+.native-share .share-error { color:var(--red) }
 .native-share button { min-height:36px; margin:2px }
 .native-share article small { display:block; max-width:230px; font-size:13px; color:var(--muted); margin-bottom:6px }
 .native-share section > button { margin-right:6px }

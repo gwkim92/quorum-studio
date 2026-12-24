@@ -81,7 +81,7 @@ fn describe(rows: &[Row], partial: bool, start: &Start<'_>) -> String {
     if partial && !rows.is_empty() {
         text.push_str("기록이 남지 않은 시도가 있어 목록에 없는 변경이 더 있을 수 있습니다.\n");
     }
-    if rows.iter().any(|row| source::secret(&row.path)) {
+    if rows.iter().any(|row| secret(&row.path)) {
         text.push_str("secret이 true인 파일에는 비밀값이 들어 있을 수 있습니다. 열지 말고, 바뀌었다는 사실만 확인하세요.\n");
     }
     let shared = rows.iter().filter(|row| row.edit.earlier).count();
@@ -107,7 +107,7 @@ impl Row {
         if self.edit.earlier {
             row["earlierChanges"] = json!(true);
         }
-        if source::secret(&self.path) {
+        if secret(&self.path) {
             row["secret"] = json!(true);
         }
         if !self.diff.is_empty() {
@@ -258,6 +258,11 @@ impl<'a> Start<'a> {
     }
 }
 
+/// The same rule that keeps a file out of a commit and of the undo record.
+fn secret(path: &str) -> bool {
+    !crate::file_rule::readable(path, false)
+}
+
 // Lock files and results of a build say nothing that a reviewer has to read.
 fn readable(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
@@ -269,7 +274,7 @@ fn readable(path: &str) -> bool {
         "bun.lockb",
         "package.resolved",
     ];
-    !source::secret(path)
+    !secret(path)
         && !output(path)
         && !locks.contains(&name.as_str())
         && ![".lock", ".map", ".min.js", ".min.css"]

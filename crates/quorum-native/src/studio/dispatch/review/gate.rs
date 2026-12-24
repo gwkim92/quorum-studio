@@ -12,8 +12,11 @@ pub(in super::super) fn allow(shared: &Shared, id: &str, run: &Value, command: &
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["id"] == id))
         .ok_or("ROOM_NOT_FOUND")?;
+    // The permission is still there. Sharing began meanwhile.
+    if s.remote_room(room) {
+        return Err("ROOM_SHARED");
+    }
     if !s.edits
-        || s.remote_room(room)
         || run["automationId"].is_string()
         || run["followupId"].is_string()
         || classic::rooms::verification(room) != command
@@ -23,8 +26,9 @@ pub(in super::super) fn allow(shared: &Shared, id: &str, run: &Value, command: &
     Ok(())
 }
 
-/// Run the project check before a review. Returns nothing if its earlier pass
-/// still describes the whole checkout.
+/// Run the project check before a review. Returns its result, and how the output
+/// of a failure ends, or nothing if its earlier pass still describes the whole
+/// checkout.
 pub(in super::super) async fn check(
     shared: &Shared,
     id: &str,
@@ -32,7 +36,7 @@ pub(in super::super) async fn check(
     index: usize,
     project: &Path,
     rx: &watch::Receiver<bool>,
-) -> Result<Option<Value>> {
+) -> Result<Option<(Value, Option<String>)>> {
     let step = &run["steps"][index];
     let command = field(run, "verifyCommand", 300)?;
     let passed_before = workflow::project_check_passed(run, step);
@@ -46,6 +50,7 @@ pub(in super::super) async fn check(
     stage(shared, id, "verification")?;
     let cache = review_cache(shared, id)?;
     let own = OwnCheck::new(shared, id, run, project, rx, command)?;
+    let mut ending = None;
     let mut result = match own.measure(&Files::new()).await {
         Err(code) => {
             if code == "TIMEOUT" {
@@ -65,12 +70,13 @@ pub(in super::super) async fn check(
                 return Err("REVIEW_BLOCKED");
             }
             measured.remember(shared, id)?;
+            ending = measured.ending();
             measured.hand_over(&cache, run)
         }
     };
     result["runId"] = run["id"].clone();
     result["stepId"] = step["stepId"].clone();
-    Ok(Some(result))
+    Ok(Some((result, ending)))
 }
 
 /// What the chat says about a result.

@@ -1,5 +1,4 @@
-use super::*;
-use crate::source::contains_credential;
+use crate::source::{contains_credential, hide_values};
 
 /// A line with a secret, the same line as it is shown, and a harmless text in
 /// the same form.
@@ -83,6 +82,63 @@ const FORMS: &[(&str, &str, &str)] = &[
         "\"apiKey\":\n  null,\n\"n\": 1",
     ),
     (
+        "+  password: |\n+    hunter two\n+  user: app",
+        "+  password: |\n+    [redacted]\n+  user: app",
+        "+  password:\n+    min_length: 8\n+  user: app",
+    ),
+    // The line with the name opens a text that begins below it.
+    (
+        "password = \"\"\"\nhunter two\nthree\n\"\"\"\nuser = 1",
+        "password = \"\"\"\n[redacted]\n[redacted]\n\"\"\"\nuser = 1",
+        "password = \"\"\"\nEnter your password\n\"\"\"\nuser = 1",
+    ),
+    (
+        "key(token=dedent('''\\\n    x'''), n=1)",
+        "key(token=dedent('''\\\n    [redacted]'''), n=1)",
+        "key(token=dedent('''\\\n    ${body}'''), n=1)",
+    ),
+    (
+        "const token: string = `\n  x\n`;\nnext()",
+        "const token: string = `\n  [redacted]\n`;\nnext()",
+        "const token: string = ``;\nx",
+    ),
+    (
+        "export TOKEN=\"\\\nx\" next",
+        "export TOKEN=\"\\\n[redacted]\" next",
+        "echo \"TOKEN=\"\nnext",
+    ),
+    (
+        "tool --token \\\n  \"x\" run",
+        "tool --token \\\n  \"[redacted]\" run",
+        "tool --token \\\n  \"$TOKEN\" run",
+    ),
+    (
+        "TOKEN=$(cat <<'EOF'\nx y\nEOF\n) next",
+        "TOKEN=$(cat <<'EOF'\n[redacted]\nEOF\n) next",
+        "TOKEN=$(cat <<'EOF'\n<token>\nEOF\n) next",
+    ),
+    (
+        "  token = <<-EOT\n    x\n  EOT\n  n = 1",
+        "  token = <<-EOT\n    [redacted]\n  EOT\n  n = 1",
+        "  token = 1 << BITS;\n  x",
+    ),
+    // A tool puts signs of its own in front of each line.
+    (
+        " token = '''\n-x\n+y\n '''\n+n = 1",
+        " token = '''\n-[redacted]\n+[redacted]\n '''\n+n = 1",
+        " token = ''\n-x\n+y",
+    ),
+    (
+        "E   - token = '''\nE   - x\nE   - '''",
+        "E   - token = '''\nE   - [redacted]\nE   - '''",
+        "E   - token = ''\nE   - x",
+    ),
+    (
+        "08:00:11 TOKEN=\n08:00:12   \"x\"",
+        "08:00:11 TOKEN=\n08:00:12   \"[redacted]\"",
+        "08:00:11 TOKEN=\n08:00:12 NEXT=x",
+    ),
+    (
         "- name: DB_PASSWORD\n  value: hunter2hunter2",
         "- name: DB_PASSWORD\n  value: [redacted]",
         "- name: DB_PASSWORD\n  valueFrom: app1-secrets2",
@@ -112,6 +168,52 @@ const FORMS: &[(&str, &str, &str)] = &[
         "[\"X-Api-Key\",\n \"9f86d081884c7d65\"]",
         "[\"X-Api-Key\",\n \"[redacted]\"]",
         "[\"password\",\n \"address\"]",
+    ),
+    (
+        "SESSION_COOKIE=ab+cd12/ef== next",
+        "SESSION_COOKIE=[redacted] next",
+        "SESSION_COOKIE=${ID} next",
+    ),
+    // A list of names and values
+    (
+        "['Cookie', 'sid=x; a=\"b\"'], ['Accept', 'q=1']",
+        "['Cookie', 'sid=[redacted]; a=\"[redacted]\"'], ['Accept', 'q=1']",
+        "['Cookie', 'theme'], ['Accept', 'q=1']",
+    ),
+    (
+        "[\n  'Set-Cookie',\n  'sid=x; Path=/',\n]",
+        "[\n  'Set-Cookie',\n  'sid=[redacted]; Path=/',\n]",
+        "[\n  'Set-Cookie',\n  'Path=/',\n]",
+    ),
+    (
+        "[(b'cookie', b'sid=x'), (b'x-api-key', b'x1')]",
+        "[(b'cookie', b'sid=[redacted]'), (b'x-api-key', b'[redacted]')]",
+        "[(b'cookie', b''), (b'x-api-key', b'none')]",
+    ),
+    (
+        "['session_cookie', 'ab12cd34ef56gh='], ['id_cookie', 'x1']",
+        "['session_cookie', '[redacted]'], ['id_cookie', '[redacted]']",
+        "['session_cookie', 'max-age=60'], ['id_cookie', '$ID']",
+    ),
+    (
+        "headers.set('Authorization', 'Bearer abc')",
+        "headers.set('Authorization', 'Bearer [redacted]')",
+        "headers.set('Authorization', `Bearer ${token}`)",
+    ),
+    (
+        "setenv(\"app.DB_PASSWORD\", \"hunter!\", 1);",
+        "setenv(\"app.DB_PASSWORD\", \"[redacted]\", 1);",
+        "setenv(\"app.DB_PASSWORD\", value, 1);",
+    ),
+    (
+        r#"[\"token\",\"x1\"],[\"n\",\"1\"]"#,
+        r#"[\"token\",\"[redacted]\"],[\"n\",\"1\"]"#,
+        r#"[\"token\",\"user\"],[\"n\",\"1\"]"#,
+    ),
+    (
+        "map.insert(\"token\", Some(\"x1\"));",
+        "map.insert(\"token\", Some(\"[redacted]\"));",
+        "map.insert(\"token\", Some(value));",
     ),
     // Addresses and connections
     (
@@ -218,6 +320,12 @@ fn a_failed_test_stays_readable_when_it_talks_about_secrets() {
         "error[E0425]: cannot find value `token` in this scope",
         "Property 'password' is missing in type '{ email: string; }'",
         "KeyError: 'token'",
+        "assertEqual('token', 'expired')",
+        "expected ['password', 'username', 'email'] to include 'token'",
+        "assert.equal(user['password'], 'x1')",
+        "\"Set your password\", \"step2\"",
+        "t('password', 'Enter at least 8 characters!')",
+        "[ 'token', 'content-type', 'read-only', 'v2' ]",
         "\"password\": \"must be at least 8 characters\"",
         "\"password\": \"Password is required\"",
         "\"password\": \"비밀번호를 입력하세요\"",
@@ -276,6 +384,11 @@ fn a_secret_is_hidden_wherever_it_stands_again() {
     let shown =
         "token=[redacted]\nexpected [redacted] to be /[redacted]/i\npassword=[redacted] port 1234";
     assert_eq!(hide_values(text), shown);
+    // The next name in a list can look like a value.
+    let text =
+        "f('Password', 'urllib2'), g('urllib2'), h('token', '9f86d081884c7d65') 9f86d081884c7d65";
+    let shown = "f('Password', '[redacted]'), g('urllib2'), h('token', '[redacted]') [redacted]";
+    assert_eq!(hide_values(text), shown);
 }
 
 #[test]
@@ -303,6 +416,10 @@ fn many_names_in_one_line_are_no_problem() {
         ("token: null, ", "token: null, "),
         ("password=", "password=[redacted]"),
         ("a://b:", "a://b:"),
+        ("'token','x1',", "'token','[redacted]',"),
+        ("'cookie','a=b',", "'cookie','a=[redacted]',"),
+        ("password=\"\"\"\n", "password=\"\"\"\n"),
+        ("password=$(cat <<E\n", "password=$(cat <<E\n"),
     ] {
         assert!(hide_values(&part.repeat(5000)).starts_with(shown));
     }

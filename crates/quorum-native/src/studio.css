@@ -41,7 +41,7 @@ body:not(.native-ready) .layout { visibility:hidden }
 .native-progress li[data-state=done] span::before { content:'✓  '; color:var(--accent) }
 .native-progress li[data-state=running] span::before { content:'●  ' }
 .native-progress li[data-state=running] { color:var(--ink); font-weight:600 }
-.native-progress li[data-state=failed] span::before { content:'!  '; color:var(--danger) }
+.native-progress li[data-state=failed] span::before { content:'!  '; color:var(--red) }
 .native-progress small { font-size:12px; max-width:52%; text-align:right }
 .native-progress code { display:block; font-size:12px; overflow-wrap:anywhere; user-select:all; margin:6px 0 }
 .native-progress p { margin:6px 0; color:var(--muted) }

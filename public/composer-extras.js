@@ -7,11 +7,13 @@ import { formatOutgoingWithCitations } from './citations-ui.js';
 const shortcuts = [
   { name: 'plan', description: '실행 전 검토할 계획만 작성' },
   { name: 'discuss', description: '파일을 수정하지 않고 답변' },
-  { name: 'team', description: '참여자와 논의하고 협업 실행' },
+  { name: 'team', description: '에이전트끼리 논의하고 협업' },
   { name: 'work', description: '작업 실행 요청' },
 ];
 const consensusCommands = ['consensus', 'review', 'arch', 'redteam'];
 const pipelineCommands = ['ship', 'heal-ci'];
+// 브라우저를 함께 쓸 수 있는 방식입니다. 내장 명령은 이 방식을 고르는 것만 브라우저를 씁니다.
+const computerModes = ['auto', 'discuss', 'team', 'work'];
 
 // A chat approval may only narrow the current selection. Edited instructions
 // must be submitted through the plan editor, which sends the edited text.
@@ -67,17 +69,18 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
   // 사용자가 고른 이어가기 대상과 합의 재실행은 원래 범위를 유지한다.
   if (override) return {
     mode: restricted ? 'discuss' : override, text: formatOutgoingWithCitations(citations, raw),
-    allowComputer: !['plan', 'consensus'].includes(override),
+    allowComputer: computerModes.includes(override),
   };
   const match = /^\/([a-z0-9_-]+)(?:\s+|$)/iu.exec(raw);
   const name = match?.[1].toLowerCase();
   const shortcut = shortcuts.find(c => c.name === name);
-  const noComputer = !taskId && (consensusCommands.includes(name) || pipelineCommands.includes(name));
+  const otherBuiltIn = !taskId && !shortcut
+    && ([...consensusCommands, ...pipelineCommands].includes(name) || commands.some(c => c.builtIn && c.name === name));
   const projectCommand = !taskId && room?.workspace && commands.some(c => !c.builtIn && c.name === name);
   const mode = shortcut?.name || 'auto';
   const body = match ? raw.slice(match[0].length) : raw;
   if (shortcut) {
-    if (taskId && ['plan', 'team'].includes(mode)) return { error: '공용 채팅에서 이 명령을 사용하세요.' };
+    if (taskId && ['plan', 'team'].includes(mode)) return { error: '보낼 대상을 이 세션으로 바꾼 뒤 이 명령을 사용하세요.' };
     if (mode !== 'discuss' && !room?.demo && !room?.workspace) return { error: '프로젝트 폴더를 먼저 지정하세요.' };
     if (restricted && mode === 'work') return { error: '이 작업은 읽기 전용입니다. 수정하려면 읽기 전용을 해제하세요.' };
     if (mode === 'plan' && room?.plan?.status === 'pending') return { error: '검토 중인 계획을 먼저 확인하세요.' };
@@ -103,9 +106,141 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
   }
   return {
     mode: restricted ? 'discuss' : mode, text,
-    allowComputer: mode !== 'plan' && !noComputer,
+    allowComputer: computerModes.includes(mode) && !otherBuiltIn,
     hint: shortcut?.description || '',
   };
+}
+
+// 보내기와 중단의 상태입니다. 실행 중의 보내기는 추가 지시를 전하므로 자리를 지키고, 중단은 그 앞에 따로 나타납니다.
+export function sendControls({ hasRoom, demo, running, stopping, sending, waiting, uploading, saving, text }) {
+  if (!hasRoom) return { sendLabel: '새 세션 시작', sendDisabled: false, stopHidden: true, stopDisabled: false };
+  const blocked = sending || waiting || uploading || saving;
+  return {
+    sendLabel: running && !demo ? '실행 중인 작업에 전달' : '메시지 보내기',
+    sendDisabled: Boolean(blocked || (running && (demo || stopping || !text))),
+    stopHidden: !running,
+    stopDisabled: Boolean(stopping),
+  };
+}
+
+// 보내기를 두 번 누른 손이 방금 나타난 중단까지 누르지 않도록, 나타난 직후의 클릭은 받지 않습니다.
+const stopGuardMs = 600;
+export const stopAccepts = (shownAt, now) => now - shownAt >= stopGuardMs;
+
+// 실행 중에 보내는 추가 지시입니다. 붙여 둔 인용도 함께 보내고, 서버가 받지 않을 길이는 보내기 전에 알립니다.
+const noteLimit = 2000;
+export function runNote(draft, citations = []) {
+  const text = formatOutgoingWithCitations(citations, draft.trim());
+  return text.length > noteLimit
+    ? { error: '추가 지시는 2,000자까지 보낼 수 있습니다. 지금은 ' + text.length.toLocaleString('ko-KR') + '자입니다.' }
+    : { text };
+}
+
+export function permissionLabel({ readOnly, host, full, tests }) {
+  if (readOnly) return '읽기 전용';
+  if (host) return 'Mac에서 직접 실행';
+  if (full) return '전체 권한';
+  return tests ? '테스트·빌드 실행' : '기본 권한';
+}
+
+const permissionRows = [
+  { key: 'allowTestShell', label: '테스트·빌드 실행', access: true },
+  { key: 'autoReview', label: '다른 에이전트가 검토' },
+  { key: 'parallelWorktrees', label: '작업 사본에서 동시에 진행' },
+  // 이 설정이 없는 서버에서는 보이지 않습니다.
+  { key: 'webSearch', label: 'Codex 웹 검색', optional: true, folderless: true },
+];
+
+function permissionNote({ room, host, remote, readOnly, locked, running, canLower }) {
+  if (!room?.workspace) return '프로젝트 폴더를 지정하면 권한을 바꿀 수 있습니다.';
+  if (readOnly) return '읽기 전용 프로젝트입니다. 에이전트가 파일을 고치거나 명령을 실행할 수 없습니다.';
+  if (host) return 'Mac에서 직접 실행을 항상 허용하고 있습니다. 맨 아래 실행 환경에서 해제하세요.';
+  if (remote) return '권한은 Quorum을 실행 중인 Mac에서만 바꿀 수 있습니다.';
+  if (canLower && (room.fullAccess || room.allowTestShell)) return '실행 중에는 켜 둔 권한을 끌 수만 있습니다. 끄면 남은 단계부터 적용됩니다.';
+  return locked || running ? '실행이 끝나면 바꿀 수 있습니다.' : '';
+}
+
+// 권한 메뉴입니다. 실행 중 화면이 새로 그려질 때마다 불리므로, 항목을 다시 만들지 않고 값만 바꿔 키보드 위치를 지킵니다.
+// getState(): { room, sending, running, locked, readOnly, remote, host, hints }
+export function createPermissionMenu({ $, node, menu, trigger, getState, save }) {
+  const note = $('permission-menu-note'), howTo = menu.querySelector('[popovertarget="project-access"]'), environment = menu.querySelector('#open-preflight');
+  const modes = menu.querySelectorAll('.permission-menu-item');
+  const rows = permissionRows.map(row => {
+    const item = node('button', 'permission-extra-item');
+    item.type = 'button';
+    item.setAttribute('role', 'menuitemcheckbox');
+    item.append(node('span', 'permission-extra-label', row.label), node('span', 'switch-mark'));
+    item.addEventListener('click', () => {
+      if (item.getAttribute('aria-disabled') !== 'true') save({ [row.key]: !getState().room?.[row.key] });
+    });
+    return { ...row, item };
+  });
+  $('permission-menu-extras').append(...rows.map(row => row.item));
+
+  // 꺼진 항목도 초점을 받아 까닭을 읽을 수 있게, disabled 대신 aria-disabled를 씁니다.
+  const setItem = (item, checked, blocked) => {
+    item.setAttribute('aria-checked', String(checked));
+    item.setAttribute('aria-disabled', String(blocked));
+  };
+
+  function sync() {
+    const state = getState();
+    const { room, sending, running, readOnly, locked, host, hints } = state;
+    const ready = Boolean(room) && !sending;
+    const usable = ready && Boolean(room.workspace);
+    const full = Boolean(room?.workspace && room.fullAccess);
+    const label = permissionLabel({ readOnly, host, full, tests: room?.allowTestShell });
+    // 실행 중에 호스트가 받는 변경은 켜 둔 권한을 끄는 것뿐입니다.
+    const canLower = Boolean(running && hints && !state.remote && !host);
+    trigger.hidden = !room || Boolean(room.demo);
+    trigger.classList.toggle('is-on', full || Boolean(host));
+    // 꼭 확인할 점검 항목은 메뉴를 열지 않아도 알 수 있게 단추에도 알립니다.
+    const needsCheck = !environment.hidden && environment.classList.contains('needs-check');
+    trigger.classList.toggle('needs-check', needsCheck);
+    trigger.setAttribute('aria-label', '에이전트 권한: ' + label + (needsCheck ? ', ' + environment.textContent : ''));
+    trigger.title = needsCheck ? environment.textContent : '에이전트 권한 바꾸기';
+    $('composer-full-access-label').textContent = label;
+    for (const item of modes) {
+      const wantsFull = item.dataset.permission === 'full';
+      setItem(item, full === wantsFull, !usable || Boolean(host) || (wantsFull && Boolean(locked)));
+      if (hints) item.querySelector('.permission-menu-hint').textContent = hints[item.dataset.permission];
+    }
+    for (const row of rows) {
+      row.item.hidden = Boolean(row.optional && typeof room?.[row.key] !== 'boolean');
+      const on = Boolean(room?.[row.key]), held = running || (row.access && locked);
+      setItem(row.item, on, !(row.folderless ? ready : usable) || Boolean(held && !(canLower && row.access && on)));
+    }
+    note.textContent = permissionNote({ ...state, canLower });
+    note.hidden = !note.textContent;
+    howTo.hidden = !readOnly;
+  }
+
+  const items = () => [howTo, ...modes, ...rows.map(row => row.item), environment].filter(item => !item.hidden);
+  for (const item of modes) {
+    item.addEventListener('click', () => {
+      if (item.getAttribute('aria-disabled') === 'true') return;
+      const fullAccess = item.dataset.permission === 'full';
+      menu.hidePopover?.();
+      trigger.focus();
+      if (fullAccess !== Boolean(getState().room?.fullAccess)) save({ fullAccess });
+    });
+  }
+  menu.addEventListener('toggle', event => {
+    const open = event.newState === 'open';
+    trigger.setAttribute('aria-expanded', String(open));
+    if (open) (items().find(item => item.getAttribute('aria-checked') === 'true') || items()[0]).focus();
+    else if (document.activeElement === document.body || menu.contains(document.activeElement)) trigger.focus();
+  });
+  menu.addEventListener('keydown', event => {
+    const list = items();
+    const index = list.indexOf(event.target.closest('[role^="menuitem"]'));
+    const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: list.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    list[(next + list.length) % list.length].focus();
+  });
+
+  return { sync };
 }
 
 export function fileToBase64(file) {
@@ -159,13 +294,31 @@ function downloadName({ name, file }) {
   return documentMimeType(base) === documentMimeType(file) ? base : base + file.slice(file.lastIndexOf('.'));
 }
 
+// 파일 이름은 사용자가 쓴 글이 아니므로 늘 인용(`…`)으로 넣습니다. 그러면 이름에 든 @에이전트나 $기술을 서버가 지시로 읽지 않습니다.
+// 앞글에 닫지 않은 `가 있어도 인용으로 남도록, 이름과 앞글에 없는 너비를 고릅니다. 한 줄에서 짝이 맞는 `…`은 닫힌 것으로 봅니다.
+const closedCode = /(?<![`\\])`(?!`)[^`\\\r\n"'“”‘’「」『』]+`(?!`)/gu;
+const quoteMark = /["'“”‘’「」『』]/u;
+
+function fileReference(name, before) {
+  const open = before.replace(closedCode, ' ');
+  // 줄바꿈이나 인용 머리말이 든 이름, 그리고 앞글의 `나 따옴표를 닫을 수 있는 이름은 권하지 않습니다.
+  if (/\p{Cc}|\[(?:인용|터미널 출력)/u.test(name) || [/`/u, quoteMark].some(mark => mark.test(name) && mark.test(open))) return '';
+  const used = (open + ' ' + name).match(/`+/gu) || [];
+  let mark = '`';
+  while (used.includes(mark)) mark += '`';
+  const pad = /^`|`$/u.test(name) ? ' ' : '';
+  return mark + pad + name + pad + mark;
+}
+
 export function createComposerExtras({
   $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
   closeComposerTools, renderComposer, showAppToast, people, enabledAgentIds, getRoom, getComposerTaskId,
   getCommands = () => [], isTaskReadOnly = () => false, isRunning, isSending, setComposerError, onPinLocation,
 }) {
-  let pendingAttachments = [];
-  let activeUpload = null;
+  // 보내기를 기다리는 첨부는 세션마다 따로 둡니다. 다른 세션을 보고 와도 쓰던 글과 함께 남아 있습니다.
+  const waiting = new Map();
+  const uploading = new Set();
+  const waitingIn = roomId => waiting.get(roomId) || [];
   let mentionState = null;
   let fileListCache = { roomId: '', files: [], fetchedAt: 0 };
   let modalState = { src: '', title: '첨부 이미지', peerImages: [], compare: false, pinMode: false, beforeImg: null, afterImg: null };
@@ -328,7 +481,16 @@ export function createComposerExtras({
     return btn;
   }
 
+  // 앞선 메시지의 파일을 호스트가 함께 전달하면, 새로 보낸 파일과 섞이지 않게 접어 둡니다.
   function messageAttachmentNodes(attachList) {
+    const earlier = attachList.filter(att => att.carried);
+    if (!earlier.length) return attachmentNodes(attachList);
+    const folded = node('details', 'attachments-carried');
+    folded.append(node('summary', 'disclosure', '함께 전달한 이전 파일 ' + earlier.length + '개'), ...attachmentNodes(earlier));
+    return [...attachmentNodes(attachList.filter(att => !att.carried)), folded];
+  }
+
+  function attachmentNodes(attachList) {
     const peerImages = attachList.filter(att => !isDocumentAttachment(att)).map(att => ({
       url: att.url || (route() + '/attachments/' + encodeURIComponent(att.file)),
       name: att.name || '첨부 이미지',
@@ -365,9 +527,10 @@ export function createComposerExtras({
     const draft = $('draft');
     if (!strip) return;
     const room = getRoom();
-    const show = Boolean(room && !room.demo && !getComposerTaskId() && pendingAttachments.length);
+    const attachments = waitingIn(room?.id);
+    const show = Boolean(room && !room.demo && !getComposerTaskId() && attachments.length);
     strip.hidden = !show;
-    const key = show ? JSON.stringify(pendingAttachments.map(a => a.file)) : '';
+    const key = show ? JSON.stringify(attachments.map(a => a.file)) : '';
     if (draft) draft.required = !show;
     if (strip.dataset.files === key) return;
     strip.dataset.files = key;
@@ -375,7 +538,7 @@ export function createComposerExtras({
       strip.replaceChildren();
       return;
     }
-    strip.replaceChildren(...pendingAttachments.map((att, index) => {
+    strip.replaceChildren(...attachments.map(att => {
       const chip = node('div', 'attachment-chip');
       if (isDocumentAttachment(att)) {
         const kind = node('span', 'attachment-kind', att.file.split('.').at(-1).toUpperCase());
@@ -393,7 +556,7 @@ export function createComposerExtras({
       const label = node('span', 'attachment-name', att.name);
       label.title = att.name;
       const removeBtn = button('attachment-remove', undefined, () => {
-        pendingAttachments = pendingAttachments.filter((_, i) => i !== index);
+        waiting.set(room.id, waitingIn(room.id).filter(item => item !== att));
         renderAttachmentsStrip();
         renderComposer();
       });
@@ -406,9 +569,9 @@ export function createComposerExtras({
 
   function attachmentBlocker() {
     const room = getRoom();
-    if (!room || room.demo) return '일반 채팅방에서 파일을 첨부하세요.';
-    if (getComposerTaskId()) return '공용 채팅에서 파일을 첨부하세요.';
-    if (activeUpload) return '업로드가 끝나면 파일을 추가해 주세요.';
+    if (!room || room.demo) return '이 세션에는 파일을 첨부할 수 없습니다. 새 세션에서 첨부하세요.';
+    if (getComposerTaskId()) return '작업에는 파일을 첨부할 수 없습니다. 보낼 대상을 이 세션으로 바꾼 뒤 첨부하세요.';
+    if (uploading.has(room.id)) return '업로드가 끝나면 파일을 추가해 주세요.';
     if (isRunning() || isSending()) return '진행 중인 요청이 끝나면 파일을 첨부해 주세요.';
     return '';
   }
@@ -422,15 +585,14 @@ export function createComposerExtras({
       renderComposer();
       return;
     }
-    const roomId = getRoom().id;
-    activeUpload = files;
-    const current = () => activeUpload === files && getRoom()?.id === roomId;
+    // 올리는 사이에 다른 세션을 열어도 고른 파일은 고른 세션에 모두 올립니다.
+    const { id: roomId, name: roomName } = getRoom();
+    uploading.add(roomId);
     const errors = [];
     renderComposer();
     try {
       for (const file of files) {
-        if (!current()) return;
-        if (pendingAttachments.length >= maxAttachments) {
+        if (waitingIn(roomId).length >= maxAttachments) {
           errors.push(attachmentErrors.get('MEDIA_COUNT'));
           break;
         }
@@ -446,41 +608,38 @@ export function createComposerExtras({
         }
         try {
           const dataBase64 = await fileToBase64(file);
-          if (!current()) return;
           const uploaded = await api(route(roomId) + '/attachments', { name, mimeType, dataBase64 });
-          if (!current()) return;
           if (!uploaded?.file) throw new Error('MEDIA_ID');
-          pendingAttachments.push({
+          waiting.set(roomId, [...waitingIn(roomId), {
             file: uploaded.file,
             name: uploaded.name || name,
             mimeType: uploaded.mimeType || mimeType,
             url: uploaded.url,
-          });
+          }]);
         } catch (error) {
           errors.push(name + ' · ' + attachmentErrorMessage(error));
           if (error.status === 401 || error.status === 403) break;
         }
       }
     } finally {
-      if (activeUpload === files) {
-        if (errors.length && current()) {
-          setComposerError(errors.length > 1 ? '첨부 오류 ' + errors.length + '건 · ' + errors[0] : errors[0]);
-        }
-        activeUpload = null;
-        renderAttachmentsStrip();
-        renderComposer();
+      uploading.delete(roomId);
+      if (errors.length) {
+        const problem = errors.length > 1 ? '첨부 오류 ' + errors.length + '건 · ' + errors[0] : errors[0];
+        if (getRoom()?.id === roomId) setComposerError(problem);
+        else showAppToast({ kind: 'error', title: `‘${roomName}’에 첨부하지 못한 파일이 있습니다`, body: problem });
       }
+      renderAttachmentsStrip();
+      renderComposer();
     }
   }
 
   function hideMentionPopover() {
     mentionState = null;
-    $('draft').removeAttribute('aria-activedescendant');
+    for (const name of ['role', 'aria-expanded', 'aria-activedescendant']) $('draft').removeAttribute(name);
     const pop = $('mention-popover');
-    if (pop) {
-      pop.hidden = true;
-      pop.replaceChildren();
-    }
+    if (!pop) return;
+    pop.hidden = true;
+    pop.replaceChildren();
   }
 
   function applyMentionSelection(index) {
@@ -503,15 +662,12 @@ export function createComposerExtras({
   }
 
   function renderMentionPopover() {
+    if (!mentionState?.items.length) return hideMentionPopover();
     const pop = $('mention-popover');
-    if (!pop || !mentionState || !mentionState.items.length) {
-      if (pop) {
-        pop.hidden = true;
-        pop.replaceChildren();
-      }
-      return;
-    }
     pop.hidden = false;
+    // 입력칸은 목록이 열린 동안에만 콤보 상자입니다. 평소에는 여러 줄 입력칸으로 읽혀야 합니다.
+    $('draft').setAttribute('role', 'combobox');
+    $('draft').setAttribute('aria-expanded', 'true');
     pop.replaceChildren(...mentionState.items.map((item, idx) => {
       const active = idx === mentionState.activeIndex;
       const option = button('mention-option' + (active ? ' is-active' : ''), undefined, () => applyMentionSelection(idx));
@@ -593,7 +749,8 @@ export function createComposerExtras({
       } else if (query) {
         files = files.filter(f => f.toLowerCase().includes(qLower));
       }
-      fileItems = files.slice(0, 10).map(f => ({ kind: 'file', value: '@' + f, label: f, meta: '파일' }));
+      const before = draft.value.slice(0, start);
+      fileItems = files.map(name => ({ kind: 'file', value: fileReference(name, before), label: name })).filter(item => item.value).slice(0, 10);
     }
 
     const currentPos = draft.selectionStart ?? draft.value.length;
@@ -711,15 +868,13 @@ export function createComposerExtras({
     refreshMentionPopover,
     handleDraftKeydown,
     handleDraftPaste,
-    isUploading: () => Boolean(activeUpload),
-    getOutgoingAttachments: () => pendingAttachments.map(({ file, name, mimeType }) => ({ file, name, mimeType })),
-    clearAttachments: () => {
-      pendingAttachments = [];
+    isUploading: () => uploading.has(getRoom()?.id),
+    getOutgoingAttachments: () => waitingIn(getRoom()?.id).map(({ file, name, mimeType }) => ({ file, name, mimeType })),
+    clearAttachments: (roomId = getRoom()?.id) => {
+      waiting.delete(roomId);
       renderAttachmentsStrip();
     },
     resetRoom: () => {
-      activeUpload = null;
-      pendingAttachments = [];
       fileListCache = { roomId: '', files: [], fetchedAt: 0 };
       hideMentionPopover();
       renderAttachmentsStrip();

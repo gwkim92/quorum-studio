@@ -143,7 +143,7 @@ impl Checks<'_> {
     // permission behind it can end at any time.
     fn check_grant(&self, root: &Path) -> Result<()> {
         let s = self.app.lock().map_err(|_| "STATE")?;
-        let (scope, _) = devtools::agent_grant(&s, self.room, self.index, self.project)?;
+        let (scope, _) = workflow::approval::review_grant(&s, self.room, self.index, self.project)?;
         let linked = || devtools::linked_test_roots(&s, self.room, self.index, self.project);
         if scope != devtools::CommandScope::ReadOnlyVerify
             || root != self.project && !linked()?.iter().any(|p| p == root)
