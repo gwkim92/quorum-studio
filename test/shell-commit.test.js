@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createCodeController } from '../public/code-ui.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
+import { countChanges } from './fixtures/page-parts.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -29,7 +30,7 @@ function codeTab({ room = {}, git = {}, answer = {} } = {}) {
   const code = createCodeController({
     $: doc.getElementById, node: doc.node, button: doc.button, statusText: (item, text) => { item.textContent = text; },
     route: id => '/' + id, getRoom: () => state.room, isRunning: () => state.running, isSending: () => false, agentName: id => ({ codex: '코덱' })[id],
-    onCommit: () => { state.opened += 1; },
+    onCommit: () => { state.opened += 1; }, countChanges,
     api: async (path, body) => {
       const action = path.split('?')[0].split('/').slice(2).join('/');
       if (body) state.sent.push([action, body]);

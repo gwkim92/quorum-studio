@@ -7,6 +7,7 @@ import { createCodeController } from '../public/code-ui.js';
 import { createMcpController } from '../public/mcp-ui.js';
 import { createRemoteController } from '../public/remote-ui.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
+import { countChanges } from './fixtures/page-parts.js';
 
 const read = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8');
 const app = read('app.js');
@@ -107,7 +108,7 @@ test('원격에 푸시하고 PR을 만드는 일과 프로젝트에 설치된 �
     const view = page(t, answer);
     const code = createCodeController({
       $: view.$, node: view.doc.node, button: view.doc.button, statusText: (item, text) => { item.textContent = text; }, route: id => '/api/rooms/' + id,
-      getRoom: () => ({ ...view.scope.room, nativeEditable: true, history: [] }), isRunning: () => false, isSending: () => false,
+      getRoom: () => ({ ...view.scope.room, nativeEditable: true, history: [] }), isRunning: () => false, isSending: () => false, countChanges,
       api: async (path, body) => { await view.api(path, body); return body?.probeProject ? { compiler } : path.endsWith('/diagnostics') ? tool : path.includes('git-workflow') ? { isGit: true, branch: 'feature/cart', files: [] } : { url: 'https://example.com/pr/1' }; },
     });
     code.bind();

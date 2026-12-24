@@ -1,7 +1,9 @@
 // 되돌리거나 커밋할 파일 고르기: 내가 쓴 것을 모르고 지우거나 커밋하지 않게 하는 규칙을 확인한다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { commitChoices, commitCounts, commitLine, commitMessage, commitRows, createFilePicker, finishedTitles, undoChoices, wholeRunChoice } from '../public/diff-review-ui.js';
+import {
+  changeTotal, commitChoices, commitCounts, commitLine, commitMax, commitMessage, commitRows, createFilePicker, finishedTitles, restAfterOpening, undoChoices, wholeRunChoice,
+} from '../public/diff-review-ui.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
 const file = (path, extra) => ({ path, kind: 'modify', undone: false, touched: true, maybeMine: false, changedSince: false, added: 2, removed: 1, ...extra });
@@ -22,13 +24,41 @@ test('실행 뒤에 다시 바뀐 파일은 고를 수 없고 까닭을 적는�
   assert.match(row.note, /다시 바뀌어/u);
 });
 
-test('이름을 바꾼 파일은 되돌릴 때도 두 이름을 함께 골라 둔다', () => {
-  const pair = (old, fresh) => undoChoices({ files: [file('new.md', { kind: 'add', renamedFrom: 'old.md', ...fresh }), file('old.md', { kind: 'delete', renamedTo: 'new.md', ...old }), file('src/a.js')] });
-  const choice = pair({ maybeMine: true });
-  assert.deepEqual(choice.groups[1].files.map(({ path, twin, checked }) => [path, twin, checked]), [['old.md', 'new.md', true], ['new.md', 'old.md', true], ['src/a.js', undefined, true]]);
-  assert.match(choice.groups[1].files[1].note, /old\.md에서 이름을 바꿨습니다/u);
-  assert.deepEqual(rows(pair({ maybeMine: true }, { maybeMine: true })).map(([, checked]) => checked), [false, false, true]);
-  assert.deepEqual(rows(pair({ changedSince: true })).slice(0, 2), [['new.md', false, false], ['old.md', false, true]], '옛 이름을 되돌릴 수 없으면 새 이름을 골라 두지 않는다');
+test('이름을 바꾼 파일은 되돌릴 때도 한 줄이고 두 이름을 함께 되돌린다', () => {
+  const pair = (old, fresh) => undoChoices({ files: [file('new.md', { kind: 'add', renamedFrom: 'old.md', same: true, ...fresh }), file('old.md', { kind: 'delete', renamedTo: 'new.md', ...old }), file('src/a.js')] });
+  const [renamed, ...rest] = pair({ maybeMine: true }).groups[1].files;
+  assert.deepEqual([renamed.paths, renamed.checked, renamed.label, rest.map(({ path }) => path)], [['new.md', 'old.md'], true, '이름 바꿈 · 내용 같음', ['src/a.js']]);
+  assert.match(renamed.note, /old\.md에서 이름을 바꿨습니다/u);
+  assert.deepEqual(rows(pair({ maybeMine: true }, { maybeMine: true })).map(([, checked]) => checked), [false, true]);
+});
+
+test('이름을 바꾼 파일의 한쪽을 되돌릴 수 없으면 두 줄로 두고, 남은 쪽을 고르면 어떻게 되는지 알린다', () => {
+  const choice = undoChoices({ files: [file('new.md', { kind: 'add', renamedFrom: 'old.md' }), file('old.md', { kind: 'delete', renamedTo: 'new.md', changedSince: true }), file('src/a.js')] });
+  assert.deepEqual(rows(choice).slice(0, 2), [['new.md', false, false], ['old.md', false, true]]);
+  assert.match(choice.warn(['new.md', 'src/a.js']), /어느 이름으로도 남지 않습니다/u);
+  assert.equal(choice.warn(['src/a.js']), '');
+});
+
+test('터미널에서 이미 돌려놓은 파일은 되돌릴 것이 없다고 적고, 이름의 다른 쪽은 그대로 되돌린다', () => {
+  const back = { asBefore: true };
+  const choice = undoChoices({ files: [file('a.js', back), file('new.md', { kind: 'add', renamedFrom: 'old.md' }), file('old.md', { kind: 'delete', renamedTo: 'new.md', ...back })] });
+  assert.deepEqual(rows(choice), [['a.js', false, true], ['new.md', true, false], ['old.md', false, true]]);
+  assert.match(choice.groups[1].files[0].note, /이미 이 실행 전 내용입니다/u);
+  assert.equal(choice.warn(['new.md']), '', '옛 이름의 파일이 이미 돌아와 있다');
+});
+
+// 변경 보기에서 파일 하나를 되돌릴 때도 이 창을 거칩니다. 묻지 않고 되돌리는 버튼은 없습니다.
+test('파일 하나만 물으면 그 파일과 이름의 반쪽만 보인다', () => {
+  const record = { files: [file('a.js'), file('new.md', { kind: 'add', renamedFrom: 'old.md' }), file('old.md', { kind: 'delete' }), file('mine.md', { maybeMine: true })], unrecorded: [{ path: 'x' }] };
+  const choice = undoChoices(record, { only: 'new.md' });
+  assert.deepEqual([choice.title, choice.groups.flatMap(group => group.files).map(({ paths }) => paths), choice.notes], ['이 파일을 되돌릴까요?', [['new.md', 'old.md']], []]);
+  assert.deepEqual(rows(undoChoices(record, { only: 'mine.md' })), [['mine.md', true, false]], '이 파일을 되돌리려고 연 창이다');
+});
+
+test('커밋한 실행의 되돌리기는 커밋이 몇 개인지와 함께 남는다고 말한다', () => {
+  const lead = committed => undoChoices({ files: [file('a.js')] }, { committed }).lead;
+  assert.match(lead(['1a2b3c4']), /^커밋\(1a2b3c4\)은 그대로 두고/u);
+  assert.match(lead(['5d6e7f8', '1a2b3c4']), /^커밋 2개\(5d6e7f8, 1a2b3c4\)은 그대로 두고/u);
 });
 
 // 여러 번에 걸쳐 바뀐 파일에는 에이전트가 고친 내용과 직접 고친 내용이 섞일 수 있습니다. 짝지은 기기의 요청에는 Mac의 확인 창이 이것을 말하는데, 이 화면은 알리지 않았습니다.
@@ -113,7 +143,7 @@ test('커밋은 이 실행이 바꾼 파일만 골라 두고, 비밀 파일은 �
   assert.equal(choice.message.value, '할인을 고쳐줘');
   assert.match(choice.lead, /main/u);
   assert.match(choice.notes[0], /예전 변경도 함께/u);
-  assert.deepEqual(rows(commitChoices(found)).filter(([, checked]) => checked).map(([path]) => path), ['src/cart.js', 'notes.txt'], '실행 없이 부르면 보통 파일을 모두 고른다');
+  assert.deepEqual(rows(commitChoices(found)).filter(([, checked]) => checked).map(([path]) => path), ['notes.txt', 'src/cart.js'], '실행 없이 부르면 보통 파일을 모두 고른다');
 });
 
 // 이름을 바꾼 파일은 새 파일만 골라지고 지운 파일은 '그 밖의 변경'에 까닭 없이 섞여, 반만 커밋한 것을 알 수 없었습니다.
@@ -133,30 +163,84 @@ test('실행 뒤에 다시 바뀐 파일은 이름과 까닭을 적고 골라 �
   const choice = commitChoices(found, { own: mine });
   assert.deepEqual(shown(choice), [['확인이 필요한 파일', [['src/b.js', false, false]]], ['이 실행이 바꾼 파일', [['src/a.js', true, false]]]]);
   assert.match(choice.groups[0].files[0].note, /끝난 뒤 다시 바뀌었습니다. 나중에 바뀐 내용도 함께 커밋됩니다/u);
-  assert.deepEqual(commitCounts(commitRows(found, { own: mine })), { ready: 1, check: 1, later: 1, secret: 0, blocked: 0 });
+  assert.deepEqual(commitCounts(commitRows(found, { own: mine })), { ready: 1, check: 1, later: 1, secret: 0, blocked: 0, fits: 1 });
 });
 
-test('보던 화면보다 새로운 파일은 골라 두지 않는다', () => {
-  const found = { files: [{ path: 'src/a.js', after: ' M', stamp: '1' }, { path: 'src/b.js', after: ' M', stamp: '3' }, { path: 'src/c.js', after: ' D' }, { path: 'src/d.js', after: '??', stamp: '4' }] };
-  const choice = commitChoices(found, { shown: new Map([['src/a.js', '1'], ['src/b.js', '2'], ['src/c.js', null]]) });
+const drawn = entries => new Map(Object.entries(entries).map(([path, entry]) => [path, typeof entry === 'string' ? { stamp: entry } : entry]));
+
+// 화면이 무엇을 그렸는지가 아니라 목록이 언제 왔는지를 견주어, 그리지 못한 줄이 골라진 채 커밋에 들어갔습니다.
+test('화면에 그린 뒤에 바뀐 파일은 골라 두지 않고, 그리지 않은 파일은 이름을 적어 골라 둔다', () => {
+  const found = { files: [{ path: 'src/a.js', after: ' M', stamp: '1' }, { path: 'src/b.js', after: ' M', stamp: '3' }, { path: 'src/c.js', after: ' D', stamp: '-9' }, { path: 'src/d.js', after: '??', stamp: '4' }] };
+  const choice = commitChoices(found, { shown: drawn({ 'src/a.js': '1', 'src/b.js': '2', 'src/c.js': '-8' }) });
   assert.deepEqual(shown(choice), [
-    ['확인이 필요한 파일', [['src/b.js', false, false], ['src/d.js', false, false]]], ['커밋하지 않은 변경', [['src/a.js', true, false], ['src/c.js', true, false]]],
+    ['확인이 필요한 파일', [['src/b.js', false, false], ['src/c.js', false, false]]], ['커밋하지 않은 변경', [['src/a.js', true, false], ['src/d.js', true, false]]],
   ]);
+  assert.match(choice.groups[0].files[0].note, /화면에서 본 뒤에 다시 바뀌었습니다/u);
+});
+
+test('화면이 다 보이지 못한 파일은 골라 두되 그렇다고 적는다', () => {
+  const found = { files: [{ path: 'src/a.js', after: ' M', stamp: '1' }, { path: 'data.bin', after: ' M', stamp: '2' }] };
+  const files = commitChoices(found, { shown: drawn({ 'src/a.js': { stamp: '1', unseen: 'part' }, 'data.bin': { stamp: '2', unseen: 'binary' } }) }).groups[1].files;
+  assert.deepEqual(Object.fromEntries(files.map(({ path, checked, note }) => [path, [checked, note]])), { 'src/a.js': [true, '화면에는 앞부분만 보였습니다.'], 'data.bin': [true, '글자 파일이 아니라 내용은 보이지 못했습니다.'] });
+});
+
+// 실행의 화면에서는 골라 두지 않은 파일을 브랜치 메뉴에서 연 창은 골라 두었습니다.
+test('실행 없이 연 창도 이 세션의 실행이 바꾼 기록을 보고 같은 파일을 골라 둔다', () => {
+  const found = { files: ['made.js', 'mine.js', 'late.js', 'other.js'].map(path => ({ path, after: ' M', stamp: '1' })), leftOut: [{ path: 'pack.lock', after: '??', stamp: '1' }] };
+  const claims = own('made.js', { path: 'mine.js', maybeMine: true }, { path: 'late.js', later: true }, 'pack.lock');
+  const ticks = options => rows(commitChoices(found, options)).filter(([, checked]) => checked).map(([path]) => path);
+  assert.deepEqual(ticks({ own: claims }), ['made.js']);
+  assert.deepEqual(ticks({ claims }), ['made.js']);
+  const why = options => Object.fromEntries(commitRows(found, options).map(row => [row.path, row.why]));
+  assert.deepEqual(why({ claims }), { 'made.js': '', 'mine.js': 'unsure', 'late.js': 'later', 'other.js': 'other', 'pack.lock': 'asked' });
+  assert.equal(why({ claims, shown: drawn({ 'late.js': '1' }) })['late.js'], '', '지금 내용을 다 본 파일은 확인한 것이다');
+  assert.equal(why({ own: claims, shown: drawn({ 'late.js': '1' }) })['late.js'], 'later', '실행의 화면은 나중에 바뀐 내용을 보이지 않는다');
+  assert.deepEqual(ticks({}), ['late.js', 'made.js', 'mine.js', 'other.js'], '견줄 기록이 없으면 보통 파일을 모두 고른다');
 });
 
 // 이름을 바꾼 파일의 반쪽만 커밋하면 옛 이름의 파일이 남거나 새 파일이 빠집니다.
-test('내용이 같은 지운 파일과 새 파일은 이름을 바꾼 한 파일로 함께 골라 둔다', () => {
-  const found = { files: [{ path: 'docs/old.md', after: ' D', renamedTo: 'guide/new.md' }, { path: 'guide/new.md', after: '??', renamedFrom: 'docs/old.md' }, { path: 'src/a.js', after: ' M' }] };
-  const mine = [{ path: 'docs/old.md', maybeMine: true }, { path: 'guide/new.md' }];
-  const [group] = commitChoices(found, { own: mine }).groups.filter(({ files }) => files.length);
-  assert.deepEqual(group.files.map(({ path, twin, label, checked }) => [path, twin, label, checked]), [
-    ['docs/old.md', 'guide/new.md', '이름 바꿈', true], ['guide/new.md', 'docs/old.md', '이름 바꿈', true],
-  ], '두 줄은 붙어 있다');
-  assert.match(group.files[1].note, /docs\/old\.md에서 이름을 바꿨습니다/u);
-  const later = commitRows(found, { own: [{ path: 'docs/old.md' }, { path: 'guide/new.md', later: true }] });
-  assert.deepEqual(later.slice(0, 2).map(({ why }) => why), ['later', 'later'], '한쪽을 확인해야 하면 둘 다 확인한다');
-  const apart = commitRows(found, { own: [{ path: 'guide/new.md' }] });
-  assert.deepEqual([apart[0].own, apart[0].twin, apart[1].twin], [false, undefined, undefined], '실행이 바꾸지 않은 파일을 끌어들이지 않는다');
+const renamed = (old = {}, fresh = {}) => [{ path: 'docs/old.md', after: ' D', renamedTo: 'guide/new.md', ...old }, { path: 'guide/new.md', after: '??', renamedFrom: 'docs/old.md', ...fresh }];
+test('이름을 바꾼 파일은 커밋할 때도 한 줄이고 한 번 센다', () => {
+  const found = { files: [...renamed({ same: true }, { same: true }), { path: 'src/a.js', after: ' M' }] };
+  const [group] = commitChoices(found, { own: [{ path: 'docs/old.md', maybeMine: true }, { path: 'guide/new.md' }] }).groups.filter(({ files }) => files.length);
+  assert.deepEqual(group.files.map(({ path, paths, label, checked }) => [path, paths, label, checked]), [['guide/new.md', ['guide/new.md', 'docs/old.md'], '이름 바꿈 · 내용 같음', true]]);
+  assert.match(group.files[0].note, /docs\/old\.md에서 이름을 바꿨습니다/u);
+  assert.equal(commitRows(found, { own: [{ path: 'docs/old.md' }, { path: 'guide/new.md', later: true }] })[0].why, 'later', '한쪽을 확인해야 하면 둘 다 확인한다');
+  for (const path of ['guide/new.md', 'docs/old.md']) assert.deepEqual(commitRows(found, { own: [{ path }] }).filter(row => row.own).map(row => row.paths.length), [2], '실행의 기록에 한쪽만 있어도 다른 쪽은 그 일의 반쪽이다: ' + path);
+  assert.equal(changeTotal({ ...found, changedCount: 3, skippedSensitive: 0 }), 2);
+  assert.equal(changeTotal({ files: found.files, changedCount: 43, skippedSensitive: 2 }), 44, '목록에 없는 파일도 센다');
+});
+
+test('한쪽을 커밋할 수 없는 이름 바꾸기는 두 줄로 두고, 고르면 빠진 쪽을 버튼 옆에서 알린다', async t => {
+  const document = installDom(t);
+  const choice = commitChoices({ files: renamed({}, { reason: 'foreign' }) }, { tasks: ['이름 바꾸기'] });
+  assert.deepEqual(shown(choice), [['커밋하지 않은 변경', [['docs/old.md', true, false]]], ['여기서 커밋할 수 없는 파일', [['guide/new.md', false, true]]]]);
+  createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({ ...choice, act: async () => {} });
+  const warning = document.querySelector('.pick-warning');
+  assert.match(warning.textContent, /이름을 바꾼 파일의 한쪽입니다. 다른 쪽\(guide\/new\.md\)은 이 커밋에 담기지 않습니다/u);
+  document.querySelector('.pick-box').checked = false;
+  await document.querySelector('form').dispatch('input');
+  assert.equal(warning.textContent, '');
+});
+
+// 500번째와 501번째에 걸린 이름 바꾸기는 새 이름만 커밋됐습니다.
+test('한 번에 담는 수를 넘으면 이름을 바꾼 파일을 반으로 나누지 않고, 창이 고른 수와 버튼의 수가 같다', () => {
+  const plain = Array.from({ length: commitMax - 1 }, (_, at) => ({ path: `a/${String(at).padStart(3, '0')}.js`, after: ' M' }));
+  const found = { files: [...plain, ...renamed(), { path: 'z.md', after: ' M' }] };
+  const choice = commitChoices(found);
+  const [, group] = choice.groups;
+  const paths = group.files.filter(({ checked }) => checked).flatMap(row => row.paths);
+  assert.equal(paths.length, commitMax - 1, '한 이름만 들어갈 자리에는 넣지 않는다');
+  assert.deepEqual(['docs/old.md', 'guide/new.md'].map(path => paths.includes(path)), [false, false]);
+  assert.equal(group.rest, 2);
+  assert.equal(commitCounts(commitRows(found)).fits, group.files.length);
+  assert.match(choice.notes[0], /한 번에 500개까지/u);
+});
+
+test('이미 커밋한 실행의 남은 파일에는 앞 커밋의 초안을 쓰지 않고, 쓰던 메시지가 있으면 그것을 둔다', () => {
+  const found = { files: [{ path: 'a.js', after: ' M' }] };
+  const message = options => commitChoices(found, { tasks: ['할인 고침'], ...options }).message.value;
+  assert.deepEqual([message(), message({ again: true }), message({ again: true, message: '쓰던 글' })], ['할인 고침', '', '쓰던 글']);
 });
 
 test('실행 전부터 있던 변경과 직접 고친 내용이 섞인 파일은 그 줄에 적는다', () => {
@@ -266,32 +350,71 @@ for (const [name, choice] of [
   assert.deepEqual(sent, [['b.js']], '고른 파일만 간다');
 });
 
-test('이름을 바꾼 파일의 두 줄은 함께 고르고 뺀다', async t => {
+test('이름을 바꾼 파일 한 줄을 고르면 두 이름을 함께 보낸다', async t => {
   const document = installDom(t);
-  const found = { files: [{ path: 'old.md', after: ' D', renamedTo: 'new.md' }, { path: 'new.md', after: '??', renamedFrom: 'old.md' }] };
-  createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({ ...commitChoices(found, { tasks: ['이름 바꾸기'] }), act: async () => {} });
-  const form = document.querySelector('form');
-  const [first, second] = document.querySelectorAll('.pick-box');
-  first.checked = false;
-  await form.dispatch('input', { target: first });
-  assert.equal(second.checked, false);
-  await form.dispatch('keydown', { key: 'Enter', target: second });
-  assert.deepEqual([first.checked, second.checked], [true, true]);
+  const sent = [];
+  createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({ ...commitChoices({ files: renamed() }, { tasks: ['이름 바꾸기'] }), act: async ({ files }) => { sent.push(files); } });
+  assert.equal(document.querySelector('.primary').textContent, '파일 1개 커밋');
+  await document.querySelector('form').dispatch('submit');
+  assert.deepEqual(sent, [['guide/new.md', 'docs/old.md']]);
 });
 
 // 창을 연 뒤에 바뀐 파일은 사용자가 본 내용이 아닙니다. 호스트가 거절하면 그 파일만 빼고 다시 고르게 합니다.
-test('고른 뒤에 바뀐 파일이 있어 거절되면 그 파일을 빼고 나머지는 둔다', async t => {
+test('거절되면 바뀐 줄마다 다시 바뀜이라고 적어 빼고, 바뀐 내용을 보러 갈 수 있다', async t => {
   const document = installDom(t);
+  const looked = [];
   createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({
-    ...commitChoices({ files: [{ path: 'a.js', after: ' M' }, { path: 'b.js', after: ' M' }] }, { tasks: ['할인 고침'] }),
-    act: async () => { throw Object.assign(Error('창을 연 뒤에 다시 바뀐 파일이 있습니다.'), { untick: ['b.js'] }); },
+    ...commitChoices({ files: ['a.js', 'b.js', 'c.js', 'd.js'].map(path => ({ path, after: ' M' })) }, { tasks: ['할인 고침'] }),
+    act: async () => { throw Object.assign(Error('창을 연 뒤에 파일 2개가 다시 바뀌어 선택에서 뺐습니다.'), { changed: ['b.js', 'c.js'], gone: ['d.js'], look: { label: '바뀐 내용 보기', act: text => looked.push(text) } }); },
   });
   const dialog = document.querySelector('dialog');
+  dialog.querySelectorAll('.pick-box')[2].checked = false;
   document.activeElement = document.body;
   await dialog.querySelector('form').dispatch('submit');
-  assert.deepEqual(dialog.querySelectorAll('.pick-box').map(box => [box.value, box.checked, box.disabled]), [['a.js', true, false], ['b.js', false, false]]);
+  assert.deepEqual(dialog.querySelectorAll('.pick-row').map(row => [row.querySelector('.pick-box').value, row.querySelector('.pick-box').checked, row.querySelector('.pick-box').disabled, row.querySelector('.is-check').textContent]),
+    [['a.js', true, false, ''], ['b.js', false, false, '다시 바뀜'], ['c.js', false, false, '다시 바뀜'], ['d.js', false, true, '변경이 없어짐']], '고르지 않은 줄도 바뀌었으면 그렇다고 적는다');
   assert.equal(dialog.querySelector('.primary').textContent, '파일 1개 커밋');
   assert.equal(document.activeElement, dialog.querySelector('.primary'), '초점이 사라졌으면 다시 누를 버튼이 받는다');
+  const said = dialog.querySelector('.form-error').textContent;
+  assert.equal(said.match(/다시 바뀌어/gu).length, 1, '같은 말을 두 번 하지 않는다');
+  dialog.querySelector('textarea').value = '쓰던 글';
+  await dialog.querySelector('.form-error').querySelector('button').click();
+  assert.deepEqual([looked, document.querySelector('dialog')], [['쓰던 글'], null]);
+});
+
+test('고른 파일이 없으면 버튼 옆에 한 번만 말한다', async t => {
+  const document = installDom(t);
+  createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({ ...commitChoices({ files: [{ path: 'a.js', after: ' M' }] }, { tasks: ['할인 고침'] }), act: async () => {} });
+  document.querySelector('.pick-box').checked = false;
+  await document.querySelector('form').dispatch('input');
+  assert.deepEqual([document.querySelector('.pick-progress').textContent, document.querySelector('.pick-chosen').textContent], ['고른 파일이 없습니다.', '']);
+});
+
+// 두 번 누르기의 둘째 누름이 막 나타난 되돌리기를 눌렀고, 떼지 않은 Enter가 메시지의 첫 줄을 지웠습니다.
+test('막 열린 화면은 그것을 연 손짓의 나머지를 받지 않는다', async t => {
+  installDom(t);
+  let now = 1000;
+  const panel = node('div');
+  const opened = restAfterOpening(panel, () => now);
+  const press = async (type, extra) => {
+    let passed = true;
+    await panel.dispatch(type, { isTrusted: true, preventDefault: () => { passed = false; }, stopPropagation() {}, ...extra });
+    return passed;
+  };
+  assert.equal(await press('click'), true, '열리기 전부터 있던 것은 막지 않는다');
+  opened();
+  now += 180;
+  assert.equal(await press('click'), false);
+  now += 319;
+  assert.equal(await press('click'), false);
+  now += 1;
+  assert.equal(await press('click'), true, '500ms가 지나면 받는다');
+  opened();
+  assert.equal(await press('keydown', { key: 'Enter', repeat: true }), false, '떼지 않은 키');
+  await press('keyup', { key: 'Enter' });
+  assert.equal(await press('keydown', { key: 'Enter', repeat: true }), true);
+  opened();
+  assert.equal(await press('keydown', { key: 'a', repeat: false }), true, '새로 누른 키는 받는다');
 });
 
 test('보내는 동안에는 고른 것과 쓴 글을 바꿀 수 없고, 창을 먼저 닫으면 실패를 따로 알린다', async t => {
