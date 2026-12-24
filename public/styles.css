@@ -1492,10 +1492,11 @@ body:not(.native-ready) .composer-target { container: target / inline-size; flex
   font-weight: 500;
 }
 .composer-target:has(#clear-target-task:not([hidden])) select { color: var(--body); }
-/* 좁은 창에서는 받는 곳을 + 목록에서 고르고, 고른 작업은 입력란 위의 줄에 적습니다. 도구 줄의 단추는 자리를 지킵니다. */
+/* 좁은 창에서는 받는 곳과 GitHub 계정을 + 목록에서 고르고, 고른 작업은 입력란 위의 줄에 적습니다. 도구 줄의 단추는 자리를 지킵니다. */
 .composer-target-line, .composer-tools:popover-open .computer-option.target-option { display: none; }
 @media (max-width: 820px) {
   body:not(.native-ready) .composer-target { display: none; }
+  .composer-toolbar .gh-account-toggle { display: none; }
   .composer-target-line:not([hidden]) { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; padding: 0 0 4px 5px; border-bottom: 1px solid var(--line); color: var(--body); font-size: var(--font-sm); }
   #composer-target-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .composer-tools:popover-open .computer-option.target-option:not([hidden]) { display: flex; padding-right: 0; }
@@ -2719,8 +2720,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   .composer-toolbar { gap: 6px 4px; padding-top: 2px; }
   .composer-left-tools { flex: none; gap: 4px; }
   .composer .composer-toolbar .composer-tools-trigger { width: var(--touch-h); height: var(--touch-h); font-size: 22px; }
-  .composer-toolbar .full-access-toggle,
-  .composer-toolbar .gh-account-toggle { height: var(--touch-h-sub); padding: 0 9px; font-size: 12px; }
+  .composer-toolbar .full-access-toggle { height: var(--touch-h-sub); padding: 0 6px; font-size: 12px; }
   .stop-run { height: var(--touch-h); }
   /* 좁은 화면에서는 안내를 읽기 프로그램에 남기고 폴더 지정과 진행 결과를 우선합니다. */
   .composer-meta:not(:has(#set-folder:not([hidden]))) .composer-hint-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -2942,10 +2942,6 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .gh-account-toggle.is-custom { border-color: var(--ink); color: var(--ink); }
 .gh-account-icon, .gh-account-toggle .full-access-chevron { flex: none; opacity: .85; }
 #composer-gh-account-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 820px) {
-  /* 자리가 모자라면 계정 이름이 먼저 줄어듭니다. 줄을 나누면 중단이 나타날 때 입력창의 높이가 바뀝니다. */
-  .gh-account-toggle { flex-shrink: 1000; max-width: 112px; gap: 4px; padding: 0 8px; }
-}
 .gh-account-menu:not(:popover-open) { display: none; }
 .gh-account-menu:popover-open {
   position: fixed;

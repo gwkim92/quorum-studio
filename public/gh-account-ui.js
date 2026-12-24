@@ -95,12 +95,13 @@ export function createGhAccountController({
     const canChoose = hasWorkspace && entries.length > 0;
     const current = hasWorkspace && typeof room?.ghAccount === 'string' ? room.ghAccount : '';
 
-    const teamWrap = $('team-gh-account-wrap');
-    const teamSelect = $('team-gh-account');
-    if (teamWrap && teamSelect) {
-      teamWrap.hidden = !canChoose;
-      populateGhSelect(teamSelect, '기본 계정');
-      teamSelect.disabled = !canChoose || sending;
+    // 좁은 창에서는 + 목록의 선택이 도구 줄의 단추를 대신합니다.
+    for (const [row, choice] of [['team-gh-account-wrap', 'team-gh-account'], ['gh-account-row', 'gh-account-choice']]) {
+      const select = $(choice);
+      if (!select) continue;
+      $(row).hidden = !canChoose;
+      populateGhSelect(select, '기본 계정');
+      select.disabled = !canChoose || sending;
     }
 
     const btn = $('composer-gh-account');

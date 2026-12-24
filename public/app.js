@@ -7626,6 +7626,10 @@ $('team-full-access')?.addEventListener('change', event => {
 $('team-gh-account')?.addEventListener('change', event => {
   saveRoomSettings({ ghAccount: event.currentTarget.value });
 });
+$('gh-account-choice').onchange = event => {
+  closeComposerTools();
+  saveRoomSettings({ ghAccount: event.currentTarget.value });
+};
 permissionMenu = createPermissionMenu({
   $, node, menu: $('permission-menu'), trigger: $('composer-full-access'), save: saveRoomSettings,
   getState: () => ({

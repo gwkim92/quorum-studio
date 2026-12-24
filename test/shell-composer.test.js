@@ -93,6 +93,34 @@ test('받는 곳을 고르면 좁은 창의 줄과 + 목록에도 같은 작업�
   assert.deepEqual([el('composer-target').hidden, el('target-task-row').hidden], [true, true]);
 });
 
+test('좁은 창에서는 GitHub 계정을 + 목록에서 고르고, 도구 줄에서 글자가 잘리는 단추가 없다', async t => {
+  const { createGhAccountController } = await import('../public/gh-account-ui.js');
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.document; });
+  const row = Object.assign(doc.createElement('label'), { id: 'gh-account-row', hidden: true }), choice = Object.assign(doc.createElement('select'), { id: 'gh-account-choice' });
+  doc.body.append(row, choice);
+  const room = { id: 'a', workspace: '/w', ghAccount: 'reader' }, saved = [];
+  let accounts = [], sending = false, closed = 0;
+  const ui = createGhAccountController({ $: doc.getElementById, api: async () => ({ available: true, accounts }), getRoom: () => room, isSending: () => sending, saveRoomSettings() {} });
+  room.ghAccount = '';
+  await ui.loadGhAccounts();
+  assert.equal(row.hidden, true, '고를 계정이 없으면 줄도 없다');
+  accounts = [{ account: 'reader', host: 'github.com', active: true }, { account: 'release', host: 'github.com' }];
+  room.ghAccount = 'release';
+  await ui.loadGhAccounts();
+  assert.deepEqual([row.hidden, choice.disabled, choice.value, choice.querySelectorAll('option').map(option => option.textContent)], [false, false, 'release', ['기본 계정', 'reader (시스템 기본)', 'release']]);
+  sending = true;
+  ui.renderGhAccountControls();
+  assert.equal(choice.disabled, true);
+  runPart(part("$('gh-account-choice').onchange =", '\n};'), { $: doc.getElementById, closeComposerTools() { closed += 1; }, saveRoomSettings: value => saved.push(value) });
+  choice.value = 'reader';
+  choice.onchange({ currentTarget: choice });
+  assert.deepEqual([JSON.stringify(saved), closed], ['[{"ghAccount":"reader"}]', 1]);
+  assert.match(html, /<label class="computer-option target-option" id="gh-account-row" hidden>/);
+  assert.match(css, /@media \(max-width: 820px\) \{\n[^\n]*\n {2}\.composer-toolbar \.gh-account-toggle \{ display: none; \}/);
+});
+
 test('중단은 나타난 뒤 0.6초 동안 누르지 않은 것으로 본다', () => {
   assert.equal(stopAccepts(1000, 1000), false);
   assert.equal(stopAccepts(1000, 1599), false);
