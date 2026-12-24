@@ -235,6 +235,7 @@ test('오늘 풀리는 한도는 시각만, 다른 날이면 날짜까지 적는
   assert.equal(resetText(new Date(2026, 11, 23, 21, 5).toISOString(), false, now), '21:05에 한도가 풀립니다.');
   assert.match(resetText(new Date(2026, 11, 24, 1, 5).toISOString(), false, now), /24.*01:05에/u);
   assert.equal(resetText(null), '');
+  assert.equal(resetText(null, true), '한도가 풀리면 자동으로 이어서 진행합니다.', '언제 풀리는지 몰라도 이어간다는 것은 알린다');
   assert.equal(resetText(new Date(2026, 11, 23, 8, 59).toISOString(), true, now), '한도가 풀렸습니다.', '지난 시각을 앞으로 풀린다고 하지 않는다');
 });
 

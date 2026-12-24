@@ -1253,12 +1253,14 @@ function runCardOptions(run) {
   };
 }
 
+// 확인하지 못한 결과(unverified)는 완료(done)로 오지만, 오류 코드가 남아 있으면 호스트는 끝나지 않은 실행으로 봅니다.
+const endedWell = run => run.status === 'done' && !(run.outcome?.state === 'unverified' && run.outcome.code);
 // 끝나지 않은 마지막 실행을 정리할 때까지 이어지는 것입니다. 앱의 호스트는 그때까지 예약 실행을 미루고, 한도로 멈춘 실행은 한도가 풀리면 스스로 이어갑니다.
 function unsettled(run) {
-  if (run.id !== room.run?.id || run.status === 'done' || room.acknowledgedFailureRunId === run.id) return {};
+  if (run.id !== room.run?.id || endedWell(run) || room.acknowledgedFailureRunId === run.id) return {};
   const canSettle = Boolean(window.quorumNativeClassic);
   return {
-    canSettle, autoResume: room.autoResumeOnLimit === true && room.nativeResumeAvailable !== false,
+    canSettle, autoResume: run.outcome?.resumes === true,
     heldJobs: canSettle && Boolean(room.automations?.some(job => job.enabled)),
   };
 }
@@ -1311,13 +1313,12 @@ async function runCardAct(action, runId, options) {
 // 결과를 정리했다고 적습니다. 보는 것과 달리 다음 일이 달라지므로 결과 카드의 버튼을 누를 때만 보냅니다.
 async function settleRun(run) {
   const { autoResume, heldJobs } = unsettled(run);
-  const resumes = autoResume && Boolean(run.outcome?.resetAt);
   const reply = await api(route() + '/ack-failure', {});
   takeRoom(reply.room);
   if (reply.summary) updateRoomSummary(reply.summary);
   render();
   showAppToast({
-    title: resumes ? '자동으로 이어가지 않습니다' : '예약 실행을 계속합니다',
+    title: autoResume ? '자동으로 이어가지 않습니다' : '예약 실행을 계속합니다',
     body: heldJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : '계속하려면 결과에서 이어서 진행을 누르세요.',
   });
 }

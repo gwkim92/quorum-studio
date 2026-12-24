@@ -1134,7 +1134,7 @@ test('정리해야 달라지는 것이 있을 때만 카드에서 정리하고, 
   assert.match(calls.find(([path]) => path === 'toast')[1].title, /예약 실행/u);
   assert.deepEqual([settle(model(context)), model(context).notes.length], [[], 0]);
 
-  const outcome = { version: 1, state: 'failed', cause: 'quota', resetAt: new Date(Date.now() + 3 * 3600_000).toISOString(), open: [], notes: [], commits: [], actions: [{ id: 'resume', primary: true }] };
+  const outcome = { version: 1, state: 'failed', cause: 'quota', code: 'QUOTA_LIMIT', resetAt: new Date(Date.now() + 3 * 3600_000).toISOString(), open: [], notes: [], commits: [], resumes: true, actions: [{ id: 'resume', primary: true }] };
   context.room = { ...held, automations: [], run: { id: 'a', status: 'error', outcome } };
   assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
   assert.match(model(context).notes[0], /풀리면 자동으로 이어서 진행합니다/u);
@@ -1142,8 +1142,26 @@ test('정리해야 달라지는 것이 있을 때만 카드에서 정리하고, 
   assert.deepEqual(settle(model(context)), []);
   assert.doesNotMatch(model(context).notes[0], /자동으로/u, '취소한 이어가기를 약속하지 않는다');
 
+  // 설정을 켜 두어도 호스트가 이어가지 않는 요청이 많습니다. 정말 이어갈 때만(resumes) 약속하고, 아니면 언제 풀리는지만 적습니다.
+  for (const resumes of [undefined, false]) {
+    context.room = { ...held, automations: [], run: { id: 'a', status: 'error', outcome: { ...outcome, resumes } } };
+    assert.deepEqual(settle(model(context)), [], String(resumes));
+    assert.match(model(context).notes[0], /한도가 풀립니다\.$/u);
+  }
+
+  // 확인하지 못한 결과는 완료로 오지만, 오류 코드가 있으면 호스트는 끝나지 않은 실행으로 보고 예약 실행을 미룹니다.
+  const unsure = { ...outcome, state: 'unverified', cause: 'permission_tests', code: 'REVIEW_BLOCKED', resetAt: null, resumes: undefined };
+  context.room = { ...held, run: { id: 'a', status: 'done', outcome: unsure } };
+  assert.deepEqual(settle(model(context)), [['예약 실행 계속하기', false]]);
+  assert.ok(model(context).notes.some(text => /예약 실행을 미루고 있습니다/u.test(text)));
+  // 검토가 사용 한도에 걸려도 결과는 완료로 옵니다.
+  context.room = { ...held, automations: [], run: { id: 'a', status: 'done', outcome: { ...outcome, state: 'unverified' } } };
+  assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
+  assert.match(model(context).notes[0], /풀리면 자동으로 이어서 진행합니다/u);
+
   for (const [why, extra] of [
-    ['끝난 실행', { run: { id: 'a', status: 'done', outcome: { ...outcome, state: 'unverified', cause: null, resetAt: null } } }],
+    ['끝난 실행', { run: { id: 'a', status: 'done', outcome: { ...unsure, state: 'accepted', code: null } } }],
+    ['커밋했다는 보고만 확인하지 못한 실행', { run: { id: 'a', status: 'done', outcome: { ...unsure, cause: 'unknown', code: null } } }],
     ['예약이 꺼져 있음', { automations: [{ id: 'j', enabled: false }] }], ['예약이 없음', { automations: [] }],
     ['따로 둔 작업 사본', { run: ended({ worktree: { id: 'w' } }) }],
   ]) {
