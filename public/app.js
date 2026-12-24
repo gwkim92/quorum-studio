@@ -52,7 +52,7 @@ import {
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
+import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, openStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
@@ -222,7 +222,6 @@ let links = [];
 let checking = true;
 let stream;
 let switched = 0;
-let renderedAt = 0;
 let sending = false;
 let acceptedRun;
 let planViewId;
@@ -1263,6 +1262,7 @@ function openQuestions(run) {
 function runCardOptions(run) {
   const current = !run.copy && (run.id === latestRunId() || run.id === room.openRun?.id);
   const shared = {
+    limited: room.messages.findLast(entry => entry.runId === run.id && entry.failure?.kind === 'quota')?.author,
     busy: running() || sending || awaitingRun() || Boolean(enablingTaskId), committable: hasUncommitted(run), saved: savedCopy(run), remote: studioPage,
     reported: (!run.outcome && reportedCause(room.messages, run)) || toldReason(run),
   };
@@ -3410,15 +3410,22 @@ function renderRunRail(host, tasks) {
   if (view.parentNode !== host) host.replaceChildren(view);
 }
 
-// 한도가 풀리는 때가 지나면 결과 카드의 말과 버튼이 달라집니다.
-const limitJustOver = () => [room?.run, room?.openRun].some(run => {
-  const at = Date.parse(run?.outcome?.resetAt);
-  return at > renderedAt && at <= Date.now();
-});
+// 한도가 풀리는 때가 지나면 결과 카드의 말과 버튼, 목록의 상태가 달라집니다. 서버는 그때 아무것도 보내지 않으므로 화면이 시각을 봅니다.
+let limitsSeenAt = Date.now();
+function limitJustOver() {
+  const since = limitsSeenAt;
+  limitsSeenAt = Date.now();
+  return [room?.run?.outcome, room?.openRun?.outcome, ...rooms].some(item => {
+    const at = Date.parse(item?.resetAt);
+    return at > since && at <= limitsSeenAt;
+  });
+}
 setInterval(() => {
   renderProgressTimes();
   offerNotifications();
-  if (limitJustOver()) render();
+  if (!limitJustOver()) return;
+  renderRooms();
+  if (room) render();
 }, 1000);
 
 // 작업 대화 아래의 이어가기 줄입니다. 권한이 없어 멈춘 작업은 그대로 다시 실행해도 또 막히므로 권한을 허용하는 버튼으로 바꿉니다.
@@ -3796,7 +3803,7 @@ function showStatePlace() {
 
 // 그 상태인 실행이 나눈 작업입니다. 질문만 오간 뒤에는 마지막 실행이 아니라 끝나지 않은 실행(openRun)의 것입니다.
 function tasksBehind(key) {
-  const run = [room?.run, room?.openRun && endedRun(room.openRun.id)].find(item => item && runStateKey(item) === key);
+  const run = [room?.run, room?.openRun && endedRun(room.openRun.id)].find(item => item && openStateKey(item) === key);
   return run ? runTasks(run, room.tasks) : [];
 }
 
@@ -4614,7 +4621,7 @@ function renderRunMeta(element, run) {
 // 실행 기록 한 줄의 상태입니다. 답이나 계획 확인을 기다리는 것은 마지막 실행뿐입니다.
 function recordStateKey(run) {
   const latest = run.id === room.run?.id;
-  return runStateKey(latest ? run : { ...run, awaitingReply: false }, { plan: latest && Boolean(room.pendingPlan || room.plan?.status === 'pending') });
+  return latest ? openStateKey(run, { plan: Boolean(room.pendingPlan || room.plan?.status === 'pending') }) : runStateKey({ ...run, awaitingReply: false });
 }
 
 // 변경 목록은 두 가지입니다: 고른 실행이 바꾼 것과, 누가 바꿨든 마지막 커밋 뒤로 바뀐 것 전부.
@@ -4868,7 +4875,6 @@ window.addEventListener('unhandledrejection', ({ reason }) => {
 
 function render(force = false) {
   if (!room) return renderWelcome();
-  renderedAt = Date.now();
   document.body.classList.remove('no-session');
   $('welcome').hidden = true;
   noteProjectAccess();

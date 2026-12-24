@@ -100,6 +100,8 @@ test('알림 한 줄은 결과 카드와 같은 까닭을 말하고, 남은 항�
   assert.equal(body(outcome('unverified', { cause: 'permission_tests', open: [{ label: '가' }, { label: '나' }] })), '테스트 실행이 허용되지 않아 확인하지 못했습니다. 확인할 항목이 2개 있습니다.');
   assert.equal(body(outcome('unverified', { cause: 'report_incomplete', open: [{ label: '요청한 작업' }] })), '검토 보고가 완전하지 않습니다.', '카드에 없는 항목은 세지 않는다');
   assert.match(body({ status: 'error', outcome: { state: 'failed', cause: 'quota', resetAt: new Date(Date.now() + 3 * 3600_000).toISOString() } }), /^사용 한도에 도달했습니다\. .+에 한도가 풀립니다\.$/u);
+  const over = { status: 'error', outcome: { state: 'failed', cause: 'quota', resetAt: new Date(Date.now() - 1000).toISOString() } };
+  assert.equal(sessionNotice(run(), run(over)).key, 'limit_over', '끝났을 때 한도가 이미 풀려 있어도 알린다');
   assert.equal(body({ status: 'error', error: 'LOGIN_REQUIRED' }), '로그인이 만료됐습니다.');
   assert.equal(body(outcome('blocked', { cause: 'user_action', detail: '요청한 커밋이 남았습니다.' })), '직접 하실 일이 있습니다.', '커밋만 남은 실행은 답을 청하지 않는다');
   assert.equal(body({ ...outcome('blocked', { cause: 'user_action' }), status: 'blocked' }), '답변이나 조치가 필요합니다.');

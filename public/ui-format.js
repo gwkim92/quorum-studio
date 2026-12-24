@@ -17,9 +17,7 @@ function finalSound(name) {
   const code = (name.at(-1)?.codePointAt(0) ?? 0) - 0xac00;
   return code >= 0 && code <= 11171 ? code % 28 : 0;
 }
-const rieul = 8;
 export const withGa = name => name + (finalSound(name) ? '이' : '가');
-export const withRo = name => name + ([0, rieul].includes(finalSound(name)) ? '로' : '으로');
 
 // 다른 사람(에이전트, 파일, 도구)이 쓴 글을 요청에 넣을 때는 인용으로 넣습니다. 호스트는 인용한 줄을 사용자의 말로 읽지 않습니다.
 // 입력창에 넣으면 줄바꿈이 되는 글자가 여럿이므로 모두 나눠 줄마다 표시합니다.

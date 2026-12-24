@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { RUN_ACTIONS, RUN_CAUSES, RUN_STATES, runStateKey } from '../public/run-state.js';
 import { checksText, createRunCards, goingOnLabel, legacyActions, legacyCause, replyTrouble, resetText, runCard } from '../public/run-card.js';
-import { withGa, withRo } from '../public/ui-format.js';
+import { withGa } from '../public/ui-format.js';
 import { cardPlaces, retryGroups, withRetryGroups } from '../public/feed-groups.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
@@ -459,10 +459,11 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   const calls = [], past = new Date(Date.now() - 60_000).toISOString();
   const raw = "You've hit your session limit", actions = [{ id: 'switch_agent', primary: true }, { id: 'resume' }];
   const limited = (resetAt, extra = {}) => run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', code: 'QUOTA_LIMIT', resetAt, detail: raw, actions, ...extra }) });
-  const options = { current: true, canSettle: true, agents: ['codex', 'anti'] };
+  const options = { current: true, canSettle: true, agents: ['codex', 'anti'], limited: 'claude' };
   const { card } = mount(runCard(limited(past), options), async (action, id, { agent } = {}) => { calls.push([action.id, agent]); });
   const texts = selector => card().querySelectorAll(selector).map(item => item.textContent);
-  assert.deepEqual(texts('.run-card-title'), ['사용 한도가 풀려 이어서 진행할 수 있습니다']);
+  assert.deepEqual(texts('.run-card-title'), ['클로의 사용 한도가 풀렸습니다']);
+  assert.deepEqual([texts('.state-word'), card().querySelector('.state-mark').dataset.tone, card().dataset.state], [['이어서 가능'], 'attention', 'limit_over'], '이어갈 수 있는 일을 실패라고 하지 않는다');
   assert.deepEqual(texts('.run-card-actions button'), ['이어서 진행', '확인 필요에서 빼기']);
   assert.deepEqual(texts('.run-card-actions .primary'), ['이어서 진행']);
   assert.deepEqual(texts('.run-card-actions .text-button'), ['확인 필요에서 빼기'], '빼는 것은 이어가는 버튼처럼 보이지 않는다');
@@ -470,7 +471,7 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   // 제공사의 글과 다른 에이전트로 바꾸는 버튼은 자세히에 있습니다.
   assert.equal(card().querySelector('.run-card-detail'), null);
   assert.match(card().querySelector('.run-card-meta').textContent, /^제공사 메시지You've hit your session limit/u);
-  assert.deepEqual(texts('.run-card-links button').slice(0, 2), ['다른 에이전트로 이어서', '실행 기록 보기']);
+  assert.deepEqual(texts('.run-card-links button').slice(0, 2), ['다른 에이전트에게 넘겨 이어서', '실행 기록 보기']);
   await press(card(), 'switch_agent');
   assert.match(card().querySelector('.run-card-actions').textContent, /이어서 맡을 에이전트를 고르세요/u);
   card().querySelector('.run-card-actions').querySelector('button').click();
@@ -478,12 +479,16 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   assert.deepEqual(calls, [['switch_agent', 'codex']]);
 
   const before = runCard(limited(soon), options);
-  assert.deepEqual([before.title, before.provider], [RUN_CAUSES.quota.title, raw]);
+  assert.deepEqual([before.state, before.title, before.provider], ['failed', '클로의 ' + RUN_CAUSES.quota.title, raw]);
+  assert.equal(runCard(limited(soon), { ...options, limited: undefined }).title, RUN_CAUSES.quota.title, '누구의 한도인지 모르면 짐작하지 않는다');
   assert.deepEqual(before.actions.map(({ id, primary }) => [id, primary]), [['switch_agent', true], ['resume', false], ['settle', false]], '풀리기 전에는 바꾸는 것이 먼저다');
   assert.equal(runCard(limited(null), options).detail, raw, '언제 풀리는지 모르면 제공사의 글이 유일한 단서다');
   const alone = runCard(limited(past, { actions: [] }), options);
-  assert.deepEqual([alone.title, alone.next], ['사용 한도가 풀렸습니다', '요청을 다시 보내세요.']);
-  assert.equal(runCard(limited(past)).title, RUN_CAUSES.quota.title, '지난 실행의 까닭은 바꾸지 않는다');
+  assert.deepEqual([alone.title, alone.next], ['클로의 사용 한도가 풀렸습니다', '요청을 다시 보내세요.']);
+  const old = runCard(limited(past), { limited: 'claude' });
+  assert.deepEqual([old.state, old.title], ['failed', '클로의 ' + RUN_CAUSES.quota.title], '지난 실행의 상태와 까닭은 바꾸지 않는다');
+  // 결과를 보내지 않는 호스트의 까닭은 카드의 첫 줄과 같은 말입니다.
+  assert.equal(runCard({ id: 'old', status: 'error', error: 'QUOTA_LIMIT' }, { current: true, actions: [], reported: '사용 한도에 도달했습니다.', limited: 'claude' }).detail, '');
 });
 
 test('확인 필요에서 뺀 결과는 테두리 없이 다른 결과처럼 보이고, 이어갈 버튼은 남는다', () => {
@@ -693,7 +698,7 @@ test('이어받을 에이전트가 하나면 묻지 않고 그 이름으로 바�
   const calls = [];
   const { card } = mount(runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', actions: [{ id: 'switch_agent', primary: true }] }) }), { current: true, agents: ['anti'] }),
     async (action, runId, options) => { calls.push([action.id, options.agent]); });
-  assert.equal(card().querySelector('[data-action="switch_agent"]').textContent, '안티로 이어서');
+  assert.equal(card().querySelector('[data-action="switch_agent"]').textContent, '안티에게 넘겨 이어서', '버튼은 무엇이 바뀌는지 말한다');
   await press(card(), 'switch_agent');
   assert.deepEqual(calls, [['switch_agent', 'anti']], '누가 이어받는지 호스트에도 알린다');
 });
@@ -728,8 +733,6 @@ test('버리는 동작은 카드 안에서 한 번 더 묻고, 이어받을 에�
   assert.equal(document.activeElement.textContent, '코덱', '고르기만 하는 질문은 첫 후보에서 시작한다');
   await card().querySelectorAll('.run-card-actions button').find(item => item.textContent === '안티').click();
   assert.deepEqual(calls.at(-1), ['switch_agent', 'anti']);
-  assert.equal(withRo('코덱'), '코덱으로');
-  assert.equal(withRo('클로'), '클로로');
   assert.deepEqual([withGa('코덱'), withGa('클로'), withGa('Codex')], ['코덱이', '클로가', 'Codex가']);
 });
 

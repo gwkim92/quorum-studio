@@ -36,7 +36,7 @@ function endingCause({ run, tasks = [] }) {
 
 const endings = {
   reply: '답변을 기다리고 있습니다.', plan: '계획을 세웠습니다. 확인한 뒤 실행하세요.', answered: '답변이 도착했습니다.',
-  done: '요청을 마쳤습니다.', accepted: '요청을 마쳤습니다.', failed: '요청을 마치지 못했습니다.', interrupted: '앱이 다시 시작되면서 끊겼습니다.',
+  done: '요청을 마쳤습니다.', accepted: '요청을 마쳤습니다.', failed: '요청을 마치지 못했습니다.', limit_over: '사용 한도가 풀려 이어서 진행할 수 있습니다.', interrupted: '앱이 다시 시작되면서 끊겼습니다.',
   needs_fix: '고칠 점이 남아 있습니다.', unverified: '작업은 마쳤지만 확인하지 못한 항목이 있습니다.',
   merge_pending: '작업 결과를 프로젝트에 반영하지 못했습니다.', blocked: '이어서 진행하려면 확인이 필요합니다.',
 };

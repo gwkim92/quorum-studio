@@ -1,7 +1,7 @@
 // 실행 결과 카드입니다. 실행 하나가 끝난 자리에 카드 하나만 두고 상태·까닭·남은 항목·바뀐 파일·다음 행동을 모읍니다.
 // 상태 이름과 문구는 run-state.js에서만 읽습니다. 서버가 결과(run.outcome)를 보내지 않으면 남은 기록으로 같은 모양을 만듭니다.
-import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, lookText, macWorkText, needsUser, runStateKey, stateInfo } from './run-state.js';
-import { agentName, dayTime, isBlockedFailure, permissionNames, withRo } from './ui-format.js';
+import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, limitIsOver, lookText, macWorkText, needsUser, openStateKey, runStateKey, stateInfo } from './run-state.js';
+import { agentName, dayTime, isBlockedFailure, permissionNames } from './ui-format.js';
 import { splitFailureText } from './feed-groups.js';
 import { changeLabel, pathNode } from './diff.js';
 import { createStateMark } from './uistacks-ui.js';
@@ -257,14 +257,14 @@ export function goingOnLabel(model) {
   const action = able.find(({ primary }) => primary) || able[0];
   return action ? actionLabel(action, model.agents) : '';
 }
-const actionLabel = ({ id, label }, agents) => (id === 'switch_agent' && agents.length === 1 ? withRo(agents[0].name) + ' 이어서' : label);
+const actionLabel = ({ id, label }, agents) => (id === 'switch_agent' && agents.length === 1 ? agents[0].name + '에게 넘겨 이어서' : label);
 const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 호스트가 스스로 이어가는지(outcome.resumes),
 // asked: 답을 받지 못한 채 남은 질문, heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록,
-// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, remote: 원격 접속인지, dropped: 사용자가 '확인 필요'에서 뺐는지. 그릴 것이 없으면 null입니다.
-export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', remote = false, dropped = false } = {}) {
+// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, limited: 사용 한도에 걸린 에이전트 id, remote: 원격 접속인지, dropped: 사용자가 '확인 필요'에서 뺐는지. 그릴 것이 없으면 null입니다.
+export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', limited = '', remote = false, dropped = false } = {}) {
   const state = runStateKey(run);
   // 버린 결과는 서버가 어디에 보관했는지와 함께 대화에 한 줄로 적습니다.
   if (cardless.has(state) || run.copy === 'discarded') return null;
@@ -275,7 +275,7 @@ export function runCard(run, { current = false, actions, committable = true, age
   const given = offered(run, { current, actions, committable, saved, enable });
   const settle = canSettle ? settleActions(run, state, given, { autoResume, heldJobs }) : [];
   const { list: allowed, macText } = reachable([...given, ...settle], run, remote);
-  const over = current && outcome.cause === 'quota' && Date.parse(outcome.resetAt) <= Date.now();
+  const over = current && limitIsOver(outcome);
   const list = actionList(allowed, agents, over);
   if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
   const refused = run.refusedRequests || [];
@@ -292,7 +292,9 @@ export function runCard(run, { current = false, actions, committable = true, age
   const provider = outcome.cause === 'quota' && dayTime(outcome.resetAt) ? outcome.detail || '' : '';
   const reasons = [provider ? '' : outcome.detail, outcome.cause === 'unknown' ? reported : ''];
   const open = [...(stuck ? refusedItems : []), ...openList(run)];
-  const title = titles[state] || (cause === PAGE_CAUSES.limit_over && list.some(({ id }) => goingOn.has(id)) ? cause.ready : cause?.title) || '';
+  // 누구의 한도인지 알아야 다른 에이전트에게 넘기는 버튼이 말이 됩니다.
+  const whose = limited && [RUN_CAUSES.quota, PAGE_CAUSES.limit_over].includes(cause) ? agentName(limited) + '의 ' : '';
+  const title = titles[state] || (cause?.title ? whose + cause.title : '');
   const kept = state === 'stopped' && files && !list.some(({ primary }) => primary) ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '';
   // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
   const { label: testsLabel, effect } = RUN_ACTIONS.allow_tests_retry;
@@ -301,8 +303,8 @@ export function runCard(run, { current = false, actions, committable = true, age
   const shared = told.some(text => text.includes(sharedNote));
   const advice = current ? nextText(cause, state, list, files, { autoResume, remote, shared }) || kept : '';
   return {
-    runId: run.id, state, boxed: current && needsUser(state) && !dropped, busy, title,
-    ask, detail: open.length || ask.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',
+    runId: run.id, state: current ? openStateKey(run) : state, boxed: current && needsUser(state) && !dropped, busy, title,
+    ask, detail: open.length || ask.length ? '' : reasons.find(text => text && ![title, cause?.title || ''].some(said => sameText(text, said))) || '',
     next: [advice, connect, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
     open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),

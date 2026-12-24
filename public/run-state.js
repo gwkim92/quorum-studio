@@ -15,6 +15,8 @@ export const RUN_STATES = {
   blocked: { word: '보류', tone: 'attention', icon: 'blocked' },
   unverified: { word: '완료 · 검증 안 됨', short: '검증 안 됨', tone: 'attention', icon: 'unverified' },
   failed: { word: '실패', tone: 'danger', icon: 'failed' },
+  // 서버는 한도로 멈춘 실행을 한도가 풀린 뒤에도 failed로 보냅니다. openStateKey가 때를 보고 나눕니다.
+  limit_over: { word: '이어서 가능', tone: 'attention', icon: 'blocked' },
   stopped: { word: '중단함', tone: 'quiet', icon: 'stopped' },
   interrupted: { word: '끊김', tone: 'attention', icon: 'stopped' },
   reverted: { word: '되돌림', tone: 'quiet', icon: 'stopped' },
@@ -86,8 +88,8 @@ export const PAGE_CAUSES = {
   request_closed: { title: '허용할 수 없는 요청이 있어 멈췄습니다', next: '설정을 바꿔도 허용되지 않습니다. 이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '설정을 바꿔도 허용되지 않습니다. 이 요청 없이 진행해 달라고 보내세요.', always: true },
   // 이것도 서버는 permission_full로 보냅니다. 도구를 어디에서 연결하는지는 화면마다 달라 카드가 덧붙입니다.
   tool_missing: { title: '연결하지 않은 도구가 필요해 멈췄습니다', next: '이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '이 요청 없이 진행해 달라고 보내세요.', always: true },
-  // 서버는 한도가 풀린 뒤에도 quota로 보냅니다. title은 이어갈 버튼이 없을 때, ready는 있을 때의 첫 줄입니다.
-  limit_over: { title: '사용 한도가 풀렸습니다', ready: '사용 한도가 풀려 이어서 진행할 수 있습니다', next: '이어서 진행하세요.', again: resend },
+  // 서버는 한도가 풀린 뒤에도 quota로 보냅니다.
+  limit_over: { title: '사용 한도가 풀렸습니다', next: '이어서 진행하세요.', again: resend },
   // 보류된 실행의 마지막 답변에 질문이 남아 있을 때입니다.
   question: { title: '답변이 필요합니다', next: '답은 입력창에 적어 보내세요.', always: true },
   // 요청한 커밋만 남은 실행입니다. 서버는 답을 받아야 하는 실행과 같은 user_action으로 보내지만 실행은 완료(done)로 적습니다.
@@ -102,7 +104,7 @@ export const RUN_ACTIONS = {
   retry_review: { label: '검토만 다시', path: 'run-action' },
   fix_findings: { label: '고치고 다시 검토', path: 'run-action' },
   resume: { label: '이어서 진행', path: 'run-action' },
-  switch_agent: { label: '다른 에이전트로 이어서', path: 'run-action' },
+  switch_agent: { label: '다른 에이전트에게 넘겨 이어서', path: 'run-action' },
   accept: { label: '이대로 완료', path: 'run-action' },
   merge_retry: { label: '지금 프로젝트에 다시 반영', path: 'worktree-remerge' },
   keep_copy: { label: '따로 보관하고 새로 시작', path: 'worktree-keep' },
@@ -153,8 +155,24 @@ export function runStateKey(run, { approval = false, plan = false } = {}) {
   return 'idle';
 }
 
+// 멈추게 한 사용 한도가 이미 풀렸는지입니다. 언제 풀리는지 모르면 풀리지 않은 것으로 봅니다.
+export const limitIsOver = ({ cause, resetAt } = {}) => cause === 'quota' && Date.parse(resetAt) <= Date.now();
+// 지금 이어갈 수 있는 실행(마지막 실행이나 openRun)의 상태입니다. 한도가 풀렸으면 실패가 아니라 이어서 할 수 있는 일입니다. 지난 기록은 실패로 남습니다.
+export function openStateKey(run, options) {
+  const key = runStateKey(run, options);
+  return key === 'failed' && limitIsOver(outcomeOf(run) || {}) ? 'limit_over' : key;
+}
+
 // 세션의 상태입니다. 목록의 한 줄과 방 전체를 모두 받습니다. 끝나지 않은 일(openRun)이 있으면 그 뒤에 질문만 주고받았어도 그 상태를 지킵니다.
 export function sessionStateKey(room) {
+  const key = storedStateKey(room);
+  if (key !== 'failed') return key;
+  // 목록의 한 줄에는 실행의 결과가 없어, 한도로 멈춘 세션이면 호스트가 풀리는 때(resetAt)를 함께 보냅니다. 보내지 않는 호스트의 줄은 실패로 남습니다.
+  if (!room.run) return limitIsOver({ cause: 'quota', resetAt: room.resetAt }) ? 'limit_over' : key;
+  const open = [room.run, room.openRun].find(run => needsUser(runStateKey(run)));
+  return open ? openStateKey(open) : key;
+}
+function storedStateKey(room) {
   if (!room) return 'idle';
   const run = room.run || room;
   if (['running', 'stopping'].includes(run.status)) return runStateKey(run, { approval: room.attention === 'approval' || Boolean(run.mcpPermissions?.length) });
@@ -173,7 +191,7 @@ export function sessionStateKey(room) {
 
 export const stateInfo = key => RUN_STATES[key] || RUN_STATES.idle;
 // 사용자가 볼 일이 있는 상태를 급한 순서로 적습니다. 상태 그림, 결과 카드의 테두리, 알림이 같은 기준을 씁니다.
-const attentionOrder = ['approval', 'reply', 'plan', 'failed', 'needs_fix', 'merge_pending', 'blocked', 'interrupted', 'unverified'];
+const attentionOrder = ['approval', 'reply', 'plan', 'failed', 'limit_over', 'needs_fix', 'merge_pending', 'blocked', 'interrupted', 'unverified'];
 export const attentionRank = key => attentionOrder.indexOf(key);
 export const needsUser = key => attentionRank(key) >= 0;
 export const mostUrgent = keys => attentionOrder.find(key => keys.includes(key)) || '';
