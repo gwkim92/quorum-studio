@@ -587,7 +587,10 @@ pub(super) fn carry_out(
     let shell = (action == "allow_tests_retry")
         .then(|| blocked_shell(&n))
         .flatten();
-    let body = json!({"runId":id,"action":action});
+    let mut body = json!({"runId":id,"action":action});
+    if let Some(choice) = c.body.get("planSelection") {
+        body["planSelection"] = choice.clone();
+    }
     relaunch(s, &c.entry.app, next, c.room, n, &body, shell)
 }
 

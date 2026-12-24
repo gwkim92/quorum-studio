@@ -18,12 +18,16 @@ fn planned() -> Mac {
     })
 }
 
+fn send(mac: &Mac, body: Value) -> (u16, Value, Vec<String>) {
+    request(mac, "message", body)
+}
+
 /// The answer is the last thing that this runtime waits for, so nothing of a
 /// started run gets a turn.
-fn send(mac: &Mac, body: Value) -> (u16, Value, Vec<String>) {
+fn request(mac: &Mac, action: &str, body: Value) -> (u16, Value, Vec<String>) {
     let mut runtime = tokio::runtime::Builder::new_current_thread();
     let runtime = runtime.enable_all().build().unwrap();
-    runtime.block_on(mac.send("message", body))
+    runtime.block_on(mac.send(action, body))
 }
 
 fn stored(mac: Mac) -> Value {
@@ -191,4 +195,135 @@ fn the_question_promises_no_start_in_a_session_that_a_device_shares() {
     let room = stored(mac);
     assert_eq!(room["plan"]["status"], "pending");
     assert!(room["nativeRun"]["offeredPlanId"].is_null());
+}
+
+/// A message with these tasks was sent, and its run failed before it decided.
+fn undecided(tasks: &[&str]) -> Mac {
+    let mac = planned();
+    allow(true);
+    let (status, told, _) = send(&mac, choice("p", tasks));
+    assert_eq!(status, 202, "{told}");
+    mac.record(|data| {
+        let room = &mut data["rooms"][0];
+        let run = &mut room["nativeRun"];
+        run["id"] = json!("run-2");
+        run["status"] = json!("failed");
+        run["error"] = json!("PROVIDER");
+        run["steps"][0]["status"] = json!("failed");
+        room["messages"] = json!([{"id":"m","author":"codex","runId":"run-2","text":"오류",
+            "error":true,"failure":{"kind":"other","retryable":true}}]);
+    })
+}
+
+fn restarts() -> [(&'static str, Value); 3] {
+    [
+        ("run-action", json!({"runId":"run-2","action":"resume"})),
+        (
+            "run-action",
+            json!({"runId":"run-2","action":"switch_agent"}),
+        ),
+        ("retry-message", json!({"messageId":"m"})),
+    ]
+}
+
+#[test]
+fn a_run_that_goes_on_cannot_start_a_task_that_is_not_chosen_now() {
+    for (action, plain) in restarts() {
+        let mac = undecided(&["a", "b"]);
+        let mut body = plain.clone();
+        body["planSelection"] = json!({"planId":"p","taskIds":["b"]});
+        let (status, told, asked) = request(&mac, action, body);
+        assert!((200..300).contains(&status), "{told}");
+        assert_eq!(asked.len(), 1);
+        assert!(
+            asked[0].contains("작업 1개를 시작할 수 있습니다: \"문서 고치기\"\n"),
+            "{asked:?}"
+        );
+        assert!(asked[0].contains(&plain.to_string()), "{asked:?}");
+        let run = &stored(mac)["nativeRun"];
+        assert_eq!(run["id"], told["runId"]);
+        assert_eq!(run["approvalLimit"], json!(["b"]), "{action}");
+    }
+}
+
+#[test]
+fn a_run_that_goes_on_without_a_choice_starts_nothing_of_the_plan() {
+    for (action, body) in restarts() {
+        let mac = undecided(&["a", "b"]);
+        let (status, told, asked) = request(&mac, action, body);
+        assert!((200..300).contains(&status), "{told}");
+        assert!(asked[0].contains(NOT_STARTED), "{asked:?}");
+        let room = stored(mac);
+        assert_eq!(room["nativeRun"]["id"], told["runId"]);
+        assert_eq!(room["nativeRun"]["approvalOffered"], false, "{action}");
+        assert!(room["nativeRun"]["approvalLimit"].is_null());
+        assert_eq!(room["plan"]["status"], "pending");
+    }
+}
+
+#[test]
+fn the_question_names_no_task_that_the_run_was_not_allowed_before() {
+    let mac = undecided(&["a"]);
+    let mut body = restarts()[0].1.clone();
+    body["planSelection"] = json!({"planId":"p","taskIds":["a","b"]});
+    let (_, told, asked) = request(&mac, "run-action", body);
+    assert!(asked[0].contains("작업 1개를"), "{told} {asked:?}");
+    assert!(!asked[0].contains("문서"), "{asked:?}");
+    assert_eq!(stored(mac)["nativeRun"]["approvalLimit"], json!(["a"]));
+}
+
+#[test]
+fn a_run_goes_on_only_with_a_choice_about_the_plan_that_waits() {
+    for (action, body) in restarts() {
+        let mac = undecided(&["a", "b"]);
+        let mut old = body.clone();
+        old["planSelection"] = json!({"planId":"old","taskIds":["a"]});
+        let (status, told, asked) = request(&mac, action, old);
+        assert_eq!((status, &told["code"]), (409, &json!("STALE_PLAN")));
+        let words = "계획이 바뀌어 시작하지 않았습니다.";
+        assert!(told["error"].as_str().unwrap().contains(words), "{told}");
+        assert!(asked.is_empty(), "{asked:?}");
+        let mut more = body.clone();
+        more["planSelection"] = json!({"planId":"p","taskIds":["a"],"all":true});
+        let (status, _, asked) = request(&mac, action, more);
+        assert_eq!((status, asked.len()), (403, 0));
+        // The plan goes away while the question is open.
+        for tasks in [json!(["b"]), json!([])] {
+            let mac = undecided(&["a", "b"]);
+            meanwhile(dismiss(&mac));
+            let mut body = body.clone();
+            body["planSelection"] = json!({"planId":"p","taskIds":tasks});
+            let (status, told, asked) = request(&mac, action, body);
+            assert_eq!((status, asked.len()), (409, 1), "{told}");
+            assert_eq!(told["code"], "STALE_PLAN");
+            assert_eq!(stored(mac)["nativeRun"]["id"], "run-2");
+        }
+    }
+}
+
+#[test]
+fn the_question_promises_no_start_that_the_host_would_refuse() {
+    let mut command = choice("p", &["a", "b"]);
+    command["text"] = json!("/ship 진행해");
+    for (case, body) in [
+        ("command", command),
+        ("agents", choice("p", &["a", "b"])),
+        ("earlier task", choice("p", &["b"])),
+    ] {
+        let mac = planned().record(|data| {
+            let room = &mut data["rooms"][0];
+            match case {
+                "agents" => room["enabledAgents"] = json!(["claude"]),
+                "earlier task" => room["plan"]["tasks"][1]["dependsOn"] = json!(["a"]),
+                _ => {}
+            }
+        });
+        allow(true);
+        let (_, told, asked) = send(&mac, body);
+        assert_eq!(asked.len(), 1, "{told}");
+        assert!(asked[0].contains(NOT_STARTED), "{case}: {asked:?}");
+        let room = stored(mac);
+        assert_eq!(room["plan"]["status"], "pending");
+        assert_ne!(room["nativeRun"]["approvalOffered"], true);
+    }
 }

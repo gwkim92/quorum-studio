@@ -1330,12 +1330,20 @@ async function settleRun(run) {
   });
 }
 
+// 멈춘 실행이 무엇을 할지 정하기 전이었다면 다시 시작한 뒤 기다리는 계획을 시작할 수 있습니다. 지금 고른 작업만 시작하도록 함께 알립니다.
+function planTasksNow() {
+  const planSelection = inlinePlanSelection(room?.plan, inlinePlanId, inlinePlanDrafts);
+  return planSelection && { planSelection };
+}
+const restartActions = ['resume', 'switch_agent', 'allow_tests_retry'];
+
 async function requestRunAction({ id }, run, { agent } = {}) {
   const { path } = RUN_ACTIONS[id];
   const roomId = room.id;
   try {
     const reply = await api(route(roomId) + '/' + path,
-      path === 'run-action' ? { runId: run.id, action: id, ...(agent && { agent }) } : { runId: run.id, confirmed: true });
+      path === 'run-action' ? { runId: run.id, action: id, ...(agent && { agent }), ...(restartActions.includes(id) && planTasksNow()) }
+        : { runId: run.id, confirmed: true });
     if (reply.runId !== run.id) noteAccepted(roomId, reply.runId);
     takeRoom(reply.room);
   } catch (error) {
@@ -1601,7 +1609,7 @@ async function retryEntry(entry) {
   entryRetrying = true;
   try {
     const { runId } = entry.taskId ? await api(route(roomId) + '/retry-task', { taskId: entry.taskId })
-      : await api(route(roomId) + '/retry-message', { messageId: entry.id });
+      : await api(route(roomId) + '/retry-message', { messageId: entry.id, ...planTasksNow() });
     noteAccepted(roomId, runId);
   } finally {
     entryRetrying = false;

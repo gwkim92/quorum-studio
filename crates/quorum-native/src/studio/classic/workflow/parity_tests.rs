@@ -373,7 +373,8 @@ fn no_forged_authority_or_pending_transfer_approval() {
         assert_eq!(rows(&r["tasks"]).len(), 1);
     }
     let mut r = room();
-    r["plan"] = json!({"id":"pending","workspace":"/project","transfer":{},"status":"pending"});
+    r["plan"] = json!({"id":"pending","workspace":"/project","transfer":{},"status":"pending",
+        "tasks":[{"id":"a","agent":"claude","title":"수정"}]});
     let n = turn(&mut r, "승인");
     for blocked in ["approve", "work", "team"] {
         assert!(!offered(&n).contains(&blocked));

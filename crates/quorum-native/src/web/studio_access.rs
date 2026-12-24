@@ -236,22 +236,30 @@ where
         Box::pin(request.serve())
     };
     let none = Value::Null;
-    // The person at the Mac has to know what of a waiting plan the message can
-    // start. A run that is still going on takes no message, and it can bring a
-    // plan at any moment.
+    // The person at the Mac has to know what of a waiting plan the request can
+    // start. A run that is still going on takes no message and does not start
+    // again, and it can bring a plan at any moment.
     let session = remote_policy::coordinated(method, &path, &body);
-    let waiting = async |session| match looked_up(serve("GET", session, "", &none).await).await {
-        Ok(view) if remote_policy::at_work(&view) => Err(classic::fail("BUSY")),
-        look => look.map(remote_policy::waiting),
+    let waiting = async |session, body: &Value| {
+        let view = looked_up(serve("GET", session, "", &none).await).await?;
+        if remote_policy::at_work(&view) {
+            return Err(classic::fail("BUSY"));
+        }
+        let startable = classic::workflow::startable(projects, &path, body);
+        Ok(remote_policy::waiting(view, startable))
+    };
+    let other_plan = |body: &Value| match body.get("text") {
+        Some(_) => refuse_as("STALE_PLAN", remote_policy::OTHER_PLAN),
+        None => classic::fail("STALE_PLAN"),
     };
     let mut plan = Value::Null;
     if let Some(session) = session {
-        plan = match waiting(session).await {
+        plan = match waiting(session, &body).await {
             Ok(plan) => plan,
             Err(answer) => return tell(answer),
         };
         if !remote_policy::bind_plan(&mut body, &plan) {
-            return tell(refuse_as("STALE_PLAN", remote_policy::OTHER_PLAN));
+            return tell(other_plan(&body));
         }
     }
     let run = remote_policy::undone_run(method, &path, &body);
@@ -283,9 +291,9 @@ where
     // The question can stay open for a while, and its answer only counts for
     // what it said.
     if let Some(session) = session {
-        match waiting(session).await {
+        match waiting(session, &body).await {
             Ok(now) if now == known => {}
-            Ok(_) => return tell(refuse_as("STALE_PLAN", remote_policy::OTHER_PLAN)),
+            Ok(_) => return tell(other_plan(&body)),
             Err(answer) => return tell(answer),
         }
     }
