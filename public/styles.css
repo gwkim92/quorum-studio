@@ -840,7 +840,8 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
   pointer-events: none;
 }
 body:not(.native-ready) .room-brief { margin-bottom: calc(-1px - var(--touch-h-sub)); }
-.room-brief:not([hidden]) + .conversation-stage > .conversation-scroll { scroll-padding-top: calc(var(--touch-h-sub) + 16px); }
+/* 띠는 옮겨 간 뒤에야 나오기도 하므로, 메시지로 갈 때는 띠가 없어도 그 자리를 비워 둡니다. */
+.conversation-stage > .conversation-scroll { scroll-padding-top: calc(var(--touch-h-sub) + 16px); }
 .room-brief-bar { position: relative; max-width: calc(var(--conversation-max) + 10px); margin: 0 auto; padding: 0 24px; }
 .room-brief-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: var(--touch-h-sub); padding: 6px 0; border: 0; background: transparent; color: var(--ink); font-size: 13px; line-height: 1.45; text-align: left; }
 .room-brief-toggle:hover .room-brief-text { color: var(--ink); }

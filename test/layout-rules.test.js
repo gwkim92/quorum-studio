@@ -87,6 +87,7 @@ test('상태 보드는 대화 스크롤 밖에 있고, 펼친 내용은 대화 �
   assert.match(body, /background: var\(--surface\);/);
   assert.match(rule(css, '.room-brief-toggle'), /min-height: var\(--touch-h-sub\);/, '접힌 보드 높이는 40px + 선 1px');
   assert.match(rule(css, 'body:not(.native-ready) .room-brief'), /margin-bottom: calc\(-1px - var\(--touch-h-sub\)\);/, '제 높이만큼 겹쳐 대화를 밀지 않는다');
+  assert.match(rule(css, '.conversation-stage > .conversation-scroll'), /scroll-padding-top: calc\(var\(--touch-h-sub\) \+ 16px\);/, '검색에서 연 메시지는 뒤늦게 나온 띠에도 가리지 않는다');
   assert.match(rule(css, '.room-brief-action'), /border-right: 1.5px solid[\s\S]*rotate\(-45deg\)/, '펼침 표시는 의견 묶음과 같은 꺾쇠');
   assert.match(app, /\$\('room-brief'\)\.addEventListener\('keydown'[\s\S]{0,80}Escape/, 'Esc로 펼친 보드를 닫는다');
 });
