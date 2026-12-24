@@ -22,8 +22,16 @@ fn reject() -> Reply {
     refuse("이 기기에서 사용할 수 없거나 Mac의 승인이 필요합니다.")
 }
 fn refuse(text: &str) -> Reply {
-    let body = json!({"code":"LOCAL_REQUIRED","error":text});
-    reply(403, "application/json", body.to_string())
+    refuse_as("LOCAL_REQUIRED", text)
+}
+fn refuse_as(code: &str, text: &str) -> Reply {
+    let status = if code == "LOCAL_REQUIRED" {
+        403
+    } else {
+        errors::status(code)
+    };
+    let body = json!({"code":code,"error":text});
+    reply(status, "application/json", body.to_string())
 }
 fn asset(path: &str, id: &str) -> Option<Reply> {
     let js = "text/javascript; charset=utf-8";
@@ -181,6 +189,10 @@ where
             48000
         };
         let Ok(buf) = Limited::new(req.into_body(), limit).collect().await else {
+            // All that can be long in an undo is its list of files.
+            if path.ends_with("/rollback") {
+                return refuse(remote_policy::too_many(false));
+            }
             return classic::fail("SIZE");
         };
         match serde_json::from_slice::<Value>(&buf.to_bytes()) {
@@ -189,9 +201,49 @@ where
         }
     };
     let method = if get { "GET" } else { "POST" };
-    let said = classic::workflow::said(projects, &path, &body);
+    let serve = |method, query, body| {
+        classic::Request {
+            last_event_id,
+            method,
+            path: &path,
+            query,
+            range: &range,
+            body,
+            projects,
+            accounts: &app.accounts,
+            host,
+            pass: &marker,
+            key: "",
+            version: &host.version,
+            active_device: Some(active.clone()),
+        }
+        .serve()
+    };
+    let (run, none) = (remote_policy::undone_run(method, &path, &body), Value::Null);
+    let changed = format!("runId={}", run.unwrap_or_default());
+    let known = if run.is_none() {
+        classic::workflow::said(projects, &path, &body)
+    } else if let Some(text) = remote_policy::only_on_the_mac(&path, &body) {
+        return refuse(&text);
+    } else {
+        // The person at the Mac has to know what the undo takes along. The
+        // device only gets to know why it is not possible.
+        let list = serve("GET", changed.as_str(), &none).await;
+        if !list.status().is_success() {
+            return list;
+        }
+        let list = list.into_body().collect().await;
+        let list = list.map(|bytes| serde_json::from_slice::<Value>(&bytes.to_bytes()));
+        let Ok(Ok(list)) = list else {
+            return reject();
+        };
+        if let Some((code, text)) = remote_policy::impossible(&body, &list) {
+            return refuse_as(code, &text);
+        }
+        list
+    };
     if !(get && ticketed(&path, &query)
-        || remote_policy::authorize(method, &path, &query, &body, &said, &name).await)
+        || remote_policy::authorize(method, &path, &query, &body, &known, &name).await)
     {
         let text = remote_policy::only_on_the_mac(&path, &body);
         return text.map_or_else(reject, |text| refuse(&text));
@@ -199,25 +251,12 @@ where
     if !active() {
         return reject();
     }
-    let answer = classic::Request {
-        last_event_id,
-        method,
-        path: &path,
-        query: &query,
-        range: &range,
-        body: &body,
-        projects,
-        accounts: &app.accounts,
-        host,
-        pass: &marker,
-        key: "",
-        version: &host.version,
-        active_device: Some(active.clone()),
-    }
-    .serve()
-    .await;
+    let answer = serve(method, query.as_str(), &body).await;
     if active() { answer } else { reject() }
 }
+
+#[cfg(test)]
+mod undo_tests;
 
 #[cfg(test)]
 mod tests {
@@ -370,8 +409,12 @@ mod tests {
         let many: Vec<_> = (0..1_000)
             .map(|i| format!("src/{}/{i}.rs", "part-".repeat(10)))
             .collect();
-        let (status, told) = send("rollback", json!({"runId":"run-1","files":many})).await;
+        let (status, told) = send("git-commit", json!({"message":"test","files":many})).await;
         assert_eq!((status, &told["code"]), (413, &json!("SIZE")));
+        // An undo with that many files has a way out.
+        let (status, told) = send("rollback", json!({"runId":"run-1","files":many})).await;
+        assert_eq!((status, &told["code"]), (403, &json!("LOCAL_REQUIRED")));
+        assert!(told["error"].as_str().unwrap().contains("파일을 줄이거나"));
     }
 
     #[test]

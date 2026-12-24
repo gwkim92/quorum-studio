@@ -9,10 +9,18 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
-/// As much of a list of files as the question shows, and of one path in it.
+/// As much of a list of files as the question about a commit shows, and of
+/// one path in it.
 const NAMES: usize = 320;
 const NAME: usize = 100;
+
+/// An undo changes files, so its question names all of them in full. These are
+/// the rows it has for that, and the columns of a row. A longer question can
+/// push its own buttons off a small screen.
+const ROWS: usize = 20;
+const COLUMNS: usize = 60;
 
 #[derive(Debug, PartialEq)]
 enum Access {
@@ -62,16 +70,115 @@ fn quoted(path: &str) -> String {
     spelled_out(&json!(format!("{more}{end}")).to_string())
 }
 
+/// The whole path in quotes.
+fn whole(path: &str) -> String {
+    spelled_out(&json!(path).to_string())
+}
+
 /// The files that the user has picked on the device. None if there is one that
 /// no request from elsewhere may touch.
-fn picked(files: &Value) -> Option<Vec<&str>> {
-    let files: Option<Vec<_>> = files.as_array()?.iter().map(Value::as_str).collect();
+fn picked(files: &Value) -> Option<BTreeSet<&str>> {
+    let files: Option<BTreeSet<_>> = files.as_array()?.iter().map(Value::as_str).collect();
     files.filter(|files| !files.is_empty() && files.iter().all(|path| source::allowed(path)))
+}
+
+/// Whether the question about an undo has room for all of these. Hangul takes
+/// two columns.
+fn fits(files: &BTreeSet<&str>) -> bool {
+    let columns = |path: &str| -> usize {
+        let whole = whole(path);
+        whole.chars().map(|c| 2 - usize::from(c.is_ascii())).sum()
+    };
+    let rows = files.iter().map(|path| columns(path).div_ceil(COLUMNS));
+    rows.sum::<usize>() <= ROWS
+}
+
+pub(super) fn too_many(redo: bool) -> &'static str {
+    if redo {
+        "파일이 많거나 경로가 길어 이 기기에서는 되돌리기를 취소할 수 없습니다. Mac에서 취소하세요."
+    } else {
+        "파일이 많거나 경로가 길어 이 기기에서는 되돌릴 수 없습니다. 파일을 줄이거나 Mac에서 되돌리세요."
+    }
+}
+
+/// The run whose files a device wants to undo or to bring again. This Mac
+/// looks at them before it asks anybody.
+pub(super) fn undone_run<'a>(method: &str, path: &str, body: &'a Value) -> Option<&'a str> {
+    let (room, action) = path.strip_prefix("/api/rooms/")?.split_once('/')?;
+    let run = body["runId"].as_str()?;
+    let named = id(room) && id(run) && body["files"].is_array();
+    (method == "POST" && action == "rollback" && named).then_some(run)
+}
+
+fn undoable<'a>(list: &'a Value, path: &str, redo: bool) -> Option<&'a Value> {
+    let mut rows = list["files"].as_array()?.iter();
+    rows.find(|row| row["path"] == path && row["undone"] == redo)
+}
+
+/// Why an undo cannot happen now, whatever somebody would answer. `list` is
+/// what the run changed.
+pub(super) fn impossible(body: &Value, list: &Value) -> Option<(&'static str, String)> {
+    let redo = body["redo"] == true;
+    let files = picked(&body["files"])?;
+    let named = |wanted: &dyn Fn(Option<&Value>) -> bool| -> Vec<Value> {
+        let found = files
+            .iter()
+            .filter(|path| wanted(undoable(list, path, redo)));
+        found.map(|path| json!({"path":path})).collect()
+    };
+    let missing = named(&|row| row.is_none());
+    if !missing.is_empty() {
+        let text = if redo {
+            "지금 되돌리기를 취소할 수 있는 파일이 아닙니다. 화면을 새로고침해 확인하세요."
+        } else {
+            "이 실행에서 되돌릴 수 있는 파일이 아닙니다. 화면을 새로고침한 뒤 다시 고르세요."
+        };
+        let text = format!("{text} 해당 파일: {}", refusal::names(&missing));
+        return Some(("STALE_RUN", text));
+    }
+    let late = named(&|row| row.is_some_and(|row| row["changedSince"] != false));
+    let code = "UNDO_CONFLICT";
+    let text = refusal::text(code)?.1;
+    (!late.is_empty()).then(|| {
+        let details = vec![("paths", Value::Array(late))];
+        (code, refusal::sentence(text, &details))
+    })
+}
+
+/// All files of an undo as its question shows them, each in a row of its own,
+/// and what the person at this Mac has to know about them. None if this Mac
+/// does not know one of them.
+fn undone_files(files: &BTreeSet<&str>, redo: bool, list: &Value) -> Option<String> {
+    let (mut agents, mut shared) = (Vec::new(), Vec::new());
+    for path in files {
+        let row = undoable(list, path, redo).filter(|row| row["changedSince"] == false)?;
+        if row["maybeMine"] == false && row["mixed"] == false {
+            agents.push(whole(path));
+        } else {
+            shared.push(whole(path));
+        }
+    }
+    let groups = [
+        ("파일", agents),
+        ("직접 고친 내용도 함께 바뀔 수 있는 파일", shared),
+    ];
+    let mut parts: Vec<_> = groups
+        .iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(title, names)| format!("{title}  {}개\n{}", names.len(), names.join("\n")))
+        .collect();
+    if list["moved"] != false {
+        parts.push("이 실행 뒤에 새 커밋이 생겼거나 브랜치가 바뀌었습니다. 커밋은 그대로 두고 파일만 바꿉니다.".into());
+    }
+    fits(files).then(|| format!("\n{}", parts.join("\n\n")))
 }
 
 /// Why nobody was asked about such files, for the person at the device.
 pub(super) fn only_on_the_mac(path: &str, body: &Value) -> Option<String> {
     let (_, action) = path.strip_prefix("/api/rooms/")?.split_once('/')?;
+    if action == "rollback" && picked(&body["files"]).is_some_and(|files| !fits(&files)) {
+        return Some(too_many(body["redo"] == true).into());
+    }
     let (files, verb, next) = match action {
         "git-commit" => (&body["files"], "커밋할", "선택에서 빼거나 Mac에서"),
         "rollback" => (&body["files"], "바꿀", "선택에서 빼거나 Mac에서"),
@@ -89,10 +196,10 @@ pub(super) fn only_on_the_mac(path: &str, body: &Value) -> Option<String> {
     })
 }
 
-fn review(name: &str, action: &str, path: &str, data: &Value, files: &[&str]) -> Option<Access> {
+fn review(name: &str, action: &str, path: &str, data: &Value, files: &str) -> Option<Access> {
     // Never approve a preview with a hidden suffix. Bound the entire rendered
     // payload, including option values, and escape newlines as JSON text. Only
-    // the list of files can be longer, and then the question says so.
+    // the list of files for a commit can be longer, and its question says so.
     let details = data.to_string();
     if name.trim().is_empty()
         || name.chars().count() > 60
@@ -103,12 +210,6 @@ fn review(name: &str, action: &str, path: &str, data: &Value, files: &[&str]) ->
         return None;
     }
     let device = Value::String(name.to_owned());
-    let files = if files.is_empty() {
-        String::new()
-    } else {
-        let names: Vec<_> = files.iter().map(|path| quoted(path)).collect();
-        format!("\n파일  {}개: {}", names.len(), listed(&names, NAMES))
-    };
     Some(Access::Once(format!(
         "원격 기기 요청을 한 번만 허용할까요?\n{action}\n\n기기  {device}\n대상  {path}\n요청  {details}{files}\n\n직접 요청한 내용과 다르면 거부하세요."
     )))
@@ -162,15 +263,17 @@ fn click(name: &str, path: &str, body: &Value, said: &Value) -> Option<Access> {
     if fields.next().is_some() || !said.is_object() {
         return None;
     }
-    review(name, label, path, said, &[])
+    review(name, label, path, said, "")
 }
 
+/// `known` is what this Mac has on record about the request: the words of a
+/// stored message, or the files of the run that an undo is about.
 fn classify(
     method: &str,
     path: &str,
     query: &str,
     body: &Value,
-    said: &Value,
+    known: &Value,
     name: &str,
 ) -> Option<Access> {
     if query.len() > 4096 || path.len() > 192 {
@@ -231,14 +334,14 @@ fn classify(
         if action == "rollback" && args.get("runId").is_none() {
             return None;
         }
-        return review(name, label, path, &args, &[]);
+        return review(name, label, path, &args, "");
     }
 
     // Explicit field lists prevent a client from smuggling another operation
     // (including tool selection or a privilege grant) into an approved action.
     let (label, keys): (&str, &[&str]) = match action {
         "message" | "messages" if body.get("text").is_none() => {
-            return click(name, path, body, said);
+            return click(name, path, body, known);
         }
         "message" | "messages" => {
             if body["text"].as_str()?.trim().is_empty()
@@ -311,7 +414,7 @@ fn classify(
             &["title", "body"],
         ),
         "restore-file" if source::allowed(body["path"].as_str()?) => (
-            "파일 하나를 에이전트가 바꾸기 전 내용으로 되돌립니다. 지금 내용은 이 Mac에 따로 보관합니다.",
+            "파일 하나를 에이전트가 바꾸기 전 내용으로 되돌립니다. 직접 고친 내용이 있으면 함께 되돌아가고, 커밋은 그대로 둡니다. 지금 내용은 이 Mac에 따로 보관합니다.",
             &["path", "worktree", "runId"],
         ),
         "worktree-merge" => (
@@ -333,9 +436,15 @@ fn classify(
     let mut fields = body.as_object()?.clone();
     let files = if keys.contains(&"files") {
         fields.shift_remove("files");
-        picked(&body["files"])?
+        let files = picked(&body["files"])?;
+        if action == "rollback" {
+            undone_files(&files, body["redo"] == true, known)?
+        } else {
+            let names: Vec<_> = files.iter().map(|path| quoted(path)).collect();
+            format!("\n파일  {}개: {}", names.len(), listed(&names, NAMES))
+        }
     } else {
-        Vec::new()
+        String::new()
     };
     if fields.iter().any(|(k, v)| {
         !keys.contains(&k.as_str()) || !(v.is_string() || v.is_boolean() || v.is_null())
@@ -350,17 +459,33 @@ pub(super) async fn authorize(
     path: &str,
     query: &str,
     body: &Value,
-    said: &Value,
+    known: &Value,
     name: &str,
 ) -> bool {
-    match classify(method, path, query, body, said, name) {
+    match classify(method, path, query, body, known, name) {
         Some(Access::Session) => true,
         Some(Access::Once(prompt)) => confirm(&prompt).await,
         None => false,
     }
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
+// Tests have nobody at a screen. They set the answer and read the questions.
+#[cfg(test)]
+thread_local! {
+    pub(super) static MAC: std::cell::RefCell<(bool, Vec<String>)> = const {
+        std::cell::RefCell::new((false, Vec::new()))
+    };
+}
+
+#[cfg(test)]
+async fn confirm(prompt: &str) -> bool {
+    MAC.with_borrow_mut(|(answer, asked)| {
+        asked.push(prompt.to_owned());
+        *answer
+    })
+}
+
+#[cfg(all(not(test), not(target_os = "macos")))]
 async fn confirm(_: &str) -> bool {
     false
 }
@@ -581,6 +706,15 @@ mod tests {
         }
     }
 
+    /// What this Mac knows about files that only the agent changed.
+    fn changed(files: &Value, undone: bool) -> Value {
+        let files = files.as_array().into_iter().flatten();
+        let rows = files.map(|path| {
+            json!({"path":path,"undone":undone,"maybeMine":false,"mixed":false,"changedSince":false})
+        });
+        json!({"moved":false,"files":rows.collect::<Vec<_>>()})
+    }
+
     // The bodies are those of the page.
     #[test]
     fn a_device_commits_and_takes_back_the_files_that_the_user_picks_on_it() {
@@ -602,8 +736,13 @@ mod tests {
                 "바꾼 내용으로 다시 바꿉니다",
             ),
         ] {
-            let prompt = question(post(action, body.clone()));
-            let names = r#"2개: "src/main.rs", "docs/사용 안내.md""#;
+            let known = changed(&files, body["redo"] == true);
+            let prompt = question(say(action, body.clone(), &known));
+            let names = if action == "rollback" {
+                "2개\n\"docs/사용 안내.md\"\n\"src/main.rs\"\n\n"
+            } else {
+                "2개: \"docs/사용 안내.md\", \"src/main.rs\"\n\n"
+            };
             for shown in [effect, names, "Phone", action] {
                 assert!(prompt.contains(shown), "{prompt}");
             }
@@ -631,8 +770,8 @@ mod tests {
         assert!(prompt.encode_utf16().count() < 1_000, "{prompt}");
         // One name is longer than the whole line. Its end tells the most.
         let long = format!("src/{}/end.rs", "deep/".repeat(200).trim_end_matches('/'));
-        let body = json!({"runId":"run-1","files":[long, "src/main.rs"]});
-        let prompt = question(post("rollback", body));
+        let body = json!({"message":"test","files":[long, "src/main.rs"]});
+        let prompt = question(post("git-commit", body));
         assert!(
             prompt.contains("2개: \"…") && prompt.contains("/end.rs\""),
             "{prompt}"
@@ -640,9 +779,107 @@ mod tests {
         assert!(prompt.contains("\"src/main.rs\""), "{prompt}");
         assert!(prompt.encode_utf16().count() < 1_000, "{prompt}");
         // Nobody would see the difference between these two names.
-        let body = json!({"runId":"run-1","files":["a\u{200b}.rs", "a.rs"]});
-        let prompt = question(post("rollback", body));
-        assert!(prompt.contains(r#""a\u{200b}.rs", "a.rs""#), "{prompt}");
+        let files = json!(["a\u{200b}.rs", "a.rs"]);
+        let body = json!({"message":"test","files":files});
+        let prompt = question(post("git-commit", body));
+        assert!(prompt.contains(r#""a.rs", "a\u{200b}.rs""#), "{prompt}");
+        let body = json!({"runId":"run-1","files":files});
+        let prompt = question(say("rollback", body, &changed(&files, false)));
+        assert!(prompt.contains("\"a.rs\"\n\"a\\u{200b}.rs\"\n"), "{prompt}");
+    }
+
+    #[test]
+    fn a_question_about_an_undo_names_every_file_in_full_or_is_not_asked() {
+        let ask = |files: &Value, known: &Value| {
+            let body = json!({"runId":"run-1","files":files});
+            assert_eq!(
+                undone_run("POST", "/api/rooms/r/rollback", &body),
+                Some("run-1")
+            );
+            let reason = only_on_the_mac("/api/rooms/r/rollback", &body);
+            match say("rollback", body, known) {
+                Some(Access::Once(prompt)) => {
+                    assert_eq!(reason, None);
+                    Ok(prompt)
+                }
+                _ => Err(reason),
+            }
+        };
+        let some = |count: usize, path: &str| -> Value {
+            (0..count)
+                .map(|i| json!(format!("{i:02}/{path}")))
+                .collect()
+        };
+        // 58 columns and the quotes are one row, and so is Hangul of half as
+        // many letters.
+        for (path, most) in [
+            ("a".repeat(55), 20),
+            ("a".repeat(56), 10),
+            ("가".repeat(27), 20),
+            ("가".repeat(28), 10),
+            ("deep/".repeat(200) + "end.rs", 1),
+        ] {
+            let files = some(most, &path);
+            let prompt = ask(&files, &changed(&files, false)).unwrap();
+            for file in files.as_array().unwrap() {
+                assert!(prompt.contains(&format!("\n{file}\n")), "{prompt}");
+            }
+            assert!(
+                !prompt.contains('…') && !prompt.contains(" 외 "),
+                "{prompt}"
+            );
+            let more = some(most + 1, &path);
+            let reason = ask(&more, &changed(&more, false)).unwrap_err().unwrap();
+            assert!(
+                reason.contains("파일을 줄이거나 Mac에서") && !reason.contains(&path),
+                "{reason}"
+            );
+        }
+        // The same name twice is one file.
+        let one = json!(vec!["src/main.rs"; 30]);
+        let prompt = ask(&one, &changed(&one, false)).unwrap();
+        assert!(prompt.contains("1개\n\"src/main.rs\"\n"), "{prompt}");
+    }
+
+    #[test]
+    fn a_question_about_an_undo_tells_what_this_mac_does_not_know() {
+        let files = json!(["a.js", "b.js"]);
+        let ask = |change: &dyn Fn(&mut Value)| {
+            let mut known = changed(&files, false);
+            change(&mut known);
+            say("rollback", json!({"runId":"run-1","files":files}), &known)
+        };
+        let warned = |prompt: &str| (prompt.contains("직접 고친"), prompt.contains("새 커밋"));
+        assert_eq!(warned(&question(ask(&|_| ()))), (false, false));
+        for key in ["maybeMine", "mixed"] {
+            for value in [json!(true), Value::Null] {
+                let prompt = question(ask(&|known| known["files"][1][key] = value.clone()));
+                assert_eq!(warned(&prompt), (true, false));
+                assert!(prompt.contains("파일  1개\n\"a.js\"\n\n직접"), "{prompt}");
+                assert!(prompt.contains("파일  1개\n\"b.js\"\n\n직접"), "{prompt}");
+            }
+        }
+        for value in [json!(true), Value::Null] {
+            let prompt = question(ask(&|known| known["moved"] = value.clone()));
+            assert_eq!(warned(&prompt), (false, true));
+        }
+        for wrong in [json!(true), Value::Null] {
+            let late = |known: &mut Value| known["files"][1]["changedSince"] = wrong.clone();
+            assert_eq!(ask(&late), None);
+        }
+        assert_eq!(
+            ask(&|known| known["files"][1]["undone"] = json!(true)),
+            None
+        );
+        assert_eq!(
+            ask(&|known| known["files"][1]["path"] = json!("c.js")),
+            None
+        );
+        assert_eq!(ask(&|known| *known = Value::Null), None);
+        // A single file goes back by its path alone. That question says it too.
+        let one = question(post("restore-file", json!({"path":"a.js"})));
+        assert_eq!(warned(&one), (true, false));
+        assert!(one.contains("커밋은 그대로"), "{one}");
     }
 
     #[test]
@@ -671,10 +908,14 @@ mod tests {
                 } else {
                     "rollback"
                 };
-                assert_eq!(post(action, body.clone()), None, "{body}");
+                let known = changed(&files, false);
+                assert_eq!(say(action, body.clone(), &known), None, "{body}");
             }
         }
         let one = json!(["src/main.rs"]);
+        let known = changed(&one, false);
+        let fine = json!({"runId":"run-1","files":one});
+        assert!(say("rollback", fine, &known).is_some());
         for (action, body) in [
             // The undo of a whole run stays on the Mac.
             ("rollback", json!({"runId":"run-1"})),
@@ -707,7 +948,25 @@ mod tests {
             ),
             ("worktree-merge", json!({"worktree":"/copy","files":one})),
         ] {
-            assert_eq!(post(action, body.clone()), None, "{action} {body}");
+            assert_eq!(say(action, body.clone(), &known), None, "{action} {body}");
+        }
+        // This Mac only looks at a run whose files a device names itself.
+        let look = |method: &str, path: &str, body: &Value| {
+            undone_run(method, path, body).map(String::from)
+        };
+        let path = "/api/rooms/r/rollback";
+        let body = json!({"runId":"run-1","files":one});
+        assert_eq!(look("POST", path, &body).as_deref(), Some("run-1"));
+        assert_eq!(look("GET", path, &body), None);
+        for other in ["/api/rooms/r%2F/rollback", "/api/rooms/r/git-commit"] {
+            assert_eq!(look("POST", other, &body), None);
+        }
+        for body in [
+            json!({"runId":"run-1"}),
+            json!({"runId":"run-1&redo=true","files":one}),
+            json!({"runId":["run-1"],"files":one}),
+        ] {
+            assert_eq!(look("POST", path, &body), None);
         }
         let list = "/api/rooms/r/rollback";
         for query in ["", "runId=run-1&files=a", "runId=run-1&redo=true", "run=1"] {
