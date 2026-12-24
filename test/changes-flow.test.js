@@ -307,14 +307,15 @@ test('커밋한 적이 없는데 변경이 사라졌으면 커밋했다고 하�
   view.host.disk = { ...view.host.head };
   await view.show();
   const told = () => ['changes-state', 'changes-line'].map(id => document.getElementById(id).textContent);
-  assert.deepEqual(told(), ['커밋할 변경 없음', '지금 파일이 이 실행의 결과와 다릅니다.']);
+  assert.deepEqual(told(), ['커밋할 변경 없음', '이 실행이 바꾼 내용이 지금 파일에 없습니다. 파일이 이미 실행 전 내용입니다.']);
   assert.equal(document.getElementById('changes-state').querySelector('svg'), null, '끝났다는 표시도 하지 않는다');
   assert.equal(document.getElementById('changes-actions').children.length, 0);
-  assert.match(view.head('src/price.js').textContent, /이 실행이 바꾼 내용이 지금 파일에 없습니다/u, '파일마다도 그렇게 적는다');
+  assert.doesNotMatch(view.text(), /지금 파일에 없습니다/u, '파일마다 같은 말을 되풀이하지 않는다');
   // 하나만 버렸으면 남은 하나를 커밋할 수 있다고 합니다.
   view.host.disk['src/price.js'] = lines('합계', '할인');
   await view.show();
   assert.equal(document.getElementById('changes-line').textContent, '2개 중 1개 커밋 가능 · 1개 실행 결과와 다름');
+  assert.deepEqual(['src/price.js', 'src/price.test.js'].map(path => /지금 파일에 없습니다/u.test(view.head(path).textContent)), [false, true], '어느 파일인지 적는다');
 });
 
 test('커밋이 여럿이면 모두 적고, 남은 파일의 메시지는 앞 커밋의 것으로 시작하지 않는다', async t => {

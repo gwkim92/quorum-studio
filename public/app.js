@@ -4504,9 +4504,12 @@ function openInCode(path) {
   return codeUi.loadFile(path);
 }
 
+// 실행이 바꾼 것이 하나도 남지 않았으면 제목 아래 한 줄이 말합니다. 파일마다 되풀이하지 않습니다.
+const workGone = record => Boolean(record?.files.some(file => file.asBefore)) && record.files.every(file => file.asBefore || file.undone);
+const goneText = '이 실행이 바꾼 내용이 지금 파일에 없습니다. 파일이 이미 실행 전 내용입니다.';
 function diffNote(run, result) {
   if (result.runId && result.changedSince) return `${result.undone ? '되돌린' : '실행이 끝난'} 뒤 다시 바뀐 파일이라 여기서 되돌릴 수 없습니다.`;
-  if (result.asBefore) return '이 실행이 바꾼 내용이 지금 파일에 없습니다. 파일이 이미 실행 전 내용입니다.';
+  if (result.asBefore) return workGone(run && heldRecord(run)) ? '' : goneText;
   if (run && !result.runId && result.kind !== 'missing') return '마지막 커밋과 비교한 내용입니다. 이 실행 전에 바꾼 내용도 함께 보일 수 있습니다.';
   return '';
 }
@@ -4766,7 +4769,7 @@ function changeActions(run, standing) {
 }
 
 // 제목 아래 한 줄(line, 글이거나 누를 수 있는 조각들)과, 커밋 버튼이 없어진 자리에 적는 말(state)입니다. done이면 이 실행의 내용을 커밋한 것입니다.
-function changesSummary(run, { counts, later, pending, known }, { total, secret, groups }) {
+function changesSummary(run, { counts, later, pending, known, record }, { total, secret, groups }) {
   if (running() || sending) return { line: '실행 중입니다. 끝나면 커밋할 수 있습니다.' };
   if (!gitInfo?.isGit || run && isElsewhere(run)) return {};
   if (pending) return { line: '커밋할 파일을 확인하는 중입니다.' };
@@ -4776,7 +4779,7 @@ function changesSummary(run, { counts, later, pending, known }, { total, secret,
   const parts = commitParts({ total, ready: counts.ready, check: counts.check, secret: Math.max(counts.secret, secret), blocked: counts.blocked, committed, changed, undone });
   const line = parts.length ? { total, parts } : '';
   if (!run || counts.ready || counts.check) return { line };
-  if (changed === total) return { state: '커밋할 변경 없음', line: '지금 파일이 이 실행의 결과와 다릅니다.' };
+  if (changed === total) return { state: '커밋할 변경 없음', line: workGone(record) ? goneText : '지금 파일이 이 실행의 결과와 다릅니다.' };
   if (!committed) return { line, ...((changed || groups[''] > 0) && { state: '커밋할 변경 없음' }) };
   const commits = commitsOf(run);
   if (changed) return { state: '커밋할 변경 없음', line };

@@ -538,12 +538,12 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       change(path, value);
       catchUp();
     };
-    const notes = [on.note(result), part.file.from && renameNote(part.file.from)].filter(Boolean);
     part.section.classList.remove('is-loading');
-    part.body.replaceChildren(...(noDiffLabel(result) ? [] : [...notes.map(note => node('p', 'field-hint diff-note', note)), ...diffBody({ ...result, path }, {
+    part.body.replaceChildren(...(noDiffLabel(result) ? [] : diffBody({ ...result, path }, {
       comments: on.comments(path),
       ...(on.addComment && { onAddComment: redrawComments(on.addComment), onRemoveComment: redrawComments(on.removeComment), onCancelComment: catchUp }),
-    })]));
+    })));
+    drawNotes(part);
     settle(part, state);
     if (held) part.head.focus({ preventScroll: true });
     drawHead(part);
@@ -558,6 +558,15 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     part.notice.replaceChildren();
     if (file.undone || result?.changedSince || result?.asBefore || result?.undone) return;
     on.drawn(file, stamps, (result ? noDiffLabel(result) : !file.from) ? 'binary' : result?.truncated ? 'part' : '');
+  }
+
+  // 내용 위에 적는 말입니다. 실행의 기록을 다시 읽으면 달라질 수 있어 화면을 그릴 때마다 맞춥니다.
+  function drawNotes({ result, file, body }) {
+    const texts = !result || noDiffLabel(result) ? [] : [on.note(result), file.from && renameNote(file.from)].filter(Boolean);
+    const drawn = [...body.querySelectorAll('.diff-note')];
+    if (drawn.map(item => item.textContent).join('\n') === texts.join('\n')) return;
+    for (const item of drawn) item.remove();
+    body.prepend(...texts.map(text => node('p', 'field-hint diff-note', text)));
   }
 
   function drawHead(part) {
@@ -635,6 +644,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       if (still(before) !== still(file)) reopen(part);
       if (still(file) && file.stamps && !sameState(part.stamps, file.stamps)) settle(part, file.stamps);
       drawHead(part);
+      drawNotes(part);
       if (diffs.children[at] !== part.section) diffs.insertBefore(part.section, diffs.children[at] || null);
       if (!near && !asks()) want(file.path);
     });
