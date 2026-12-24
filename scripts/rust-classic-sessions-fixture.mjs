@@ -145,7 +145,11 @@ export async function studio(t, {repository = true} = {}) {
       try { return text(name); } catch { return null; }
     };
     const old = now(), end = Date.now() + 20000;
-    while (now() === old) if (Date.now() > end) assert.fail(name + ' did not change');
+    // A request of the test may still have to open its connection.
+    while (now() === old) {
+      if (Date.now() > end) assert.fail(name + ' did not change');
+      await new Promise(resolve => setImmediate(resolve));
+    }
     child.kill('SIGKILL');
     await restart();
   };

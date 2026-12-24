@@ -237,7 +237,6 @@ test('an app that ends in the middle of an undo leaves nothing half way', async 
   assert.equal(run.status,'done',run.error);
   const changed = before();
   const undoing = undo(s,id,run.id).catch(() => {});
-  await new Promise(resolve => setTimeout(resolve,0));
   await s.crash('part-100.txt');
   await undoing;
 
