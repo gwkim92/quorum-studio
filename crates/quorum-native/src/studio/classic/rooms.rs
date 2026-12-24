@@ -804,6 +804,19 @@ fn state_of<'a>(r: &Value, current: &'a Value, open: &'a Value) -> &'a str {
         .unwrap_or("idle")
 }
 
+/// When the limit ends that made the list call this session failed. From then
+/// on the work can go on, and the page says that instead.
+fn limit_ends<'a>(current: &'a Value, open: &'a Value, state: &str) -> Option<&'a str> {
+    let failed = [current, open]
+        .into_iter()
+        .find(|run| ended_state(run).is_some_and(workflow::needs_user))
+        .filter(|_| state == "failed")?;
+    let outcome = &failed["outcome"];
+    outcome["resetAt"]
+        .as_str()
+        .filter(|_| outcome["cause"] == "quota")
+}
+
 /// When the user last asked for something here. What starts by itself, a note
 /// into a running run and everything that agents write do not count, so a list
 /// in this order only moves a session that the user has just used.
@@ -868,12 +881,16 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     };
     let state = state(r, &current, &open);
     let settled = settled(r, &current, &open, &state);
+    let limit = limit_ends(&current, &open, &state).map(|at| json!(at));
     let mut out = json!({"id":r["id"],"name":r["name"],"workspace":path,"demo":r["demo"]==true,
         "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
         "pendingPlan":pending_plan(r),"attention":attention,"state":state,"seen":seen,"settled":settled,
         "createdAt":r["createdAt"].as_str(),"updatedAt":at,"requestedAt":requested_at(r),"ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
     if open.is_object() {
         out["openRun"] = open;
+    }
+    if let Some(at) = limit {
+        out["resetAt"] = at;
     }
     if held > 0 {
         out["held"] = json!(held);
@@ -3257,6 +3274,34 @@ mod tests {
                 "{record}"
             );
         }
+    }
+
+    #[test]
+    fn a_session_stopped_by_a_limit_says_when_it_ends() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let s = entries[1].app.lock().unwrap();
+        let end = "2026-12-23T10:00:00Z";
+        let run = |id: &str, state: &str, cause: &str| {
+            json!({"id":id,"mode":"work","status":if state == "failed" { "error" } else { "done" },
+                "outcome":{"state":state,"cause":cause,"resetAt":end}})
+        };
+        let listed = |current: Value, open: Value| {
+            limit_ends(&current, &open, state_of(&json!({}), &current, &open)).map(str::to_owned)
+        };
+        let limit = run("a", "failed", "quota");
+        assert_eq!(listed(limit.clone(), Value::Null).as_deref(), Some(end));
+        // A question that was answered later does not hide it.
+        let answered = run("b", "answered", "");
+        assert_eq!(listed(answered, limit.clone()).as_deref(), Some(end));
+        // What came after it needs the user for another reason.
+        assert_eq!(listed(run("b", "failed", "timeout"), limit.clone()), None);
+        assert_eq!(listed(run("a", "unverified", "quota"), Value::Null), None);
+        assert_eq!(listed(json!({"status":"running"}), limit.clone()), None);
+        let mut room = json!({"id":"r","name":"R","messages":[],"tasks":[],"run":limit});
+        assert_eq!(summary(&s, &room)["resetAt"], end);
+        room["run"] = run("a", "failed", "timeout");
+        assert!(summary(&s, &room).get("resetAt").is_none());
     }
 
     #[test]

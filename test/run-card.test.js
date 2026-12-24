@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { RUN_ACTIONS, RUN_CAUSES, RUN_STATES, runStateKey } from '../public/run-state.js';
 import { checksText, createRunCards, goingOnLabel, legacyActions, legacyCause, replyTrouble, resetText, runCard } from '../public/run-card.js';
-import { withGa, withRo } from '../public/ui-format.js';
+import { withGa } from '../public/ui-format.js';
 import { cardPlaces, retryGroups, withRetryGroups } from '../public/feed-groups.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
@@ -34,7 +34,7 @@ test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파
   installDom(t);
   const { card } = mount(runCard(run({ outcome: unverified }), { current: true }));
   const text = card().textContent;
-  for (const part of ['완료 · 검증 안 됨', RUN_CAUSES.permission_tests.title, '할인이 상품 금액에만 적용된다', '확인하지 못했습니다', '파일 2개', '+6', '−1', '12개 통과 · 1개 건너뜀', '예전부터 실패하던 검사 2건']) {
+  for (const part of ['완료 · 검증 안 됨', '테스트를 허용하면 확인할 수 있습니다', '할인이 상품 금액에만 적용된다', 'npm test', '파일 2개', '+6', '−1', '12개 통과 · 1개 건너뜀', '예전부터 실패하던 검사 2건']) {
     assert.ok(text.includes(part), part);
   }
   assert.equal(card().querySelectorAll('.run-card-actions .primary').length, 1, '기본 버튼은 하나');
@@ -49,6 +49,24 @@ test('작업이 멈춘 결과에서는 테스트를 허용하고 남은 작업�
   const label = state => runCard(run({ outcome: outcome({ state, cause: 'permission_tests', actions }) }), { current: true }).actions[0].label;
   assert.equal(label('blocked'), '테스트 허용하고 이어서');
   assert.equal(label('unverified'), '테스트를 허용하고 확인');
+});
+
+test('검증 안 됨 카드는 테스트를 하지 못했다는 말을 되풀이하지 않는다', () => {
+  const card = (open, extra, options = { current: true }) => runCard(run({ outcome: { ...unverified, ...extra, open: open.map(item => ({ kind: 'requirement', command: '', ...item })) } }), options);
+  const items = (open, extra) => card(open, extra).open.map(item => [item.label, item.evidence, item.command]);
+  const label = '10MB보다 큰 이미지는 올릴 수 없다';
+  for (const evidence of ['테스트를 실행하지 못했습니다.', '테스트 실행 권한이 없어 확인하지 못했습니다.', '`npm test` 실행이 허용되지 않아 확인하지 못했습니다.', '테스트·빌드 실행이 허용되지 않았습니다.']) {
+    assert.deepEqual(items([{ label, evidence, command: 'npm test' }]), [[label, '', 'npm test']], evidence);
+  }
+  const told = '테스트를 실행하지 못했고, 코드에서는 20MB로 계산합니다.';
+  assert.deepEqual(items([{ label, evidence: told }]), [[label, told, '']], '다른 말이 있으면 그대로 둔다');
+  assert.deepEqual(items([{ label: '빌드 확인', evidence: '' }]), [['빌드 확인', '', '']], '확인할 일의 이름은 빼지 않는다');
+  assert.deepEqual(items([{ label: '요청한 작업', evidence: '테스트를 실행하지 못했습니다.', command: 'npm test' }]), [['', '', 'npm test']], '이름이 없으면 명령만 남긴다');
+  const bare = card([{ label: '요청한 작업', evidence: '테스트를 실행하지 못했습니다.' }]);
+  assert.deepEqual([bare.open, bare.detail], [[], ''], '남은 말이 없으면 항목도 두지 않는다');
+  assert.deepEqual(items([{ label, evidence: '테스트를 실행하지 못했습니다.' }], { cause: 'report_incomplete' }), [[label, '테스트를 실행하지 못했습니다.', '']], '첫 줄이 말하지 않은 까닭은 남긴다');
+  // 허용하는 버튼이 없으면 왜 확인하지 못했는지 말합니다.
+  for (const none of [card([], { actions: [{ id: 'accept' }] }), card([], {}, {}), card([], {}, { current: true, remote: true })]) assert.equal(none.title, RUN_CAUSES.permission_tests.title);
 });
 
 // 호스트는 고칠 점의 첫 문장을 제목(label)으로, 전체를 근거(evidence)로 보냅니다.
@@ -470,10 +488,11 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   const calls = [], past = new Date(Date.now() - 60_000).toISOString();
   const raw = "You've hit your session limit", actions = [{ id: 'switch_agent', primary: true }, { id: 'resume' }];
   const limited = (resetAt, extra = {}) => run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', code: 'QUOTA_LIMIT', resetAt, detail: raw, actions, ...extra }) });
-  const options = { current: true, canSettle: true, agents: ['codex', 'anti'] };
+  const options = { current: true, canSettle: true, agents: ['codex', 'anti'], limited: 'claude' };
   const { card } = mount(runCard(limited(past), options), async (action, id, { agent } = {}) => { calls.push([action.id, agent]); });
   const texts = selector => card().querySelectorAll(selector).map(item => item.textContent);
-  assert.deepEqual(texts('.run-card-title'), ['사용 한도가 풀려 이어서 진행할 수 있습니다']);
+  assert.deepEqual(texts('.run-card-title'), ['클로의 사용 한도가 풀렸습니다']);
+  assert.deepEqual([texts('.state-word'), card().querySelector('.state-mark').dataset.tone, card().dataset.state], [['이어서 가능'], 'attention', 'limit_over'], '이어갈 수 있는 일을 실패라고 하지 않는다');
   assert.deepEqual(texts('.run-card-actions button'), ['이어서 진행', '확인 필요에서 빼기']);
   assert.deepEqual(texts('.run-card-actions .primary'), ['이어서 진행']);
   assert.deepEqual(texts('.run-card-actions .text-button'), ['확인 필요에서 빼기'], '빼는 것은 이어가는 버튼처럼 보이지 않는다');
@@ -481,7 +500,7 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   // 제공사의 글과 다른 에이전트로 바꾸는 버튼은 자세히에 있습니다.
   assert.equal(card().querySelector('.run-card-detail'), null);
   assert.match(card().querySelector('.run-card-meta').textContent, /^제공사 메시지You've hit your session limit/u);
-  assert.deepEqual(texts('.run-card-links button').slice(0, 2), ['다른 에이전트로 이어서', '실행 기록 보기']);
+  assert.deepEqual(texts('.run-card-links button').slice(0, 2), ['다른 에이전트에게 넘겨 이어서', '실행 기록 보기']);
   await press(card(), 'switch_agent');
   assert.match(card().querySelector('.run-card-actions').textContent, /이어서 맡을 에이전트를 고르세요/u);
   card().querySelector('.run-card-actions').querySelector('button').click();
@@ -489,12 +508,16 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   assert.deepEqual(calls, [['switch_agent', 'codex']]);
 
   const before = runCard(limited(soon), options);
-  assert.deepEqual([before.title, before.provider], [RUN_CAUSES.quota.title, raw]);
+  assert.deepEqual([before.state, before.title, before.provider], ['failed', '클로의 ' + RUN_CAUSES.quota.title, raw]);
+  assert.equal(runCard(limited(soon), { ...options, limited: undefined }).title, RUN_CAUSES.quota.title, '누구의 한도인지 모르면 짐작하지 않는다');
   assert.deepEqual(before.actions.map(({ id, primary }) => [id, primary]), [['switch_agent', true], ['resume', false], ['settle', false]], '풀리기 전에는 바꾸는 것이 먼저다');
   assert.equal(runCard(limited(null), options).detail, raw, '언제 풀리는지 모르면 제공사의 글이 유일한 단서다');
   const alone = runCard(limited(past, { actions: [] }), options);
-  assert.deepEqual([alone.title, alone.next], ['사용 한도가 풀렸습니다', '요청을 다시 보내세요.']);
-  assert.equal(runCard(limited(past)).title, RUN_CAUSES.quota.title, '지난 실행의 까닭은 바꾸지 않는다');
+  assert.deepEqual([alone.title, alone.next], ['클로의 사용 한도가 풀렸습니다', '요청을 다시 보내세요.']);
+  const old = runCard(limited(past), { limited: 'claude' });
+  assert.deepEqual([old.state, old.title], ['failed', '클로의 ' + RUN_CAUSES.quota.title], '지난 실행의 상태와 까닭은 바꾸지 않는다');
+  // 결과를 보내지 않는 호스트의 까닭은 카드의 첫 줄과 같은 말입니다.
+  assert.equal(runCard({ id: 'old', status: 'error', error: 'QUOTA_LIMIT' }, { current: true, actions: [], reported: '사용 한도에 도달했습니다.', limited: 'claude' }).detail, '');
 });
 
 test('확인 필요에서 뺀 결과는 테두리 없이 다른 결과처럼 보이고, 이어갈 버튼은 남는다', () => {
@@ -608,18 +631,67 @@ test('카드 안에서 고르거나 그만두면 초점이 처음 누른 버튼�
   assert.equal(focused(), 'switch_agent');
 });
 
-test('초점이 있던 동작이 사라지면 같은 카드의 첫 동작으로, 동작이 없으면 카드로 옮긴다', t => {
+test('초점이 있던 동작이 사라지면 다른 동작이 아니라 카드로 옮긴다', t => {
   installDom(t);
   const { cards, card } = mount(runCard(run({ outcome: unverified }), { current: true }));
   card().querySelector('[data-action="accept"]').focus();
   const accepted = outcome({ state: 'accepted', files, actions: [{ id: 'view_changes' }, { id: 'undo' }] });
   cards.render(runCard(run({ outcome: accepted }), { current: true }));
-  assert.equal(document.activeElement, card().querySelector('[data-action="view_changes"]'));
+  assert.equal(document.activeElement, card(), '이어서 누른 Enter가 고르지 않은 일을 시작하지 않는다');
   cards.render(runCard(run({ outcome: outcome({ state: 'failed', cause: 'unknown' }) }), { current: true }));
-  assert.ok(card().contains(document.activeElement));
+  assert.equal(document.activeElement, card(), '카드에 있던 초점은 새 카드에 남는다');
   document.body.focus();
   cards.render(runCard(run({ outcome: accepted }), { current: true }));
   assert.equal(document.activeElement, document.body, '카드 밖의 초점은 건드리지 않는다');
+});
+
+// ‘확인 필요에서 빼기’를 두 번 누르거나 Enter를 누르고 있으면, 그 자리에 온 ‘이어서 진행’이 눌려 실행이 시작됐습니다.
+test('카드나 알림이 바뀐 직후의 누름과 누르고 있는 키는 받지 않는다', async t => {
+  installDom(t);
+  let time = 0;
+  const list = node('div');
+  document.body.append(list);
+  const cards = createRunCards({ node, button, act: async () => {}, now: () => time });
+  cards.guard(list);
+  const model = extra => runCard(run({ outcome: outcome({ state: 'failed', cause: 'timeout', actions: [{ id: 'resume', primary: true }, { id: 'discard_copy' }] }) }), { current: true, ...extra });
+  list.append(cards.render(model({ canSettle: true })));
+  const taken = async (event = {}) => {
+    let stopped = 0;
+    await list.dispatch('click', { isTrusted: true, stopPropagation() { stopped += 1; }, ...event });
+    return !stopped;
+  };
+  assert.equal(await taken(), true, '카드가 처음 놓인 것은 옮긴 것이 아니다');
+  time = 1000;
+  cards.render(model());
+  time = 1499;
+  assert.deepEqual([await taken(), await taken({ isTrusted: false })], [false, true], '손이나 키로 누른 것만 막는다');
+  time = 1500;
+  assert.equal(await taken(), true);
+  cards.moved();
+  assert.equal(await taken(), false, '알림이 끼어들거나 빠져도 카드가 움직인다');
+  // 되묻는 줄도 누른 버튼의 자리에 다른 버튼을 둡니다.
+  time = 3000;
+  await press(list.querySelector('.run-card'), 'discard_copy');
+  assert.equal(await taken(), false);
+  const held = async (target, event) => {
+    let kept = true;
+    await list.dispatch('keydown', { target, preventDefault() { kept = false; }, ...event });
+    return kept;
+  };
+  const card = list.querySelector('.run-card');
+  assert.deepEqual([await held(card, { key: 'Enter', repeat: true }), await held(card, { key: ' ', repeat: true })], [false, false]);
+  assert.deepEqual([await held(card, { key: 'Enter' }), await held(card, { key: 'ArrowDown', repeat: true }), await held(list, { key: 'Enter', repeat: true })], [true, true, true]);
+});
+
+test('처리하는 동안에는 되묻는 줄도 열지 않는다', async t => {
+  installDom(t);
+  let finish;
+  const { card } = mount(runCard(run({ outcome: outcome({ state: 'merge_pending', cause: 'merge_conflict', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy' }] }) }), { current: true }), () => new Promise(done => { finish = done; }));
+  const sent = press(card(), 'merge_retry');
+  await press(card(), 'discard_copy');
+  assert.equal(card().querySelector('.run-card-ask'), null);
+  finish();
+  await sent;
 });
 
 test('초점을 지키려고 끄지 않은 버튼도 잠긴 것으로 보인다', () => {
@@ -639,7 +711,7 @@ test('창을 닫은 뒤 초점이 사라졌으면 카드가 받고, 다른 곳�
   assert.equal(document.activeElement, card().querySelector('[data-action="view_changes"]'));
   document.body.focus();
   cards.focus('run-1', 'undo');
-  assert.equal(document.activeElement, card().querySelector('[data-action="commit"]'), '없는 동작이면 첫 동작');
+  assert.equal(document.activeElement, card(), '없는 동작이면 카드');
   const elsewhere = node('input');
   document.body.append(elsewhere);
   elsewhere.focus();
@@ -655,7 +727,7 @@ test('이어받을 에이전트가 하나면 묻지 않고 그 이름으로 바�
   const calls = [];
   const { card } = mount(runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', actions: [{ id: 'switch_agent', primary: true }] }) }), { current: true, agents: ['anti'] }),
     async (action, runId, options) => { calls.push([action.id, options.agent]); });
-  assert.equal(card().querySelector('[data-action="switch_agent"]').textContent, '안티로 이어서');
+  assert.equal(card().querySelector('[data-action="switch_agent"]').textContent, '안티에게 넘겨 이어서', '버튼은 무엇이 바뀌는지 말한다');
   await press(card(), 'switch_agent');
   assert.deepEqual(calls, [['switch_agent', 'anti']], '누가 이어받는지 호스트에도 알린다');
 });
@@ -690,8 +762,6 @@ test('버리는 동작은 카드 안에서 한 번 더 묻고, 이어받을 에�
   assert.equal(document.activeElement.textContent, '코덱', '고르기만 하는 질문은 첫 후보에서 시작한다');
   await card().querySelectorAll('.run-card-actions button').find(item => item.textContent === '안티').click();
   assert.deepEqual(calls.at(-1), ['switch_agent', 'anti']);
-  assert.equal(withRo('코덱'), '코덱으로');
-  assert.equal(withRo('클로'), '클로로');
   assert.deepEqual([withGa('코덱'), withGa('클로'), withGa('Codex')], ['코덱이', '클로가', 'Codex가']);
 });
 

@@ -36,7 +36,7 @@ test('review results, measured usage and evidence update in place through a fail
   assert.equal(panel.localName, 'details');
   const [label, progress, usage] = panel.firstElementChild.children;
   assert.equal(label.role, 'status');
-  assert.equal(label.textContent, '검토 2/4 통과 · 미확인 2건 · 요구사항 1/3 확인 · 브라우저 확인 필요');
+  assert.equal(label.textContent, '검토 2/4 통과 · 검증 안 됨 2건 · 요구사항 1/3 확인 · 브라우저 확인 필요');
   assert.deepEqual([progress.hidden, progress.value, progress.max], [false, 2, 4]);
   assert.equal(usage.textContent, '누적 1분 1초 · 보고된 비용 0.000041 USD');
   assert.equal(panel.lastElementChild.textContent, '토큰 입력 15,000 · 출력 740 · 테스트 2회 실행 · 테스트 결과 1건 재사용');
@@ -72,7 +72,7 @@ test('missing or malformed review data clears prior results and never invents pa
   renderReviewProgress(host, { id: 'two', reviewProgress: { passed: 4, total: 2, pending: 1 } });
   const [label, progress] = host.firstElementChild.firstElementChild.children;
   assert.equal(progress.hidden, true);
-  assert.equal(label.textContent, '검토 미확인 1건');
+  assert.equal(label.textContent, '검토 검증 안 됨 1건');
   for (const run of [undefined, {}, { reviewProgress: { passed: 0, total: 0, elapsedMs: 0, baseline: {}, requirements: {} } },
     { reviewProgress: { pending: -1, costUsd: NaN, inputTokens: '1', outputTokens: Infinity, browser: '<img>' } }]) {
     renderReviewProgress(host, run);
