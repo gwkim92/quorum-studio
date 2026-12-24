@@ -116,6 +116,29 @@ test('카드가 필요 없는 실행: 진행 중, 질문, 답변만 한 실행, 
   assert.ok(runCard(run({ outcome: outcome({ commits: [{ sha: 'abcdef1234', subject: '할인 수정' }] }) })), '커밋한 완료');
 });
 
+// 전체 권한을 켠 세션에서 npm publish처럼 막아 둔 명령 때문에 멈춰도 '이 작업에 필요한 권한이 없습니다'라고 했습니다.
+test('권한을 켜도 허용되지 않는 요청 때문에 멈췄으면 권한이 없다고 하지 않고, 이어가면 어떻게 되는지 알린다', t => {
+  installDom(t);
+  const forbidden = { kind: 'shell', request: 'npm publish', reason: 'forbidden', text: '보안을 위해 막아 둔 명령입니다.' };
+  const network = { kind: 'permissions', request: null, reason: 'network', text: '인터넷에 접속하는 요청은 허용하지 않습니다.' };
+  const stopped = (refusedRequests, actions = [{ id: 'resume', primary: true }], extra = {}) => runCard(run({ status: 'error', refusedRequests, outcome: outcome({ state: 'failed', cause: 'permission_full', actions }) }), { current: true, ...extra });
+  const closed = stopped([forbidden, network]);
+  assert.equal(closed.title, '허용할 수 없는 요청이 있어 멈췄습니다');
+  assert.equal(closed.next, '설정을 바꿔도 허용되지 않습니다. 이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', '기본 버튼이 있어도 적는다');
+  const { card } = mount(closed);
+  const [first, second] = card().querySelectorAll('.run-card-item');
+  assert.equal(first.textContent, '보안을 위해 막아 둔 명령입니다.npm publish');
+  assert.equal(second.textContent, '인터넷에 접속하는 요청은 허용하지 않습니다.', '비밀이 들어 있어 남기지 않은 요청은 까닭만 적는다');
+  assert.ok(!card().querySelector('.run-card-more').textContent.includes('npm publish'), '카드에 적은 요청을 자세히에서 되풀이하지 않는다');
+  assert.equal(stopped([forbidden], []).next, '설정을 바꿔도 허용되지 않습니다. 이 요청 없이 진행해 달라고 보내세요.');
+
+  // 하나라도 권한을 켜서 풀리면 권한이 없다는 말이 맞습니다.
+  const outside = { kind: 'shell', request: 'cat ../a', reason: 'outside', text: '작업 폴더 밖에서 실행하는 명령입니다.' };
+  for (const rows of [[], undefined, [outside], [forbidden, outside], [{ ...forbidden, reason: 'user' }], [{ ...forbidden, reason: '모르는 까닭' }]]) assert.equal(stopped(rows).title, RUN_CAUSES.permission_full.title);
+  assert.equal(stopped([forbidden], undefined, { enable: '전체 권한 허용하고 이어서' }).title, RUN_CAUSES.permission_full.title, '꺼진 권한이 따로 있으면 그 권한을 먼저 말한다');
+  assert.equal(runCard(run({ status: 'error', refusedRequests: [forbidden], outcome: outcome({ state: 'failed', cause: 'timeout' }) }), { current: true }).title, RUN_CAUSES.timeout.title, '다른 까닭으로 멈춘 실행');
+});
+
 // 바꿔 달라는 요청에 답변만 했거나, 커밋했다는데 커밋이 없는 것처럼 서버가 알리는 말은 카드가 없으면 어디에도 보이지 않습니다.
 test('바꾼 파일이 없어도 서버가 남긴 안내가 있으면 카드를 두고, 지난 실행에서도 남긴다', t => {
   installDom(t);
@@ -602,6 +625,12 @@ test('답변 하나의 문제는 받은 내용과 까닭으로 나누고, 코드
   const held = replyTrouble({ author: 'claude', text: '빌드를 실행해야 합니다.', taskStatus: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' });
   assert.deepEqual(held, { state: 'blocked', body: '빌드를 실행해야 합니다.', title: RUN_CAUSES.permission_tests.title });
   assert.equal(replyTrouble({ author: 'claude', text: '마쳤습니다.' }), null);
+  // 답변 아래 한 줄도 카드와 같은 까닭을 말합니다. 다른 에이전트의 요청은 이 답변의 까닭이 아닙니다.
+  const refused = agent => [{ agent, reason: 'forbidden', text: '보안을 위해 막아 둔 명령입니다.' }];
+  const entry = { author: 'codex', text: '', error: true, failure: { kind: 'permission', cause: 'permission_full' } };
+  assert.equal(replyTrouble(entry, refused('codex')).title, '허용할 수 없는 요청이 있어 멈췄습니다');
+  assert.equal(replyTrouble(entry, refused('claude')).title, RUN_CAUSES.permission_full.title);
+  assert.equal(replyTrouble({ ...held, author: 'claude', text: '빌드를 실행해야 합니다.', failure: null, taskStatus: 'blocked', blockedReason: 'permission' }, null).title, RUN_CAUSES.permission_full.title, '기록이 없는 답변');
   // 형식대로 쓰다가 끊긴 답은 글로 보이지 않고, 끝까지 쓴 JSON 답은 그대로 둔다.
   const cut = text => replyTrouble({ author: 'codex', text: text + '\n\n요청을 중단했습니다.', interrupted: true, failure: { kind: 'stopped' } }).body;
   assert.equal(cut('{"status":"done","message":"고쳤'), '');

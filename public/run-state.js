@@ -52,9 +52,12 @@ const resend = '요청을 다시 보내세요.';
 export const lookText = '바뀐 내용을 직접 확인하세요.';
 // 멈춘 까닭입니다. title은 카드 첫 줄, next는 기본 동작이 없을 때의 안내입니다.
 // again은 이어갈 버튼이 없을 때 next 대신 적는 안내입니다. again이 없는 까닭의 next는 그 버튼이 없어도 할 수 있는 일입니다.
+// always인 까닭의 안내는 버튼만으로는 알 수 없어 기본 동작이 있어도 적습니다.
 export const RUN_CAUSES = {
   permission_tests: { title: '테스트 실행이 허용되지 않아 확인하지 못했습니다', next: '테스트 실행을 허용하면 검토만 이어서 합니다.', again: '테스트 실행을 허용한 뒤 요청을 다시 보내세요.' },
   permission_full: { title: '이 작업에 필요한 권한이 없습니다', next: '필요한 권한을 허용한 뒤 이어서 진행하세요.', again: '필요한 권한을 허용한 뒤 요청을 다시 보내세요.' },
+  // 서버가 보내는 까닭은 permission_full입니다. 거절한 요청의 까닭을 보고 causeInfo가 나눕니다.
+  request_closed: { title: '허용할 수 없는 요청이 있어 멈췄습니다', next: '설정을 바꿔도 허용되지 않습니다. 이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '설정을 바꿔도 허용되지 않습니다. 이 요청 없이 진행해 달라고 보내세요.', always: true },
   unanswered: { title: '확인 요청에 답이 없어 멈췄습니다', next: '이어서 진행하세요.', again: resend },
   tests_unavailable: { title: '실행할 수 있는 테스트가 없어 확인하지 못했습니다', next: lookText },
   report_incomplete: { title: '검토 보고가 완전하지 않습니다', next: '검토만 다시 실행하세요.', again: resend },
@@ -176,7 +179,11 @@ export function needsLook(room) {
 
 // 일은 끝났고 확인만 남은 결과입니다. 까닭을 몰라도 '마치지 못했다'고 하면 상태 말(완료 · 미확인)과 어긋납니다.
 const unproven = { title: '결과를 확인하지 못했습니다', next: lookText };
-export function causeInfo(outcome) {
+// 세션의 권한을 모두 켜도 허용되지 않는 요청의 까닭입니다. 나머지(사용자의 거절, 꺼진 권한, 작업 폴더 밖 등)는 권한을 켜면 달라집니다.
+const closedReasons = new Set(['forbidden', 'hidden', 'network', 'too_long', 'invisible', 'unreadable', 'lookup', 'read_only', 'question', 'connector']);
+// refused는 그 실행이 허용하지 않은 요청(run.refusedRequests)입니다. 권한을 켜서 풀리는 것이 하나도 없으면 권한이 없다는 말은 사실이 아닙니다.
+export function causeInfo(outcome, refused) {
+  if (outcome?.cause === 'permission_full' && refused?.length && refused.every(({ reason }) => closedReasons.has(reason))) return RUN_CAUSES.request_closed;
   const cause = RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);
   return cause === RUN_CAUSES.unknown && outcome.state === 'unverified' ? unproven : cause;
 }

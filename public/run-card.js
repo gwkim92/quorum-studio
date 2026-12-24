@@ -51,11 +51,12 @@ function legacyOutcome(run, reported) {
 }
 
 // 실패하거나 보류된 답변 하나의 상태와 까닭입니다. 본문(받은 내용)과 오류 문구도 나눠 돌려줍니다. 문제가 없으면 null입니다.
-export function replyTrouble(entry) {
+// refused는 그 답변의 실행이 허용하지 않은 요청입니다.
+export function replyTrouble(entry, refused) {
   if (entry.pending || !(entry.failure || heldReply(entry))) return null;
   const { body, notice } = splitFailureText(entry);
   const code = entry.failure?.code || /\(([A-Z_]+)\)\s*$/u.exec(notice)?.[1];
-  const cause = causeInfo(entry.failure) || RUN_CAUSES[legacyCause({ ...entry, error: code })];
+  const cause = causeInfo(entry.failure, refused?.filter(({ agent }) => agent === entry.author)) || RUN_CAUSES[legacyCause({ ...entry, error: code })];
   const state = entry.interrupted && !entry.error ? 'stopped' : heldReply(entry) || isBlockedFailure(entry) ? 'blocked' : 'failed';
   const text = notice.replace(/\s*\([A-Z_]+\)\s*$/u, '');
   return { state, body: isCutReport(body) ? '' : body, title: cause === RUN_CAUSES.unknown && text ? text : cause.title };
@@ -224,7 +225,7 @@ export function openList({ outcome, request } = {}) {
 const goingOn = new Set(['resume', 'retry_review', 'fix_findings', 'switch_agent', 'allow_tests_retry', 'enable_retry', 'host_retry', 'merge_retry', 'restore_copy']);
 const macPermission = '권한은 Quorum을 실행 중인 Mac에서 허용하세요.';
 function nextText(cause, { state, resetAt }, list, files, { autoResume, remote }) {
-  if (!cause) return '';
+  if (!cause || !cause.always && list.some(({ primary }) => primary)) return '';
   if (remote && [RUN_CAUSES.permission_tests, RUN_CAUSES.permission_full].includes(cause)) return macPermission;
   // 한도가 풀리면 스스로 이어가므로 할 일이 없습니다. 이미 풀렸으면 바로 이어갈 수 있습니다.
   if (cause === RUN_CAUSES.quota && autoResume) return '';
@@ -253,13 +254,17 @@ export function runCard(run, { current = false, actions, committable = true, age
   const { list: allowed, macText } = reachable([...offered(run, { current, actions, committable, saved, enable }), ...settle], run, remote);
   const list = actionList(allowed, agents);
   if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
-  const cause = outcome.cause === 'stopped_user' ? null : causeInfo({ cause: outcome.cause, state });
+  const refused = run.refusedRequests || [];
+  // 켜야 할 권한(enable)이 따로 있으면 그 권한이 까닭입니다.
+  const cause = outcome.cause === 'stopped_user' ? null : causeInfo({ cause: outcome.cause, state }, enable ? [] : refused);
+  const refusedItems = refused.map(({ request, text }) => ({ label: text, evidence: '', command: request })).filter(item => item.label);
+  const stuck = cause === RUN_CAUSES.request_closed;
   // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
   const reasons = [outcome.detail, outcome.cause === 'unknown' ? reported : ''];
-  const open = openList(run);
+  const open = [...(stuck ? refusedItems : []), ...openList(run)];
   const title = titles[state] || cause?.title || '';
-  const primary = list.some(action => action.primary);
-  const advice = current && !primary ? nextText(cause, { state, resetAt: outcome.resetAt }, list, files, { autoResume, remote }) || (state === 'stopped' && files ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '') : '';
+  const kept = state === 'stopped' && files && !list.some(({ primary }) => primary) ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '';
+  const advice = current ? nextText(cause, { state, resetAt: outcome.resetAt }, list, files, { autoResume, remote }) || kept : '';
   return {
     runId: run.id, state, boxed: current && needsUser(state), busy, title,
     detail: open.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',
@@ -271,7 +276,7 @@ export function runCard(run, { current = false, actions, committable = true, age
       ...told, ...undoNotes(run, state, files, { current, list, told }),
     ].filter(Boolean),
     actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
-    refused: (run.refusedRequests || []).map(({ request, text }) => ({ label: text, command: request })).filter(item => item.label),
+    refused: stuck ? [] : refusedItems,
     code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
     way: (outcome.notes || []).filter(text => wayNotes.has(text)).join(' '),
   };

@@ -1706,7 +1706,7 @@ function renderMessageContent(item, entry, body) {
     taskOrder.hidden = !result?.order;
   }
   // 실패한 응답은 받은 내용만 본문에 두고, 까닭은 실행 카드(또는 답변 아래 한 줄)에 한 번만 적습니다.
-  const trouble = replyTrouble(entry);
+  const trouble = replyTrouble(entry, entry.failure && endedRun(entry.runId)?.refusedRequests);
   const text = trouble ? trouble.body : isUnreadableYet(entry) ? '' : entry.text || '';
   body.hidden = !text;
   const imageRun = agentIds.includes(entry.author) && !entry.pending && entry.runId && text.includes('[') ? entry.runId : '';
