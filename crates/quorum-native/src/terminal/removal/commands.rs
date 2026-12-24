@@ -1,18 +1,19 @@
 //! What each command of a simple text would delete or move. An option or a
-//! program that is not listed here has no reading.
+//! program that is not listed has no reading.
 use super::{
-    Removal, find,
+    Removal, find, git, known,
     places::Places,
-    text::{Command, Join, Word},
+    signs,
+    text::{Command, Join, Text, Word},
 };
 use std::path::{Path, PathBuf};
 
-type Checked = Result<(), Removal>;
+pub(super) type Checked = Result<(), Removal>;
 
 /// Where a command runs, and what the text has moved before it.
 pub(super) struct Turn<'a> {
     pub(super) places: &'a Places,
-    pub(super) folder: Option<&'a Path>,
+    folder: Option<&'a Path>,
     moved: &'a [PathBuf],
     /// An earlier command has deleted or moved something, so that what the
     /// disk shows now may be gone.
@@ -36,7 +37,7 @@ impl Turn<'_> {
     }
 
     /// One path or simple pattern that a command deletes or moves away.
-    fn goes(&self, word: &Word) -> Checked {
+    pub(super) fn goes(&self, word: &Word) -> Checked {
         let folder = self.folder()?;
         if let Some(at) = word.pattern {
             return self.is_known(&self.places.of_pattern(folder, &word.text, at)?);
@@ -45,18 +46,339 @@ impl Turn<'_> {
         self.is_known(&place)?;
         self.places.may_go(&place)
     }
+
+    /// The place of a name that a command does not take for itself, but for
+    /// what it leads to.
+    pub(super) fn target(&self, name: &str) -> Result<PathBuf, Removal> {
+        let place = self.places.find(self.folder()?, name, true)?;
+        self.is_known(&place)?;
+        self.places.may_change(&place)?;
+        Ok(place)
+    }
 }
 
-pub(super) fn check(commands: &[Command], folder: Option<&Path>, places: &Places) -> Checked {
+/// What a command does, as far as the text tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// It goes to another folder.
+    Leaves,
+    /// It deletes or moves files.
+    Moves,
+    /// It writes lines of the text to a file.
+    Writes,
+    /// It shows something, or makes a file or a folder.
+    Reads,
+    /// It starts what the project has set up, and gets only plain words.
+    Runs,
+    Other,
+}
+
+/// The name of a program without the folder of the system.
+fn program(command: &Command) -> &str {
+    let name = &command.words[0];
+    // Some shells take a name with this sign for a value.
+    if name.pattern.is_some() || name.open || name.text.contains('=') {
+        return "";
+    }
+    ["/bin/", "/usr/bin/"]
+        .iter()
+        .find_map(|folder| name.text.strip_prefix(folder))
+        .unwrap_or(&name.text)
+}
+
+fn kind(command: &Command) -> Kind {
+    let (name, words) = (program(command), &command.words[1..]);
+    if writes(command).is_some() {
+        return Kind::Writes;
+    }
+    if command.file.is_some() || command.lines.is_some() {
+        return Kind::Other;
+    }
+    match name {
+        "rm" | "rmdir" | "unlink" | "mv" => Kind::Moves,
+        "find" if words.iter().any(|word| word.text == "-delete") => Kind::Moves,
+        "find" if find::shows(words) => Kind::Reads,
+        "git" if git::moves(words) => Kind::Moves,
+        "cd" if words.len() == 1 => Kind::Leaves,
+        name if known::reads(name, words) => Kind::Reads,
+        name if known::runs(name, words) => Kind::Runs,
+        _ => Kind::Other,
+    }
+}
+
+/// `cat > file` and `tee file` with the lines for it in the text itself
+fn writes(command: &Command) -> Option<(&Word, &str)> {
+    let words = &command.words[1..];
+    let lines = command.lines.as_deref()?;
+    let file = match (program(command), &command.file, words) {
+        ("cat", Some(file), []) => file,
+        ("tee", None, [file]) => file,
+        ("tee", None, [option, file]) if option.text == "-a" => file,
+        _ => return None,
+    };
+    Some((file, lines))
+}
+
+/// Words of a shell itself that can give another meaning to what stands behind
+/// them. The empty one stands for a name that the text does not tell.
+const OF_THE_SHELL: [&str; 73] = [
+    "",
+    "-",
+    ".",
+    "alias",
+    "autoload",
+    "bind",
+    "bindkey",
+    "builtin",
+    "case",
+    "command",
+    "coproc",
+    "declare",
+    "disable",
+    "do",
+    "elif",
+    "else",
+    "emulate",
+    "enable",
+    "eval",
+    "exec",
+    "export",
+    "fc",
+    "float",
+    "for",
+    "foreach",
+    "function",
+    "functions",
+    "getln",
+    "getopts",
+    "hash",
+    "help",
+    "history",
+    "if",
+    "integer",
+    "let",
+    "limit",
+    "local",
+    "mapfile",
+    "nocorrect",
+    "noglob",
+    "popd",
+    "print",
+    "printf",
+    "private",
+    "pushd",
+    "pushln",
+    "read",
+    "readarray",
+    "readonly",
+    "rehash",
+    "repeat",
+    "select",
+    "set",
+    "setopt",
+    "shift",
+    "shopt",
+    "source",
+    "then",
+    "time",
+    "trap",
+    "typeset",
+    "ulimit",
+    "umask",
+    "unalias",
+    "unfunction",
+    "unhash",
+    "unset",
+    "unsetopt",
+    "until",
+    "vared",
+    "while",
+    "zle",
+    "zmodload",
+];
+
+/// One command, or several of which each one feeds the next.
+struct Stage<'a> {
+    commands: &'a [Command],
+    kind: Kind,
+    /// It writes lines with a sign to a file.
+    keeps_a_sign: bool,
+}
+
+fn stages(commands: &[Command]) -> Vec<Stage<'_>> {
+    commands
+        .chunk_by(|_, next| next.join == Join::Fed)
+        .map(|commands| {
+            let kinds: Vec<Kind> = commands.iter().map(kind).collect();
+            let shown = kinds[1..].iter().all(|kind| *kind == Kind::Reads);
+            let kind = match kinds[0] {
+                kind if kinds.len() == 1 => kind,
+                kind @ (Kind::Reads | Kind::Runs) if shown => kind,
+                _ => Kind::Other,
+            };
+            let lines = writes(&commands[0]).map(|(_, lines)| lines);
+            Stage {
+                commands,
+                kind,
+                keeps_a_sign: kind == Kind::Writes && lines.is_some_and(signs::found),
+            }
+        })
+        .collect()
+}
+
+impl Stage<'_> {
+    fn join(&self) -> Join {
+        self.commands[0].join
+    }
+
+    /// The commands of which nobody here can tell what they do with their
+    /// words, or with those of the commands before them.
+    fn unknown(&self) -> &[Command] {
+        if self.kind != Kind::Other {
+            return &[];
+        }
+        let known = self.commands.iter().rev();
+        let known = known.take_while(|command| kind(command) == Kind::Reads);
+        &self.commands[..self.commands.len() - known.count()]
+    }
+}
+
+/// Everything that has to be free of a sign, as the shell would read it.
+fn unknown(text: &Text<'_>, stages: &[Stage<'_>]) -> Option<String> {
+    let mut found = String::new();
+    let mut add = |command: &Command| {
+        let words = command.words.iter().map(|word| word.text.as_str());
+        let words: Vec<&str> = words.collect();
+        found.push_str(&format!("\n{}\n{}", command.raw, words.join(" ")));
+    };
+    stages.iter().flat_map(Stage::unknown).for_each(&mut add);
+    let rest = text.rest.map_or("", |(_, rest)| rest);
+    if found.is_empty() && text.rest.is_none() {
+        return None;
+    }
+    let mut found = format!("{}{found}\n{rest}", text.values);
+    // Where something runs texts, a sentence can be a command as well.
+    if signs::runs_texts(&found) {
+        for command in text.commands.iter() {
+            found.push_str(&format!("\n{}", command.raw));
+        }
+    }
+    Some(found)
+}
+
+pub(super) fn check(text: &Text<'_>, folder: Option<&Path>, places: &Places) -> Checked {
+    let unclear = Err(Removal::Unclear);
+    if text.commands.is_empty() || text.rest.is_some_and(|(_, rest)| rest.trim().is_empty()) {
+        return unclear;
+    }
+    // Nobody has filled in the values there.
+    let has_values = !text.values.is_empty();
+    if text
+        .rest
+        .is_some_and(|(_, rest)| has_values && rest.contains('$'))
+    {
+        return unclear;
+    }
+    let stages = stages(&text.commands);
+    if unknown(text, &stages).is_some_and(|unknown| signs::found(&unknown)) {
+        return unclear;
+    }
+    let is_known = |stage: &Stage<'_>| stage.kind != Kind::Other;
+    let last_known = stages.iter().rposition(is_known).unwrap_or(0);
+    let changes_names = |stage: &Stage<'_>| {
+        !is_known(stage)
+            && stage
+                .commands
+                .iter()
+                .any(|command| OF_THE_SHELL.contains(&program(command)))
+    };
+    if stages[..last_known].iter().any(changes_names) {
+        return unclear;
+    }
+    // Nothing that starts behind such lines may be what they are for, and they
+    // may not get to another file, either.
+    let quiet = |stage: &Stage<'_>| {
+        let command = &stage.commands[0];
+        let of_git = command.words.get(1).map(|word| word.text.as_str());
+        matches!(stage.kind, Kind::Reads | Kind::Moves | Kind::Writes)
+            && match program(command) {
+                "cp" | "mv" => false,
+                "git" => of_git != Some("mv"),
+                _ => true,
+            }
+    };
+    if let Some(at) = stages.iter().position(|stage| stage.keeps_a_sign) {
+        if text.rest.is_some() || !stages[at..].iter().all(quiet) {
+            return unclear;
+        }
+    }
+    let counts = |stage: &Stage<'_>| stage.kind == Kind::Moves || stage.keeps_a_sign;
+    let Some(last) = stages.iter().rposition(counts) else {
+        return Ok(());
+    };
+    let (front, tail) = stages.split_at(last + 1);
+    // What comes behind the last one starts when it is done.
+    let next = tail.first().map(Stage::join);
+    let next = next.or(text.rest.map(|(join, _)| join));
+    let goes_on = !matches!(next, Some(Join::IfFailed));
+    let at_once = text
+        .rest
+        .is_some_and(|(join, rest)| join != Join::Always && has_a_background(rest));
+    let in_line = front.iter().all(|stage| stage.join() != Join::IfFailed);
+    if !goes_on || at_once || !in_line {
+        return unclear;
+    }
+    one_by_one(front, folder, places)
+}
+
+/// Whether a part of a text can run beside what stands in front of it.
+fn has_a_background(rest: &str) -> bool {
+    let rest = rest.replace("&&", "").replace(">&", "").replace("&>", "");
+    rest.contains('&')
+}
+
+/// Programs that may stand beside `rm`, `rmdir` and `mv` where only these are
+/// allowed. None of them shows what a file holds.
+const BESIDE: [&str; 9] = [
+    "mkdir", "touch", "ls", "echo", "pwd", "true", ":", "test", "[",
+];
+
+/// Whether every word names something in or below the folder.
+fn stays(command: &Command) -> bool {
+    command.words[1..]
+        .iter()
+        .all(|word| !word.open && !word.text.starts_with(['/', '~']) && !word.text.contains(".."))
+}
+
+/// Whether a text deletes and moves with `rm`, `rmdir` and `mv` alone, one
+/// after the other, and stays in the folder in which it starts to.
+pub(super) fn only_moves(text: &Text<'_>) -> bool {
+    let stages = stages(&text.commands);
+    text.rest.is_none()
+        && stages.iter().enumerate().all(|(at, stage)| {
+            let name = program(&stage.commands[0]);
+            stage.commands.len() == 1
+                && match stage.kind {
+                    Kind::Leaves => at == 0,
+                    Kind::Moves => matches!(name, "rm" | "rmdir" | "mv"),
+                    Kind::Reads => BESIDE.contains(&name) && stays(&stage.commands[0]),
+                    Kind::Writes | Kind::Runs | Kind::Other => false,
+                }
+        })
+}
+
+fn one_by_one(stages: &[Stage<'_>], folder: Option<&Path>, places: &Places) -> Checked {
     let started = folder.and_then(|folder| folder.canonicalize().ok());
     let mut folders = vec![started.clone()];
-    let mut commands = commands;
-    if let Some((first, rest)) = commands.split_first() {
-        if let ["cd", target] = texts(first).as_slice() {
-            let joined = rest.first().is_none_or(|next| next.join == Join::IfDone);
-            if !joined || first.words[1].pattern.is_some() {
+    let mut stages = stages;
+    if let Some((first, rest)) = stages.split_first() {
+        if first.kind == Kind::Leaves {
+            let joined = rest.first().is_none_or(|next| next.join() == Join::IfDone);
+            let target = &first.commands[0].words[1];
+            if !joined || target.pattern.is_some() || target.open || target.escaped {
                 return Err(Removal::Unclear);
             }
+            let target = &target.text;
             // The shell of the agent could look for the folder elsewhere.
             let looked_up = !target.starts_with(['/', '.']);
             if looked_up && std::env::var_os("CDPATH").is_some() || target.starts_with(['-', '+']) {
@@ -64,15 +386,18 @@ pub(super) fn check(commands: &[Command], folder: Option<&Path>, places: &Places
             }
             let from = started.as_deref().ok_or(Removal::Unclear)?;
             folders = vec![Some(places.folder(from, target)?)];
-            commands = rest;
+            stages = rest;
         }
     }
     let mut moved = Vec::new();
     let mut changed = false;
-    for (at, command) in commands.iter().enumerate() {
+    for (at, stage) in stages.iter().enumerate() {
         // This one runs in the old folder if the first command has failed.
-        if at > 0 && command.join == Join::Always && folders[0] != started {
+        if at > 0 && stage.join() == Join::Always && folders[0] != started {
             folders = vec![folders.remove(0), started.clone()];
+        }
+        if stage.kind == Kind::Reads {
+            continue;
         }
         let mut comes = Vec::new();
         for folder in &folders {
@@ -82,48 +407,50 @@ pub(super) fn check(commands: &[Command], folder: Option<&Path>, places: &Places
                 moved: &moved,
                 changed,
             };
-            comes.extend(one(command, &turn)?);
+            comes.extend(one(stage, &turn)?);
         }
         moved.extend(comes);
-        changed |= !is_harmless(command);
+        changed |= stage.kind == Kind::Moves;
     }
     Ok(())
 }
 
-fn texts(command: &Command) -> Vec<&str> {
-    command.words.iter().map(|w| w.text.as_str()).collect()
-}
-
 /// Check one command. Returns the names that it gives to what it moves.
-fn one(command: &Command, turn: &Turn<'_>) -> Result<Vec<PathBuf>, Removal> {
-    let (name, words) = command.words.split_first().ok_or(Removal::Unclear)?;
-    if name.pattern.is_some() {
+fn one(stage: &Stage<'_>, turn: &Turn<'_>) -> Result<Vec<PathBuf>, Removal> {
+    let command = &stage.commands[0];
+    // A place has to stand there as it is.
+    let uncertain = |word: &Word| word.open || word.escaped;
+    if command.words.iter().chain(&command.file).any(uncertain) {
         return Err(Removal::Unclear);
     }
-    let program = ["/bin/", "/usr/bin/"]
-        .iter()
-        .find_map(|folder| name.text.strip_prefix(folder))
-        .unwrap_or(&name.text);
-    let checked = match program {
-        "rm" => rm(words, turn),
-        "rmdir" => {
+    let words = &command.words[1..];
+    let checked = match (stage.kind, program(command)) {
+        (Kind::Writes, _) => write(command, turn),
+        (Kind::Moves, "rm") => rm(words, turn),
+        (Kind::Moves, "rmdir") => {
             let (_, paths) = options(words, |option| option == "-v")?;
             all(paths, turn)
         }
-        "unlink" => match words {
+        (Kind::Moves, "unlink") => match words {
             [path] if !path.text.starts_with('-') && path.pattern.is_none() => turn.goes(path),
             _ => Err(Removal::Unclear),
         },
-        "mv" => return mv(words, turn),
-        "find" => find::check(words, turn),
-        "git" => git(words, turn),
-        _ => harmless(program, words),
+        (Kind::Moves, "mv") => {
+            let (_, paths) = options(words, |option| letters(option, "finv"))?;
+            return mv(paths, turn);
+        }
+        (Kind::Moves, "find") => find::check(words, turn),
+        (Kind::Moves, "git") => return git::check(words, turn),
+        _ => Err(Removal::Unclear),
     };
     checked.map(|()| Vec::new())
 }
 
 /// The options in front, all of which are `known`, and what they are for.
-fn options(words: &[Word], known: impl Fn(&str) -> bool) -> Result<(&[Word], &[Word]), Removal> {
+pub(super) fn options(
+    words: &[Word],
+    known: impl Fn(&str) -> bool,
+) -> Result<(&[Word], &[Word]), Removal> {
     let is_option = |word: &Word| word.text.starts_with('-') && word.text.len() > 1;
     let count = words.iter().take_while(|word| is_option(word)).count();
     let (mut options, mut paths) = words.split_at(count);
@@ -140,13 +467,13 @@ fn options(words: &[Word], known: impl Fn(&str) -> bool) -> Result<(&[Word], &[W
 }
 
 /// Whether an option consists of these letters.
-fn letters(option: &str, known: &str) -> bool {
+pub(super) fn letters(option: &str, known: &str) -> bool {
     option
         .strip_prefix('-')
         .is_some_and(|given| !given.is_empty() && given.chars().all(|c| known.contains(c)))
 }
 
-fn all(paths: &[Word], turn: &Turn<'_>) -> Checked {
+pub(super) fn all(paths: &[Word], turn: &Turn<'_>) -> Checked {
     if paths.is_empty() {
         return Err(Removal::Unclear);
     }
@@ -161,16 +488,14 @@ fn rm(words: &[Word], turn: &Turn<'_>) -> Checked {
     all(paths, turn)
 }
 
-fn mv(words: &[Word], turn: &Turn<'_>) -> Result<Vec<PathBuf>, Removal> {
-    let (_, paths) = options(words, |option| letters(option, "finv"))?;
+/// The paths of a move, the last of which is where the others go.
+pub(super) fn mv(paths: &[Word], turn: &Turn<'_>) -> Result<Vec<PathBuf>, Removal> {
     let (target, sources) = paths.split_last().ok_or(Removal::Unclear)?;
     all(sources, turn)?;
     if target.pattern.is_some() {
         return Err(Removal::Unclear);
     }
-    let place = turn.places.find(turn.folder()?, &target.text, true)?;
-    turn.is_known(&place)?;
-    turn.places.may_change(&place)?;
+    let place = turn.target(&target.text)?;
     if !place.is_dir() {
         // An earlier command of the text can make the folder.
         turn.places.may_go(&place)?;
@@ -192,108 +517,14 @@ fn mv(words: &[Word], turn: &Turn<'_>) -> Result<Vec<PathBuf>, Removal> {
     Ok(names)
 }
 
-fn git(words: &[Word], turn: &Turn<'_>) -> Checked {
-    let Some((first, rest)) = words.split_first() else {
-        return Err(Removal::Unclear);
-    };
-    match first.text.as_str() {
-        "clean" => git_clean(rest, turn),
-        "status" | "diff" | "log" | "show" | "rev-parse" | "ls-files" | "add" => {
-            let starts = |word: &Word| {
-                ["--ext", "--textconv", "--output"]
-                    .iter()
-                    .any(|option| word.text.starts_with(option))
-            };
-            (!rest.iter().any(starts))
-                .then_some(())
-                .ok_or(Removal::Unclear)
-        }
-        _ => Err(Removal::Unclear),
-    }
-}
-
-fn git_clean(words: &[Word], turn: &Turn<'_>) -> Checked {
-    let mut forced = 0;
-    let (given, paths) = options(words, |option| {
-        letters(option, "fdxXnq") || matches!(option, "--force" | "--dry-run" | "--quiet")
-    })?;
-    for option in given {
-        forced += match option.text.as_str() {
-            "--force" => 1,
-            text if text.starts_with("--") => 0,
-            text => text.matches('f').count(),
-        };
-    }
-    // Forced twice it deletes other repositories as well.
-    if forced > 1 || !own_tree(turn.folder()?) {
+/// The lines are no command as long as nothing runs the file by itself.
+fn write(command: &Command, turn: &Turn<'_>) -> Checked {
+    let (file, _) = writes(command).ok_or(Removal::Unclear)?;
+    if file.pattern.is_some() || file.text.starts_with('-') {
         return Err(Removal::Unclear);
     }
-    turn.places.may_change(turn.folder()?)?;
-    turn.is_known(turn.folder()?)?;
-    paths.iter().try_for_each(|path| {
-        // Git has patterns of its own.
-        let plain = path.pattern.is_none() && !path.text.contains([':', '*', '?', '[', '\\']);
-        if !plain {
-            return Err(Removal::Unclear);
-        }
-        let place = turn.places.find(turn.folder()?, &path.text, true)?;
-        turn.is_known(&place)?;
-        turn.places.may_change(&place)
-    })
-}
-
-/// Whether Git works in the files around this folder and nowhere else.
-fn own_tree(folder: &Path) -> bool {
-    let elsewhere = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"];
-    if elsewhere
-        .iter()
-        .any(|name| std::env::var_os(name).is_some())
-    {
-        return false;
-    }
-    let Some(git) = folder
-        .ancestors()
-        .map(|folder| folder.join(".git"))
-        .find(|git| git.symlink_metadata().is_ok())
-    else {
-        return true;
-    };
-    if git.is_file() {
-        return true;
-    }
-    std::fs::read_to_string(git.join("config"))
-        .is_ok_and(|config| !config.to_ascii_lowercase().contains("worktree"))
-}
-
-fn is_harmless(command: &Command) -> bool {
-    let Some((name, words)) = command.words.split_first() else {
-        return true;
-    };
-    harmless(&name.text, words).is_ok()
-}
-
-/// Programs that neither make a link nor start anything of the project.
-fn harmless(program: &str, words: &[Word]) -> Checked {
-    let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
-    let option = |start: &str| texts.iter().any(|text| text.starts_with(start));
-    let harmless = match program {
-        "mkdir" | "touch" | "ls" | "echo" | "cat" | "pwd" | "true" | ":" | "test" | "head"
-        | "tail" | "wc" | "grep" | "diff" | "cmp" | "du" | "df" | "stat" | "file" | "date"
-        | "basename" | "dirname" | "sleep" | "chmod" => true,
-        "[" => texts.last() == Some(&"]"),
-        // It can set a variable.
-        "printf" => !texts.first().is_some_and(|text| text.starts_with('-')),
-        "rg" => !option("--pre") && !option("--hostname-bin"),
-        // Copies of whole folders bring their links along.
-        "cp" => words
-            .iter()
-            .all(|word| !word.text.starts_with('-') || letters(&word.text, "finvp")),
-        "set" => matches!(
-            texts.as_slice(),
-            ["-e" | "-u" | "-x" | "-eu" | "-ex" | "-eux"]
-                | ["-euo" | "-eo" | "-euxo" | "-o", "pipefail"]
-        ),
-        _ => false,
-    };
-    harmless.then_some(()).ok_or(Removal::Unclear)
+    let place = turn.places.find(turn.folder()?, &file.text, true)?;
+    turn.is_known(&place)?;
+    let kept = turn.places.keeps_a_text(&place);
+    kept.then_some(()).ok_or(Removal::Unclear)
 }

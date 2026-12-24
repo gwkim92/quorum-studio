@@ -1,6 +1,7 @@
 use super::{Removal::*, *};
 use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
+mod forms;
 mod usual;
 mod wrapped;
 
@@ -68,6 +69,15 @@ impl Files {
 
     fn asks(&self, command: &str) -> Option<Removal> {
         self.asks_in(Some(&self.project), command)
+    }
+
+    /// These have a sign and wait for the user. All the others are listed
+    /// together.
+    #[track_caller]
+    fn wait(&self, commands: &[&str]) {
+        let silent = |command: &&&str| self.asks(command) != Some(Unclear);
+        let silent: Vec<_> = commands.iter().filter(silent).collect();
+        assert!(silent.is_empty(), "{silent:#?}");
     }
 
     #[track_caller]
@@ -142,9 +152,13 @@ fn a_text_without_a_deletion_is_never_a_question() {
     let files = Files::new();
     for command in usual::WITHOUT {
         assert_eq!(files.asks(command), None, "{command}");
-        // It does not matter where it runs, either.
-        assert_eq!(files.asks_in(None, command), None, "{command}");
+        // It does not matter where it runs, either, unless it writes about a
+        // deletion to a file.
+        let written = command.contains("<<") && mentions_removal(command);
+        let expected = written.then_some(Unclear);
+        assert_eq!(files.asks_in(None, command), expected, "{command}");
     }
+    assert!(usual::WITHOUT.len() >= 200);
 }
 
 #[test]
@@ -415,8 +429,6 @@ fn an_option_that_is_not_listed_waits_for_the_user() {
             "git -C web clean -fd",
             "git --git-dir=x clean -fd",
             "git --work-tree /srv clean -fd",
-            "git rm a.txt",
-            "git mv a.txt b.txt",
             "git worktree remove x",
             "./rm a.txt",
             "/usr/local/bin/rm a.txt",
@@ -450,6 +462,18 @@ fn other_programs_that_delete_wait_for_the_user() {
             "tar czf x.tgz --remove-files src",
             "zip -m x.zip a.txt",
             "zip -rm x.zip src",
+            "gio trash a.txt",
+            "gio remove a.txt",
+            "gio move a.txt ../outside/",
+            "ls && gio rename a.txt b.txt",
+            "autoload zmv; zmv '(*).a' '$1.b'",
+            "mmv '*.a' '#1.b'",
+            "qmv src",
+            "ls | vidir -",
+            "trash-rm a.txt",
+            "trash-empty",
+            "rmtrash a.txt",
+            "safe-rm -rf ../outside",
             "fd -L kept -x rm",
             "fd -e log -X rm",
             "rg -L --files | xargs rm",
@@ -480,6 +504,13 @@ fn a_deletion_in_a_program_text_waits_for_the_user() {
             "python3 -c \"import pathlib as p; p.Path('a').replace('b')\"",
             "python3 -c \"import os; os.replace('a', 'b')\"",
             "python3 - <<'EOF'\nimport shutil\nshutil.move('a', 'b')\nEOF",
+            "python3 -c \"from os import replace; replace('a', 'b')\"",
+            "python3 -c \"from os import getcwd, replace as r; r('a', 'b')\"",
+            "python3 - <<'EOF'\nfrom os import (\n  getcwd,\n  replace,\n)\nreplace('a', 'b')\nEOF",
+            "python3 -c \"import os as o; o.replace('a', 'b')\"",
+            "python3 -c \"import sys, os as o; o.replace('a', 'b')\"",
+            "python3 -c \"import os; (os).replace('a', 'b')\"",
+            "python3 -c \"import os; getattr(os, 'replace')('a', 'b')\"",
             "node -e \"require('fs').rmSync('dist', {recursive: true})\"",
             "node -e \"fs.unlinkSync('a.txt')\"",
             "node -e \"process.chdir('..'); require('fs').promises.rm('x')\"",
@@ -492,6 +523,22 @@ fn a_deletion_in_a_program_text_waits_for_the_user() {
             "perl -e 'rename \"a\", \"b\"'",
             "ruby -e 'File.delete(\"a.txt\")'",
             "ruby -rfileutils -e 'FileUtils.rm_rf(\"dist\")'",
+            "ruby -e 'File::delete(\"a.txt\")'",
+            "ruby -e 'File::rename \"a\", \"b\"'",
+            "ruby -e 'File::unlink \"a\"'",
+            "ruby -e 'Dir::delete \"src/empty\"'",
+            "ruby -e 'Dir::rmdir \"src/empty\"'",
+            "ruby -e 'Dir::unlink \"src/empty\"'",
+            "ruby -rpathname -e 'Pathname.new(\"a.txt\").delete'",
+            "ruby -rpathname -e 'Pathname(\"a.txt\").rename(\"b\")'",
+            "dart run x.dart <<'EOF'\nFile('a.txt').deleteSync();\nEOF",
+            "kotlinc -e 'java.io.File(\"dist\").deleteRecursively()'",
+            "jshell - <<'EOF'\nFiles.deleteIfExists(p)\nEOF",
+            "jshell - <<'EOF'\nFiles.delete(p)\nEOF",
+            "jshell - <<'EOF'\nFiles.move(p, q)\nEOF",
+            "csharp -e 'File.Move(\"a\", \"b\")'",
+            "csharp -e 'Directory.Delete(\"dist\", true)'",
+            "csharp -e 'Directory.Move(\"a\", \"b\")'",
             "php -r 'unlink(\"a.txt\");'",
             "bash -c 'rm -rf dist'",
             "sh -c \"cd .. && rm -rf x\"",

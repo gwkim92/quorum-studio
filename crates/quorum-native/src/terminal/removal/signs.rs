@@ -2,7 +2,7 @@
 //! without reading the text as a shell would, so nothing can hide one.
 
 /// Programs that delete or move files, wherever their name stands.
-const PROGRAMS: [&str; 15] = [
+const PROGRAMS: [&str; 23] = [
     "rm",
     "rmdir",
     "unlink",
@@ -18,6 +18,14 @@ const PROGRAMS: [&str; 15] = [
     "gmv",
     "gshred",
     "move-item",
+    "zmv",
+    "mmv",
+    "qmv",
+    "vidir",
+    "trash-rm",
+    "trash-empty",
+    "rmtrash",
+    "safe-rm",
 ];
 /// These are also usual words. They count where a command can start.
 const WORDS: [&str; 5] = ["trash", "rename", "del", "erase", "remove-item"];
@@ -39,7 +47,7 @@ const RUNS_TEXTS: [&str; 12] = [
     "sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "trap", "alias", "ssh", "su", "perl",
 ];
 /// Names in a program text that say it by themselves.
-const NAMES: [&str; 20] = [
+const NAMES: [&str; 23] = [
     "rmtree",
     "removedirs",
     "rmsync",
@@ -60,6 +68,9 @@ const NAMES: [&str; 20] = [
     "rm_rf",
     "rm_r",
     "rm_f",
+    "deletesync",
+    "deleterecursively",
+    "deleteifexists",
 ];
 /// Calls that delete or move a file if their name is not a part of another.
 const CALLS: [&str; 7] = [
@@ -85,7 +96,7 @@ const PAIRS: [(&str, &[&str]); 10] = [
     ("filemanager", &["remove", "move", "removeitem", "moveitem"]),
 ];
 /// The same with the exact way in which they stand together.
-const PHRASES: [&str; 10] = [
+const PHRASES: [&str; 22] = [
     "file.delete",
     "file.rename",
     "file.unlink",
@@ -96,7 +107,21 @@ const PHRASES: [&str; 10] = [
     "fs::remove",
     "file::copy",
     "os.replace",
+    "(os).replace",
+    "file::delete",
+    "file::rename",
+    "file::unlink",
+    "dir::delete",
+    "dir::rmdir",
+    "dir::unlink",
+    "file.move",
+    "files.delete",
+    "files.move",
+    "directory.delete",
+    "directory.move",
 ];
+/// What a path of Ruby can do with its file.
+const OF_A_PATH: [&str; 4] = ["delete", "rename", "unlink", "rmdir"];
 
 pub(super) fn found(text: &str) -> bool {
     let text = text.replace("\\\r\n", "").replace("\\\n", "");
@@ -140,16 +165,21 @@ fn spells_letters(text: &str) -> bool {
     })
 }
 
+/// Whether a program in this text runs another text as commands.
+pub(super) fn runs_texts(text: &str) -> bool {
+    words(text).any(|word| RUNS_TEXTS.contains(&base(word)))
+}
+
 fn runs_a_program(text: &str) -> bool {
     // Every place where a shell could start a command begins a new piece.
     let starts = |c: char| ";&|(){}`\n\r".contains(c);
     let quote = |c: char| matches!(c, '\'' | '"');
     // A quoted text starts with a command only if something runs it.
-    let runs_texts = words(text).any(|word| RUNS_TEXTS.contains(&base(word)));
+    let runs_texts = runs_texts(text);
     zips_away(text)
         || text
             .split(|c| starts(c) || quote(c))
-            .any(|piece| names_one(piece) || git(piece, text))
+            .any(|piece| names_one(piece) || git(piece, text) || gio(piece))
         || text
             .split(|c| starts(c) || runs_texts && quote(c))
             .any(first)
@@ -215,6 +245,13 @@ fn git(piece: &str, text: &str) -> bool {
     }
 }
 
+/// `gio trash` and its like
+fn gio(piece: &str) -> bool {
+    let mut words = words(piece).map(base);
+    words.any(|word| word == "gio")
+        && words.any(|word| matches!(word, "trash" | "remove" | "move" | "rename"))
+}
+
 /// `zip -m` deletes what it has packed.
 fn zips_away(text: &str) -> bool {
     let mut words = text.split(|c: char| !is_word(c));
@@ -235,7 +272,32 @@ fn calls(text: &str) -> bool {
             .any(|(of, does)| names.contains(of) && names.iter().any(|name| does.contains(name)))
         || PHRASES.iter().any(|phrase| text.contains(phrase))
         || names.contains(&"bun") && text.contains(".delete(")
+        || ["pathname.new(", "pathname("]
+            .iter()
+            .any(|path| text.contains(path))
+            && names.iter().any(|name| OF_A_PATH.contains(name))
+        || takes_from_os(text)
         || CALLS.iter().any(|name| is_called(text, name))
+}
+
+/// Python can call the same function of `os` by another name. Alone the word
+/// is one for texts.
+fn takes_from_os(text: &str) -> bool {
+    const WORD: &str = "replace";
+    let named = |list: &str| list.split(|c| !is_name(c)).any(|name| name == WORD);
+    let imported = text.split("from os import").skip(1).any(|rest| {
+        let rest = rest.trim_start();
+        let list = match rest.strip_prefix('(') {
+            Some(list) => list.split(')').next(),
+            None => rest.split([';', '\n']).next(),
+        };
+        list.is_some_and(named)
+    });
+    let renamed = text.split("os as ").skip(1).any(|rest| {
+        let name = rest.split(|c| !is_name(c)).next().unwrap_or_default();
+        !name.is_empty() && text.contains(&format!("{name}.{WORD}("))
+    });
+    imported || renamed || text.contains("getattr(os") && named(text)
 }
 
 fn is_called(text: &str, name: &str) -> bool {

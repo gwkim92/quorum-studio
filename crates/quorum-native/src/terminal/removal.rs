@@ -4,6 +4,8 @@
 //! other text with a sign of a deletion: the user decides about it, each time.
 mod commands;
 mod find;
+mod git;
+mod known;
 mod places;
 mod signs;
 #[cfg(test)]
@@ -46,12 +48,14 @@ pub(crate) fn removal(command: &str, folder: Option<&Path>, root: &Path) -> Opti
     judge(command, folder, || Places::new(root))
 }
 
+/// Whether a command does no more than `rm`, `rmdir` and `mv` can do.
+pub(crate) fn only_moves(command: &str) -> bool {
+    commands::only_moves(&text::read(command))
+}
+
 fn judge(command: &str, folder: Option<&Path>, places: impl FnOnce() -> Places) -> Option<Removal> {
     if !signs::found(command) {
         return None;
     }
-    let Some(commands) = text::commands(command) else {
-        return Some(Removal::Unclear);
-    };
-    commands::check(&commands, folder, &places()).err()
+    commands::check(&text::read(command), folder, &places()).err()
 }

@@ -1,4 +1,4 @@
-//! `find` with folders in front, the usual tests and `-delete`.
+//! `find` with folders in front and the usual tests, to delete or to show.
 use super::{Removal, commands::Turn, text::Word};
 use std::path::Path;
 
@@ -65,19 +65,57 @@ pub(super) fn check(words: &[Word], turn: &Turn<'_>) -> Result<(), Removal> {
         return unclear;
     }
     if !deletes {
-        return Ok(());
+        return unclear;
     }
     folders.iter().try_for_each(|folder| {
-        let place = turn.places.find(turn.folder()?, &folder.text, true)?;
-        turn.is_known(&place)?;
+        let place = turn.target(&folder.text)?;
         if !narrow {
             return turn.places.may_go(&place);
         }
         // It takes some files, and the folder itself is not one of them.
-        turn.places.may_change(&place)?;
         let history = place.join(".git").symlink_metadata().is_ok();
         (spares || !history).then_some(()).ok_or(Removal::Whole)
     })
+}
+
+/// Whether a search only shows what it finds.
+pub(super) fn shows(words: &[Word]) -> bool {
+    const TAKES: [&str; 18] = [
+        "-name",
+        "-iname",
+        "-path",
+        "-ipath",
+        "-wholename",
+        "-regex",
+        "-iregex",
+        "-type",
+        "-maxdepth",
+        "-mindepth",
+        "-mtime",
+        "-mmin",
+        "-ctime",
+        "-cmin",
+        "-atime",
+        "-amin",
+        "-size",
+        "-newer",
+    ];
+    const ALONE: [&str; 10] = [
+        "-print", "-print0", "-empty", "-prune", "-not", "!", "-o", "-or", "-a", "-and",
+    ];
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        let known = match text {
+            _ if word.pattern == Some(0) => false,
+            _ if TAKES.contains(&text) => words.next().is_some_and(|word| word.pattern.is_none()),
+            _ => ALONE.contains(&text) || !text.starts_with(['-', '!']),
+        };
+        if !known {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether a name says with its last letters that it is no file of Git.

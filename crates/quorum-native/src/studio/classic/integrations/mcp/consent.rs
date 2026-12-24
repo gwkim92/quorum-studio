@@ -7,7 +7,7 @@ use super::{
 use crate::{
     Result,
     custom::Endpoint,
-    terminal::{denied_agent_command, mentions_removal, removal},
+    terminal::{denied_agent_command, mentions_removal, only_moves, removal},
     tools::Preset,
 };
 use serde_json::{Value, json};
@@ -197,6 +197,7 @@ impl Judge {
         let mut words = command.split_whitespace();
         !words.any(|word| others.contains(&word.rsplit('/').next().unwrap_or(word)))
             && !denied_agent_command(command)
+            && only_moves(command)
             && removal(command, Some(&self.cwd), &self.cwd).is_none()
     }
 }
@@ -311,8 +312,15 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let gate = Gate::test_asking(&root).test_testing();
         let cwd = root.join("primary");
+        std::fs::create_dir(cwd.join("src")).unwrap();
         let mut claude = Claude::start(Some(&gate), &cwd, Permitted::Tests).await;
-        assert!(claude.runs("rm -rf dist && mkdir dist").await);
+        for command in [
+            "rm -rf dist && mkdir dist",
+            "mv a.txt b.txt; ls -la",
+            "cd src && rm -f x.js && echo done",
+        ] {
+            assert!(claude.runs(command).await, "{command}");
+        }
         assert!(!claude.runs("npm install").await);
         assert!(!claude.runs("mv .env old").await);
         for command in [
@@ -327,6 +335,32 @@ mod tests {
             });
             assert!(ran);
             assert_eq!(card["tool"], command);
+        }
+        // With full access these run by themselves. Here they do not.
+        for command in [
+            "rm -rf x && git mv a b",
+            "git rm -r x",
+            "rm -rf x; git status",
+            "rm -rf x && node --check a.js",
+            "rm -rf x && cat a | sort",
+            "rm -rf x && cat ~/notes.txt",
+            "rm -rf x && head -3 a.txt",
+            "rm -rf x; mkdir ../y",
+            "rm -rf x; touch /tmp/y",
+            "git commit -m 'Drop rm -rf'",
+            "cat > x.sh <<'EOF'\nrm -rf x\nEOF",
+        ] {
+            let runs = claude.runs(command);
+            tokio::pin!(runs);
+            let ran = tokio::select! {
+                biased;
+                ran = &mut runs => ran,
+                card = gate.test_card() => {
+                    gate.test_answer(&card, false, false).unwrap();
+                    runs.await
+                }
+            };
+            assert!(!ran, "{command}");
         }
     }
 

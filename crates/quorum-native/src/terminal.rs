@@ -19,7 +19,7 @@ pub(crate) use agent::{
 };
 pub(crate) use left::{RoomPrograms, settle};
 use quorum_process::child;
-pub(crate) use removal::{Removal, mentions_removal, removal};
+pub(crate) use removal::{Removal, mentions_removal, only_moves, removal};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,

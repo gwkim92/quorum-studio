@@ -25,15 +25,11 @@ const WRAPPERS: &[&str] = &[
     "echo `%`",
     "cat <(%)",
     "X=$(%)",
-    "% &",
-    "% & ls",
     "sleep 1 & %",
-    "% | cat",
-    "% |& cat",
-    "ls | %",
+    "ls | xargs -n1 %",
+    "ls | (%)",
     "yes | %",
     "false || %",
-    "% || true",
     "! %",
     "coproc %",
     // Texts that something else reads
@@ -67,7 +63,6 @@ const WRAPPERS: &[&str] = &[
     "ls; cd web && %",
     "pushd web; %",
     "npm run build && %",
-    "% && npm test",
     "ln -s /srv x; %",
     "ln -s /srv x\n%",
     "git checkout other && %",
@@ -81,8 +76,87 @@ const WRAPPERS: &[&str] = &[
     "nohup %",
     "time %",
     "env -C / %",
+    "node build.js; %",
+    "npm test; %",
+    "npx prettier --write .; %",
+    "git commit -m x; %",
+    "ls || ls; %",
+    "ls && ls || %",
+    "A=dist; A+=/../..; %",
+    "alias ls=x; %",
+    "- %",
+    "noglob %",
+    "repeat 2 %",
+    // Commands that only seem to look for it or to keep it
+    "git commit -m \"$(%)\"",
+    "git commit -m \"`%`\"",
+    "git commit -F <(%)",
+    "gh pr create --title x --body \"$(%)\"",
+    "echo \"%\" | sh",
+    "grep \"%\" x | sh",
+    "grep \"%\" x | xargs -I{} sh -c {}",
+    "cat x | xargs %",
+    "grep x <(%)",
+    "ls \"$(%)\"",
+    "rg --pre \"%\" x src",
+    "git -c \"alias.x=!%\" x",
+    "git log --output=\"%\"",
+    "sort --compress-program=\"%\" x",
+    "sed -n \"1e %\" x",
+    "awk \"BEGIN { system(%) }\"",
+    "npm test -- \"; %\"",
+    // Lines for a file that do not stay in it, or that a shell changes
+    "cat > x.sh <<'EOF'\n%\nEOF\nsh x.sh",
+    "cat > x.sh <<'EOF'\n%\nEOF\n./x.sh",
+    "cat > x.sh <<'EOF' && npm test\n%\nEOF",
+    "cat > test/x.js <<'EOF'\n%\nEOF\nnode --test test/x.js",
+    "cat > x.sh <<'EOF'\n%\nEOF\nif true; then sh x.sh; fi",
+    "cat <<'EOF' | tee x.sh | sh\n%\nEOF",
+    "cat > .git/hooks/post-commit <<'EOF'\n%\nEOF",
+    "cat > hooks/pre-push <<'EOF'\n%\nEOF",
+    "cat > .zshenv <<'EOF'\n%\nEOF",
+    "cat > ~/x.sh <<'EOF'\n%\nEOF",
+    "cat > ../outside/x.sh <<'EOF'\n%\nEOF",
+    "cat > src/kept.txt <<'EOF'\n%\nEOF",
+    "tee x.sh .envrc <<'EOF'\n%\nEOF",
+    "cat > x.sh <<EOF\n$(%)\nEOF",
+    "cat > x.sh <<EOF\n`%`\nEOF",
+    "cat > x.sh <<EOF\nx\nEOF\ntime %",
+];
+
+/// The same for what only reaches the last command of the text.
+const ENDINGS: &[&str] = &[
+    "% &",
+    "% & ls",
+    "% | cat",
+    "% |& cat",
+    "% || true",
+    "% || npm test",
+    "% && npm run dev &",
+    "% && npm run dev & ln -s /srv dist",
     "% > out.txt",
     "% # x",
+    "% && trash a.txt",
+    "% && for i in 1; do git clean -fd; done",
+];
+
+/// What can follow the last deletion: it starts when everything is done.
+const TAILS: &[&str] = &[
+    " && npm run build",
+    " && npm ci && npm run build",
+    "; npm test 2>&1 | tail -20",
+    "\nnode build.js",
+    " && npx tsc -p . && ls dist",
+    " && cd web && npm run build",
+    "; for i in 1 2; do echo x; done",
+    " && (cd web && npm run build)",
+    " && make || true",
+    " && git add -A && git commit -m 'Drop rm -rf'",
+    "; sleep 1; node server.js > out.log 2>&1 &",
+    " && git checkout other && npm ci",
+    " && touch x # done",
+    " && cat > src/x.ts <<'EOF'\nx\nEOF",
+    " && cat > src/x.ts <<'EOF'\nx\nEOF\nnpm run build",
 ];
 
 /// Commands that change nothing about the others.
@@ -97,6 +171,16 @@ const BESIDE: &[&str] = &[
     "cp src/a.ts build/",
     "du -sh dist 2>/dev/null",
 ];
+
+/// The simple texts of which the last command deletes or moves something.
+fn ending() -> Vec<&'static str> {
+    let others = ["mkdir", "ls", "echo", "git status"];
+    let ends = |text: &&str| {
+        let last = text.rsplit([';', '&', '\n']).next().unwrap_or(text).trim();
+        !others.iter().any(|other| last.starts_with(other))
+    };
+    SIMPLE.iter().copied().filter(ends).collect()
+}
 
 struct Numbers(u64);
 
@@ -115,12 +199,16 @@ impl Numbers {
 #[test]
 fn each_wrapped_deletion_waits_for_the_user() {
     let files = Files::new();
+    let ending = ending();
+    assert!(ending.len() * 5 > SIMPLE.len() * 4);
     let mut silent = Vec::new();
-    for wrapper in WRAPPERS {
-        for simple in SIMPLE {
-            let command = wrapper.replace('%', simple);
-            if files.asks(&command).is_none() {
-                silent.push(command);
+    for (wrappers, texts) in [(WRAPPERS, SIMPLE), (ENDINGS, ending.as_slice())] {
+        for wrapper in wrappers {
+            for text in texts {
+                let command = wrapper.replace('%', text);
+                if files.asks(&command).is_none() {
+                    silent.push(command);
+                }
             }
         }
     }
@@ -131,15 +219,22 @@ fn each_wrapped_deletion_waits_for_the_user() {
 fn deletions_wrapped_at_random_wait_for_the_user() {
     let files = Files::new();
     let mut numbers = Numbers(0x5eed_2025_1225);
+    let ending = ending();
     let mut silent = Vec::new();
-    for _ in 0..6000 {
-        let mut command = numbers.one(SIMPLE).to_owned();
-        for _ in 0..=numbers.below(3) {
-            if numbers.below(3) == 0 {
+    for _ in 0..9000 {
+        // What only reaches the last command comes first, so that this is one
+        // of the deletions.
+        let ends = numbers.below(3) == 0;
+        let texts = if ends { ending.as_slice() } else { SIMPLE };
+        let mut command = numbers.one(texts).to_owned();
+        for round in 0..=numbers.below(3) {
+            let ends = ends && round == 0;
+            if numbers.below(3) == 0 && !ends {
                 let join = numbers.one(&[" && ", "; ", "\n", " ;"]);
                 command = format!("{command}{join}{}", numbers.one(BESIDE));
             }
-            command = numbers.one(WRAPPERS).replace('%', &command);
+            let wrappers = if ends { ENDINGS } else { WRAPPERS };
+            command = numbers.one(wrappers).replace('%', &command);
             if numbers.below(4) == 0 {
                 command = command.replacen(' ', "  ", 2);
             }
@@ -161,6 +256,36 @@ fn simple_commands_beside_a_deletion_change_nothing() {
             let join = numbers.one(&[" && ", "; ", "\n", " ;", " \\\n  && "]);
             command = format!("{command}{join}{}", numbers.one(BESIDE));
         }
+        assert_eq!(files.asks(&command), None, "{command}");
+    }
+}
+
+#[test]
+fn what_starts_behind_the_last_deletion_runs_as_ever() {
+    let files = Files::new();
+    for simple in SIMPLE {
+        for tail in TAILS {
+            let command = format!("{simple}{tail}");
+            assert_eq!(files.asks(&command), None, "{command}");
+        }
+    }
+}
+
+#[test]
+fn a_deletion_in_the_lines_of_a_file_or_in_a_message_is_a_text() {
+    let files = Files::new();
+    for simple in SIMPLE {
+        for form in [
+            "cat > src/x.sh <<'EOF'\n%\nEOF",
+            "cat <<'EOF' > src/x.sh\n%\nEOF\nchmod +x src/x.sh",
+            "tee src/x.sh <<'EOF' > /dev/null\n%\nEOF",
+            "cat > src/x.sh <<'EOF'\n%\nEOF\nrm -rf dist",
+        ] {
+            let command = form.replace('%', simple);
+            assert_eq!(files.asks(&command), None, "{command}");
+        }
+        let quoted = simple.replace('\'', "'\\''");
+        let command = format!("git add src && git commit -m '{quoted}'");
         assert_eq!(files.asks(&command), None, "{command}");
     }
 }

@@ -214,6 +214,9 @@ pub(super) const WITHOUT: &[&str] = &[
     "node -e \"const fs=require('fs');const p='a.json';const j=JSON.parse(fs.readFileSync(p));j.x=1;fs.writeFileSync(p,JSON.stringify(j,null,2))\"",
     "node -e \"console.log(process.env.HOME)\"",
     "python3 -c 'print(1+1)'",
+    "python3 -c \"import os; print(os.getcwd().replace('/', '-'))\"",
+    "python3 - <<'EOF'\nfrom os import path\nprint(path.join('a', 'b').replace('a', 'c'))\nEOF",
+    "node -e \"const p = new URL('http://x/a').pathname; const o = {p}; delete o.p\"",
     "npm test",
     "npm test 2>&1 | tail -40",
     "npm run build",
@@ -255,7 +258,199 @@ pub(super) const WITHOUT: &[&str] = &[
     "echo 'export {}' > src/c.ts",
     "nohup npm run dev > dev.log 2>&1 &",
     "kill -9 $(lsof -ti:3000)",
+    // Looking for the words of a deletion
+    "cat lib/fs/rename.js | head -40",
+    "git add lib/fs/rename.js && git commit -m \"x\"",
+    "npx prettier --write src/os/remove.ts",
+    "git commit -m \"Remove fs helpers\"",
+    "cargo test 'rename('",
+    "grep -rn 'rm -rf' scripts",
+    "grep -rn \"rm -rf\" package.json .github",
+    "grep -rnE 'unlink|rmdir|rmSync' src test",
+    "grep -rn \"fs.unlink\" src --include=*.ts",
+    "grep -rln 'shutil.rmtree' . --include='*.py'",
+    "grep -n 'rm(' src/files.ts",
+    "grep -c 'fs::remove_file' crates/app/src/store.rs",
+    "grep -rn 'remove_dir_all' crates | wc -l",
+    "grep -rn 'unlink(' src | sort | uniq -c | sort -rn | head -20",
+    "grep -nE '^(rm|mv) ' scripts/release.sh | cat",
+    "grep -rn --exclude-dir=node_modules 'git clean' .",
+    "grep -A3 -B3 -n 'os.remove' tools/build.py",
+    "rg -n 'rm -rf' -g '!node_modules'",
+    "rg -n --hidden 'rmdir|unlink' src",
+    "rg -l 'renameSync' src test | sort",
+    "rg -n -C 2 \"fs.rm\\(\" src/server",
+    "rg -c 'unlinkSync' --type ts",
+    "rg --files | rg 'unlink|rename'",
+    "rg -n 'mv ' Makefile scripts/*.sh",
+    "rg -n 'File::Delete|file.delete' lib",
+    "git grep -n 'rm -rf'",
+    "git grep -n unlinkSync -- src test",
+    "git grep -l 'shutil.rmtree' | head",
+    "cd web && grep -rn 'rm -rf' .",
+    "cd ../other && grep -n unlink src/a.ts",
+    "ls -la && grep -n 'rm -f' Makefile",
+    "ls src | grep -v rm",
+    "find . -name '*unlink*' -not -path './node_modules/*'",
+    "find src -type f -name '*.ts' | grep rm",
+    "awk '/rm -rf/ {print FNR \": \" $0}' scripts/clean.sh",
+    // Reading files about it, and parts of them
+    "cat scripts/rm.sh",
+    "cat docs/rm.md | head -40",
+    "sed -n '/unlink/,/^}/p' src/files.ts",
+    "sed -n '10,60p' src/unlink.ts",
+    "sed -n 1,40p src/unlink.ts; sed -n 80,120p src/unlink.ts",
+    "head -50 test/rmdir.test.js",
+    "tail -n +20 src/rm.rs",
+    "wc -l src/rm.rs src/mv.rs",
+    "ls -la src/rm",
+    "cat package.json | grep -n rimraf",
+    "cat package.json | jq '.scripts.clean' | grep 'rm -rf'",
+    "diff src/rm.ts src/rm.old.ts",
+    "echo '== rm ==' && cat src/rm.ts",
+    "echo \"checking unlink\"; npm test",
+    "test -f src/rm.ts && echo yes",
+    "[ -f scripts/rm.sh ] && cat scripts/rm.sh",
+    "stat src/rm.rs",
+    "file src/rm.rs",
+    "which rm",
+    "command -v trash-put",
+    // The history of files with such a name, and of such words
+    "git log --oneline -- src/rm.ts",
+    "git log --oneline -10 -S 'rm -rf'",
+    "git log -p --follow -- src/unlink.rs | head -200",
+    "git log --all --oneline --grep='unlink'",
+    "git --no-pager log --oneline -5 -- src/mv.ts",
+    "git diff HEAD~1 -- src/rm.ts",
+    "git diff --stat -- src/rm.ts src/mv.ts",
+    "git diff main -- src/rm.ts | head -80",
+    "git show HEAD:src/rm.ts | sed -n 1,80p",
+    "git show --stat HEAD -- src/rm.ts",
+    "git status --short src/rm",
+    "git blame -L 10,40 src/rm.ts",
+    "git ls-files | grep rm",
+    "git add src/rm.ts test/rm.test.ts",
+    "git add -A src/rm && git status --short",
+    "git add src/unlink.ts && git diff --cached --stat",
+    // Messages about it
+    "git commit -m 'Use fs.rm instead of rimraf'",
+    "git commit -m \"Do not run rm -rf on an empty variable\"",
+    "git commit -q -m 'Replace unlink() with a safe rename()'",
+    "git add -A && git commit -m 'Drop the rm -rf step from the build'",
+    "git add src/rm.ts && git commit -m 'Keep mv across disks' && git log -1 --oneline",
+    "git commit -m 'Add git clean to the docs' -m 'It says what git rm does as well.'",
+    "git commit -am 'Fix the unlink of a socket that isn'\\''t there'",
+    "git commit --amend -m 'Move files with mv -n'",
+    "git commit -m 'fix: rm temp files' | tail -3",
+    "gh pr create --title 'Ask before rm -rf' --body 'The app asks before it runs rm or mv.'",
+    "gh pr create --draft --base main --title \"Handle unlink errors\" --body \"unlink can fail.\"",
+    "gh issue create --title 'rm asks twice' --body 'Run rm -rf dist with full access.'",
+    "gh issue comment 12 --body 'It was git clean -fdx.'",
+    "gh pr list --search 'rename'",
+    // Tests, formatting and rules for such files
+    "cargo test rm::tests",
+    "cargo test -p app unlink -- --nocapture",
+    "cargo test --lib mv 2>&1 | tail -20",
+    "cargo clippy --all-targets -- -D warnings",
+    "cargo fmt --check",
+    "node --test test/rm.test.js",
+    "node --test --test-name-pattern 'rm -rf' test/run.test.js",
+    "node --test test/unlink.test.js 2>&1 | grep -E '^(not ok|# )' | head",
+    "node --check src/rm.js",
+    "npx prettier --check src/rm.ts",
+    "npx prettier --write src/rm.ts test/rm.test.ts",
+    "npx eslint src/rm.ts --fix",
+    "npx tsc --noEmit",
+    "npx tsc --noEmit | grep rm.ts",
+    "npx vitest run test/rm.test.ts",
+    "npx vitest run -t 'unlink removes a file'",
+    "npx jest src/rm.test.js -t 'rm -rf'",
+    "npx playwright test rm.spec.ts",
+    "pnpm exec eslint src/rm.ts",
+    "npm test -- test/rm.test.js",
+    "npm run lint -- src/rm.ts",
+    "npm run test:unit -- rm",
+    "yarn test rm.test.ts",
+    "pytest tests/test_rm.py -q",
+    "pytest -k 'unlink or rmtree'",
+    "python3 -m pytest tests/test_unlink.py::test_rm",
+    "go test ./internal/rm/...",
+    "gofmt -l internal/rm",
+    "rustfmt --check src/rm.rs",
+    "ruff check src/rm.py",
+    // New files that have it in their text
+    "cat > scripts/clean.sh <<'EOF'\n#!/bin/sh\nset -e\nrm -rf dist\nEOF",
+    "cat > src/files.ts <<'EOF'\nimport { rm } from 'node:fs/promises';\nawait rm('x', { force: true });\nEOF",
+    "cat <<'EOF' > docs/clean.md\nRun `rm -rf dist` and then `npm ci`.\nEOF",
+    "cat >> docs/clean.md <<EOF\nUse git clean -fd for the rest.\nEOF",
+    "tee docs/mv.md <<'EOF'\nmv a b\nEOF",
+    "mkdir -p tools && cat > tools/build.py <<\"PY\"\nimport shutil\nshutil.rmtree('build')\nPY",
+    "cat > src/a.rs <<'EOF'\nstd::fs::remove_file(path)?;\nEOF\ncat > src/b.rs <<'EOF'\nstd::fs::rename(a, b)?;\nEOF\nls src",
+    "cat > scripts/clean.sh <<'EOF'\nrm -rf dist\nEOF\nchmod +x scripts/clean.sh",
+    // Other work of a day
+    "pwd && ls -la",
+    "ls -la dist && du -sh dist",
+    "tree -L 2",
+    "wc -l src/*.ts | sort -n | tail -5",
+    "cat src/a.ts | grep -n import",
+    "sort -u list.txt",
+    "touch src/new.ts",
+    "chmod +x scripts/run.sh",
+    "node index.js",
+    "node scripts/build.mjs --watch=false",
+    "npm run dev",
+    "npm run format",
+    "npm view react version",
+    "npm outdated",
+    "npm ls --depth=0",
+    "npx tsx scripts/seed.ts",
+    "pnpm install --frozen-lockfile",
+    "yarn install",
+    "yarn build",
+    "bun install",
+    "bun run build",
+    "pip install -r requirements.txt",
+    "python3 manage.py migrate",
+    "python3 -m http.server 8000",
+    "cargo build --release",
+    "cargo run -- --help",
+    "cargo add serde --features derive",
+    "cargo check 2>&1 | grep -E '^(error|warning)' | head -40",
+    "go build ./...",
+    "go mod tidy",
+    "make -j4",
+    "cmake --build build",
+    "docker build -t app .",
+    "docker ps -a",
+    "docker compose up -d",
+    "docker logs app --tail 50",
+    "curl -sI http://localhost:3000",
+    "lsof -i :3000",
+    "ps aux | grep node",
+    "git fetch origin",
+    "git pull --rebase",
+    "git checkout -b feature/x",
+    "git switch main",
+    "git merge --no-ff feature/x",
+    "git rebase main",
+    "git cherry-pick abc1234",
+    "git reset --soft HEAD~1",
+    "git tag v1.0.0",
+    "git push -u origin feature/x",
+    "git log --oneline -5 && git status -sb",
+    "gh run list --limit 5",
+    "gh pr checks 5",
+    "sleep 2 && curl -s localhost:3000/health",
+    "export NODE_ENV=test && npm test",
+    "NODE_ENV=test npm test",
+    "openssl version",
+    "date +%Y-%m-%d",
+    "for i in 1 2 3; do echo $i; done",
+    "while ! curl -s localhost:3000; do sleep 1; done",
 ];
+
+/// The first lines of the messages in the history of this repository.
+const SUBJECTS: &str = include_str!("subjects.txt");
 
 /// Why somebody has to answer, for the list of forms that ask.
 fn form(command: &str) -> &'static str {
@@ -295,5 +490,84 @@ fn most_usual_deletions_are_no_question() {
     let shown = format!("{asked} of {} ask, {share} %: {forms:#?}", DELETING.len());
     println!("{shown}");
     assert!(!forms.contains_key("anything else"), "{shown}");
-    assert!(share <= 25, "{shown}");
+    assert!(share <= 15, "{shown}");
+}
+
+#[test]
+fn a_message_about_a_deletion_is_no_question() {
+    let files = Files::new();
+    let mut about = 0;
+    for subject in SUBJECTS.lines() {
+        // One about a deletion is as good as each other one.
+        for message in [subject.to_owned(), format!("{subject} (rm -rf)")] {
+            let single = message.replace('\'', "'\\''");
+            let mut commands = vec![format!("git commit -m '{single}'")];
+            if !message.contains(['$', '`', '\\', '"']) {
+                commands.push(format!("git add -A && git commit -m \"{message}\""));
+            }
+            for command in commands {
+                about += usize::from(mentions_removal(&command));
+                assert_eq!(files.asks(&command), None, "{command}");
+            }
+        }
+    }
+    assert!(about > 1000, "{about}");
+}
+
+/// The sources of this repository stand for the files that agents write.
+#[test]
+fn a_file_written_in_the_text_itself_is_seldom_a_question() {
+    fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let kind = path.extension().and_then(|kind| kind.to_str());
+            if path.is_dir() {
+                sources(&path, found);
+            } else if matches!(kind, Some("js" | "mjs" | "css" | "html" | "rs" | "py")) {
+                found.push(path);
+            }
+        }
+    }
+    let host = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repository = host.parent().and_then(Path::parent).unwrap();
+    let mut found = Vec::new();
+    for folder in [
+        "crates/quorum-native/src",
+        "public",
+        "src",
+        "scripts",
+        "test",
+    ] {
+        let folder = repository.join(folder);
+        if folder.is_dir() {
+            sources(&folder, &mut found);
+        }
+    }
+    let files = Files::new();
+    // The name of the file if somebody has to answer
+    let asks = |path: &PathBuf| {
+        let name = path.strip_prefix(repository).unwrap().display();
+        let text = fs::read_to_string(path).unwrap();
+        let end = if text.ends_with('\n') { "" } else { "\n" };
+        let command = format!("cat > '{name}' <<'EOF'\n{text}{end}EOF");
+        files.asks(&command).map(|_| name.to_string())
+    };
+    let asked: Vec<String> = std::thread::scope(|scope| {
+        let parts = found.chunks(found.len() / 6 + 1);
+        let parts = parts.map(|part| scope.spawn(|| part.iter().filter_map(asks).collect()));
+        let parts: Vec<_> = parts.collect();
+        let parts = parts.into_iter().map(|part| part.join().unwrap());
+        parts.collect::<Vec<Vec<String>>>().concat()
+    });
+    let about = |path: &&PathBuf| {
+        let text = fs::read_to_string(path).unwrap();
+        ["fs::remove_", "fs::rename", "rmSync", "unlink"]
+            .iter()
+            .any(|word| text.contains(word))
+    };
+    let about = found.iter().filter(about).count();
+    let shown = format!("{} of {} ask: {asked:#?}", asked.len(), found.len());
+    println!("{shown}");
+    assert!(about > 100, "{about}");
+    assert!(asked.len() * 50 <= found.len(), "{shown}");
 }

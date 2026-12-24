@@ -9,6 +9,38 @@ use std::{
 /// So many entries of a folder are compared with a pattern.
 const MOST_ENTRIES: usize = 4000;
 
+/// Files that Git runs if a setting names their folder.
+const HOOKS: [&str; 28] = [
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+];
+
 pub(super) struct Places {
     /// The project as the text can name it, and where it really is.
     named: PathBuf,
@@ -76,6 +108,26 @@ impl Places {
         } else {
             Err(Removal::Outside)
         }
+    }
+
+    /// Whether a text at this place of the project stays a text. A shell, Git
+    /// and other programs run some files by themselves, and most of those have
+    /// a name of this kind on the way to them.
+    pub(super) fn keeps_a_text(&self, place: &Path) -> bool {
+        let project = self.project.as_deref();
+        let Some(inside) = project.and_then(|project| place.strip_prefix(project).ok()) else {
+            return false;
+        };
+        let hidden = |step: &str| step.starts_with('.') && step != ".github";
+        let steps: Option<Vec<&str>> = inside.iter().map(|step| step.to_str()).collect();
+        let Some((name, folders)) = steps.as_deref().and_then(<[&str]>::split_last) else {
+            return false;
+        };
+        let file = match place.symlink_metadata() {
+            Ok(found) => found.is_file(),
+            Err(error) => is_nothing(error.kind()),
+        };
+        file && !hidden(name) && !folders.iter().any(|folder| hidden(folder)) && !is_a_hook(name)
     }
 
     /// The place of a path that a text names in this folder. A command takes a
@@ -171,6 +223,13 @@ impl Places {
         }
         Ok(place)
     }
+}
+
+/// Also with an ending, because a hook can be a link to such a file.
+fn is_a_hook(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let stem = name.split('.').next().unwrap_or(&name);
+    HOOKS.contains(&name.as_str()) || stem.contains('-') && HOOKS.contains(&stem)
 }
 
 /// Nobody can restore what Git keeps for itself. A lock that it has left
