@@ -13,6 +13,9 @@ use crate::{
 };
 use std::{collections::HashSet, path::Path};
 
+mod solved;
+pub(in crate::studio::classic) use solved::solved;
+
 const OPEN: usize = 8;
 const NOTES: usize = 5;
 const FILES: usize = 50;

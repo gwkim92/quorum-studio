@@ -667,7 +667,7 @@ impl Work {
         let (records, redo) = (&self.records, self.redo);
         let saved = super::save_room(&self.app, &self.room, out, Some(&text), |r| {
             done.sign(r);
-            let restored = self.step || self.taken_back(&r["nativeRun"]);
+            let restored = self.step || self.taken_back(r);
             mark(r, records, &cells, redo, restored)?;
             if let (Some(head), false) = (&self.confirmed, redo) {
                 workflow::commit::taken_back(r, head);
@@ -688,18 +688,29 @@ impl Work {
 
     /// Whether nothing of the run is left. A file that nobody claims can be the
     /// user's own, so it does not count beside those of the agent. But a script
-    /// of the agent can have made it as well: what a review found stays open as
-    /// long as the user only picks files and one of them is left.
-    fn taken_back(&self, run: &Value) -> bool {
+    /// of the agent can have made it as well: what a review found stays open if
+    /// the user only picked files and it is not about those alone.
+    fn taken_back(&self, room: &Value) -> bool {
         let all = || changes(&self.records);
         if !all().any(pending) {
             return true;
         }
-        let before = run.get("rollback").filter(|saved| saved.is_object());
-        let open = before.unwrap_or(run)["error"] == "REVIEW_BLOCKED";
-        all().any(agents)
-            && !all().any(|change| pending(change) && agents(change))
-            && !(open && self.chosen.is_some())
+        if !all().any(agents) || all().any(|change| pending(change) && agents(change)) {
+            return false;
+        }
+        let mut run = room["nativeRun"].clone();
+        if run["rollback"].is_object() {
+            for key in ["status", "error", "steps"] {
+                run[key] = run["rollback"][key].take();
+            }
+        }
+        if run["error"] != "REVIEW_BLOCKED" || self.chosen.is_none() {
+            return true;
+        }
+        let left = paths(&self.records, pending);
+        let mut back = paths(&self.records, |change| change["undone"] == true);
+        back.retain(|path| !left.contains(path));
+        workflow::solved(room, &run, &back, &left)
     }
 
     fn report(&self, done: &Applied) -> (Value, String) {
@@ -995,6 +1006,100 @@ mod tests {
             let undo = json!({"runId":"run","files":["a.txt"]});
             lab.post("rollback", undo).await.unwrap();
             assert_eq!(lab.room()["nativeRun"]["error"], "RESTORED", "{status}");
+        }
+    }
+
+    /// The state on the card, its actions and what it says about the rest.
+    fn card(lab: &Lab) -> (Value, Vec<Value>, bool) {
+        let result = lab.view()["run"]["outcome"].take();
+        let actions = rows(&result["actions"]).iter().map(|a| a["id"].clone());
+        let notes = rows(&result["notes"]).iter().filter_map(Value::as_str);
+        let told = notes
+            .filter(|note| note.contains("기록이 없습니다"))
+            .count()
+            == 1;
+        (result["state"].clone(), actions.collect(), told)
+    }
+
+    #[tokio::test]
+    async fn files_that_stay_keep_their_actions_when_the_run_is_taken_back() {
+        let lab = Lab::new(&[("a.txt", "one\n"), ("b.txt", "one\n")]).await;
+        let files = ["a.txt", "b.txt", "c.txt"];
+        let row = |path: &&str| json!({"path":path,"status":"M","added":1,"removed":1});
+        let run = json!({"id":"run","batch":"b","classic":true,"mode":"work","write":true,
+            "status":"done","error":null,"facts":{"files":files.iter().map(row).collect::<Vec<_>>(),
+                "count":3,"commits":[],"uncommitted":3,"left":files},
+            "steps":[{"role":"work","write":true,"status":"done"}]});
+        lab.run(run.clone());
+        // One file was changed with a tool, and the others by a script.
+        lab.step(&files.map(|path| (path, "agent\n")), &["a.txt"])
+            .await;
+        let all = ["view_changes", "commit", "undo"].map(Value::from).to_vec();
+        assert_eq!(card(&lab), (json!("done"), all.clone(), false));
+        let undo = |files: &[&str]| json!({"runId":"run","files":files});
+        lab.post("rollback", undo(&["a.txt"])).await.unwrap();
+        assert_eq!(card(&lab), (json!("reverted"), all.clone(), true));
+        let shown = lab.view()["run"]["outcome"].take();
+        assert_eq!(shown["files"]["count"], 2);
+        assert!(
+            rows(&shown["actions"])
+                .iter()
+                .all(|a| a["primary"] == false)
+        );
+        // The same on its card among the earlier runs, without the commit.
+        lab.go_on();
+        let entry = lab.view()["history"][0]["outcome"].take();
+        assert_eq!(entry["state"], "reverted");
+        assert_eq!(rows(&entry["actions"]).len(), 2);
+        assert_eq!(entry["notes"], shown["notes"]);
+        // Nothing is left to look at or to take back.
+        lab.run(run);
+        lab.step(&files.map(|path| (path, "again\n")), &["a.txt"])
+            .await;
+        lab.post("rollback", undo(&files)).await.unwrap();
+        assert_eq!(card(&lab), (json!("reverted"), Vec::new(), false));
+    }
+
+    #[tokio::test]
+    async fn a_finding_ends_with_the_file_it_is_about() {
+        // The user saved the second file, or a script of the agent wrote it.
+        let about = "src/a.txt 1행: 할인이 두 번 적용됩니다.";
+        for (finding, evidence, settled) in [
+            (about, about, true),
+            (about, "할인이 두 번 적용됩니다.", false),
+            ("src/a.txt와 b.txt의 합계가 다릅니다.", about, false),
+            ("src/b.txt가 비어 있습니다.", about, false),
+        ] {
+            let lab = Lab::new(&[("src/a.txt", "one\n"), ("src/b.txt", "one\n")]).await;
+            let run = json!({"id":"run","batch":"b","classic":true,"mode":"work","write":true,
+                "status":"failed","error":"REVIEW_BLOCKED","requirements":[{"id":"r1","criterion":"합계"}],
+                "steps":[{"stepId":"edit","role":"work","write":true,"status":"done"},
+                    {"stepId":"review","role":"review","status":"failed","error":"REVIEW_BLOCKED"}]});
+            lab.run(run.clone());
+            lab.reviewed(
+                json!({"id":"m","author":"claude","text":"고칠 점이 있습니다.",
+                "runId":"run","nativeBatch":"b","nativeStep":"review",
+                "nativeFindings":[{"id":"r1","evidence":finding}],
+                "nativeChecks":[{"id":"r1","basis":"diff","status":"failed","evidence":evidence}]}),
+            );
+            let files = [("src/a.txt", "agent\n"), ("src/b.txt", "mine\n")];
+            lab.step(&files, &["src/a.txt"]).await;
+            assert_eq!(card(&lab).0, "needs_fix");
+            let undo = json!({"runId":"run","files":["src/a.txt"]});
+            lab.post("rollback", undo).await.unwrap();
+            let (state, actions, told) = card(&lab);
+            if settled {
+                assert_eq!((state, told), (json!("reverted"), true));
+                // Nobody has found the rest to be right.
+                assert!(!actions.contains(&json!("commit")), "{actions:?}");
+                assert!(actions.contains(&json!("undo")), "{actions:?}");
+            } else {
+                assert_eq!((state, told), (json!("needs_fix"), false), "{finding}");
+            }
+            let redo = json!({"runId":"run","files":["src/a.txt"],"redo":true});
+            lab.post("rollback", redo).await.unwrap();
+            assert_eq!(card(&lab).0, "needs_fix");
+            assert_eq!(lab.room()["nativeRun"]["steps"], run["steps"]);
         }
     }
 

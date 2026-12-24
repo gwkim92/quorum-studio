@@ -65,6 +65,12 @@ impl Lab {
             "workspace":self.project,"messages":[],"tasks":[],"history":[],"nativeRun":run}]);
     }
 
+    /// The review of the run left this message.
+    pub(super) fn reviewed(&self, message: Value) {
+        let entry = self.projects.resolve(None).unwrap();
+        entry.app.lock().unwrap().data["rooms"][0]["messages"] = json!([message]);
+    }
+
     pub(super) fn room(&self) -> Value {
         let entry = self.projects.resolve(None).unwrap();
         entry.app.lock().unwrap().draft_room("r").unwrap()

@@ -47,7 +47,7 @@ mod inspection;
 #[cfg(test)]
 mod lab;
 mod outcome;
-pub(super) use outcome::changed;
+pub(super) use outcome::{changed, solved};
 #[cfg(test)]
 mod parallel_failure_tests;
 #[cfg(test)]
