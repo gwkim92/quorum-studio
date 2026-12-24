@@ -223,6 +223,26 @@ test('답을 받아야 이어지는 실행은 제목이 답을 청하고, 물음
   assert.deepEqual(runCard({ id: 'old', status: 'error' }, { current: true, actions: [], asked }).ask, [], '실패한 실행은 답을 기다리는 것이 아니다');
 });
 
+// 커밋까지 해 달라는 요청은 일을 마쳐도 커밋이 남습니다. 답할 것이 없는데 입력창에 적으라고 하면 커밋하는 대신 새 요청을 보내게 됩니다.
+test('커밋만 남은 실행은 답을 청하지 않고 커밋 버튼만 권한다', t => {
+  installDom(t);
+  const detail = '요청한 커밋이 남았습니다. 파일과 메시지를 확인한 뒤 커밋하세요.';
+  const left = (actions, options) => runCard(run({ status: 'done', outcome: outcome({ state: 'blocked', cause: 'user_action', detail, files, actions }) }), { current: true, ...options });
+  const sent = [{ id: 'commit', primary: true }, { id: 'accept' }, { id: 'view_changes' }, { id: 'undo' }];
+  const { card } = mount(left(sent));
+  assert.equal(card().querySelector('.run-card-title').textContent, '직접 하실 일이 있습니다');
+  assert.equal(card().querySelector('.run-card-question').textContent, detail);
+  assert.equal(card().querySelector('.run-card-next'), null, '할 일은 물음과 버튼이 이미 말한다');
+  assert.doesNotMatch(card().textContent, /입력창|답변|이어서/u);
+  assert.equal(card().querySelector('.primary').textContent, '커밋');
+  // 다른 곳에서 커밋했으면 커밋할 파일이 없어 버튼이 빠지고, 남은 버튼으로 끝낼 수 있습니다.
+  assert.equal(left(sent, { committable: false }).next, '이미 커밋했으면 ‘이대로 완료’를 누르세요.');
+  assert.equal(left([{ id: 'view_changes' }]).next, '', '없는 버튼을 누르라고 하지 않는다');
+  assert.equal(left([], { current: false }).title, '직접 하실 일이 있습니다', '지난 실행');
+  // 답을 받아야 이어지는 실행은 완료로 오지 않습니다.
+  assert.equal(runCard(run({ status: 'blocked', outcome: outcome({ state: 'blocked', cause: 'user_action', detail: '주소를 알려 주세요.', actions: [{ id: 'resume', primary: true }] }) }), { current: true }).title, '답변이나 조치가 필요합니다');
+});
+
 test('작업을 어떻게 나눴는지는 자세히 안에 적고, 그것만으로는 카드를 두지 않는다', t => {
   installDom(t);
   const split = '작업을 나누지 못해 요청 전체를 한 번에 진행했습니다.';

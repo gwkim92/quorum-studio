@@ -86,6 +86,9 @@ export const PAGE_CAUSES = {
   request_closed: { title: '허용할 수 없는 요청이 있어 멈췄습니다', next: '설정을 바꿔도 허용되지 않습니다. 이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '설정을 바꿔도 허용되지 않습니다. 이 요청 없이 진행해 달라고 보내세요.', always: true },
   // 보류된 실행의 마지막 답변에 질문이 남아 있을 때입니다.
   question: { title: '답변이 필요합니다', next: '답은 입력창에 적어 보내세요.', always: true },
+  // 요청한 커밋만 남은 실행입니다. 서버는 답을 받아야 하는 실행과 같은 user_action으로 보내지만 실행은 완료(done)로 적습니다.
+  // 커밋 버튼이 있으면 그것으로 충분합니다. next는 다른 곳에서 커밋해 그 버튼이 없을 때의 안내입니다.
+  commit_left: { title: '직접 하실 일이 있습니다', next: '이미 커밋했으면 ‘이대로 완료’를 누르세요.' },
 };
 
 // 카드 버튼입니다. 서버가 outcome.actions로 보낸 id만 그립니다. path가 없는 동작은 화면 안에서 처리합니다.
@@ -188,7 +191,9 @@ const unproven = { title: '결과를 확인하지 못했습니다', next: lookTe
 // 세션의 권한을 모두 켜도 허용되지 않는 요청의 까닭입니다. 나머지(사용자의 거절, 꺼진 권한, 작업 폴더 밖 등)는 권한을 켜면 달라집니다.
 const closedReasons = new Set(['forbidden', 'hidden', 'network', 'too_long', 'invisible', 'unreadable', 'lookup', 'read_only', 'question', 'connector']);
 // refused는 그 실행이 허용하지 않은 요청(run.refusedRequests)입니다. 권한을 켜서 풀리는 것이 하나도 없으면 권한이 없다는 말은 사실이 아닙니다.
-export function causeInfo(outcome, refused) {
+// status는 그 실행의 상태(run.status)입니다.
+export function causeInfo(outcome, refused, status) {
+  if (outcome?.cause === 'user_action' && outcome.state === 'blocked' && status === 'done') return PAGE_CAUSES.commit_left;
   if (outcome?.cause === 'permission_full' && refused?.length && refused.every(({ reason }) => closedReasons.has(reason))) return PAGE_CAUSES.request_closed;
   const cause = RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);
   return cause === RUN_CAUSES.unknown && outcome.state === 'unverified' ? unproven : cause;

@@ -226,6 +226,7 @@ const macPermission = '권한은 Quorum을 실행 중인 Mac에서 허용하세�
 function nextText(cause, { state, resetAt }, list, files, { autoResume, remote }) {
   if (!cause || !cause.always && list.some(({ primary }) => primary)) return '';
   if (remote && [RUN_CAUSES.permission_tests, RUN_CAUSES.permission_full].includes(cause)) return macPermission;
+  if (cause === PAGE_CAUSES.commit_left) return !list.some(({ id }) => id === 'commit') && list.some(({ id }) => id === 'accept') ? cause.next : '';
   // 한도가 풀리면 스스로 이어가므로 할 일이 없습니다. 이미 풀렸으면 바로 이어갈 수 있습니다.
   if (cause === RUN_CAUSES.quota && autoResume) return '';
   const { next, again } = cause === RUN_CAUSES.quota && Date.parse(resetAt) <= Date.now() ? RUN_CAUSES.unanswered : cause;
@@ -256,9 +257,10 @@ export function runCard(run, { current = false, actions, committable = true, age
   const refused = run.refusedRequests || [];
   // 켜야 할 권한(enable)이 따로 있으면 그 권한이 까닭입니다.
   const cause = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? PAGE_CAUSES.question
-    : causeInfo({ cause: outcome.cause, state }, enable ? [] : refused);
-  // 답을 받아야 이어지는 실행의 물음입니다. 사용자가 할 일이므로 다른 안내보다 크게 보입니다.
-  const ask = cause === PAGE_CAUSES.question ? asked : current && cause === RUN_CAUSES.user_action && outcome.detail ? [outcome.detail] : [];
+    : causeInfo({ cause: outcome.cause, state }, enable ? [] : refused, run.status);
+  // 답을 받거나 커밋해야 끝나는 실행의 안내입니다. 사용자가 할 일이므로 다른 안내보다 크게 보입니다.
+  const waits = current && [RUN_CAUSES.user_action, PAGE_CAUSES.commit_left].includes(cause);
+  const ask = cause === PAGE_CAUSES.question ? asked : waits && outcome.detail ? [outcome.detail] : [];
   const refusedItems = refused.map(({ request, text }) => ({ label: text, evidence: '', command: request })).filter(item => item.label);
   const stuck = cause === PAGE_CAUSES.request_closed;
   // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
