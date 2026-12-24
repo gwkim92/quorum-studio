@@ -1,3 +1,4 @@
+use super::super::lab::Lab;
 use super::*;
 
 /// An edit by Codex with a review by Claude that ended with this report.
@@ -22,7 +23,12 @@ fn not_run() -> Value {
 fn outcome(room: &Value) -> Value {
     let mut out =
         json!({"status":"error","error":room["nativeRun"]["error"],"failure":{"kind":"approval"}});
-    attach(room, &room["nativeRun"], &mut out);
+    attach(
+        room,
+        &room["nativeRun"],
+        &undone(room, &room["nativeRun"]["batch"]),
+        &mut out,
+    );
     out
 }
 
@@ -438,6 +444,8 @@ fn a_secret_is_masked_and_the_rest_of_its_line_stays() {
     let check = |command: &str| item("a", "check", "로그인", "", command)["command"].take();
     assert_eq!(check("npm test"), "npm test");
     assert_eq!(check("API_KEY=x npm test"), "");
+    // Nobody could look at it, and the sentence that says so is no command.
+    assert_eq!(check(&format!("npm test {}", source::FAULT)), "");
 }
 
 #[test]
@@ -448,6 +456,29 @@ fn no_secret_is_on_the_card_in_a_form_that_was_once_shown() {
         let left = secrets.any(|secret| shown.contains(secret.as_str()));
         assert_eq!(left, case.harmless, "{}: {shown}", case.name);
         assert!(shown.starts_with("실패: "), "{shown}");
+    }
+}
+
+/// The project's lock is held whenever a stored text is looked at.
+#[tokio::test]
+async fn no_message_locks_the_sessions_or_keeps_the_app_from_starting() {
+    let odd = [
+        "Authorization = \"\"\"\nBearer \n\"\"\"".to_owned(),
+        "token=$(cat <<EOF\r\nToken \r\nEOF\r\n)".to_owned(),
+        // What the filter cannot look at at all
+        format!("설정을 확인해줘 {}", source::FAULT),
+    ];
+    for text in odd {
+        let mut lab = Lab::new();
+        lab.say(&text);
+        assert!(!lab.shared().is_poisoned(), "{text:?}");
+        for _ in 0..2 {
+            let said = &lab.view()["messages"];
+            assert!(rows(said).iter().any(|m| m["text"] == text), "{said}");
+            assert_eq!(rows(&lab.list()).len(), 1);
+            lab = lab.restarted().await;
+        }
+        lab.say("계속해줘");
     }
 }
 
@@ -509,7 +540,12 @@ fn numbers_cover_all_files_or_are_missing() {
             .map(|path| json!({"path":path,"after":" M"}))
             .collect();
         let mut out = json!({"changes":{"files":listed}});
-        attach(room, &room["nativeRun"], &mut out);
+        attach(
+            room,
+            &room["nativeRun"],
+            &undone(room, &room["nativeRun"]["batch"]),
+            &mut out,
+        );
         let files = &out["outcome"]["files"];
         json!([files["count"], files["added"], files["removed"]])
     };

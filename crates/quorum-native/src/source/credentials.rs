@@ -7,6 +7,7 @@ use value::{Form, plausible};
 
 mod assigned;
 mod below;
+mod guard;
 mod login;
 mod private_key;
 mod service_key;
@@ -14,7 +15,9 @@ mod shown;
 #[cfg(test)]
 pub(crate) mod tests;
 mod value;
-pub(crate) use shown::hide_values;
+#[cfg(test)]
+pub(crate) use guard::FAULT;
+pub(crate) use guard::UNCHECKED;
 
 /// Stands where a line or a value was hidden.
 pub(crate) const HIDDEN: &str = "[redacted]";
@@ -25,6 +28,33 @@ const QUOTES: &[char] = &['"', '\'', '`'];
 const BLANKS: &[char] = &[' ', '\t'];
 
 pub(crate) fn contains_credential(text: &str) -> bool {
+    guard::checked(text, holds_credential, |_| true)
+}
+
+/// The text with a mark in the place of each value that could be a key or a
+/// password. Every line stays.
+pub(crate) fn hide_values(text: &str) -> String {
+    guard::checked(text, shown::without_values, guard::unchecked)
+}
+
+/// The text without the lines that could hold a key or a password, and how
+/// many lines that were.
+pub(crate) fn hide_credentials(text: &str) -> (String, usize) {
+    let all = |text: &str| (UNCHECKED.to_owned(), text.lines().count());
+    guard::checked(text, without_lines, all)
+}
+
+/// A key of a common service or a private key. Nothing else looks like one.
+pub(crate) fn contains_key(text: &str) -> bool {
+    guard::checked(text, holds_key, |_| true)
+}
+
+/// An address that hands over a secret as a parameter, whatever its value.
+pub(crate) fn hands_over_secret(url: &str) -> bool {
+    guard::checked(url, has_parameter, |_| true)
+}
+
+fn holds_credential(text: &str) -> bool {
     let real = |word: Range<usize>| {
         service_key::is_key(text, &word) || !real_values(text, &word).is_empty()
     };
@@ -35,9 +65,7 @@ pub(crate) fn contains_credential(text: &str) -> bool {
         || shown::assigns(text)
 }
 
-/// The text without the lines that could hold a key or a password, and how
-/// many lines that were.
-pub(crate) fn hide_credentials(text: &str) -> (String, usize) {
+fn without_lines(text: &str) -> (String, usize) {
     let mut places = shown::places(text);
     places.sort_unstable_by_key(|at| at.start);
     // None of them goes on in the next line.
@@ -56,13 +84,11 @@ pub(crate) fn hide_credentials(text: &str) -> (String, usize) {
     (text, hidden)
 }
 
-/// A key of a common service or a private key. Nothing else looks like one.
-pub(crate) fn contains_key(text: &str) -> bool {
+fn holds_key(text: &str) -> bool {
     private_key::is_named(text) || words(text).any(|word| service_key::is_key(text, &word))
 }
 
-/// An address that hands over a secret as a parameter, whatever its value.
-pub(crate) fn hands_over_secret(url: &str) -> bool {
+fn has_parameter(url: &str) -> bool {
     url.split(['?', '&', '#', ';'])
         .skip(1)
         .filter_map(|part| part.split_once('='))

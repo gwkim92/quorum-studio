@@ -13,8 +13,8 @@ use crate::Result;
 pub(crate) use mcp::{
     bridge::{mediate, relay},
     gate::{
-        Gate, Judged, Refusal, ToolAccess, Verdict, earlier_requests, offer_held, typed_request,
-        unanswered,
+        Gate, Judged, Refusal, ToolAccess, Verdict, ask_anew, earlier_requests, offer_held,
+        typed_request, unanswered,
     },
 };
 use serde_json::{Value, json};

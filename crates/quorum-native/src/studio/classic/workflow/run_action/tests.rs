@@ -762,6 +762,98 @@ async fn a_copy_of_its_own_has_its_buttons_until_it_is_merged() {
 }
 
 #[tokio::test]
+async fn a_conflict_that_still_stands_names_its_file_and_a_button_that_is_there() {
+    // What is left to do, the first button and its name.
+    for (work_left, action, button) in [
+        (true, "resume", "‘이어서 진행’"),
+        (false, "retry_review", "‘검토만 다시’"),
+    ] {
+        let lab = Lab::new();
+        let conflict = |lab: &Lab| {
+            lab.edit(|room, _| {
+                let run = &mut room["nativeRun"];
+                run["status"] = json!("failed");
+                run["error"] = json!("WORKTREE_CONFLICT");
+                run["refused"] =
+                    json!({"code":"WORKTREE_CONFLICT","paths":[{"path":"src/cart.js"}]});
+                sync(room).unwrap();
+            });
+        };
+        lab.edit(|room, _| {
+            isolate(room);
+            let steps = &mut room["nativeRun"]["steps"];
+            steps[1]["status"] = json!("waiting");
+            steps[1]["error"] = Value::Null;
+            if work_left {
+                steps[0]["status"] = json!("waiting");
+            }
+        });
+        conflict(&lab);
+        let texts = |lab: &Lab| -> Vec<String> {
+            let rows = rows(&lab.room()["messages"]).to_vec();
+            rows.iter()
+                .map(|m| m["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let fits = |text: &str| {
+            assert!(text.contains(button), "{text}");
+            assert!(text.ends_with("해당 파일: src/cart.js"), "{text}");
+            assert!(!text.contains("반영하세요"), "{text}");
+        };
+        let card = lab.view()["run"]["outcome"].take();
+        assert_eq!(card["cause"], "merge_conflict");
+        assert!(ids(&card["actions"]).contains(&action.to_owned()));
+        // The page only shows the detail of a card without a list.
+        let shown = if rows(&card["open"]).is_empty() {
+            &card["detail"]
+        } else {
+            &card["notes"][0]
+        };
+        fits(shown.as_str().unwrap());
+        fits(texts(&lab).last().unwrap());
+        // Nobody knows yet whether the next attempt gets further.
+        let run = lab.run()["id"].clone();
+        lab.act(json!({"action":action,"runId":run})).unwrap();
+        let said = texts(&lab).pop().unwrap();
+        assert!(
+            said.starts_with("프로젝트와 겹치는 부분이 없으면"),
+            "{said}"
+        );
+        conflict(&lab);
+        fits(texts(&lab).last().unwrap());
+        // On an older card the buttons are gone.
+        lab.edit(|room, _| {
+            archive(room).unwrap();
+            room["nativeRun"] = json!({"id":"later","batch":"later","classic":true,
+                "mode":"discuss","status":"done","steps":[]});
+        });
+        let view = lab.view();
+        let old = rows(&view["history"]).iter().map(|entry| &entry["outcome"]);
+        let old: Vec<_> = old.filter(|o| o["cause"] == "merge_conflict").collect();
+        assert_eq!(old.len(), 2);
+        for card in old {
+            assert!(!card.to_string().contains(button), "{card}");
+            assert!(
+                card.to_string().contains("해당 파일: src/cart.js"),
+                "{card}"
+            );
+        }
+    }
+    // Only the way into the project is left. The card has the button for that.
+    let lab = Lab::new();
+    lab.edit(|room, _| {
+        isolate(room);
+        let run = &mut room["nativeRun"];
+        run["steps"][1]["status"] = json!("done");
+        run["error"] = json!("WORKTREE_CONFLICT");
+        run["refused"] = json!({"code":"WORKTREE_CONFLICT","paths":[{"path":"src/cart.js"}]});
+    });
+    let card = lab.view()["run"]["outcome"].take();
+    assert_eq!(card["state"], "merge_pending");
+    assert_eq!(card["detail"], "해당 파일: src/cart.js");
+}
+
+#[tokio::test]
 async fn a_later_answer_neither_closes_the_open_run_nor_turns_the_room_green() {
     let lab = Lab::new();
     lab.answer();
@@ -1028,6 +1120,95 @@ fn a_restored_session_does_not_advise_what_nobody_can_do_there() {
     assert_eq!(after, said);
     let (before, after) = told("TEST_DATABASE_MISSING", &failed);
     assert_eq!(before, after);
+}
+
+#[test]
+fn an_old_card_does_not_offer_an_unanswered_request_again() {
+    let on_the_old_card = |hint: &str, restored: bool| {
+        let lab = Lab::with_finding();
+        lab.edit(|room, _| {
+            let run = &mut room["nativeRun"];
+            run["error"] = json!("TASK_BLOCKED");
+            run["steps"][0]["status"] = json!("failed");
+            run["steps"][0]["blockedReason"] = json!("permission");
+            run["steps"][0]["errorDetail"] = json!(hint);
+            run["steps"][1]["status"] = json!("waiting");
+        });
+        let now = lab.view()["run"]["outcome"].take();
+        assert_eq!(now["cause"], "unanswered");
+        assert!(hint.ends_with(now["detail"].as_str().unwrap()), "{now}");
+        if restored {
+            lab.bring_back();
+        } else {
+            // Another edit has begun, so nobody goes on with this one.
+            lab.answer();
+            lab.edit(|room, _| room["nativeOpenRun"] = Value::Null);
+        }
+        let mut view = lab.view();
+        let entries = view["history"].as_array_mut().unwrap();
+        let entry = entries.iter_mut().find(|entry| entry["id"] == "first");
+        let result = entry.unwrap()["outcome"].take();
+        assert_eq!(result["cause"], "unanswered");
+        assert!(ids(&result["actions"]).is_empty());
+        result["detail"].clone()
+    };
+    for restored in [true, false] {
+        for next in [
+            "이어서 진행하면 같은 요청을 다시 표시합니다.",
+            "이어서 진행하면 에이전트가 필요할 때 다시 요청합니다.",
+        ] {
+            let hint = format!("확인 요청에 답이 없어 멈췄습니다. {next}");
+            assert_eq!(on_the_old_card(&hint, restored), Value::Null, "{next}");
+        }
+        let hint = "확인 요청에 답이 없어 멈췄습니다. GitHub 작업과 컴퓨터 사용은 이어서 진행할 때 쓸 수 없으니 새로 요청하세요.";
+        assert_eq!(
+            on_the_old_card(hint, restored),
+            "GitHub 작업과 컴퓨터 사용은 새로 요청하세요."
+        );
+    }
+}
+
+#[test]
+fn a_check_that_sharing_keeps_back_does_not_ask_for_a_permission() {
+    let ended = |shared: bool| {
+        let lab = Lab::new();
+        lab.edited(&["cart.js"]);
+        lab.commit();
+        lab.permit_tests();
+        lab.edit(|room, _| {
+            // The settings of the session have changed, or nothing has.
+            let now = if shared { "npm test" } else { "" };
+            room["verifyCommand"] = json!(now);
+            room["nativeClassicVerify"] = json!(now);
+            let run = &mut room["nativeRun"];
+            run["verifyCommand"] = json!("npm test");
+            run["status"] = json!("running");
+            run["error"] = Value::Null;
+            run["steps"][1]["status"] = json!("waiting");
+            run["steps"][1]["error"] = Value::Null;
+        });
+        if shared {
+            lab.share();
+        }
+        let run = lab.drive();
+        assert_eq!(run["status"], "failed", "{run}");
+        let result = lab.view()["run"]["outcome"].take();
+        assert_eq!(result["state"], "unverified");
+        (lab, run, result)
+    };
+    let (lab, run, result) = ended(true);
+    assert_eq!(run["error"], "ROOM_SHARED");
+    let reason = crate::errors::text("ROOM_SHARED");
+    assert_eq!(result["detail"], reason);
+    let said = rows(&lab.room()["messages"]).last().unwrap().clone();
+    assert!(said["text"].as_str().unwrap().contains(reason), "{said}");
+    assert_ne!(result["cause"], "permission_full");
+    lab.unshare();
+    assert!(lab.actions().contains(&"retry_review".to_owned()));
+    // A check that is not allowed any more still says so.
+    let (_, run, result) = ended(false);
+    assert_eq!(run["error"], "RETRY_GRANT");
+    assert_eq!(result["cause"], "permission_full");
 }
 
 #[test]

@@ -289,7 +289,9 @@ pub(super) fn arm(
                 let outcome = if std::ptr::eq(r, &room["nativeRun"]) {
                     project_run(room, r)["outcome"].take()
                 } else {
-                    r["outcome"].clone()
+                    let mut entry = r.clone();
+                    outcome::settle_files(room, &mut entry);
+                    entry["outcome"].take()
                 };
                 if outcome["state"].is_string() {
                     item["result"] = outcome["state"].clone();

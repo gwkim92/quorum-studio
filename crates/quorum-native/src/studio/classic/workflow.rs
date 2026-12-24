@@ -47,6 +47,7 @@ mod inspection;
 #[cfg(test)]
 mod lab;
 mod outcome;
+pub(super) use outcome::{changed, solved};
 #[cfg(test)]
 mod parallel_failure_tests;
 #[cfg(test)]
@@ -237,6 +238,18 @@ pub(super) fn needs_review(room: &Value) -> bool {
 }
 
 fn project_run(room: &Value, n: &Value) -> Value {
+    projected(room, n, &outcome::undone(room, &n["batch"]))
+}
+
+/// The same for the list of earlier runs. It keeps the files that were taken
+/// back, because they can come again. Whoever shows or reads the entry leaves
+/// them out as long as they are not there.
+fn stored_run(room: &Value, n: &Value) -> Value {
+    projected(room, n, &outcome::Undone::default())
+}
+
+/// A run without the files that count as taken back.
+fn projected(room: &Value, n: &Value, back: &outcome::Undone) -> Value {
     let mut out = json!({"id":n["id"],"lineageId":n["batch"],"status":status(n),"stage":n["stage"],"mode":n["mode"],
         "request":bounded(&n["text"],1000),"agents":{},"progress":{},"taskIds":[],"taskResults":[]});
     if let Some(progress) = metrics::project(n) {
@@ -361,11 +374,14 @@ fn project_run(room: &Value, n: &Value) -> Value {
                 "completed":completed,"interrupted":n["error"]=="INTERRUPTED"});
         }
         let mut seen = std::collections::HashSet::new();
-        let files: Vec<_> = rows(&room["nativeCheckpoints"])
+        let (there, gone): (Vec<_>, Vec<_>) = rows(&room["nativeCheckpoints"])
             .iter()
             .filter(|v| v["batch"] == n["batch"])
             .flat_map(|v| rows(&v["changes"]))
-            .filter(|v| v["undone"] != true)
+            .partition(|v| v["undone"] != true);
+        let files: Vec<_> = there
+            .into_iter()
+            .chain(gone.into_iter().filter(|v| !back.has(&v["path"])))
             .filter_map(|v| {
                 let path = v["path"].as_str()?;
                 let after = match v["kind"].as_str() {
@@ -387,9 +403,9 @@ fn project_run(room: &Value, n: &Value) -> Value {
     }
     if n["mergedChanges"].is_object() {
         out["changes"] = n["mergedChanges"].clone();
-        outcome::drop_undone(&outcome::undone(room, &n["batch"]), &mut out);
+        outcome::drop_undone(back, &mut out);
     }
-    outcome::attach(room, n, &mut out);
+    outcome::attach(room, n, back, &mut out);
     out
 }
 
@@ -1413,7 +1429,7 @@ pub(super) fn prepare_pending_continue(r: &mut Value, body: &Value) -> Result<Op
 
 pub(crate) fn archive(r: &mut Value) -> Result<()> {
     let old = if r["nativeRun"]["classic"] == true {
-        run(r)
+        stored_run(r, &r["nativeRun"])
     } else {
         r["run"].clone()
     };
@@ -1708,7 +1724,8 @@ fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
         } else if continued["action"] == "merge_retry" {
             "작업 결과를 지금 프로젝트에 다시 반영합니다."
         } else {
-            run_action::notice(continued["action"].as_str().unwrap_or_default())
+            let action = continued["action"].as_str().unwrap_or_default();
+            outcome::announced(&r["nativeRun"], action, run_action::notice(action))
         },
     );
     notice["runId"] = n["id"].clone();
@@ -2565,7 +2582,9 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 .or(n["error"].as_str())
                 .unwrap_or("STEP_FAILED");
             let (kind, cause, text) = explain(r, &n, st, error);
-            let text = crate::refusal::recorded(text, error, &n["refused"]);
+            let text = outcome::standing(&n)
+                .filter(|_| n["error"] == error)
+                .unwrap_or_else(|| crate::refusal::recorded(text, error, &n["refused"]));
             let mut row = message(author, &text);
             row["error"] = json!(kind != "stopped");
             row["interrupted"] = json!(kind == "stopped");

@@ -126,17 +126,34 @@ pub(super) fn tell(room: &mut Value, record: &Value, said: &[String]) -> Result<
     note_once(room, &text)
 }
 
-/// Say which files are only in the copy, and keep their names for the card.
+/// Deleted in the copy, while the project still has it.
+fn gone(row: &Value) -> bool {
+    row["gone"] == true
+}
+
+/// Say which files are only in the copy, and which ones only there no more.
+/// Their names are kept for the card.
 pub(super) fn left_behind(room: &mut Value, names: Names) -> Result<()> {
     if names.rows.is_empty() {
         return Ok(());
     }
     let ignored = |row: &Value| row["ignored"] == true;
-    let (ignored, others): (Vec<_>, _) = names.rows.iter().cloned().partition(ignored);
+    let (gone, there): (Vec<_>, Vec<_>) = names.rows.iter().cloned().partition(gone);
+    let (ignored, others): (Vec<_>, _) = there.into_iter().partition(ignored);
     let mut more = names.more;
-    for (rows, kind) in [
-        (others, "비밀 파일이나 링크처럼 옮길 수 없는"),
-        (ignored, "Git이 무시하는"),
+    for (rows, text) in [
+        (
+            others,
+            "비밀 파일이나 링크처럼 옮길 수 없는 파일은 프로젝트에 반영하지 않고 작업 사본에 남겨 두었습니다.",
+        ),
+        (
+            ignored,
+            "Git이 무시하는 파일은 프로젝트에 반영하지 않고 작업 사본에 남겨 두었습니다.",
+        ),
+        (
+            gone,
+            "비밀 파일처럼 앱이 옮기지 않는 파일은 작업 사본에서 삭제해도 프로젝트에서는 삭제하지 않습니다. 필요 없는 파일이면 직접 삭제하세요.",
+        ),
     ] {
         if rows.is_empty() {
             continue;
@@ -145,11 +162,7 @@ pub(super) fn left_behind(room: &mut Value, names: Names) -> Result<()> {
             rows,
             more: std::mem::take(&mut more),
         };
-        let text = format!(
-            "{kind} 파일은 프로젝트에 반영하지 않고 작업 사본에 남겨 두었습니다. 해당 파일: {}",
-            part.listed(3)
-        );
-        note(room, &text)?;
+        note(room, &format!("{text} 해당 파일: {}", part.listed(3)))?;
     }
     names.keep(&mut room["nativeRun"]["merge"], LEFT_OUT);
     Ok(())
@@ -163,7 +176,19 @@ pub(in crate::studio) fn notes(run: &Value) -> Vec<String> {
         let names = lost.listed(SHOWN);
         notes.push(format!("{names} 파일은 앱에서 되돌릴 수 없습니다."));
     }
-    let stayed = Names::of(&run["merge"], LEFT_OUT);
+    let mut stayed = Names::of(&run["merge"], LEFT_OUT);
+    let (deleted, there): (Vec<_>, _) = stayed.rows.into_iter().partition(gone);
+    stayed.rows = there;
+    let mut deleted = Names::from(deleted);
+    if stayed.rows.is_empty() {
+        std::mem::swap(&mut deleted.more, &mut stayed.more);
+    }
+    if deleted.count() > 0 {
+        let names = deleted.listed(SHOWN);
+        notes.push(format!(
+            "{names} 파일 삭제는 프로젝트에 반영하지 않았습니다."
+        ));
+    }
     if stayed.count() > 0 {
         let names = stayed.listed(SHOWN);
         // The user can have removed the copy since.
@@ -438,6 +463,47 @@ mod tests {
         );
         assert_eq!(result["notes"], json!([]));
         assert_eq!(result["files"]["hidden"], 0);
+    }
+
+    #[tokio::test]
+    async fn a_secret_that_was_deleted_in_the_copy_is_not_said_to_be_there() {
+        for other in [false, true] {
+            let world = world().await;
+            fs::create_dir(world.project.join("conf")).unwrap();
+            fs::write(world.project.join("conf/.env"), "A=1\n").unwrap();
+            save_all(&world.project).await;
+            let files = [("local.key", "mine\n")];
+            let run = world.edited_with(if other { &files } else { &[] }).await;
+            let copy = Path::new(run["worktree"]["path"].as_str().unwrap());
+            fs::remove_file(copy.join("conf/.env")).unwrap();
+            world.publish(&run).await.unwrap();
+            assert!(world.project.join("conf/.env").is_file());
+            let room = world.room();
+            let deleted = said(&room)
+                .into_iter()
+                .find(|text| text.contains("conf/.env"));
+            assert_eq!(
+                deleted.unwrap(),
+                "비밀 파일처럼 앱이 옮기지 않는 파일은 작업 사본에서 삭제해도 프로젝트에서는 삭제하지 않습니다. 필요 없는 파일이면 직접 삭제하세요. 해당 파일: conf/.env"
+            );
+            let mut notes = vec!["conf/.env 파일 삭제는 프로젝트에 반영하지 않았습니다."];
+            if other {
+                notes
+                    .push("local.key 파일은 프로젝트에 반영하지 않고 작업 사본에 남겨 두었습니다.");
+            }
+            let result = card(&world).await;
+            assert_eq!(result["notes"], json!(notes));
+            assert_eq!(result["files"]["hidden"], notes.len());
+        }
+        // Names that did not fit belong to one of the two.
+        let deleted = |count: usize| {
+            let row = |n| json!({"path":format!("{n}.key"),"reason":"secret","gone":true});
+            (0..count).map(row).collect::<Vec<_>>()
+        };
+        let room = merged(Names::from(deleted(60)));
+        let note =
+            "0.key, 1.key, 2.key, 3.key, 4.key 외 55개 파일 삭제는 프로젝트에 반영하지 않았습니다.";
+        assert_eq!(notes(&room["nativeRun"]), [note]);
     }
 
     #[test]

@@ -1,5 +1,4 @@
-use super::*;
-use crate::source::contains_credential;
+use crate::source::{contains_credential, hide_values};
 
 /// A line with a secret, the same line as it is shown, and a harmless text in
 /// the same form.

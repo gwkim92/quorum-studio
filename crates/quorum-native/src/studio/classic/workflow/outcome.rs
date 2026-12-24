@@ -13,6 +13,11 @@ use crate::{
 };
 use std::{collections::HashSet, path::Path};
 
+mod solved;
+pub(in crate::studio::classic) use solved::solved;
+mod standing;
+pub(super) use standing::{announced, standing};
+
 const OPEN: usize = 8;
 const NOTES: usize = 5;
 const FILES: usize = 50;
@@ -64,9 +69,10 @@ pub(super) fn line(text: &str, max: usize) -> Option<String> {
     Some(cut)
 }
 
-/// A command with a mask is not the one that runs.
+/// A command with a mask is not the one that runs, nor is the sentence that
+/// stands for a hidden text.
 fn whole_command(command: &str) -> Option<String> {
-    line(command, LABEL).filter(|shown| !shown.contains(MASK))
+    line(command, LABEL).filter(|shown| !shown.contains(MASK) && shown != source::UNCHECKED)
 }
 
 /// Why a step or a run stopped, in the shared vocabulary of the screen.
@@ -252,7 +258,11 @@ fn unfinished(room: &Value, n: &Value) -> Verdict {
         .iter()
         .find(|s| s["status"] == "failed")
         .unwrap_or(&Value::Null);
-    failure("failed", step, code)
+    let mut verdict = failure("failed", step, code);
+    if let Some(text) = standing(n) {
+        verdict.detail = line(&text, DETAIL);
+    }
+    verdict
 }
 
 // A code without its own cause still owes the user an explanation, and one
@@ -488,6 +498,13 @@ fn reviewed(room: &Value, n: &Value) -> Verdict {
             verdict.cause = Some("permission_tests");
         }
         verdict.open = owed(n, step);
+        // The card shows a reason of its own only if it lists nothing.
+        let text = standing(n).and_then(|text| line(&text, DETAIL));
+        if verdict.open.is_empty() {
+            verdict.detail = text.or(verdict.detail);
+        } else {
+            verdict.notes.extend(text);
+        }
         return verdict;
     }
     let ran = executed(step);
@@ -769,6 +786,7 @@ fn proof(n: &Value) -> Option<Verdict> {
 }
 
 /// The files that the user took back from a run and its earlier attempts.
+#[derive(Default)]
 pub(super) struct Undone<'a>(HashSet<&'a str>);
 
 impl Undone<'_> {
@@ -812,6 +830,13 @@ pub(super) fn drop_undone(back: &Undone, out: &mut Value) -> usize {
 /// to do so back. The words of an agent stay as they are.
 pub(super) fn settle_advice(room: &Value, entry: &mut Value) {
     const GOING_ON: [&str; 4] = ["이어서 진행", "다시 반영", "다시 검토", "검토를 다시"];
+    if entry["outcome"]["cause"] == "unanswered" {
+        // The cause says it all. Only the way of going on stood below it.
+        let next = entry["outcome"]["detail"].as_str();
+        entry["outcome"]["detail"] = json!(next.and_then(integrations::ask_anew));
+        return;
+    }
+    standing::settle(&mut entry["outcome"]);
     // Only the full record knows why the review stopped.
     let mut records = rows(&room["history"]).iter();
     let record = records.find(|record| record["id"] == entry["id"]);
@@ -830,6 +855,18 @@ pub(super) fn settle_advice(room: &Value, entry: &mut Value) {
         let end = if reason.is_empty() { "" } else { "." };
         entry["outcome"]["detail"] = json!(line(&format!("{reason}{end}{rest}"), DETAIL));
     }
+}
+
+/// The files that an earlier run changed and that are still there.
+pub(in crate::studio::classic) fn changed<'a>(
+    room: &'a Value,
+    entry: &'a Value,
+) -> impl DoubleEndedIterator<Item = &'a str> {
+    let back = undone(room, &entry["lineageId"]);
+    let files = rows(&entry["changes"]["files"]).iter();
+    files
+        .filter(move |f| !back.has(&f["path"]))
+        .filter_map(|f| f["path"].as_str())
 }
 
 /// The same for the result of an earlier run, as it was put away.
@@ -863,10 +900,9 @@ pub(super) fn settle_files(room: &Value, entry: &mut Value) {
 
 // The facts count lines and know committed files. The projected changes leave
 // out what was taken back since, and are all there is for older records.
-fn files(room: &Value, n: &Value, out: &Value) -> Value {
+fn files(n: &Value, back: &Undone, out: &Value) -> Value {
     let facts = &n["facts"];
     let hidden = facts["hidden"].as_u64().unwrap_or_default();
-    let back = undone(room, &n["batch"]);
     let (gone, mut list): (Vec<Value>, Vec<Value>) = rows(&facts["files"])
         .iter()
         .cloned()
@@ -968,7 +1004,7 @@ fn commits(n: &Value) -> Vec<Value> {
 
 /// Add the result to a projected run. Missing proof does not undo finished
 /// work, so only that case and an accepted result read as done.
-pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
+pub(super) fn attach(room: &Value, n: &Value, back: &Undone, out: &mut Value) {
     let Some(mut verdict) = verdict(room, n) else {
         return;
     };
@@ -1031,7 +1067,7 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
             .insert(0, format!("{what} 추가 지시 {left}건"));
     }
     verdict.notes.truncate(NOTES);
-    let files = files(room, n, out);
+    let files = files(n, back, out);
     out["outcome"] = json!({
         "version":1, "state":verdict.state, "cause":verdict.cause,
         "code":n["error"].as_str(), "detail":verdict.detail, "open":verdict.open,

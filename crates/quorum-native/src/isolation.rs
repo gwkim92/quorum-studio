@@ -818,8 +818,15 @@ pub(crate) async fn sealed(project: &Path, data: &Path, record: &Value) -> Resul
     let path = resume(project, data, record).await?;
     let base = object(string(record, "base")?)?;
     let taken = Capture::take(&path, base, Owner::Run).await?;
+    let mut left_out = taken.left_out();
+    for row in &mut left_out {
+        // Nobody finds it in the copy, because the run has deleted it there.
+        if capture::absent(&path.join(string(row, "path")?)) {
+            row["gone"] = json!(true);
+        }
+    }
     Ok(Sealed {
-        left_out: taken.left_out(),
+        left_out,
         tree: taken.tree,
     })
 }
