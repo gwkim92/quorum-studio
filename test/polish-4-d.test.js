@@ -22,10 +22,11 @@ const toolbar = form.slice(form.indexOf('<div class="composer-toolbar">'));
 const tools = html.slice(html.indexOf('<div id="composer-tools"'), html.indexOf('<button type="button" id="composer-full-access"'));
 const permissions = html.slice(html.indexOf('<div id="permission-menu"'), html.indexOf('<button type="button" id="composer-gh-account"'));
 
-test('D: 도구 줄에는 보낼 대상, +, 권한, 계정, 중단(실행 중), 보내기만 있고 멘션·이미지·컴퓨터 사용은 + 뒤 목록에 있다', () => {
+test('D: 도구 줄에는 +, 권한, 계정, 받는 곳, 중단(실행 중), 보내기만 있고 멘션·이미지·컴퓨터 사용은 + 뒤 목록에 있다', () => {
   const outside = toolbar.replace(tools, '').replace(permissions, '');
   const controls = [...outside.matchAll(/<(button|select)\b[^>]*\bid="([^"]+)"/g)].map(m => m[2]);
-  assert.deepEqual(controls, ['target-task', 'open-target-task', 'clear-target-task', 'composer-tools-trigger', 'composer-full-access', 'composer-gh-account', 'stop', 'send']);
+  // 받는 곳은 작업이 생길 때 나타나므로, 늘 있는 단추들의 뒤로 옮겼습니다.
+  assert.deepEqual(controls, ['composer-tools-trigger', 'composer-full-access', 'composer-gh-account', 'target-task', 'open-target-task', 'clear-target-task', 'stop', 'send']);
   assert.doesNotMatch(outside, /data-mode=|mode-menu|mode-segment/);
   for (const id of ['mentions', 'attach-image-btn', 'show-commands', 'computer-use-label']) assert.match(tools, new RegExp('id="' + id + '"'), id + '는 + 뒤 목록 안');
   assert.match(tools, /^<div id="composer-tools" class="composer-tools" popover aria-label="[^"]+"/);
@@ -59,8 +60,8 @@ test('D: 이미지·문서 첨부 버튼은 목록에 있고 입력란에서도 
   assert.match(app, /\$\('draft'\)\.addEventListener\('paste', event => \{/);
 });
 
-test('D: 보낼 대상 선택은 브라우저 기본 화살표 대신 12px 칸, 선 1.5px 꺾쇠(.select-chevron)다', () => {
-  assert.match(toolbar, /<span class="select-chevron"><select id="target-task" title="보낼 대상" aria-describedby="composer-hint"><\/select><\/span>/);
+test('D: 받는 곳 선택은 브라우저 기본 화살표 대신 12px 칸, 선 1.5px 꺾쇠(.select-chevron)다', () => {
+  assert.match(toolbar, /<span class="select-chevron"><select id="target-task" title="받는 곳" aria-describedby="composer-hint"><\/select><\/span>/);
   assert.match(rule(css, '.select-chevron > select'), /appearance: none;/);
   const icon = rule(css, '.select-chevron::after');
   assert.match(icon, /width: 12px;/);

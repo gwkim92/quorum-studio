@@ -168,6 +168,17 @@ const collapsedProjects = new Set((() => {
 function saveCollapsedProjects() {
   try { localStorage.setItem(collapsedProjectsKey, JSON.stringify([...collapsedProjects])); } catch {}
 }
+// 지난번에 그린 프로젝트의 차례입니다. 등록한 목록이 오기 전에 먼저 써서 화면을 열 때 줄이 자리를 바꾸지 않게 합니다.
+const projectOrderKey = 'quorum:project-order';
+const projectOrder = (() => {
+  try {
+    const kept = JSON.parse(localStorage.getItem(projectOrderKey) || '[]');
+    return Array.isArray(kept) ? kept.filter(key => typeof key === 'string') : [];
+  } catch { return []; }
+})();
+function saveProjectOrder(keys) {
+  try { localStorage.setItem(projectOrderKey, JSON.stringify(keys)); } catch {}
+}
 // 프로젝트의 테스트 실행을 허용할지 물어 받은 답입니다(폴더 경로 → true·false). 그 프로젝트의 새 세션에 적용합니다.
 const testAnswersKey = 'quorum:test-answers';
 const testAnswers = new Map((() => {
@@ -186,6 +197,9 @@ const pageParams = new URLSearchParams(location.search);
 const staticPreview = pageParams.get('preview') === '1';
 
 let rooms = [];
+// 호스트에 등록한 프로젝트입니다(/api/projects/list). 짝지은 기기와 예전 호스트에서는 비어 있고, 그때는 세션에 적힌 폴더만 씁니다.
+let projects = [];
+let roomsRead = false;
 let room;
 let gitInfo = null;
 let gitRevision = 0;
@@ -1264,9 +1278,11 @@ function runCardOptions(run) {
 // 확인하지 못한 결과(unverified)는 완료(done)로 오지만, 오류 코드가 남아 있으면 호스트는 끝나지 않은 실행으로 봅니다.
 const endedWell = run => run.status === 'done' && !(run.outcome?.state === 'unverified' && run.outcome.code);
 // 끝나지 않은 마지막 실행을 정리할 때까지 이어지는 것입니다. 앱의 호스트는 그때까지 예약 실행을 미루고, 한도로 멈춘 실행은 한도가 풀리면 스스로 이어갑니다.
+// 질문 뒤에 남아 있는 실행(openRun)은 목록에서 빼는 일만 할 수 있습니다. 예약과 이어가기는 마지막 실행만 봅니다.
 function unsettled(run) {
-  if (run.id !== room.run?.id || endedWell(run) || room.acknowledgedFailureRunId === run.id) return {};
   const canSettle = Boolean(window.quorumNativeClassic);
+  if (room.acknowledgedFailureRunId === run.id || room.acknowledgedOpenRunId === run.id) return {};
+  if (run.id !== room.run?.id || endedWell(run)) return { canSettle };
   return {
     canSettle, autoResume: run.outcome?.resumes === true,
     heldJobs: canSettle && Boolean(room.automations?.some(job => job.enabled)),
@@ -1320,13 +1336,14 @@ async function runCardAct(action, runId, options) {
 // 결과를 정리했다고 적습니다. 보는 것과 달리 다음 일이 달라지므로 결과 카드의 버튼을 누를 때만 보냅니다.
 async function settleRun(run) {
   const { autoResume, heldJobs } = unsettled(run);
-  const reply = await api(route() + '/ack-failure', {});
+  const resumesJobs = heldJobs && !run.worktree;
+  const reply = await api(route() + '/ack-failure', { runId: run.id });
   takeRoom(reply.room);
   if (reply.summary) updateRoomSummary(reply.summary);
   render();
   showAppToast({
-    title: autoResume ? '자동으로 이어가지 않습니다' : '예약 실행을 계속합니다',
-    body: heldJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : '계속하려면 결과에서 이어서 진행을 누르세요.',
+    title: autoResume ? '자동으로 이어가지 않습니다' : resumesJobs ? '예약 실행을 계속합니다' : '확인 필요에서 뺐습니다',
+    body: resumesJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : '계속하려면 결과에서 이어서 진행을 누르세요.',
   });
 }
 
@@ -3518,25 +3535,31 @@ function renderTaskReadOnly(prefix, task) {
 
 function renderTargets(task) {
   const select = $('target-task');
+  // 좁은 화면의 + 목록에도 같은 선택이 있습니다.
+  const inMenu = $('target-task-menu');
   const tasks = room?.tasks || [];
   const signature = JSON.stringify(tasks.map(({ id, title }) => [id, title]));
   if (select.dataset.signature !== signature) {
     select.dataset.signature = signature;
-    const shared = node('option', '', '이 세션');
-    shared.value = '';
-    const existing = node('optgroup');
-    existing.label = '기존 작업';
-    existing.append(...tasks.toReversed().map(item => {
-      const option = node('option', '', people[item.agent].name + ' · ' + item.title);
-      option.value = item.id;
-      return option;
-    }));
-    select.replaceChildren(shared, existing);
+    for (const list of [select, inMenu]) {
+      const shared = node('option', '', '이 세션');
+      shared.value = '';
+      const existing = node('optgroup');
+      existing.label = '기존 작업';
+      existing.append(...tasks.toReversed().map(item => {
+        const option = node('option', '', people[item.agent].name + ' · ' + item.title);
+        option.value = item.id;
+        return option;
+      }));
+      list.replaceChildren(shared, existing);
+    }
   }
-  select.value = task?.id || '';
-  $('composer-target').hidden = !tasks.length;
+  select.value = inMenu.value = task?.id || '';
+  $('composer-target').hidden = $('target-task-row').hidden = !tasks.length;
   $('open-target-task').hidden = !task;
   $('clear-target-task').hidden = !task;
+  $('composer-target-line').hidden = !task;
+  statusText($('composer-target-name'), task ? '받는 곳 · ' + task.title : '');
   $('mentions').hidden = Boolean(task);
   renderTaskReadOnly('target', task);
   $('draft').placeholder = !room ? '첫 요청을 먼저 적어도 됩니다' : running() && !room.demo
@@ -3675,6 +3698,7 @@ function renderSendControls(uploading) {
   if (stop.hidden && !state.stopHidden) stopShownAt = performance.now();
   stop.hidden = state.stopHidden;
   stop.disabled = state.stopDisabled;
+  statusText($('stop-label'), state.stopLabel);
   if (leaving) startWriting();
 }
 
@@ -4969,6 +4993,7 @@ async function recoverLiveConnection() {
 
 // 연결이 끊긴 동안 바뀐 세션은 한꺼번에 옵니다. 가장 급한 소식 하나만 알리고 나머지는 사이드바와 제목의 수로 남깁니다.
 function replaceRooms(next) {
+  roomsRead = true;
   const news = next.filter(item => item.id !== room?.id).map(item => sessionNotice(byId(rooms, item.id), item)).filter(Boolean);
   rooms = next.map(withSeen);
   renderRooms();
@@ -5114,17 +5139,21 @@ function settleAttention() {
   renderAttention();
   if (!toastWaiting) return;
   const row = byId(rooms, toastWaiting);
-  if (row?.seen === true || !needsUser(sessionStateKey(row))) hideAppToast();
+  if (row?.seen === true || row?.settled === true || !needsUser(sessionStateKey(row))) hideAppToast();
 }
 
-// 이 화면에서 본 결과입니다(세션 id → 그 실행이 끝난 시각). 호스트의 소식이 늦거나 본 것을 적어 두지 않는 호스트여도 바로 수에서 뺍니다.
+// 이 화면에서 본 결과입니다(세션 id → 그 실행이 끝난 시각). 호스트의 소식이 늦어도 바로 읽은 것으로 그립니다.
+// 본 것을 적어 두지 않는 호스트(seen 없음)의 결과는 정리할 방법도 없으므로, 예전처럼 본 뒤에는 이 화면의 수에서 뺍니다.
 const seenHere = new Map();
-const withSeen = row => (seenHere.has(row.id) && seenHere.get(row.id) === row.updatedAt ? { ...row, seen: true } : row);
-// 보고 있는 세션의 결과를 본 것으로 적습니다. 볼 일이 있는 세션의 수에서만 빠지고 상태는 그대로 남습니다. 결과를 정리하는 일(settleRun)과 다릅니다.
+const withSeen = row => (seenHere.has(row.id) && seenHere.get(row.id) === row.updatedAt
+  ? { ...row, [typeof row.seen === 'boolean' ? 'seen' : 'settled']: true } : row);
+// 화면을 연 뒤 아직 아무것도 누르지 않았으면 읽은 것이 아닙니다. 앱을 켜면 마지막 세션이 저절로 열립니다.
+const untouched = () => navigator.userActivation?.hasBeenActive === false;
+// 보고 있는 세션의 결과를 본 것으로 적습니다. 새 결과 표시만 사라지고, 해결하지 않은 일은 목록에 남습니다. 결과를 정리하는 일(settleRun)과 다릅니다.
 function markSeen() {
   const row = byId(rooms, room?.id);
-  if (!row || staticPreview || running() || !document.hasFocus()) return;
-  if (!needsLook(row) || waitsForAnswer(sessionStateKey(row))) return;
+  if (!row || row.demo || row.seen === true || staticPreview || running() || untouched() || !document.hasFocus()) return;
+  if (row.seen === undefined && (!needsLook(row) || waitsForAnswer(sessionStateKey(row)))) return;
   seenHere.set(row.id, row.updatedAt);
   rooms = rooms.map(withSeen);
   renderRooms();
@@ -5132,6 +5161,32 @@ function markSeen() {
   if (typeof row.seen === 'boolean' && room.run?.id) api(route() + '/seen', { runId: room.run.id }).catch(() => {});
 }
 window.addEventListener('focus', markSeen);
+const touches = ['pointerdown', 'pointerup', 'keydown'];
+function firstTouch() {
+  if (untouched()) return;
+  for (const type of touches) window.removeEventListener(type, firstTouch, true);
+  markSeen();
+}
+for (const type of touches) window.addEventListener(type, firstTouch, true);
+
+// 새 결과를 표시하기 시작한 때입니다. 한 번만 적습니다. 이것이 없으면 업데이트한 날 지난 세션이 모두 새것으로 보입니다.
+const unreadSince = (() => {
+  const now = new Date().toISOString();
+  try {
+    const kept = localStorage.getItem('quorum:unread-since');
+    if (Date.parse(kept)) return kept;
+    localStorage.setItem('quorum:unread-since', now);
+  } catch {}
+  return now;
+})();
+// 목록을 닫아 둔 화면에서는 여는 단추가 해결하지 않은 세션의 수를 말합니다.
+function renderMenuCount({ count, fresh }) {
+  const badge = $('toggle-rooms-count');
+  badge.hidden = !count;
+  badge.classList.toggle('is-new', fresh > 0);
+  if (badge.textContent !== String(count)) badge.textContent = count;
+  $('toggle-rooms').setAttribute('aria-label', '사이드바 열기' + (count ? `, 확인 필요 ${count}개` : ''));
+}
 
 const notifyOfferKey = 'quorum:notify-offered';
 const longRunMs = 120_000;
@@ -5288,6 +5343,12 @@ async function fetchGitInfo(id) {
 
 // 목록을 읽었지만 세션이 하나도 없는 화면(renderWelcome)입니다. 처음 목록을 읽는 동안은 아닙니다.
 const onWelcome = () => !room && document.body.classList.contains('no-session');
+
+// 폴더가 없어지거나 돌아온 것은 호스트가 프로젝트 목록을 줄 때 알아냅니다. 그보다 먼저 읽은 세션에는 아직 적혀 있지 않습니다.
+function foldersChanged() {
+  const paths = new Map(projects.map(project => [project.path, project.status]));
+  return rooms.some(item => item.workspace && !item.demo && (paths.get(item.workspace) || 'gone') !== (item.projectStatus || 'ready'));
+}
 
 // 프로젝트를 옮기거나 빼고 세션을 복원하면 여러 세션이 한꺼번에 바뀝니다.
 async function reloadSessions() {
@@ -6201,9 +6262,10 @@ const projectsUi = createProjectListController({
   getRooms: () => rooms,
   // 폴더가 없어지거나 돌아오거나, 프로젝트를 옮기거나 빼면 그 세션들도 달라집니다.
   // 첫 화면에는 연결(stream)이 없어 세션이 돌아온 것을 알 길이 이것뿐입니다.
-  onProjects(projects) {
-    const paths = new Map(projects.map(project => [project.path, project.status]));
-    if (onWelcome() || rooms.some(item => item.workspace && !item.demo && (paths.get(item.workspace) || 'gone') !== (item.projectStatus || 'ready'))) return reloadSessions();
+  onProjects(list) {
+    projects = list;
+    if (roomsRead) renderRooms();
+    if (onWelcome() || foldersChanged()) return reloadSessions();
   },
 });
 const remoteUi = createRemoteController({
@@ -6306,6 +6368,10 @@ sidebarUi = createSidebarController({
   isReadOnlyProject,
   openProjects: studioPage ? null : () => projectsUi.show(),
   onList: syncProjectBanner,
+  onWaiting: renderMenuCount,
+  unreadSince, projectOrder, saveProjectOrder,
+  // 세션을 읽기 전에는 모든 프로젝트가 비어 보이므로 아직 그리지 않습니다.
+  getProjects: () => (roomsRead ? projects : []),
   getRooms: () => rooms,
   getRoom: () => room,
   selectRoom,
@@ -7268,6 +7334,7 @@ $('project-rename-form').onsubmit = async event => {
     await api('/api/projects/rename', payload);
     const nextRooms = await api('/api/rooms');
     if (Array.isArray(nextRooms)) replaceRooms(nextRooms);
+    projectsUi.start();
     $('project-rename-dialog').close();
   } catch (error) {
     $('project-rename-error').textContent = error.message;
@@ -7310,8 +7377,12 @@ for (const prefix of ['target', 'task', 'split-task']) {
   };
 }
 $('target-task').onchange = event => selectTarget(event.currentTarget.value);
+$('target-task-menu').onchange = event => {
+  closeComposerTools();
+  selectTarget(event.currentTarget.value, true);
+};
 $('open-target-task').onclick = () => openTaskSplit(composerTaskId);
-$('clear-target-task').onclick = () => selectTarget('', true);
+$('clear-target-task').onclick = $('clear-target-line').onclick = () => selectTarget('', true);
 $('stop').onclick = () => { if (stopAccepts(stopShownAt, performance.now())) stopMessage(); };
 $('task-stop').onclick = stopMessage;
 $('split-task-stop').onclick = stopMessage;
@@ -7588,8 +7659,11 @@ renderNotifySwitches();
 refreshConnections();
 refreshBilling();
 fetchReputation();
-// 프로젝트 목록과 작업 사본은 같은 버전의 호스트가 함께 줍니다. 모르는 호스트에 물으면 오류만 남습니다.
-if (!studioPage) storageUi.refreshStorage().then(() => storageUi.canRestore() && projectsUi.start());
+if (!studioPage) storageUi.refreshStorage();
+// 프로젝트 목록은 앱의 호스트만 줍니다. 모르는 호스트에 물으면 오류만 남습니다.
+// 세션과 함께 물어, 세션이 없는 프로젝트가 뒤늦게 끼어들며 줄을 밀지 않게 합니다. 폴더를 확인하느라 늦으면 기다리지 않습니다.
+const projectsRead = window.quorumNativeClassic && !studioPage ? projectsUi.start() : Promise.resolve();
+const projectsWaitMs = 500;
 $('open-projects-banner').hidden = studioPage;
 $('open-projects-banner').onclick = () => projectsUi.show();
 if (!staticPreview) remoteUi.refreshRemote();
@@ -7617,6 +7691,8 @@ window.addEventListener('pageshow', event => {
 window.addEventListener('online', () => recoverLiveConnection());
 try {
   rooms = await api('/api/rooms');
+  await Promise.race([projectsRead, new Promise(done => setTimeout(done, projectsWaitMs))]);
+  roomsRead = true;
   renderRooms();
   let persisted;
   try { persisted = localStorage.getItem(localRoom); } catch {}
@@ -7625,6 +7701,7 @@ try {
   const selected = linkedRoom || byId(rooms, persisted) || rooms[0];
   if (selected) await selectRoom(selected.id, { runId: linkedRoom ? pageParams.get('run') : undefined });
   else render();
+  if (projects.length && foldersChanged()) await reloadSessions();
   if (linkedId && !linkedRoom) {
     composerError = '링크의 세션을 찾을 수 없습니다.';
     renderComposer();

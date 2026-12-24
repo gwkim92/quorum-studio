@@ -111,11 +111,12 @@ test('앱의 호스트에서는 결과가 없는 실행을 이어갈 수 없으�
     return [ids(model), model.next, room.messages.filter((entry, index) => context.canRetryEntry(entry, index, 0)).length];
   };
   const failed = roomOf({ run: ended({ checkpoint: { id: 'c' } }) });
-  assert.deepEqual(card(failed, true), [['undo'], '요청을 다시 보내세요.', 0]);
+  // 앱의 호스트에서는 열어 봐도 '확인 필요'에 남으므로, 이어가지 않을 결과를 빼는 버튼(settle)이 늘 함께 있습니다.
+  assert.deepEqual(card(failed, true), [['undo', 'settle'], '요청을 다시 보내세요.', 0]);
   assert.deepEqual(card(failed, false), [['retry_review*', 'undo'], '', 1]);
   const task = { id: 't', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' };
   const held = roomOf({ tasks: [task], run: { id: 'a', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell', taskIds: ['t'] } });
-  assert.deepEqual(card(held, true), [[], '테스트 실행을 허용한 뒤 요청을 다시 보내세요.', 0]);
+  assert.deepEqual(card(held, true), [['settle'], '테스트 실행을 허용한 뒤 요청을 다시 보내세요.', 0]);
   assert.deepEqual(card(held, false)[0], ['allow_tests_retry*']);
 });
 
@@ -126,21 +127,21 @@ const heldRoom = (task, extra) => roomOf({ tasks: [task], messages: [], run: { i
 test('전체 권한이 없어 멈춘 실행은 카드에서 그 권한을 허용하고 이어간다', async t => {
   const { context, calls } = appWith(t, heldRoom(heldTask()));
   const model = context.runCardModels().get('a');
-  assert.deepEqual(model.actions.map(({ id, label, primary }) => [id, label, primary]), [['enable_retry', '전체 권한 허용하고 이어서', true], ['resume', '이어서 진행', false]]);
+  assert.deepEqual(model.actions.map(({ id, label, primary }) => [id, label, primary]), [['enable_retry', '전체 권한 허용하고 이어서', true], ['resume', '이어서 진행', false], ['settle', '확인 필요에서 빼기', false]]);
   document.body.append(context.runCards.render(model));
   const press = () => document.querySelector('[data-action="enable_retry"]').click();
   press();
   press();
   await new Promise(setImmediate);
   assert.deepEqual(plain(calls), [['settings', { fullAccess: true }], ['/api/rooms/r/retry-task', { taskId: 't' }]], '두 번 눌러도 한 번만 켜고 한 번만 이어간다');
-  assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*'], '켠 뒤에는 이어가기가 기본이다');
+  assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*', 'settle'], '켠 뒤에는 이어가기가 기본이다');
 });
 
 test('켤 권한이 없거나 켤 수 없는 화면에서는 허용 버튼을 두지 않는다', t => {
   const { context } = appWith(t, heldRoom(heldTask({ blockedNeed: undefined })));
   const shown = room => { context.room = room; return ids(context.runCardModels().get('a')); };
-  assert.deepEqual(shown(heldRoom(heldTask({ blockedNeed: undefined }))), ['resume*'], '권한이 아닌 까닭으로 멈춘 작업');
-  assert.deepEqual(shown(heldRoom(heldTask({ blockedNeed: 'computerUse' }))), ['resume*'], '화면 제어는 여기서 켜지 않는다');
+  assert.deepEqual(shown(heldRoom(heldTask({ blockedNeed: undefined }))), ['resume*', 'settle'], '권한이 아닌 까닭으로 멈춘 작업');
+  assert.deepEqual(shown(heldRoom(heldTask({ blockedNeed: 'computerUse' }))), ['resume*', 'settle'], '화면 제어는 여기서 켜지 않는다');
   const next = { id: 'b', lineageId: 'b', status: 'done', outcome: heldOutcome({ state: 'answered', cause: null, actions: [] }) };
   const past = heldRoom(heldTask());
   assert.deepEqual(shown({ ...past, run: next, history: [past.run] }), [], '지난 실행');
@@ -161,10 +162,10 @@ test('공유하는 세션에는 권한을 켜는 버튼을 두지 않고, 원격
   shared.run.outcome = heldOutcome({ actions: [], notes: [note] });
   const { context } = appWith(t, shared);
   const model = context.runCardModels().get('a');
-  assert.deepEqual([ids(model), model.next, model.notes], [[], '', [note]]);
+  assert.deepEqual([ids(model), model.next, model.notes], [['settle'], '', [note]], '목록에서 빼는 것은 공유 중에도 이 Mac에서 할 수 있다');
   assert.equal(context.canEnableRetry(shared.tasks[0]), false, '작업의 버튼도 같다');
   context.room = heldRoom(heldTask(), { nativePreflightAvailable: true });
-  assert.deepEqual(ids(context.runCardModels().get('a')), ['enable_retry*', 'resume']);
+  assert.deepEqual(ids(context.runCardModels().get('a')), ['enable_retry*', 'resume', 'settle']);
 });
 
 // 클로가 고치던 실행을 멈춘 뒤 검토를 맡은 코덱스를 세션에서 빼면, 호스트는 클로가 이어가게 해 주는데 카드에는 이어갈 버튼이 없었습니다.
@@ -245,7 +246,7 @@ test('결과를 보내는 호스트의 실행에는 예전 기록으로 짐작�
   assert.ok(ids(context.runCardModels().get('a')).length > 2, '결과가 없으면 화면이 가진 기록으로 정한다');
   context.room = roomOf({ run: { ...run, outcome } });
   const card = context.runCardModels().get('a');
-  assert.deepEqual(ids(card), ['view_changes']);
+  assert.deepEqual(ids(card), ['view_changes', 'settle']);
   assert.equal(card.detail, '', '답변의 문장을 까닭으로 덧붙이지 않는다');
 });
 
@@ -785,7 +786,7 @@ test('첫 화면에서 프로젝트를 다시 열면 세션 목록을 다시 읽
   let next = [], welcome = true, calls = [];
   const context = { room: null, rooms: [], studioPage: false, canChooseFolder: true, api: async path => { calls.push(path); return next; }, byId: (items, id) => items.find(item => item.id === id),
     document: { body: { classList: { contains: name => welcome && name === 'no-session' } } }, createProjectListController: options => options,
-    $: null, node: null, button: null, openModal: null, togglePanel: null, statusText: null, pathBase: null,
+    $: null, node: null, button: null, openModal: null, togglePanel: null, statusText: null, pathBase: null, projects: [], roomsRead: false, renderRooms: () => calls.push('list'),
     replaceRooms(list) { context.rooms = list; }, renderComposer: () => calls.push('composer'), selectRoom: () => calls.push('select'), openNextRoom: () => calls.push('next') };
   runInNewContext(part('const onWelcome =', '// 열려 있던 세션이 없어지면') + part('const projectsUi = createProjectListController({', 'const remoteUi =') + '\nglobalThis.projectsUi = projectsUi;', context);
   const read = async projects => { calls = []; await context.projectsUi.onProjects(projects); return calls; };
@@ -797,6 +798,10 @@ test('첫 화면에서 프로젝트를 다시 열면 세션 목록을 다시 읽
   assert.deepEqual(await read([shop]), [], '열어 둔 세션이 그대로면 다시 읽지 않는다');
   Object.assign(context, { room: null, rooms: [] });
   assert.deepEqual(await read([shop]), [], '처음 목록을 읽는 동안에는 그 일이 고른 세션을 바꾸지 않는다');
+  // 사이드바는 세션이 없는 프로젝트도 보이므로, 세션을 읽은 뒤에는 목록이 바뀔 때마다 다시 그립니다.
+  context.roomsRead = true;
+  assert.deepEqual(await read([shop]), ['list']);
+  assert.equal(context.projects[0], shop);
 });
 
 // ── 실행 중 화면 ──
@@ -1172,6 +1177,20 @@ test('보고 있는 세션의 결과는 본 것으로만 한 번 적고, 창을 
   assert.doesNotMatch(app.context.document.title, /^\(/u);
 });
 
+test('앱을 켜며 저절로 열린 세션은 무엇이든 누른 뒤에 본 것으로 적는다', t => {
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')], context: { navigator: { userActivation: { hasBeenActive: false } } } });
+  app.context.window.removeEventListener = () => {};
+  app.stream.send('room', openSession({ run: { status: 'done' } }));
+  app.stream.send('room-summary', sessionRow('r', { status: 'done', state: 'done', seen: false }));
+  app.context.onfocus();
+  app.context.onpointerdown();
+  assert.deepEqual(app.log.calls, []);
+  app.context.navigator.userActivation.hasBeenActive = true;
+  app.context.onpointerup();
+  assert.deepEqual(plain(app.log.calls), [['/api/rooms/r/seen', { runId: 'a' }]], '끝난 답도 읽었다고 적는다');
+  assert.equal(app.context.rooms[0].seen, true);
+});
+
 test('본 결과를 적어 두지 않는 호스트에서는 이 화면에서만 빼고, 새로 끝난 실행은 다시 센다', t => {
   const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')] });
   app.stream.send('room', openSession({ run: { status: 'error' } }));
@@ -1190,14 +1209,15 @@ test('질문·계획·승인은 보는 것으로 끝나지 않고, 정리했다�
     const app = attentionApp(t, { room: openSession({ run: { status: 'done' } }), rooms: [sessionRow('r')] });
     app.stream.send('room-summary', sessionRow('r', { ...row, seen: false }));
     assert.match(app.context.document.title, /^\(1\) /u, row.state);
-    assert.deepEqual(app.log.calls, []);
+    // 읽지 않았다는 표시만 사라지도록, 답을 기다리는 실행도 이제 본 것으로 적습니다. 수에는 답할 때까지 남습니다.
+    assert.deepEqual(plain(app.log.calls), [['/api/rooms/r/seen', { runId: 'a' }]]);
   }
   assert.equal(app.match(/ack-failure/gu).length, 1);
   assert.match(part('async function settleRun(', '\n}'), /ack-failure/u);
 });
 
 // 끝나지 않은 실행이 있으면 호스트는 예약 실행을 미루고, 한도로 멈춘 실행은 한도가 풀리면 스스로 이어갑니다.
-test('정리해야 달라지는 것이 있을 때만 카드에서 정리하고, 정리한 뒤에는 약속도 거둔다', async t => {
+test('정리하면 달라지는 것을 버튼이 말하고, 정리한 뒤에는 버튼과 약속을 거둔다', async t => {
   const jobs = [{ id: 'j', name: '아침 점검', enabled: true }];
   const model = (context, id = 'a') => context.runCardModels().get(id);
   const settle = view => view.actions.filter(action => action.id === 'settle').map(action => [action.label, action.primary]);
@@ -1207,7 +1227,7 @@ test('정리해야 달라지는 것이 있을 때만 카드에서 정리하고, 
   assert.deepEqual(settle(model(context)), [['예약 실행 계속하기', false]]);
   assert.ok(model(context).notes.some(text => /예약 실행을 미루고 있습니다/u.test(text)));
   await context.runCardAct({ id: 'settle' }, 'a', {});
-  assert.deepEqual(plain(calls[0]), ['/api/rooms/r/ack-failure', {}]);
+  assert.deepEqual(plain(calls[0]), ['/api/rooms/r/ack-failure', { runId: 'a' }]);
   assert.match(calls.find(([path]) => path === 'toast')[1].title, /예약 실행/u);
   assert.deepEqual([settle(model(context)), model(context).notes.length], [[], 0]);
 
@@ -1222,7 +1242,7 @@ test('정리해야 달라지는 것이 있을 때만 카드에서 정리하고, 
   // 설정을 켜 두어도 호스트가 이어가지 않는 요청이 많습니다. 정말 이어갈 때만(resumes) 약속하고, 아니면 언제 풀리는지만 적습니다.
   for (const resumes of [undefined, false]) {
     context.room = { ...held, automations: [], run: { id: 'a', status: 'error', outcome: { ...outcome, resumes } } };
-    assert.deepEqual(settle(model(context)), [], String(resumes));
+    assert.deepEqual(settle(model(context)), [['확인 필요에서 빼기', false]], String(resumes));
     assert.match(model(context).notes[0], /한도가 풀립니다\.$/u);
   }
 
@@ -1236,18 +1256,36 @@ test('정리해야 달라지는 것이 있을 때만 카드에서 정리하고, 
   assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
   assert.match(model(context).notes[0], /풀리면 자동으로 이어서 진행합니다/u);
 
-  for (const [why, extra] of [
-    ['끝난 실행', { run: { id: 'a', status: 'done', outcome: { ...unsure, state: 'accepted', code: null } } }],
-    ['커밋했다는 보고만 확인하지 못한 실행', { run: { id: 'a', status: 'done', outcome: { ...unsure, cause: 'unknown', code: null } } }],
-    ['예약이 꺼져 있음', { automations: [{ id: 'j', enabled: false }] }], ['예약이 없음', { automations: [] }],
-    ['따로 둔 작업 사본', { run: ended({ worktree: { id: 'w' } }) }],
+  // 달라지는 예약이나 이어가기가 없어도, 끝내지 않을 결과는 '확인 필요'에서 뺄 수 있습니다. 예전에는 보기만 해도 빠져 버튼이 없었습니다.
+  const drop = [['확인 필요에서 빼기', false]];
+  const accept = [{ id: 'accept' }];
+  for (const [why, shown, extra] of [
+    ['끝난 실행', [], { run: { id: 'a', status: 'done', outcome: { ...unsure, state: 'accepted', code: null } } }],
+    ['커밋했다는 보고만 확인하지 못한 실행은 ‘이대로 완료’로 끝낸다', [], { run: { id: 'a', status: 'done', outcome: { ...unsure, cause: 'unknown', code: null, actions: accept } } }],
+    ['반영을 기다리는 실행은 반영하거나 버려야 끝난다', [], { automations: [], run: { id: 'a', status: 'blocked', outcome: { ...unsure, state: 'merge_pending', cause: 'merge_conflict' } } }],
+    ['예약이 꺼져 있음', drop, { automations: [{ id: 'j', enabled: false }] }], ['예약이 없음', drop, { automations: [] }],
+    ['따로 둔 작업 사본', drop, { run: ended({ worktree: { id: 'w' } }) }],
   ]) {
     context.room = { ...held, ...extra };
-    assert.deepEqual(settle(model(context)), [], why);
+    assert.deepEqual(settle(model(context)), shown, why);
   }
   context.room = held;
   context.window = {};
   assert.deepEqual(settle(model(context)), [], '예약을 미루지 않는 호스트');
+});
+
+test('질문 뒤에 남은 실패도 그 카드에서 뺄 수 있고, 뺀 뒤에도 이어갈 수 있다', async t => {
+  const outcome = { version: 1, state: 'failed', cause: 'timeout', open: [], notes: [], commits: [], actions: [{ id: 'resume', primary: true }] };
+  const work = { id: 'a', lineageId: 'a', status: 'error', outcome };
+  const answer = { id: 'b', lineageId: 'b', status: 'done', outcome: { ...outcome, state: 'answered', cause: null, actions: [] } };
+  const open = roomOf({ history: [work], run: answer, openRun: work, automations: [{ id: 'j', enabled: true }] });
+  const { context, calls } = appWith(t, open, { reply: () => ({ room: { ...open, acknowledgedOpenRunId: 'a' } }) });
+  context.updateRoomSummary = () => {};
+  assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*', 'settle']);
+  await context.runCardAct({ id: 'settle' }, 'a', {});
+  assert.deepEqual(plain(calls[0]), ['/api/rooms/r/ack-failure', { runId: 'a' }]);
+  assert.deepEqual(plain(calls[1]), ['toast', { title: '확인 필요에서 뺐습니다', body: '계속하려면 결과에서 이어서 진행을 누르세요.' }]);
+  assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*']);
 });
 
 // G05: 알림은 아무도 켜지 않으면 없는 것과 같습니다. 켜는 것은 늘 사용자의 누름이어야 합니다.

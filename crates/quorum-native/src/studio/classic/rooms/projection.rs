@@ -6,7 +6,7 @@ use crate::studio::{classic::devtools, kept};
 pub(super) fn current_view(s: &Studio, id: &str, r: &Value, history: &MessageInfo) -> Value {
     let mut out = fields(
         r,
-        "id name createdAt updatedAt notes ghAccount enabledAgents preferredModels preferredEfforts agentRoles autoReview autoSessionMemory smartRouting outputFiles contexts plan brief compactedMemory acknowledgedFailureRunId models handoffs decisionChain limitedAgents rejoinedAgents",
+        "id name createdAt updatedAt notes ghAccount enabledAgents preferredModels preferredEfforts agentRoles autoReview autoSessionMemory smartRouting outputFiles contexts plan brief compactedMemory acknowledgedFailureRunId acknowledgedOpenRunId models handoffs decisionChain limitedAgents rejoinedAgents",
     );
     out["workspace"] = json!(workspace(s, r));
     out["demo"] = json!(r["demo"] == true);

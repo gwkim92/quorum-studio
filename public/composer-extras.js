@@ -80,7 +80,7 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
   const mode = shortcut?.name || 'auto';
   const body = match ? raw.slice(match[0].length) : raw;
   if (shortcut) {
-    if (taskId && ['plan', 'team'].includes(mode)) return { error: '보낼 대상을 이 세션으로 바꾼 뒤 이 명령을 사용하세요.' };
+    if (taskId && ['plan', 'team'].includes(mode)) return { error: '받는 곳을 이 세션으로 바꾼 뒤 이 명령을 사용하세요.' };
     if (mode !== 'discuss' && !room?.demo && !room?.workspace) return { error: '프로젝트 폴더를 먼저 지정하세요.' };
     if (restricted && mode === 'work') return { error: '이 작업은 읽기 전용입니다. 수정하려면 읽기 전용을 해제하세요.' };
     if (mode === 'plan' && room?.plan?.status === 'pending') return { error: '검토 중인 계획을 먼저 확인하세요.' };
@@ -113,13 +113,14 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
 
 // 보내기와 중단의 상태입니다. 실행 중의 보내기는 추가 지시를 전하므로 자리를 지키고, 중단은 그 앞에 따로 나타납니다.
 export function sendControls({ hasRoom, demo, running, stopping, sending, waiting, uploading, saving, text }) {
-  if (!hasRoom) return { sendLabel: '새 세션 시작', sendDisabled: false, stopHidden: true, stopDisabled: false };
+  if (!hasRoom) return { sendLabel: '새 세션 시작', sendDisabled: false, stopHidden: true, stopDisabled: false, stopLabel: '중단' };
   const blocked = sending || waiting || uploading || saving;
   return {
     sendLabel: running && !demo ? '실행 중인 작업에 전달' : '메시지 보내기',
     sendDisabled: Boolean(blocked || (running && (demo || stopping || !text))),
     stopHidden: !running,
     stopDisabled: Boolean(stopping),
+    stopLabel: stopping ? '멈추는 중' : '중단',
   };
 }
 
@@ -570,7 +571,7 @@ export function createComposerExtras({
   function attachmentBlocker() {
     const room = getRoom();
     if (!room || room.demo) return '이 세션에는 파일을 첨부할 수 없습니다. 새 세션에서 첨부하세요.';
-    if (getComposerTaskId()) return '작업에는 파일을 첨부할 수 없습니다. 보낼 대상을 이 세션으로 바꾼 뒤 첨부하세요.';
+    if (getComposerTaskId()) return '작업에는 파일을 첨부할 수 없습니다. 받는 곳을 이 세션으로 바꾼 뒤 첨부하세요.';
     if (uploading.has(room.id)) return '업로드가 끝나면 파일을 추가해 주세요.';
     if (isRunning() || isSending()) return '진행 중인 요청이 끝나면 파일을 첨부해 주세요.';
     return '';

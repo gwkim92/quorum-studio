@@ -60,7 +60,8 @@ test('중단과 보내기는 한 묶음이고 보내기가 늘 오른쪽 끝이�
   assert.match(html, /<button type="button" id="composer-tools-trigger"[^>]*popovertarget="composer-tools"[^>]*aria-label="[^"]+"/);
   assert.match(rule(css, '.composer-toolbar .composer-tools-trigger'), /display: inline-grid;/, '넓은 화면에서도 + 버튼이 보인다');
   assert.match(css, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/, '목록은 + 버튼으로 열 때만 보인다');
-  assert.match(narrowCss, /\.composer-toolbar \.composer-tools-trigger \{ width: var\(--touch-h-sub\); height: var\(--touch-h-sub\);/);
+  // 같은 줄의 중단·보내기와 높이를 맞춰 + 버튼도 44px로 올렸습니다.
+  assert.match(narrowCss, /\.composer-toolbar \.composer-tools-trigger \{ width: var\(--touch-h\); height: var\(--touch-h\);/);
   assert.match(narrowCss, /\.primary\.send \{ width: var\(--touch-h\); height: var\(--touch-h\); \}/);
 });
 
@@ -112,7 +113,9 @@ test('더 보기 목록은 사용량·검색·세션 설정을 모으고, 패널
 });
 
 test('좁은 화면에서 누를 수 있는 것은 주 동작 44px, 나머지 40px 이상이다', () => {
-  assert.match(narrowCss, /\.workspace :is\([^)]*\.quiet-button[^)]*\.secondary[^)]*\.question-option[^)]*\.code-copy[^)]*\), \.sidebar :is\([^)]*\.room-link[^)]*\.sidebar-foot-button\) \{ min-height: var\(--touch-h-sub\); \}/);
+  assert.match(narrowCss, /\.workspace :is\([^)]*\.quiet-button[^)]*\.secondary[^)]*\.question-option[^)]*\.code-copy[^)]*\), \.sidebar :is\([^)]*\.project-toggle[^)]*\.sidebar-foot-button\) \{ min-height: var\(--touch-h-sub\); \}/);
+  // 세션 줄은 휴대폰에서 가장 자주 누르는 줄이라 주 동작과 같은 높이로 올렸습니다.
+  assert.match(narrowCss, /\.sidebar \.room-link \{ min-height: var\(--touch-h\); \}/);
   assert.match(narrowCss, /\.workspace \.primary, \.new-room \{ min-height: var\(--touch-h\); \}/);
   assert.match(narrowCss, /\.workspace \.icon-button \{ width: var\(--touch-h-sub\); height: var\(--touch-h-sub\); \}/);
   assert.match(narrowCss, /\.primary\.send \{ width: var\(--touch-h\); height: var\(--touch-h\);/);

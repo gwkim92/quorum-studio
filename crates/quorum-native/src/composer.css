@@ -21,6 +21,17 @@
 @media (max-width:620px) {
   .native-ready .native-mail-choice select, .native-ready .permission-menu select { min-height:var(--touch-h-sub) }
   .native-ready .composer.native-mail .composer-target .native-mail-kind { flex:0 1 98px }
+  /* This page picks the agent in the place where the shell names the task, so it keeps that place on a phone.
+     While mail is being written the destination has a row of its own above the buttons. */
+  .native-ready .composer-target select { height:var(--touch-h-sub); min-width:0; padding-left:7px }
+  .native-ready .composer-target .select-chevron > select { padding-right:20px }
+  .native-ready .composer-target .select-chevron::after { right:5px }
+  .native-ready .composer-target button { min-height:var(--touch-h-sub) }
+  .native-ready .composer-left-tools { flex:0 1 auto; flex-wrap:wrap; min-width:0 }
+  .native-ready .composer-toolbar:has(#clear-target-task:not([hidden])) { padding-top:4px }
+  .native-ready .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target { order:-1; flex:1 1 100%; padding-bottom:6px; border-bottom:1px solid var(--line) }
+  .native-ready .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target .select-chevron { flex:1 1 auto }
+  .native-ready .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target select { flex:1 1 auto; width:100%; max-width:none }
 }
 /* A visible project sidebar leaves a narrow composer even above the mobile
    breakpoint. Keep the menu inside the viewport when its button is near an edge. */

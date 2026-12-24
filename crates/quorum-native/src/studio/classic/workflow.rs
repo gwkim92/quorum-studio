@@ -1697,6 +1697,10 @@ fn append_request(r: &mut Value, n: &Value) -> Result<()> {
     if n["planId"].is_null() {
         let mut row = message("user", input(n, "text", 9000)?);
         row["runId"] = n["id"].clone();
+        if n["followupId"].is_string() {
+            // It starts when another session has finished, not when the user asks.
+            row["followupId"] = n["followupId"].clone();
+        }
         answers::mark(&mut row, n);
         if n["computerUse"] == true {
             row["computerUse"] = json!(true);
