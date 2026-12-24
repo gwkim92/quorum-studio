@@ -263,8 +263,8 @@ const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 호스트가 스스로 이어가는지(outcome.resumes),
 // asked: 답을 받지 못한 채 남은 질문, heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록,
-// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, remote: 원격 접속인지. 그릴 것이 없으면 null입니다.
-export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', remote = false } = {}) {
+// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, remote: 원격 접속인지, dropped: 사용자가 '확인 필요'에서 뺐는지. 그릴 것이 없으면 null입니다.
+export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', remote = false, dropped = false } = {}) {
   const state = runStateKey(run);
   // 버린 결과는 서버가 어디에 보관했는지와 함께 대화에 한 줄로 적습니다.
   if (cardless.has(state) || run.copy === 'discarded') return null;
@@ -301,7 +301,7 @@ export function runCard(run, { current = false, actions, committable = true, age
   const shared = told.some(text => text.includes(sharedNote));
   const advice = current ? nextText(cause, state, list, files, { autoResume, remote, shared }) || kept : '';
   return {
-    runId: run.id, state, boxed: current && needsUser(state), busy, title,
+    runId: run.id, state, boxed: current && needsUser(state) && !dropped, busy, title,
     ask, detail: open.length || ask.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',
     next: [advice, connect, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
     open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,

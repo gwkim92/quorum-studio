@@ -53,7 +53,7 @@ import {
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
 import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
-import { createRunCards, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
+import { createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
 } from './uistacks-ui.js';
@@ -1271,7 +1271,7 @@ function runCardOptions(run) {
   const paused = ['stopped', 'interrupted', 'blocked'].includes(run.outcome?.state);
   const failed = !paused && (room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator);
   return {
-    ...shared, current, asked: openQuestions(run), ...unsettled(run),
+    ...shared, current, dropped: isDropped(run), asked: openQuestions(run), ...unsettled(run),
     agents: enabledAgentIds().filter(id => id !== failed && !isAgentUnavailable(id) && !isAgentQuotaLimited(id)),
     ...(run.outcome ? { enable: lockedPermission(run) } : { actions: legacyActions(run, legacyAbilities(run)) }),
   };
@@ -1281,9 +1281,10 @@ function runCardOptions(run) {
 const endedWell = run => run.status === 'done' && !(run.outcome?.state === 'unverified' && run.outcome.code);
 // 끝나지 않은 마지막 실행을 정리할 때까지 이어지는 것입니다. 앱의 호스트는 그때까지 예약 실행을 미루고, 한도로 멈춘 실행은 한도가 풀리면 스스로 이어갑니다.
 // 질문 뒤에 남아 있는 실행(openRun)은 목록에서 빼는 일만 할 수 있습니다. 예약과 이어가기는 마지막 실행만 봅니다.
+const isDropped = run => [room.acknowledgedFailureRunId, room.acknowledgedOpenRunId].includes(run.id);
 function unsettled(run) {
   const canSettle = Boolean(window.quorumNativeClassic);
-  if (room.acknowledgedFailureRunId === run.id || room.acknowledgedOpenRunId === run.id) return {};
+  if (isDropped(run)) return {};
   if (run.id !== room.run?.id || endedWell(run)) return { canSettle };
   return {
     canSettle, autoResume: run.outcome?.resumes === true,
@@ -1343,9 +1344,10 @@ async function settleRun(run) {
   takeRoom(reply.room);
   if (reply.summary) updateRoomSummary(reply.summary);
   render();
+  const button = goingOnLabel(runCardModels().get(run.id));
   showAppToast({
     title: autoResume ? '자동으로 이어가지 않습니다' : resumesJobs ? '예약 실행을 계속합니다' : '확인 필요에서 뺐습니다',
-    body: resumesJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : '계속하려면 결과에서 이어서 진행을 누르세요.',
+    body: resumesJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : button ? `계속하려면 결과에서 ‘${button}’ 버튼을 누르세요.` : '계속하려면 요청을 다시 보내세요.',
   });
 }
 

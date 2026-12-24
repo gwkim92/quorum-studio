@@ -1279,13 +1279,21 @@ test('질문 뒤에 남은 실패도 그 카드에서 뺄 수 있고, 뺀 뒤에
   const work = { id: 'a', lineageId: 'a', status: 'error', outcome };
   const answer = { id: 'b', lineageId: 'b', status: 'done', outcome: { ...outcome, state: 'answered', cause: null, actions: [] } };
   const open = roomOf({ history: [work], run: answer, openRun: work, automations: [{ id: 'j', enabled: true }] });
-  const { context, calls } = appWith(t, open, { reply: () => ({ room: { ...open, acknowledgedOpenRunId: 'a' } }) });
+  let now = open;
+  const { context, calls } = appWith(t, open, { reply: () => ({ room: { ...now, acknowledgedOpenRunId: 'a' } }) });
   context.updateRoomSummary = () => {};
   assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*', 'settle']);
   await context.runCardAct({ id: 'settle' }, 'a', {});
   assert.deepEqual(plain(calls[0]), ['/api/rooms/r/ack-failure', { runId: 'a' }]);
-  assert.deepEqual(plain(calls[1]), ['toast', { title: '확인 필요에서 뺐습니다', body: '계속하려면 결과에서 이어서 진행을 누르세요.' }]);
+  assert.deepEqual(plain(calls[1]), ['toast', { title: '확인 필요에서 뺐습니다', body: '계속하려면 결과에서 ‘이어서 진행’ 버튼을 누르세요.' }]);
   assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*']);
+  assert.equal(context.runCardModels().get('a').boxed, false, '뺀 결과는 다른 결과처럼 보인다');
+  // 이어갈 버튼이 없는 결과를 뺄 때는 없는 버튼을 누르라고 하지 않습니다.
+  const plainWork = { ...work, outcome: { ...outcome, actions: [] } };
+  context.room = now = { ...open, history: [plainWork], openRun: plainWork };
+  calls.length = 0;
+  await context.runCardAct({ id: 'settle' }, 'a', {});
+  assert.equal(calls.find(([path]) => path === 'toast')[1].body, '계속하려면 요청을 다시 보내세요.');
 });
 
 // G05: 알림은 아무도 켜지 않으면 없는 것과 같습니다. 켜는 것은 늘 사용자의 누름이어야 합니다.

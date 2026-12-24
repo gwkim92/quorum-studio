@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { RUN_ACTIONS, RUN_CAUSES, RUN_STATES, runStateKey } from '../public/run-state.js';
-import { checksText, createRunCards, legacyActions, legacyCause, replyTrouble, resetText, runCard } from '../public/run-card.js';
+import { checksText, createRunCards, goingOnLabel, legacyActions, legacyCause, replyTrouble, resetText, runCard } from '../public/run-card.js';
 import { withGa, withRo } from '../public/ui-format.js';
 import { cardPlaces, retryGroups, withRetryGroups } from '../public/feed-groups.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
@@ -484,6 +484,15 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   const alone = runCard(limited(past, { actions: [] }), options);
   assert.deepEqual([alone.title, alone.next], ['사용 한도가 풀렸습니다', '요청을 다시 보내세요.']);
   assert.equal(runCard(limited(past)).title, RUN_CAUSES.quota.title, '지난 실행의 까닭은 바꾸지 않는다');
+});
+
+test('확인 필요에서 뺀 결과는 테두리 없이 다른 결과처럼 보이고, 이어갈 버튼은 남는다', () => {
+  const failed = run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'timeout', actions: [{ id: 'resume', primary: true }] }) });
+  assert.equal(runCard(failed, { current: true }).boxed, true);
+  const dropped = runCard(failed, { current: true, dropped: true });
+  assert.deepEqual([dropped.boxed, goingOnLabel(dropped)], [false, '이어서 진행']);
+  assert.equal(goingOnLabel(runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'timeout', files, actions: [{ id: 'view_changes' }] }) }), { current: true })), '');
+  assert.equal(goingOnLabel(null), '');
 });
 
 test('오늘 풀리는 한도는 시각만, 다른 날이면 날짜까지 적는다', () => {
