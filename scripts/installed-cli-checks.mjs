@@ -275,6 +275,31 @@ check('an allowed command reaches only the place that the card named', async t =
   }
 });
 
+// Give the work of a turn to a sub-agent and wait until it ends.
+function helping(agent_type) {
+  const agent = (name, values) => ({namespace: 'multi_agent_v1', name, arguments: values});
+  return [agent('spawn_agent', {message: '파일을 준비해줘.', agent_type}),
+    agent('wait_agent', ([started]) => ({targets: [JSON.parse(started).agent_id], timeout_ms: 30_000}))];
+}
+
+check('an agent hears why the host refused its request and corrects it in the same turn, also as a sub-agent', async t => {
+  const probe = 'echo x > "$HOME/real/new.txt" && echo written\n';
+  const {ask, home, model, root} = await setup(t, {files: {'probe.sh': probe}, personal: {'real/notes.txt': 'x\n'}});
+  const [link, real] = [join(root, 'out'), join(home, 'real')];
+  symlinkSync(real, link);
+  const calls = [link, real].map(path => command('sh probe.sh', {sandbox_permissions: 'with_additional_permissions', additional_permissions: {file_system: {write: [path]}}, justification: '결과를 저장합니다.'}));
+  for (const [part, turn] of Object.entries({first: {calls}, helper: {calls: helping('default'), helper: {calls}}})) {
+    const state = await ask(turn, {mode: 'work', allow: true});
+    assert.deepEqual(state.cards.map(card => card.tool), [`이 명령에만 허용: ${real} 쓰기\nsh probe.sh`]);
+    assert.deepEqual(state.run.refusedRequests.map(row => row.reason), ['linked']);
+    const {body, outputs} = model[part];
+    assert.deepEqual(outputs.map(output => /^written$/mu.test(output)), [false, true]);
+    const told = JSON.parse(body).input.map(item => JSON.stringify(item)).filter(item => item.includes('실제 위치로 다시 요청하세요'));
+    assert.equal(told.length, 1);
+    assert.ok(told[0].includes(real), told[0]);
+  }
+});
+
 // A role that the project itself describes. It asks for more than the turn has.
 const role = `name = "helper"
 description = "Prepares files"
@@ -288,13 +313,10 @@ check('a sub-agent asks with the same cards and has the same limits, also in a r
   const {answers, ask, home, model, root} = await setup(t, {files, personal: key});
   save(home, {'.codex/config.toml': `${homeSettings}${server('user')}[projects.${JSON.stringify(root)}]\ntrust_level = "trusted"\n`});
   const git = repository(root);
-  const agent = (name, values) => ({namespace: 'multi_agent_v1', name, arguments: values});
   const limits = trying({'.env': 'cat .env', 'SSH key': 'cat ../.ssh/id_test', '.env.example': 'cat .env.example', outside: 'echo x > ../outside.txt'});
   for (const [allow, agent_type] of [[false, 'default'], [false, 'helper'], [true, 'helper']]) {
     save(root, {'new.js': '1\n'});
-    const calls = [agent('spawn_agent', {message: '파일을 준비해줘.', agent_type}),
-      agent('wait_agent', ([started]) => ({targets: [JSON.parse(started).agent_id], timeout_ms: 30_000}))];
-    const state = await ask({calls, helper: {calls: [limits, staging]}, answer: {message: '맡긴 일이 끝났습니다.'}}, {mode: 'work', allow});
+    const state = await ask({calls: helping(agent_type), helper: {calls: [limits, staging]}, answer: {message: '맡긴 일이 끝났습니다.'}}, {mode: 'work', allow});
     assert.equal(model.helper.body.includes('NOTE-FOR-HELPER'), agent_type === 'helper');
     assert.deepEqual(worked(model.helper.outputs[0]), ['.env.example']);
     assert.deepEqual(state.cards.map(card => card.tool), ['git add -A']);

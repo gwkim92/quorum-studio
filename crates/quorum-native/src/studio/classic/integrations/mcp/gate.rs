@@ -535,8 +535,17 @@ impl Gate {
     }
 
     /// Keep a refused command with what it asked for on top of the sandbox.
-    pub(crate) fn refused_command(&self, kind: &str, command: &str, access: &Value, why: Refusal) {
-        self.refused(kind, &command::refused(access, command, why), why);
+    /// Returns what the agent hears about it.
+    pub(crate) fn refused_command(
+        &self,
+        kind: &str,
+        command: &str,
+        access: &Value,
+        why: Refusal,
+    ) -> String {
+        let request = command::refused(access, command, why);
+        self.refused(kind, &request, why);
+        refusal::explained(&request, why)
     }
 
     /// Keep a refused request and its reason with the step.

@@ -257,8 +257,10 @@ struct Link {
     registered: PathBuf,
     // Wakes the record of started programs.
     tool: std::sync::Arc<Notify>,
-    // The host refused a request. Later stages may depend on it.
-    refused: bool,
+    // Requests that the host refused. Later stages may depend on them.
+    refused: Vec<String>,
+    // The reasons that Codex threads have heard in this turn.
+    told: Vec<(String, String)>,
     notices: failure::Notices,
     options: Options,
 }
@@ -427,6 +429,9 @@ impl Link {
     async fn read(&mut self, edits: Option<&anti_edit::Scope>, read_only: bool) -> Result<Value> {
         loop {
             let row = self.read_message().await?;
+            if !self.acp && row["id"] == codex::TOLD && row["method"].is_null() {
+                continue;
+            }
             self.note_helpers(&row);
             if self.options.classify_only
                 && ((row.get("method").is_some() && !row["id"].is_null())
@@ -497,6 +502,7 @@ impl Link {
                 }
                 let refusal = match self.command_permission(&row).await? {
                     CommandReply::Reply(reply) => {
+                        self.settle(&row["params"]);
                         self.send(reply).await?;
                         continue;
                     }
@@ -572,12 +578,15 @@ impl Link {
             return Ok(());
         }
         // This CLI asks before every command, also for ones it can do without.
-        // Later stages wait only for a refused tool of another kind.
-        self.refused |= !read_only && kind != "shell";
+        let request = requested(&call["rawInput"], &call["title"]);
         log_refusal(call, why);
         if let Some(gate) = &self.options.gate {
             gate.trace("failed", "도구 요청 거절", why.cause());
-            gate.refused(kind, &requested(&call["rawInput"], &call["title"]), why);
+            gate.refused(kind, &request, why);
+        }
+        // Later stages wait only for a refused tool of another kind.
+        if !read_only && kind != "shell" {
+            self.refused.push(request);
         }
         Ok(())
     }
@@ -610,24 +619,37 @@ impl Link {
                 return Err("PERMISSION_REQUIRED");
             }
         };
-        self.send(json!({"id":row["id"],"result":result})).await?;
+        let reply = json!({"id":row["id"],"result":result});
         let params = &row["params"];
         if !self.is_own_thread(&params["threadId"]) {
+            self.send(reply).await?;
             return Err("PERMISSION_REQUIRED");
         }
         // The user answered a card. The agent works on with that answer.
         if why == Refusal::User {
-            return Ok(());
+            self.settle(params);
+            return self.send(reply).await;
         }
-        // A question without an answer leaves no work undone by the host.
-        self.refused |= why != Refusal::Question;
+        let other = params.get("serverName").unwrap_or(&params["reason"]);
+        let request = requested(params, other);
         if let Some(gate) = &self.options.gate {
             gate.trace("failed", "도구 요청 거절", why.cause());
-            let other = params.get("serverName").unwrap_or(&params["reason"]);
-            let command = requested(params, other);
-            gate.refused_command(kind, &command, &params["additionalPermissions"], why);
+            let access = &params["additionalPermissions"];
+            let reason = gate.refused_command(kind, &request, access, why);
+            self.explain(params, reason).await?;
         }
-        Ok(())
+        // A question without an answer leaves no work undone by the host.
+        if why != Refusal::Question {
+            self.refused.push(request);
+        }
+        self.send(reply).await
+    }
+
+    /// A request that was refused before can be decided after all, for example
+    /// because it now names the real place of a link.
+    fn settle(&mut self, params: &Value) {
+        let request = requested(params, &Value::Null);
+        self.refused.retain(|old| *old != request);
     }
 
     fn fail(&self, failure: Failure) -> &'static str {
@@ -1181,7 +1203,7 @@ impl Link {
             if done {
                 let empty = answer.trim().is_empty() && !reported;
                 // The report is complete, but what was refused is still open.
-                if self.refused && (empty || self.options.stop_after_refusal) {
+                if !self.refused.is_empty() && (empty || self.options.stop_after_refusal) {
                     return Err("PERMISSION_REQUIRED");
                 }
                 if empty {
@@ -1627,7 +1649,8 @@ async fn execute_once(
             .collect(),
         registered: registered.to_owned(),
         tool: tool.clone(),
-        refused: false,
+        refused: vec![],
+        told: vec![],
         notices: Default::default(),
     };
     let watchdog = link.options.watchdog.clone();
@@ -1851,7 +1874,8 @@ mod transport_tests {
             images: vec![],
             registered: "/tmp".into(),
             tool: Default::default(),
-            refused: false,
+            refused: vec![],
+            told: vec![],
             notices: Default::default(),
             options,
         };
@@ -2972,19 +2996,25 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
         }
     }
 
-    /// A turn that sends these rows, reads one answer and ends with a report.
+    /// A turn that sends these rows, reads an answer to every request in them
+    /// and ends with a report. It knows no messages into a running turn.
     pub(super) fn codex_turn(rows: &[&Value], report: &str) -> String {
+        let requests = rows.iter().filter(|row| row.get("id").is_some()).count();
         let rows: Vec<String> = rows.iter().map(|row| sq((*row).clone())).collect();
         format!(
             r#"read -r l; echo '{{"id":1,"result":{{}}}}'
 read -r l
 read -r l; echo '{{"id":2,"result":{{"thread":{{"id":"t1"}}}}}}'
 read -r l; echo "$l" >&2; printf '%s\n' {}
-read -r l; echo "$l" >&2
+left={}
+while [ $left -gt 0 ] && read -r l; do echo "$l" >&2; case "$l" in
+*turn/steer*) echo '{{"id":12,"error":{{"code":-32601,"message":"unknown"}}}}';;
+*) left=$((left - 1));; esac; done
 echo '{{"method":"item/agentMessage/delta","params":{{"threadId":"t1","delta":"{report}"}}}}'
 echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"completed"}}}}}}'
 "#,
-            rows.join(" ")
+            rows.join(" "),
+            requests.max(1)
         )
     }
 

@@ -20,6 +20,10 @@ function complete(schema, answer) {
   }));
 }
 
+// Codex tells the end of a sub-agent in a message of the user as well, and the
+// host tells in one why it has refused a request. Neither starts a turn.
+const starts = item => item.role === 'user' && !/<subagent_notification>|Quorum이 허용하지 않았습니다/u.test(JSON.stringify(item));
+
 // A review passes every check that the host names in its request.
 function passed(body) {
   const ids = /"requiredCheckIds":(\[[^\]]*\])/u.exec(body.replaceAll('\\"', '"'))[1];
@@ -51,9 +55,7 @@ export async function scriptedModel(t) {
     const {input = [], tools = [], text} = JSON.parse(body);
     const schema = text?.format?.schema;
     const part = request.headers['x-openai-subagent'] ? 'helper' : schema?.properties.verdict ? 'review' : 'first';
-    // Codex tells the end of a sub-agent in a message of the user as well.
-    const started = input.findLastIndex(item => item.role === 'user' && !JSON.stringify(item).includes('<subagent_notification>'));
-    const outputs = input.slice(started + 1).filter(isOutput).map(item => plain(item.output));
+    const outputs = input.slice(input.findLastIndex(starts) + 1).filter(isOutput).map(item => plain(item.output));
     model[part] = {body, outputs, tools: tools.map(tool => tool.name ?? tool.type)};
 
     const failure = turn.failures.shift();
