@@ -257,6 +257,11 @@ impl Round {
         self.verdict == Some("PASS")
     }
 
+    /// The run would go on with a repair if an agent could edit here.
+    fn wants_repairs(&self) -> bool {
+        !self.passed() && self.step["reviewStop"] == "review_only"
+    }
+
     /// Whether the review ended because these files changed.
     fn ended_by(&self, files: &[&str]) -> bool {
         !self.passed()

@@ -265,8 +265,6 @@ pub(crate) struct ProofView {
     invalid: bool,
     // How the report calls the folders of this review, and their own names.
     folders: BTreeMap<String, String>,
-    // The project as the review left it.
-    checkout: Option<(PathBuf, Arc<SourceState>)>,
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
     executions: BTreeMap<[String; 3], Execution>,
@@ -408,6 +406,23 @@ impl ProofView {
         self.executions.values().any(|last| last.failed)
     }
 
+    /// The host has a result with failures from before the run, and every other
+    /// one is a full pass.
+    pub(super) fn only_old_failures(&self) -> bool {
+        let standing = |tally: &Tally| tally.compared.standing;
+        let old = |tally: &Tally| standing(tally) == Standing::Excused;
+        let green = |tally: &Tally| {
+            standing(tally) == Standing::Plain && !tally.broken() && !tally.left_out()
+        };
+        let ended = |tally: &Tally| tally.executed && !tally.timed_out;
+        !self.invalid
+            && !self.failing()
+            && self.results().any(|(_, tally)| old(tally))
+            && self
+                .results()
+                .all(|(_, tally)| ended(tally) && (old(tally) || green(tally)))
+    }
+
     /// The files among these that the reviewer changed through a command.
     pub(crate) fn edited(&self, code: &BTreeSet<String>) -> BTreeSet<String> {
         if self.blind {
@@ -441,25 +456,6 @@ impl ProofView {
     /// The tests of the project, if the host did not run them.
     pub(super) fn unrun(&self) -> Option<&Unrun> {
         self.unrun.as_ref()
-    }
-
-    pub(super) async fn look_at(&mut self, project: &Path) -> Option<Arc<SourceState>> {
-        let now = SourceState::read(project).await.ok().map(Arc::new)?;
-        self.checkout = Some((project.to_owned(), now.clone()));
-        Some(now)
-    }
-
-    /// Whether this is a file of the project, by its path or by its name alone.
-    /// Nobody can tell without a list of its files, or for a linked folder.
-    pub(super) fn has_file(&self, named: &str) -> bool {
-        let Some((root, now)) = &self.checkout else {
-            return true;
-        };
-        let named = Path::new(named.trim_start_matches("file://"));
-        let named = named.strip_prefix(root).unwrap_or(named);
-        let named = named.strip_prefix(".").unwrap_or(named);
-        let mut files = now.paths().map(Path::new);
-        !self.linked.is_empty() || files.any(|file| file.ends_with(named))
     }
 
     pub(super) fn lost(&self) -> &Lost {
@@ -1680,7 +1676,7 @@ impl ReviewProofs {
                 || !view.still_allowed(&self.linked_roots)
                 || !view.still_allowed(live);
             if !view.invalid {
-                let now = view.look_at(project).await;
+                let now = SourceState::read(project).await.ok();
                 let now = now.map(|state| self.ground.revision(&state));
                 view.invalid |= !view.primary.refresh(project, now).await?;
                 for (cwd, workspace) in &mut view.linked {

@@ -633,11 +633,13 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         report.keep_claims(rows(&question["unnamed"]));
     }
     claims::set_aside(&mut report, proofs);
-    let claims = claims::about_old_failures(&report, proofs);
-    let mut overruled = Vec::new();
+    let claims = claims::about_old_failures(&report, run, proofs);
+    let old = claims::old_findings(&report, run, proofs);
+    let mut overruled = claims::Overruled::default();
     let mut unnamed = Vec::new();
     if question::possible(run, step) {
         problems.extend(claims.iter().map(claims::Claim::question));
+        problems.extend((!old.is_empty()).then(|| claims::OLD_FINDINGS.to_owned()));
         problems.extend(claims::about_open_results(&report, proofs));
         // A correction already asks for new results.
         if correction.is_none() {
@@ -660,13 +662,18 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         retracted.then_some(RETRACTED)
     };
     problems.extend(conflict.map(str::to_owned));
-    let actionable = report.verdict == "FIX" && report.defects();
+    // Nobody repairs a test that failed before the run without a reason.
+    let failed = |check: &&Check| check.status == "failed";
+    let mut failed = report.checks.iter().filter(failed);
+    let blamed = |check: &Check| claims.iter().any(|claim| claim.blames(&check.id));
+    let actionable = report.verdict == "FIX"
+        && (report.findings.len() > old.len() || failed.any(|check| !blamed(check)));
     let outcome = if project_check_open(run, index) {
         ReviewOutcome::Blocked
     } else if !problems.is_empty() && !actionable && question::possible(run, step) {
         ReviewOutcome::Ask(json!({"problems":problems,"confirm":conflict.is_some(),
             "report":report,"unnamed":unnamed}))
-    } else if conflict.is_some() {
+    } else if conflict.is_some() || overruled.stuck {
         ReviewOutcome::Blocked
     } else {
         decide(report, run, index, &spec, proofs)
@@ -676,7 +683,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         report: stored,
         unproven,
         withdrawn,
-        overruled,
+        overruled: overruled.said,
     }
 }
 
