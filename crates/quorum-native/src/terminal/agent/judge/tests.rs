@@ -48,6 +48,49 @@ fn a_word_in_a_search_a_name_or_a_message_is_no_secret() {
 }
 
 #[test]
+fn a_test_value_and_a_search_are_no_secrets() {
+    all_are(
+        &Ok(Care::Usual),
+        &[
+            "JWT_SECRET=dev npm start",
+            "TOKEN='TEST' npm test",
+            "TOKEN=fake-token npm test",
+            "SECRET=${SECRET:-dev} npm start",
+            "POSTGRES_PASSWORD=postgres docker compose up -d",
+            "node -e \"const password = 'x'; console.log(password.length)\"",
+            "curl -d 'username=demo&password=demo' http://localhost:3000/login",
+            "curl -d '{\"password\":\"secret\"}' http://localhost:3000/login",
+            "grep -rn 'token=\\|token:\\|secret' src",
+            "rg 'token=\\w+' src",
+            "rg 'token: [a-z]+' src",
+            "rg 'password: z.string' src",
+            "grep -rnE 'token=[A-Za-z0-9]{16,}' src",
+            "sed -i '' 's/token = old/token = fresh/' src/a.js",
+            "sed 's/token=[^&]*/token=X/' log.txt",
+            "sed -n 5p src/token=reader.js",
+        ],
+    );
+    for command in [
+        "PASSWORD=hunter2 npm test",
+        "PASSWORD=Sommer2024 npm test",
+        "PASSWORD=P@ssw0rd npm test",
+        "TOKEN=abc/Kx7Pq2Lm9Rt4Vw8Z npm test",
+        "TOKEN=dev-Kx7Pq2Lm9Rt4Vw8Z npm test",
+        "TOKEN=A1b-2Cd-3eF-4gH-5iJ npm test",
+        "SECRET=dev TOKEN=Kx7Pq2Lm9Rt4Vw8Z npm test",
+        "curl -H 'authorization: bearer Kx7Pq2Lm9Rt4Vw8Zs3Nd' x",
+        "curl -H 'authorization: token Kx7Pq2Lm9Rt4Vw8Zs3Nd' x",
+        "curl http://a:sword@shop.example",
+        "python3 -c 'password: str = \"Kx7Pq2Lm9Rt4Vw8Z\"'",
+        "echo 'token=(\"Kx7Pq2Lm9Rt4Vw8Z\")' > a.sh",
+        "echo 'api_key=\n    \"Kx7Pq2Lm9Rt4Vw8Zs3Nd\"' > config.ini",
+        "echo 'token: >-\n  Kx7Pq2Lm9Rt4Vw8Zs3Nd' > config.yml",
+    ] {
+        assert_eq!(rule(command), Some(Rule::SecretValue), "{command}");
+    }
+}
+
+#[test]
 fn a_template_and_the_name_of_a_secret_file_are_no_secrets() {
     all_are(
         &Ok(Care::Usual),

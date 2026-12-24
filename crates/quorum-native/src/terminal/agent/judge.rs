@@ -20,6 +20,7 @@ mod places;
 mod programs;
 mod roles;
 mod shell;
+mod values;
 
 #[cfg(test)]
 mod tests;
@@ -78,7 +79,7 @@ fn judge(text: &str) -> Judged {
     if checked_command(text, LONGEST).is_err() {
         return Err(Rule::Unreadable.on(""));
     }
-    if crate::source::contains_credential(text) {
+    if values::holds_secret(text) {
         return Err(Rule::SecretValue.on(""));
     }
     script(text, &Scene::default())
