@@ -45,6 +45,27 @@ async fn a_result_that_was_given_up_can_be_applied_again() {
 }
 
 #[tokio::test]
+async fn git_forgets_only_the_copy_whose_folder_is_gone() {
+    let repo = Repo::new().await;
+    let (record, path) = repo.start().await;
+    let (other, _) = repo.start().await;
+    let known = async || {
+        let list = Git::new(&repo.root).run(&["worktree", "list", "--porcelain"]);
+        list.await.unwrap().matches("worktree ").count()
+    };
+    let forget = async |record: &Value| forget(&repo.root, &repo.data, record).await;
+    assert_eq!(forget(&record).await, Err(MISSING));
+    fs::remove_dir_all(&path).unwrap();
+    assert_eq!(known().await, 3);
+    forget(&record).await.unwrap();
+    assert_eq!(known().await, 2);
+    // A second time there is nothing left to do.
+    forget(&record).await.unwrap();
+    assert_eq!(forget(&other).await, Err(MISSING));
+    assert_eq!(known().await, 2);
+}
+
+#[tokio::test]
 async fn files_that_a_patch_cannot_hold_are_moved_as_they_are() {
     let repo = Repo::new().await;
     let (record, path) = repo.start().await;

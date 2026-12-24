@@ -116,6 +116,7 @@ async fn probe_git_access(main: &Path, worktree_path: Option<&str>) -> Result<()
 pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>) {
     let run = run_record(&shared, &id).unwrap_or_default()["id"].clone();
     let Err((code, details)) = refusal::scope(run_batch(&shared, &id, rx)).await else {
+        kept::tidy(&shared).await;
         return;
     };
     let (code, details) = moved::cause(&shared, &id, code, details).await;
@@ -569,10 +570,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     })
     .await?;
     let run = run_record(shared, id)?;
-    trees::cleanup(shared, id, &main, &data, &run).await?;
-    let retained = isolation::cleanup(&main, &data, &run["worktree"])
-        .await
-        .is_err();
+    let retained = trees::cleanup(shared, id, &main, &data, &run).await?;
     finish(shared, id, Some(retained))
 }
 // Whoever sees the result can go on in the same moment.

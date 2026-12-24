@@ -172,13 +172,15 @@ pub(super) async fn flush(shared: &Shared, id: &str, data: &Path, run: &Value) -
     Ok(true)
 }
 
+/// Remove the folders of a published result. Returns whether its own copy has
+/// to stay.
 pub(super) async fn cleanup(
     shared: &Shared,
     id: &str,
     project: &Path,
     data: &Path,
     run: &Value,
-) -> Result<()> {
+) -> Result<bool> {
     for (index, step) in run["steps"]
         .as_array()
         .ok_or("INVALID_PLAN")?
@@ -186,17 +188,25 @@ pub(super) async fn cleanup(
         .enumerate()
     {
         let record = &step["parallelTree"];
-        if record["integrated"] == true
-            && record["removed"] != true
-            && isolation::clean_fork(project, data, record).await.is_ok()
-        {
+        if record["integrated"] == true && record["removed"] != true {
+            let (key, value) = match isolation::clean_fork(project, data, record).await {
+                Ok(()) => ("removed", true),
+                Err(reason) => (kept::UNIQUE, reason == "WORKTREE_UNIQUE"),
+            };
             update(shared, id, |room| {
-                room["nativeRun"]["steps"][index]["parallelTree"]["removed"] = json!(true);
+                room["nativeRun"]["steps"][index]["parallelTree"][key] = json!(value);
                 workflow::sync(room)
             })?;
         }
     }
-    Ok(())
+    let Err(reason) = isolation::cleanup(project, data, &run["worktree"]).await else {
+        return Ok(false);
+    };
+    update(shared, id, |room| {
+        room["nativeRun"]["worktree"][kept::UNIQUE] = json!(reason == "WORKTREE_UNIQUE");
+        Ok(())
+    })?;
+    Ok(true)
 }
 
 // A removal can reach disk just before its status update. Only acknowledge

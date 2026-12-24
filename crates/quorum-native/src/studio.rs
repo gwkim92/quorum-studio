@@ -6,7 +6,7 @@ pub(crate) mod classic;
 #[cfg(test)]
 mod cleanup_tests;
 mod dispatch;
-mod kept;
+pub(crate) mod kept;
 mod listing;
 pub(crate) mod local;
 mod moved;

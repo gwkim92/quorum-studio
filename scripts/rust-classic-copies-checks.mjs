@@ -349,6 +349,48 @@ test('a copy in use stays, a waiting result can go from the storage as well', as
   assert.equal((await s.settled(neighbour,busy)).run.status,'done');
 });
 
+test('a published copy that could not be removed goes by itself later', async t => {
+  const s = await studio(t);
+  const [first, second] = [await s.room('화면 정리'), await s.room('문서 정리')];
+  const trees = () => s.git('worktree','list','--porcelain').match(/^worktree /gmu).length;
+  const copies = async () => (await s.api('storage')).copies;
+  const stuck = async (id, job) => {
+    // Neither the attempt after the merge nor its repetitions get through.
+    const happened = s.disturb('worktree remove',4);
+    s.job(job,{[job + '.txt']:job + '\n'});
+    await inCopy(s,id,job);
+    await s.until(happened);
+    assert.equal(s.text(job + '.txt'),job + '\n');
+    const rows = await copies();
+    assert.deepEqual(rows.map(row => row.state),['merged']);
+    assert.match(rows[0].text,/남은 사본은 자동으로 정리합니다/u);
+    assert.equal(trees(),2);
+  };
+  await stuck(first,'alpha');
+  // The next work of any session takes the old copy along.
+  s.job('beta',{'beta.txt':'beta\n'});
+  await inCopy(s,first,'beta');
+  await s.until(async () => (await copies()).length === 0);
+  assert.equal(trees(),1);
+  assert.deepEqual((await s.api('rooms/' + first)).savedTrees,[]);
+  // So does the next start.
+  await stuck(second,'gamma');
+  await s.restart();
+  await s.until(async () => (await copies()).length === 0);
+  assert.equal(trees(),1);
+  assert.equal((await s.api('rooms/' + second)).run.worktree,undefined);
+});
+
+test('the entry of a copy whose folder somebody removed goes with it', async t => {
+  const s = await studio(t);
+  const {id, run} = await overlapping(s);
+  const trees = () => s.git('worktree','list','--porcelain').match(/^worktree /gmu).length;
+  rmSync(run.worktree,{recursive:true});
+  assert.equal(trees(),2);
+  await s.api('rooms/' + id + '/worktree-discard',{body:{runId:run.id,confirmed:true}});
+  assert.equal(trees(),1);
+});
+
 test('build results alone never keep the copy of a merged result', async t => {
   const s = await studio(t);
   s.put('.gitignore','dist/\n');

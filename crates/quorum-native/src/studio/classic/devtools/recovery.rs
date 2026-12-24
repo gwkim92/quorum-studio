@@ -182,6 +182,8 @@ pub(super) async fn worktree(
     match isolation::cleanup(project, data, record).await {
         Err(e) if remove => Err(e),
         Err(e) => {
+            let app = c.entry.app.clone();
+            tokio::spawn(async move { kept::tidy(&app).await });
             out["cleanupError"] = json!(e);
             Ok(out)
         }

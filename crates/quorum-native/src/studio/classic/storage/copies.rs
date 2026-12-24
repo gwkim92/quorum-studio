@@ -64,24 +64,34 @@ impl Shelf {
             let ids = held.trees.iter().filter_map(|tree| tree["id"].as_str());
             let here: Vec<_> = ids.filter(|id| found.remove(*id)).collect();
             if !here.is_empty() {
-                rows.push(self.row(held.state, &held.about, &here));
+                rows.push(self.row(held.state, held.unique(), &held.about, &here));
             }
         }
         for id in &found {
-            rows.push(self.row(State::Left, &Value::Null, &[id]));
+            rows.push(self.row(State::Left, true, &Value::Null, &[id]));
         }
         rows
     }
 
-    fn row(&self, state: State, about: &Value, ids: &[&str]) -> (Value, Vec<PathBuf>) {
+    fn row(
+        &self,
+        state: State,
+        unique: bool,
+        about: &Value,
+        ids: &[&str],
+    ) -> (Value, Vec<PathBuf>) {
         let folder = self.folder();
         let paths: Vec<_> = ids.iter().map(|id| folder.join(id)).collect();
         let (state, text) = match state {
             State::Working => ("working", "지금 작업에 쓰고 있습니다."),
             State::Waiting => ("waiting", "아직 프로젝트에 반영하지 않은 결과입니다."),
-            State::Merged => (
+            State::Merged if unique => (
                 "merged",
                 "프로젝트에 반영했습니다. 사본에만 있는 파일이 남아 있습니다.",
+            ),
+            State::Merged => (
+                "merged",
+                "프로젝트에 반영했습니다. 남은 사본은 자동으로 정리합니다.",
             ),
             State::Left => ("left", "작업을 이어갈 세션이 없는 사본입니다."),
         };

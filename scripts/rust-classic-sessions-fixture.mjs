@@ -93,17 +93,18 @@ export async function studio(t, {repository = true} = {}) {
   const ask = async (id, name, extra = {}) => (await api('rooms/' + id + '/message',{
     body:{mode:'work',text:'@클로 job-' + name + ' 요청한 파일을 고쳐 줘.',...extra},status:202,
   })).runId;
-  // The next Git command with these words fails, as on a busy machine.
-  const disturb = words => {
-    const flag = join(f.home,'disturb');
-    writeFileSync(flag,'');
+  // The next Git commands with these words fail, as on a busy machine.
+  const disturb = (words, times = 1) => {
+    const flags = Array.from({length:times},(_, i) => join(f.home,'disturb-' + i));
+    for (const flag of flags) writeFileSync(flag,'');
+    const fail = flags.map(flag => `/bin/rm "${flag}" 2>/dev/null`).join(' || ');
     rmSync(join(f.home,'git'));
     writeFileSync(join(f.home,'git'),[
       '#!/bin/sh',
-      `case "$*" in *"${words}"*) if /bin/rm "${flag}" 2>/dev/null; then exit 128; fi;; esac`,
+      `case "$*" in *"${words}"*) if ${fail}; then exit 128; fi;; esac`,
       `exec "${binary}" "$@"`,
     ].join('\n') + '\n',{mode:0o700});
-    return () => !existsSync(flag);
+    return () => !flags.some(existsSync);
   };
   // The button that lets a run go on after a failure.
   const again = async id => {

@@ -2,6 +2,7 @@
 //! else. The room lists them for the user. It also keeps the records of the
 //! runs, so that any of them can become the current one again.
 use super::*;
+use crate::isolation;
 
 /// What the user sees.
 const ROWS: &str = "savedTrees";
@@ -18,6 +19,9 @@ const REPLACED: &str = "new_request";
 const MERGED: &str = "merged";
 /// Not a reason: its folder is being cleared out at this moment.
 const LEAVING: &str = "discarding";
+/// In the record of a copy: it holds something besides the published result,
+/// so only the user can let it go.
+pub(super) const UNIQUE: &str = "unique";
 
 /// Whether the private copy of an ended run is the only place of its result.
 pub(super) fn unfinished(run: &Value) -> bool {
@@ -88,8 +92,13 @@ fn present<'a>(owner: &'a mut Value, key: &str) -> Option<&'a mut Vec<Value>> {
 fn row(run: &Value, tree: &Value, why: &str) -> Value {
     let request = run["text"].as_str().unwrap_or_default();
     let request: String = request.chars().take(REQUEST).collect();
-    json!({"id":tree["id"],"runId":run["id"],"path":tree["path"],"base":tree["base"],
-        "at":now(),"request":request,"why":why})
+    let mut row = json!({"id":tree["id"],"runId":run["id"],"path":tree["path"],"base":tree["base"],
+        "at":now(),"request":request,"why":why});
+    if why == MERGED {
+        // The run itself is only in the history from here on.
+        row["record"] = tree.clone();
+    }
+    row
 }
 
 fn shelve(room: &mut Value, run: Value, why: &str) -> Result<()> {
@@ -135,10 +144,12 @@ pub(super) fn make_way(room: &mut Value, next: &mut Value, write: bool) -> Resul
         next["pendingWorktreeRun"] = run;
         return Ok(());
     }
-    if published(run) && run["merge"]["retained"] != false {
-        // Merged, but its folder still holds something of its own.
-        let row = row(run, &run["worktree"], MERGED);
-        list(room, ROWS)?.push(row);
+    if published(run) {
+        // Merged, but not every folder could go.
+        let left: Vec<_> = trees(run).map(|tree| row(run, tree, MERGED)).collect();
+        if !left.is_empty() {
+            list(room, ROWS)?.extend(left);
+        }
     }
     if room["nativeRun"]["classic"] == true {
         classic::workflow::archive(room)?;
@@ -234,8 +245,9 @@ pub(super) fn forget(room: &mut Value, run_id: &str) -> Option<Value> {
 /// the storage names them from here on.
 pub(super) fn leave_behind(data: &mut Value, id: &str) -> Result<()> {
     let room = find(data, id)?;
+    let why = |run| if published(run) { MERGED } else { ASKED };
     let mut left: Vec<_> = runs(room)
-        .flat_map(|run| trees(run).map(|tree| row(run, tree, ASKED)))
+        .flat_map(|run| trees(run).map(move |tree| row(run, tree, why(run))))
         .collect();
     let rows = room[ROWS].as_array().into_iter().flatten();
     let named = |row: &&Value| !left.iter().any(|known| known["id"] == row["id"]);
@@ -258,7 +270,7 @@ pub(super) enum State {
     Working,
     /// Its result is not in the project yet.
     Waiting,
-    /// Its result is in the project, and it holds something besides.
+    /// Its result is in the project.
     Merged,
     /// Nobody can go on with it.
     Left,
@@ -300,8 +312,16 @@ impl Holding {
                 State::Left
             },
             about: row.clone(),
-            trees: vec![row.clone()],
+            trees: vec![match &row["record"] {
+                Value::Null => row.clone(),
+                record => record.clone(),
+            }],
         }
+    }
+
+    /// It holds something that is nowhere else, as far as the app knows.
+    pub(super) fn unique(&self) -> bool {
+        self.trees.iter().any(|tree| tree[UNIQUE] != false)
     }
 
     pub(super) fn holds(&self, id: &str) -> bool {
@@ -369,6 +389,76 @@ pub(super) fn release_everywhere(data: &mut Value, trees: &[Value]) {
     for room in present(data, "rooms").into_iter().flatten() {
         release(room, trees);
     }
+}
+
+/// Remember whether these folders hold something of their own.
+fn note_unique(data: &mut Value, trees: &[Value], unique: bool) {
+    let note = |tree: &mut Value| {
+        if trees.iter().any(|known| known["id"] == tree["id"]) {
+            tree[UNIQUE] = json!(unique);
+        }
+    };
+    for row in present(data, LEFT).into_iter().flatten() {
+        if let Some(record) = row.get_mut("record") {
+            note(record);
+        }
+    }
+    for room in present(data, "rooms").into_iter().flatten() {
+        for row in present(room, ROWS).into_iter().flatten() {
+            if let Some(record) = row.get_mut("record") {
+                note(record);
+            }
+        }
+        for run in runs_mut(room) {
+            if run["worktree"].is_object() {
+                note(&mut run["worktree"]);
+            }
+            for step in present(run, "steps").into_iter().flatten() {
+                if step["parallelTree"].is_object() {
+                    note(&mut step["parallelTree"]);
+                }
+            }
+        }
+    }
+}
+
+/// Remove the folders of published results that could not go at that moment.
+/// Asked at the start and after each run, while nobody waits for it.
+pub(crate) async fn tidy(shared: &Shared) {
+    let Ok((project, data, left)) = shared.lock().map(|s| {
+        let merged = holdings(&s.data)
+            .into_iter()
+            .filter(|held| s.edits && held.state == State::Merged);
+        let trees = merged.flat_map(|held| held.trees);
+        // Without a record of its landing, a copy waits for the user.
+        let left: Vec<_> = trees
+            .filter(|tree| tree[UNIQUE] != true && tree["reviewTree"].is_string())
+            .collect();
+        (s.project.clone(), s.file.clone(), left)
+    }) else {
+        return;
+    };
+    let Some(data) = data.parent().filter(|_| !left.is_empty()) else {
+        return;
+    };
+    let (mut gone, mut unique) = (Vec::new(), Vec::new());
+    for tree in left {
+        match isolation::cleanup_again(&project, data, &tree).await {
+            Ok(()) => gone.push(tree),
+            Err("WORKTREE_UNIQUE") => unique.push(tree),
+            // The next time may be better.
+            Err(_) => {}
+        }
+    }
+    if gone.is_empty() && unique.is_empty() {
+        return;
+    }
+    let Ok(mut s) = shared.lock() else { return };
+    let mut next = s.data.clone();
+    release_everywhere(&mut next, &gone);
+    note_unique(&mut next, &unique, true);
+    // Without a save the list only names a folder that is gone by now.
+    let _ = s.commit(next);
 }
 
 /// Say in the history what became of a result: `kept` or `discarded`.
@@ -518,11 +608,43 @@ mod tests {
         assert!(one[ROWS].is_null());
         assert_eq!(ids(&one["history"]), ["a"]);
         done["merge"] = json!({"head":"h","retained":true});
+        done["worktree"]["reviewTree"] = json!("sealed");
+        done["steps"][0]["parallelTree"] = json!({"id":"fork","path":"/data/worktrees/fork"});
+        done["steps"][1]["parallelTree"] = json!({"id":"gone","removed":true});
         let mut other = room(done);
         free(&mut other);
         assert_eq!(other[ROWS][0]["why"], "merged");
         assert_eq!(other[RUNS], Value::Null);
         assert_eq!(listed(&other)[0]["actions"], json!([]));
+        assert!(listed(&other)[0]["record"].is_null());
+
+        // The next run takes its place. What the app needs to remove the
+        // folders later is still there, and what it finds out about them.
+        other["nativeRun"] = json!({"id":"next","status":"running"});
+        let mut data = json!({"rooms":[other]});
+        let copies = |data: &Value| -> Vec<_> {
+            let held = holdings(data).into_iter();
+            held.map(|held| (held.trees[0]["id"].clone(), held.state, held.unique()))
+                .collect()
+        };
+        assert_eq!(holdings(&data)[0].trees[0]["reviewTree"], "sealed");
+        let own = |id: &str| json!([{"id":id}]).as_array().unwrap().clone();
+        note_unique(&mut data, &own("batch-a"), true);
+        note_unique(&mut data, &own("fork"), false);
+        assert_eq!(
+            copies(&data),
+            [
+                (json!("batch-a"), State::Merged, true),
+                (json!("fork"), State::Merged, false)
+            ]
+        );
+        // Not even a deleted session makes a published result a lost one.
+        leave_behind(&mut data, "r").unwrap();
+        data["rooms"] = json!([]);
+        assert_eq!(copies(&data).len(), 2);
+        assert!(copies(&data).iter().all(|copy| copy.1 == State::Merged));
+        release_everywhere(&mut data, &own("fork"));
+        assert_eq!(copies(&data).len(), 1);
     }
 
     #[test]

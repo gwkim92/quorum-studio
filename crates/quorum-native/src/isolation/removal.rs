@@ -13,6 +13,36 @@ pub async fn cleanup(project: &Path, data: &Path, record: &Value) -> Result<()> 
     take_down(project, data, record).await
 }
 
+/// The folder of a published result could not be removed at that moment.
+pub(crate) async fn cleanup_again(project: &Path, data: &Path, record: &Value) -> Result<()> {
+    match forget(project, data, record).await {
+        Err(MISSING) if record["parent"].is_string() => clean_fork(project, data, record).await,
+        Err(MISSING) => cleanup(project, data, record).await,
+        result => result,
+    }
+}
+
+/// Somebody else removed the folder, and Git still lists it. This drops the
+/// entry of exactly this copy.
+pub(crate) async fn forget(project: &Path, data: &Path, record: &Value) -> Result<()> {
+    let path = directory(data, string(record, "id")?, false)?;
+    let gone = path.symlink_metadata().err();
+    if gone.is_none_or(|e| e.kind() != ErrorKind::NotFound) {
+        return Err(MISSING);
+    }
+    let target = path.to_str().ok_or(UNSAFE)?;
+    let git = Git::new(project);
+    if git
+        .run(&["worktree", "list", "--porcelain", "-z"])
+        .await?
+        .split('\0')
+        .any(|line| line.strip_prefix("worktree ") == Some(target))
+    {
+        git.run(&["worktree", "remove", "--", target]).await?;
+    }
+    Ok(())
+}
+
 /// The user gave the result up. What only this copy holds goes to `kept`: its
 /// changes as the patch `name`, and as they are the files that a patch cannot
 /// contain. Nothing is lost if this stops half-way.
@@ -129,7 +159,13 @@ async fn new_files(git: Git<'_>) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// Only Git's own notes about the copy change before its folder goes, so a
+/// second attempt starts from the same files.
 pub(super) async fn take_down(project: &Path, data: &Path, record: &Value) -> Result<()> {
+    once_more(|| take_down_now(project, data, record)).await
+}
+
+async fn take_down_now(project: &Path, data: &Path, record: &Value) -> Result<()> {
     let path = resume(project, data, record).await?;
     let base = object(string(record, "base")?)?;
     let review = object(string(record, "reviewTree")?)?;

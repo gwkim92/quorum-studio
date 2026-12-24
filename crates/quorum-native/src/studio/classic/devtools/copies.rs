@@ -139,8 +139,11 @@ pub(in crate::studio::classic) async fn clear_out(
             part => format!("part-{part}"),
         };
         match isolation::discard(project, data, tree, &folder, &name).await {
-            // Somebody removed the folder. Only the record is left.
-            Err("WORKTREE_MISSING") if !exists(tree) => gone.push(tree.clone()),
+            // Somebody removed the folder. Only the records are left.
+            Err("WORKTREE_MISSING") if !exists(tree) => {
+                let _ = isolation::forget(project, data, tree).await;
+                gone.push(tree.clone());
+            }
             Ok(()) => gone.push(tree.clone()),
             Err(reason) if index == 0 => {
                 failed = Some(reason);
