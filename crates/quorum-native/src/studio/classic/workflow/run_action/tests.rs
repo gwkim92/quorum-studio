@@ -1,4 +1,4 @@
-use super::lab::{Lab, ids};
+use super::lab::{Lab, elsewhere, ids};
 use super::*;
 
 fn action(id: &str) -> Value {
@@ -575,6 +575,105 @@ async fn a_restart_of_the_host_leaves_work_that_can_go_on() {
         (&json!("interrupted"), &json!("interrupted"))
     );
     assert_eq!(result["actions"][0], json!({"id":"resume","primary":true}));
+}
+
+/// Every step in the project is done and the review has passed. The host still
+/// looks at the files before it ends the run.
+fn all_but_ended(lab: &Lab) {
+    lab.write("cart.js", "before the run\n");
+    lab.commit();
+    lab.edited(&["cart.js"]);
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["status"] = json!("running");
+        run["stage"] = json!("review");
+        run["error"] = Value::Null;
+        run["facts"] = Value::Null;
+        run["requirements"][0]["stepIds"] = json!(["edit"]);
+        let review = &mut run["steps"][1];
+        review["status"] = json!("done");
+        review["error"] = Value::Null;
+        review["reviewAccepted"] = json!(true);
+        review["requirementChecks"] = json!([{"id":"r1","status":"passed"}]);
+    });
+}
+
+fn ended_well(lab: &Lab) {
+    let shared = lab.shared();
+    elsewhere(|| dispatch::catch_up(&shared));
+    let (room, view) = (lab.room(), lab.view());
+    let run = &room["nativeRun"];
+    assert_eq!(
+        (&run["status"], &run["error"]),
+        (&json!("done"), &Value::Null)
+    );
+    assert_eq!(view["run"]["outcome"]["state"], "done", "{run}");
+    assert_eq!(lab.actions(), ["view_changes", "commit", "undo"]);
+    let told = rows(&room["messages"]);
+    assert!(told.iter().all(|m| m["failure"].is_null()), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_stop_after_the_last_step_leaves_finished_work_finished() {
+    for by_user in [true, false] {
+        let lab = Lab::new();
+        all_but_ended(&lab);
+        lab.cut_off(by_user);
+        ended_well(&lab);
+    }
+    // The click came while the host was looking at the files.
+    let lab = Lab::new();
+    all_but_ended(&lab);
+    lab.edit(|room, _| room["nativeRun"]["stopping"] = json!(true));
+    let shared = lab.shared();
+    elsewhere(|| dispatch::finish(&shared, "r", None)).unwrap();
+    ended_well(&lab);
+}
+
+#[tokio::test]
+async fn a_restart_after_the_last_step_leaves_finished_work_finished() {
+    let lab = Lab::new();
+    all_but_ended(&lab);
+    lab.reopen();
+    ended_well(&lab);
+}
+
+#[tokio::test]
+async fn a_command_after_the_run_that_was_stopped_is_named_in_the_chat() {
+    let lab = Lab::new();
+    all_but_ended(&lab);
+    lab.edit(|room, _| {
+        room["nativeRun"]["projectHooks"] =
+            json!({"preVerify":["npm test"],"postRun":["npm run check"]});
+    });
+    let (shared, run) = (lab.shared(), lab.run());
+    let project = lab.look(|s| s.project.clone());
+    let (_stop, rx) = tokio::sync::watch::channel(true);
+    let told = async |event| hooks(&shared, "r", &run, &project, event, &rx).await;
+    assert_eq!(told("preVerify").await, Err("STOPPED"));
+    let rows = told("postRun").await.unwrap();
+    let text = rows[0]["text"].as_str().unwrap();
+    assert!(text.ends_with("\n중단 · npm run check"), "{text}");
+}
+
+#[tokio::test]
+async fn work_without_its_whole_proof_is_not_finished_by_a_stop() {
+    let unproven: [fn(&mut Value); 3] = [
+        |run| run["steps"][1]["requirementChecks"] = json!([]),
+        |run| run["steps"][1]["status"] = json!("running"),
+        |run| run["deciding"] = json!(true),
+    ];
+    for change in unproven {
+        let lab = Lab::new();
+        all_but_ended(&lab);
+        lab.edit(|room, _| change(&mut room["nativeRun"]));
+        lab.reopen();
+        let run = lab.run();
+        assert_eq!(
+            (&run["status"], &run["error"]),
+            (&json!("stopped"), &json!("INTERRUPTED"))
+        );
+    }
 }
 
 #[tokio::test]

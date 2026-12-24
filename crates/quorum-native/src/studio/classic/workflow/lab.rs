@@ -250,6 +250,16 @@ impl Lab {
         self.run()
     }
 
+    /// The host starts again and reads what it had saved.
+    pub(super) fn reopen(&self) {
+        self.with(|s| {
+            for room in s.data["rooms"].as_array_mut().unwrap() {
+                let (project, file) = (s.project.clone(), s.file.clone());
+                crate::studio::settle_interrupted(room, "INTERRUPTED", &project, &file).unwrap();
+            }
+        });
+    }
+
     /// A note from the composer while the run is going on.
     pub(super) fn steer(&self, text: &str) -> Result<Value> {
         self.with(|s| {

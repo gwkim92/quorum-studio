@@ -77,6 +77,8 @@ pub(crate) async fn hooks(
     {
         return Ok(vec![]);
     }
+    // The work is finished by then. A stop only ends these commands.
+    let last = event == "postRun";
     let mut lines = Vec::new();
     for cmd in rows(&n["projectHooks"][event])
         .iter()
@@ -84,6 +86,10 @@ pub(crate) async fn hooks(
         .take(3)
     {
         if *rx.borrow() {
+            if last {
+                lines.push(format!("중단 · {cmd}"));
+                continue;
+            }
             return Err("STOPPED");
         }
         if cmd.is_empty()
@@ -103,6 +109,7 @@ pub(crate) async fn hooks(
                 Ok(v) if v["ok"] == true => "통과".to_owned(),
                 Ok(v) if v["status"] == "not_run" => "미완료".to_owned(),
                 Ok(v) => format!("실패 (종료 코드 {})", v["exitCode"].as_i64().unwrap_or(1)),
+                Err("STOPPED") if last => "중단".to_owned(),
                 Err("STOPPED") => return Err("STOPPED"),
                 Err(e) => format!("실행 실패 ({e})"),
             };
