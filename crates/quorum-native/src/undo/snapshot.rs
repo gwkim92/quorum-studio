@@ -79,13 +79,6 @@ struct Skipped {
     mark: Option<Mark>,
 }
 
-impl Skipped {
-    /// Nobody can tell whether something in this folder changed.
-    fn closed(&self) -> bool {
-        self.mark.is_none() && self.reason == Reason::Repository
-    }
-}
-
 pub struct Snapshot {
     position: Position,
     begun: (i64, i64),
@@ -511,7 +504,7 @@ impl Step<'_> {
     }
 
     /// Files the step changed without leaving a copy to go back to.
-    fn unrecorded(&self) -> Vec<(String, Reason)> {
+    fn unrecorded(&self) -> Vec<LeftOut> {
         let (before, after) = (self.before, self.after);
         let mut found = Vec::new();
         for (name, old) in &before.skipped {
@@ -521,10 +514,15 @@ impl Step<'_> {
                     let new = after.skipped.get(name).and_then(|new| new.mark.as_ref());
                     new != Some(folder)
                 }
-                None => old.closed(),
+                // Nobody can tell whether something in this folder changed.
+                None => old.reason == Reason::Repository,
             };
             if changed && !self.delivered(name) {
-                found.push((name.clone(), old.reason));
+                let mut file = LeftOut::new(name, old.reason);
+                if old.mark.is_none() {
+                    file.trace = self.guess(name);
+                }
+                found.push(file);
             }
         }
         for (name, new) in &after.skipped {
@@ -534,41 +532,37 @@ impl Step<'_> {
                     image_at(self.project, name, MAX_FILE).is_ok_and(|now| now == *old)
                 });
             if !same {
-                found.push((name.clone(), new.reason));
+                found.push(LeftOut::new(name, new.reason));
             }
         }
         for (name, stat) in before.ignored.iter().chain(&after.ignored) {
             let known = before.ignored.get(name).and_then(Option::as_ref);
             if stat.is_some()
                 && known != Stat::read(self.project, name).as_ref()
-                && !found.iter().any(|(other, _)| other == name)
+                && !found.iter().any(|other| other.name == *name)
             {
-                found.push((name.clone(), Reason::Secret));
+                found.push(LeftOut::new(name, Reason::Secret));
             }
         }
-        let named: BTreeSet<_> = found.iter().map(|(name, _)| name.clone()).collect();
+        let named: BTreeSet<_> = found.iter().map(|file| file.name.clone()).collect();
         let more = self.ignored().into_iter().chain(self.reported());
-        found.extend(more.filter(|(name, _)| !named.contains(name)));
+        found.extend(more.filter(|file| !named.contains(&file.name)));
         found
     }
 
-    /// Folders that may well be as they were. One that is gone is not.
-    fn unsure(&self) -> BTreeSet<String> {
-        let (before, after) = (self.before, self.after);
-        let closed = before.skipped.iter().filter(|(_, folder)| folder.closed());
-        // The project itself can be such a folder.
-        let there = |name: &&String| *name == "." || Stat::read(self.project, name).is_some();
-        closed
-            .map(|(name, _)| name)
-            .chain(before.unseen.union(&after.unseen))
-            .filter(there)
-            .cloned()
-            .collect()
+    /// About a folder that nobody can compare. If all of it is gone, that is a
+    /// change. The project itself can be such a folder.
+    fn guess(&self, folder: &str) -> Trace {
+        if folder == "." || Stat::read(self.project, folder).is_some() {
+            Unsure
+        } else {
+            Changed
+        }
     }
 
     /// Ignored files that are not as they were, and folders of which nobody can
     /// tell. Git shows none of them, whoever changed them.
-    fn ignored(&self) -> Vec<(String, Reason)> {
+    fn ignored(&self) -> Vec<LeftOut> {
         let (before, after) = (self.before, self.after);
         let names: BTreeSet<_> = before.aside.keys().chain(after.aside.keys()).collect();
         let changed = names.into_iter().filter(|name| {
@@ -580,19 +574,24 @@ impl Step<'_> {
                 (None, new) => new.is_some_and(|new| new.changed >= before.begun),
             }
         });
+        let closed = before.unseen.union(&after.unseen);
         changed
-            .chain(before.unseen.union(&after.unseen))
-            .filter(|name| {
+            .map(|name| (name, Aside))
+            .chain(closed.map(|name| (name, self.guess(name))))
+            .filter(|(name, _)| {
                 let own = |data| format!("{name}/").starts_with(data);
                 !self.data.is_some_and(own)
             })
-            .map(|name| (name.clone(), after.absence(name)))
+            .map(|(name, trace)| LeftOut {
+                trace,
+                ..LeftOut::new(name, after.absence(name))
+            })
             .collect()
     }
 
     /// Files that the agent's tools wrote where the project's Git does not
     /// look, such as ignored ones. Build results can be made again.
-    fn reported(&self) -> Vec<(String, Reason)> {
+    fn reported(&self) -> Vec<LeftOut> {
         let (before, after) = (self.before, self.after);
         let known: BTreeSet<_> = before
             .known()
@@ -606,15 +605,17 @@ impl Step<'_> {
                 Some(stat) => !stat.folder() && stat.changed >= before.begun,
                 None => before.ignored.contains_key(*name),
             })
-            .map(|(_, name)| (name.clone(), after.absence(name)))
-            .filter(|(_, reason)| !reason.made_again())
+            .map(|(_, name)| LeftOut {
+                trace: Aside,
+                ..LeftOut::new(name, after.absence(name))
+            })
+            .filter(|file| !file.reason.made_again())
             .collect()
     }
 
     fn record(&self) -> Record {
         let mut sheet = Sheet {
             left_out: self.unrecorded(),
-            unsure: self.unsure(),
             ..Sheet::default()
         };
         let mut changed = self.changed();
@@ -664,15 +665,58 @@ impl Record {
     }
 }
 
+/// What can be said about a file without a stored version.
+#[derive(Clone, Copy, PartialEq)]
+enum Trace {
+    Changed,
+    /// It changed where Git does not look. A program of the user may write it
+    /// again at any time.
+    Aside,
+    /// A folder that may well be as it was.
+    Unsure,
+}
+use Trace::{Aside, Changed, Unsure};
+
+/// A file that a record only names.
+struct LeftOut {
+    name: String,
+    reason: Reason,
+    trace: Trace,
+}
+
+impl LeftOut {
+    fn new(name: &str, reason: Reason) -> Self {
+        Self {
+            name: name.to_owned(),
+            reason,
+            trace: Changed,
+        }
+    }
+
+    /// Not worth a word of its own: a program makes it again, or nobody knows
+    /// of a change.
+    fn minor(&self) -> bool {
+        self.trace == Unsure || self.reason.made_again()
+    }
+
+    fn row(&self) -> Value {
+        let mut row = self.reason.row(&self.name);
+        match self.trace {
+            Changed => {}
+            Aside => row["aside"] = json!(true),
+            Unsure => row["unsure"] = json!(true),
+        }
+        row
+    }
+}
+
 /// The changes of one record in the making.
 #[derive(Default)]
 struct Sheet {
     total: usize,
     /// What the room keeps of a change, and its bytes for the file beside it.
     kept: Vec<(Value, Value)>,
-    left_out: Vec<(String, Reason)>,
-    /// Those of them that may be as they were.
-    unsure: BTreeSet<String>,
+    left_out: Vec<LeftOut>,
     lines: Lines,
 }
 
@@ -681,11 +725,12 @@ impl Sheet {
     /// because later the history can be another one.
     fn add(&mut self, change: Change<'_>, known: bool, more: Value) {
         if !file_rule::readable(change.name, known) {
-            return self.left_out.push((change.name.to_owned(), Reason::Secret));
+            let file = LeftOut::new(change.name, Reason::Secret);
+            return self.left_out.push(file);
         }
         if self.kept.len() >= MAX_CHANGES || self.total + change.size() > CHANGED_LIMIT {
-            let row = (change.name.to_owned(), Reason::Limit);
-            return self.left_out.push(row);
+            let file = LeftOut::new(change.name, Reason::Limit);
+            return self.left_out.push(file);
         }
         self.total += change.size();
         let size = |image: Option<&Image>| image.map(|i| i.bytes.len());
@@ -715,23 +760,14 @@ impl Sheet {
         let text = json!({"key":position.key,"rows":rows}).to_string();
         let hash = format!("{:x}", Sha256::digest(&text));
         let versions = (!changes.is_empty()).then_some(text);
-        let (mut left_out, unsure) = (self.left_out, self.unsure);
+        let mut left_out = self.left_out;
         let mut row = json!({"id":id,"hash":hash,"changes":changes,
             "skipped":left_out.len(),"attributed":true,"head":position.head});
         if !left_out.is_empty() {
-            // First comes what changed for certain and no program makes again.
-            // `lost` says how many files that are.
-            let minor = |(name, why): &(String, Reason)| why.made_again() || unsure.contains(name);
-            left_out.sort_by_cached_key(|file| (minor(file), file.1, file.0.clone()));
-            row["lost"] = json!(left_out.iter().filter(|file| !minor(file)).count());
-            let rows = left_out.iter().map(|(name, why)| {
-                let mut row = why.row(name);
-                if unsure.contains(name) {
-                    row["unsure"] = json!(true);
-                }
-                row
-            });
-            let mut rows: Vec<_> = rows.collect();
+            // `lost` is how many of the names, the first ones, are losses.
+            left_out.sort_by_cached_key(|file| (file.minor(), file.reason, file.name.clone()));
+            row["lost"] = json!(left_out.iter().filter(|file| !file.minor()).count());
+            let mut rows: Vec<_> = left_out.iter().map(LeftOut::row).collect();
             row["groups"] = file_rule::groups(&rows);
             rows.truncate(MAX_NAMES);
             row["unrecorded"] = json!(rows);
@@ -755,7 +791,7 @@ impl Draft {
                     let change = Change { name, old, new };
                     sheet.add(change, known.has(name), json!({"touched":true}));
                 }
-                Err(reason) => sheet.left_out.push((name.to_owned(), reason)),
+                Err(reason) => sheet.left_out.push(LeftOut::new(name, reason)),
             }
         }
         Ok(Self(sheet))

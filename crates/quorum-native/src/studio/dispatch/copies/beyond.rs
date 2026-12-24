@@ -263,6 +263,16 @@ mod tests {
         edits.save(&world.app, "r").unwrap();
     }
 
+    /// Whether an "accept" would still be about the files on the card.
+    async fn compared(world: &World) -> facts::Files {
+        let ended = {
+            let s = world.app.lock().unwrap();
+            let room = s.draft_room("r").unwrap();
+            facts::Ended::of(&s, &room, &room["nativeRun"])
+        };
+        ended.compare().await.unwrap()
+    }
+
     /// The card of the ended run.
     async fn card(world: &World) -> Value {
         facts::record(&world.app, "r").await;
@@ -334,6 +344,57 @@ mod tests {
             said(&world.room())[0]
                 .ends_with("해당 파일: gen/250.txt, gen/251.txt, gen/252.txt 외 47개")
         );
+    }
+
+    #[tokio::test]
+    async fn accepting_notices_a_later_change_of_a_file_without_a_version() {
+        type Work = fn(&Path);
+        let cases: [(&str, Work); 6] = [
+            (".npmrc", |root| {
+                fs::write(root.join(".npmrc"), "x=1\n").unwrap()
+            }),
+            // Git ignores it, but a password is no file that programs write.
+            (".env", |root| {
+                fs::write(root.join(".env"), "TOKEN=1\n").unwrap()
+            }),
+            ("big.sql", |root| {
+                let big = fs::File::create(root.join("big.sql")).unwrap();
+                big.set_len(9 * 1024 * 1024).unwrap();
+            }),
+            ("gen/260.txt", |root| {
+                fs::create_dir(root.join("gen")).unwrap();
+                for n in 0..300 {
+                    fs::write(root.join(format!("gen/{n:03}.txt")), "x\n").unwrap();
+                }
+            }),
+            // More than the list has names.
+            ("gen/390.txt", |root| {
+                fs::create_dir(root.join("gen")).unwrap();
+                for n in 0..400 {
+                    fs::write(root.join(format!("gen/{n:03}.txt")), "x\n").unwrap();
+                }
+            }),
+            // Git cannot read this repository, so only its folder has a name.
+            ("vendor/lib.js", |root| {
+                fs::write(root.join("vendor/lib.js"), "agent\n").unwrap()
+            }),
+        ];
+        for (path, work) in cases {
+            let world = editing(".env\nlocal.db\n").await;
+            step(&world, |root| {
+                fs::write(root.join("a.txt"), "agent\n").unwrap();
+                fs::write(root.join("local.db"), "agent\n").unwrap();
+                work(root);
+            })
+            .await;
+            facts::record(&world.app, "r").await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            // A program of the user goes on with its ignored data.
+            fs::write(world.project.join("local.db"), "program\n").unwrap();
+            assert_eq!(compared(&world).await, facts::Files::Same, "{path}");
+            fs::write(world.project.join(path), "somebody else\n").unwrap();
+            assert_eq!(compared(&world).await, facts::Files::Changed, "{path}");
+        }
     }
 
     #[tokio::test]

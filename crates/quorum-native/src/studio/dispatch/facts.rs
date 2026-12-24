@@ -362,7 +362,24 @@ impl Ended {
 
     async fn state(&self, found: Found) -> Result<Value> {
         let files = self.recorded().then(|| found.files.into_keys().collect());
-        shown::state(self.root(), files, found.protected).await
+        let mut state = shown::state(self.root(), files, found.protected).await?;
+        let lost = self.lost().await?;
+        if lost.is_string() {
+            state["lost"] = lost;
+        }
+        Ok(state)
+    }
+
+    /// The files that have no version to go back to, as far as they have names.
+    /// They are compared like the ones that nobody may read. Where Git does not
+    /// look, a program of the user may write again and again.
+    async fn lost(&self) -> Result<Value> {
+        let lost = Names::lost(&self.run, &[]);
+        let rows = lost.rows().iter().filter(|row| row["aside"] != true);
+        let names = rows.filter_map(|row| row["path"].as_str());
+        let names = names.map(str::to_owned).collect();
+        let mut state = shown::state(self.root(), Some(Vec::new()), names).await?;
+        Ok(state["protected"].take())
     }
 
     pub(crate) async fn compare(&self) -> Result<Files> {
@@ -388,7 +405,12 @@ impl Ended {
             } else {
                 status(self.root()).await.ok_or(shown::UNKNOWN)?.protected
             };
-            shown::state(self.root(), files, protected).await? == seen
+            let mut now = shown::state(self.root(), files, protected).await?;
+            // An older card does not say anything about these.
+            if seen["lost"].is_string() {
+                now["lost"] = self.lost().await?;
+            }
+            now == seen
         };
         Ok(if same { Files::Same } else { Files::Changed })
     }
@@ -400,8 +422,16 @@ impl Ended {
             step["changed"] == true && matches!(step["undo"].as_str(), Some("ready" | "partial"))
         };
         let mut steps = self.run["steps"].as_array().into_iter().flatten();
+        // A long list has no names at its end, and a repository that Git cannot
+        // read has only one for all of its files.
+        let lost = Names::lost(&self.run, &[]);
+        let mut rows = lost.rows().iter();
+        let named =
+            lost.count() == lost.rows().len() && rows.all(|row| row["reason"] != "repository");
         self.run["isolated"] == true
-            || steps.all(|step| step["write"] != true || step["changed"] == false || listed(step))
+            || named
+                && steps
+                    .all(|step| step["write"] != true || step["changed"] == false || listed(step))
     }
 
     /// Why an edit in the project left no list of its files. A folder without
