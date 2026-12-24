@@ -50,6 +50,9 @@ impl Kind {
 
 struct Clash {
     path: String,
+    /// Where the combined tree has it. Git moves a file out of the way of a
+    /// folder with the same name.
+    kept: String,
     kind: Kind,
 }
 
@@ -129,7 +132,7 @@ async fn joined(git: Git<'_>, base: &str, now: &str, result: &str) -> Result<Mer
     }
     let mut rows = listed.split('\0');
     let tree = object(rows.next().unwrap_or_default())?.to_owned();
-    let clashes = clashes(rows.take_while(|row| !row.is_empty()));
+    let clashes = clashes(rows.take_while(|row| !row.is_empty()), &sides);
     if clashes.is_empty() != (status == 0) {
         return Err(FAILED);
     }
@@ -142,7 +145,7 @@ async fn joined(git: Git<'_>, base: &str, now: &str, result: &str) -> Result<Mer
 
 // "<mode> <object> <stage>\t<path>" for every side that has the file: 1 is
 // the common start, 2 the project and 3 the result.
-fn clashes<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<Clash> {
+fn clashes<'a>(rows: impl Iterator<Item = &'a str>, sides: &[String; 2]) -> Vec<Clash> {
     let mut stages: BTreeMap<&str, [bool; 4]> = BTreeMap::new();
     for row in rows {
         let Some((entry, path)) = row.split_once('\t') else {
@@ -153,11 +156,19 @@ fn clashes<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<Clash> {
             *seen = true;
         }
     }
+    // "<path>~<side>", and a number behind it if that name is taken as well.
+    let moved = |kept: &'a str| {
+        let (path, side) = kept.rsplit_once('~')?;
+        let side = side.split('_').next()?;
+        sides.iter().any(|name| name == side).then_some(path)
+    };
     stages
         .into_iter()
-        .map(|(path, stages)| Clash {
-            path: path.to_owned(),
+        .map(|(kept, stages)| Clash {
+            path: moved(kept).unwrap_or(kept).to_owned(),
+            kept: kept.to_owned(),
             kind: match stages {
+                [_, false, here, there] if here != there && moved(kept).is_some() => Kind::Occupied,
                 [_, false, true, true] => Kind::Added,
                 [_, true, false, true] => Kind::DeletedHere,
                 [_, true, true, false] => Kind::DeletedInResult,
@@ -181,6 +192,7 @@ async fn occupied(root: &Path, git: Git<'_>, from: &str, to: &str) -> Result<Vec
         .into_iter()
         .filter(|change| change.added() && !vacant(root, &change.path, &removed))
         .map(|change| Clash {
+            kept: change.path.clone(),
             path: change.path,
             kind: Kind::Occupied,
         })
@@ -505,7 +517,7 @@ async fn both_sides(git: Git<'_>, merged: &Merged) -> Vec<Value> {
     for (index, clash) in merged.clashes.iter().take(MAX_NAMED).enumerate() {
         let mut row = clash.row();
         if index < MAX_SHOWN && clash.kind != Kind::Occupied {
-            let source = format!("{}:{}", merged.tree, clash.path);
+            let source = format!("{}:{}", merged.tree, clash.kept);
             // No text means a binary file, or one that Git cannot show.
             let text = git.run(&["cat-file", "blob", &source]).await.ok();
             let text = text.filter(|text| !text.contains('\0'));
@@ -630,7 +642,7 @@ mod tests {
             "100644 b 2\t새 파일.txt",
             "100644 c 3\t새 파일.txt",
         ];
-        let found: Vec<_> = clashes(rows.into_iter())
+        let found: Vec<_> = clashes(rows.into_iter(), &Default::default())
             .into_iter()
             .map(|clash| (clash.path, clash.kind))
             .collect();

@@ -239,6 +239,35 @@ async fn a_real_conflict_names_each_file_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_file_and_a_folder_of_one_name_are_named_as_they_are() {
+    let repo = Repo::new().await;
+    put(&repo.root, "was", "old\n");
+    commit_all(&repo.root).await;
+    let (mut record, path) = repo.start().await;
+    // A folder in the project, a file in the result.
+    put(&path, "src/new.js", "agent\n");
+    put(&repo.root, "src/new.js/inner", "user\n");
+    put(&path, "was", "agent\n");
+    fs::remove_file(repo.root.join("was")).unwrap();
+    put(&repo.root, "was/inner", "user\n");
+    // And the other way round.
+    put(&path, "both/inner", "agent\n");
+    put(&repo.root, "both", "user\n");
+    repo.review(&mut record).await;
+    let expected = json!(["both", "src/new.js", "was"]);
+    let refused = repo.refusal(repo.publish(&record)).await;
+    assert_eq!(refused, (CONFLICT, expected.clone()));
+    let shown = preview(&repo.root, &repo.data, &record).await.unwrap();
+    assert_eq!(shown["conflicts"], expected);
+    let files = shown["files"].as_array().unwrap();
+    let kinds: Vec<_> = files.iter().map(|row| row["kind"].clone()).collect();
+    assert_eq!(kinds, ["occupied", "occupied", "deleted_here"]);
+    let part = json!([{"line":1,"current":"","result":"agent","truncated":false}]);
+    assert_eq!(files[2]["parts"], part);
+    assert_eq!(repo.read("was/inner"), "user\n");
+}
+
+#[tokio::test]
 async fn a_new_file_never_replaces_one_the_project_does_not_share() {
     for occupant in ["ignored", "secret", "folder", "linked folder", "file"] {
         let repo = Repo::new().await;
