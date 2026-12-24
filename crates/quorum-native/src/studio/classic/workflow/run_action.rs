@@ -76,7 +76,7 @@ pub(in crate::studio::classic) fn offer(s: &Studio, room: &Value, out: &mut Valu
 }
 
 fn fill_in(s: &Studio, room: &Value, n: &Value, result: &mut Value) {
-    let missing = choices(n, result)
+    let missing = choices(room, n, result)
         .iter()
         .any(|id| held_back(s, room, n, id) && possible(s, room, n, result, id));
     result["actions"] = offered(s, room, n, result);
@@ -217,7 +217,7 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
 const COMMIT_LEFT: [&str; 4] = ["commit", "accept", "view_changes", "undo"];
 
 /// Everything that makes sense after this result.
-fn choices(n: &Value, result: &Value) -> Vec<&'static str> {
+fn choices(room: &Value, n: &Value, result: &Value) -> Vec<&'static str> {
     let state = result["state"].as_str().unwrap_or_default();
     let cause = result["cause"].as_str().unwrap_or_default();
     let mut ids = if state == "blocked" && n["status"] == "done" {
@@ -225,6 +225,13 @@ fn choices(n: &Value, result: &Value) -> Vec<&'static str> {
     } else {
         menu(state, cause).to_vec()
     };
+    // Whoever has to go on may not be in the session any more.
+    let resume = ids.iter().position(|id| *id == "resume");
+    if let Some(at) = resume.filter(|_| !ids.contains(&"switch_agent")) {
+        if !agents_ready(room, n) {
+            ids.insert(at + 1, "switch_agent");
+        }
+    }
     // Its own copy keeps this room busy until the user decides about it.
     if n["isolated"] == true && kept::unfinished(n) {
         ids.extend(["keep_copy", "discard_copy"]);
@@ -235,7 +242,7 @@ fn choices(n: &Value, result: &Value) -> Vec<&'static str> {
 pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
     let state = result["state"].as_str().unwrap_or_default();
     let settled = matches!(state, "done" | "accepted" | "stopped");
-    let list = choices(n, result)
+    let list = choices(room, n, result)
         .into_iter()
         .filter(|id| possible(s, room, n, result, id) && !held_back(s, room, n, id))
         .enumerate()
@@ -307,9 +314,9 @@ fn restarts(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
                 && (n["write"] != true || local_write(room, n, &s.project))
         }
         "fix_findings" => repair_source(room, n).is_some(),
-        "switch_agent" => stopped_step(n).is_some_and(|step| {
-            n["mode"] != "consensus" && !substitutes(room, n, &step["agent"]).is_empty()
-        }),
+        "switch_agent" => {
+            n["mode"] != "consensus" && !substitutes(room, n, given_up(room, n)).is_empty()
+        }
         _ => false,
     }
 }
@@ -341,7 +348,23 @@ fn restartable(s: &Studio, room: &Value, n: &Value) -> bool {
 
 fn agents_ready(room: &Value, n: &Value) -> bool {
     let pool = enabled(room);
-    unfinished(n).all(|st| pool.iter().any(|p| st["agent"] == p.as_str()))
+    unfinished(n).all(|st| joins_in(&pool, st))
+}
+
+fn joins_in(pool: &[String], step: &Value) -> bool {
+    pool.iter().any(|agent| step["agent"] == agent.as_str())
+}
+
+/// The agent that failed, so that somebody else has to go on with its steps.
+/// One that only stopped or waits keeps them if another agent is the one who
+/// has left the session.
+fn given_up<'a>(room: &Value, n: &'a Value) -> &'a Value {
+    let Some(step) = stopped_step(n) else {
+        return &Value::Null;
+    };
+    let failed = n["status"] == "failed" && !failures::blocked(n);
+    let keeps = !failed && joins_in(&enabled(room), step) && !agents_ready(room, n);
+    if keeps { &Value::Null } else { &step["agent"] }
 }
 
 // Another run may have edited the same files after this one ended. Its
@@ -500,7 +523,8 @@ pub(super) fn offering<'a>(
         .find(|n| n["id"] == id)
         .ok_or("STALE_RUN")?;
     let result = project_run(room, target)["outcome"].take();
-    if !choices(target, &result).contains(&action) || !possible(s, room, target, &result, action) {
+    let known = choices(room, target, &result).contains(&action);
+    if !known || !possible(s, room, target, &result, action) {
         return Err("STALE_RUN");
     }
     if held_back(s, room, target, action) {
@@ -732,9 +756,11 @@ fn join(n: &mut Value, to: &str) -> Result<()> {
     Ok(())
 }
 
-// Everything the stopped agent still had to do moves to the other one.
+// Everything the stopped agent still had to do moves to the other one, and
+// so do the steps of those who are not in the session any more.
 fn switch(r: &mut Value, n: &mut Value, wanted: &Value) -> Result<()> {
-    let from = stopped_step(n).ok_or("STALE_RUN")?["agent"].clone();
+    let from = given_up(r, n).clone();
+    let pool = enabled(r);
     let choices = substitutes(r, n, &from);
     let to = match wanted {
         Value::Null => choices.first(),
@@ -746,16 +772,17 @@ fn switch(r: &mut Value, n: &mut Value, wanted: &Value) -> Result<()> {
     let moved: Vec<_> = rows(&n["steps"])
         .iter()
         .enumerate()
-        .filter(|(_, s)| s["status"] != "done" && s["agent"] == from)
+        .filter(|(_, s)| s["status"] != "done" && (s["agent"] == from || !joins_in(&pool, s)))
         .map(|(i, _)| i)
         .collect();
     for index in moved {
+        let from = n["steps"][index]["agent"].clone();
         assign(n, index, &to)?;
         let id = n["steps"][index]["taskId"].clone();
         if id.is_string() {
             let t = task(r, &id)?;
             t["agent"] = json!(to);
-            t["handoffFromAgent"] = from.clone();
+            t["handoffFromAgent"] = from;
             if let Some(fields) = t.as_object_mut() {
                 fields.shift_remove("nativeSession");
             }

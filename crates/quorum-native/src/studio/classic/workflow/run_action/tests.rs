@@ -428,6 +428,84 @@ async fn another_agent_takes_over_the_steps_that_are_left() {
     assert_eq!(room["tasks"][0]["handoffFromAgent"], "codex");
 }
 
+/// The edit was stopped, was cut off, or waits for something.
+fn halted(status: &str, error: &str) -> Lab {
+    let lab = Lab::new();
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["status"] = json!(status);
+        run["error"] = json!(error);
+        run["steps"][0]["status"] = json!(status);
+        run["steps"][1]["status"] = json!("waiting");
+        run["steps"][1]["error"] = Value::Null;
+        if error == "TASK_BLOCKED" {
+            run["steps"][0]["error"] = json!(error);
+            run["steps"][0]["resultStatus"] = json!("blocked");
+            run["steps"][0]["blockedReason"] = json!("needs_input");
+        }
+    });
+    lab
+}
+
+const HALTED: [(&str, &str); 4] = [
+    ("stopped", "STOPPED"),
+    ("stopped", "INTERRUPTED"),
+    ("failed", "TASK_BLOCKED"),
+    ("failed", "PROJECT_PREREQUISITES"),
+];
+
+#[tokio::test]
+async fn somebody_else_goes_on_when_the_stopped_agent_has_left_the_session() {
+    for (status, error) in HALTED {
+        let lab = halted(status, error);
+        let offered = |id: &str| lab.actions().contains(&id.to_owned());
+        assert!(offered("resume") && !offered("switch_agent"), "{error}");
+        assert_eq!(lab.act(action("switch_agent")), Err("STALE_RUN"));
+        lab.edit(|room, _| room["enabledAgents"] = json!(["claude", "anti"]));
+        assert!(!offered("resume") && offered("switch_agent"), "{error}");
+        let mut body = action("switch_agent");
+        body["agent"] = json!("claude");
+        lab.act(body).unwrap();
+        let steps = lab.run()["steps"].clone();
+        assert_eq!(steps[0]["agent"], "claude", "{error}");
+        assert_eq!(steps[0]["status"], "waiting", "{error}");
+        assert_eq!(steps[1]["agent"], "anti", "nobody reviews their own work");
+    }
+}
+
+#[tokio::test]
+async fn only_the_steps_of_agents_that_left_go_to_somebody_else() {
+    for (left, reviewer) in [
+        (json!(["codex"]), "codex"),
+        (json!(["codex", "anti"]), "anti"),
+    ] {
+        for (status, error) in HALTED {
+            let lab = halted(status, error);
+            lab.edit(|room, _| room["enabledAgents"] = left.clone());
+            let offered = |id: &str| lab.actions().contains(&id.to_owned());
+            assert!(!offered("resume") && offered("switch_agent"), "{error}");
+            lab.act(action("switch_agent")).unwrap();
+            let steps = lab.run()["steps"].clone();
+            assert_eq!(steps[0]["agent"], "codex", "it was only stopped");
+            assert_eq!(steps[1]["agent"], reviewer, "{error}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_failed_and_one_that_left_are_both_replaced() {
+    let lab = halted("failed", "QUOTA_LIMIT");
+    lab.edit(|room, _| {
+        room["limitedAgents"] = json!({"codex":{"at":now()}});
+        room["enabledAgents"] = json!(["codex", "anti"]);
+    });
+    assert_eq!(lab.actions()[0], "switch_agent");
+    lab.act(action("switch_agent")).unwrap();
+    let steps = lab.run()["steps"].clone();
+    assert_eq!(steps[0]["agent"], "anti");
+    assert_eq!(steps[1]["agent"], "anti", "nobody else is there");
+}
+
 #[tokio::test]
 async fn a_run_that_controlled_the_screen_is_not_started_again() {
     let lab = Lab::with_finding();
