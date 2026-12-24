@@ -5561,8 +5561,8 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     const { runId } = await api(route(roomId) + '/message', {
       text: outgoingText,
       mode,
-      // 고른 작업은 이 Mac의 화면만 알립니다. 짝지은 기기의 글에 함께 있으면 글까지 거절됩니다.
-      ...(inRoom && !taskId && mode === 'auto' && !studioPage && {
+      // 짝지은 기기에서 고른 작업을 알리지 않고 보낸 글은 기다리는 계획을 시작하지 못합니다. 모양이 다르면 글까지 거절됩니다(web/remote_policy.rs).
+      ...(inRoom && !taskId && mode === 'auto' && {
         planSelection: inlinePlanSelection(room?.plan, inlinePlanId, inlinePlanDrafts),
       }),
       ...(preset && { preset }),
