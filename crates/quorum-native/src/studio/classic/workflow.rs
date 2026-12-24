@@ -92,7 +92,7 @@ pub(crate) use checks::{
     witnessed,
 };
 #[cfg(test)]
-pub(crate) use checks::{review_decision, review_outcome, verified_outcome};
+pub(crate) use checks::{review_decision, review_outcome, secrets, verified_outcome};
 pub(crate) use reply::{
     Form, RESULT_NEEDS, ask_plan, draft_step, internal_step, mark_discussion, plan_question,
     readable, result_error, review_schema, schema as result_schema, stored_report, task_result,

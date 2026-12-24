@@ -25,8 +25,8 @@ const NAME_CHARS: usize = 60;
 
 /// What a failed check looked for in vain, or None. A file or a program is
 /// only named if it is really not there.
-pub(super) fn missed(home: &Path, printed: [&[u8]; 2]) -> Option<String> {
-    let printed = printed.map(String::from_utf8_lossy).join("\n");
+pub(super) fn missed(home: &Path, printed: [&str; 2]) -> Option<String> {
+    let printed = printed.join("\n");
     let mut missing = Vec::new();
     let mut add = |kind: &str, name: &str| {
         let item = format!("{kind} {}", short(name));
@@ -132,7 +132,7 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".npm/_logs")).unwrap();
         std::fs::write(home.path().join(".npm/_logs/debug.log"), "").unwrap();
         let path = home.path().to_str().unwrap();
-        let text = missed(home.path(), [printed.replace("~", path).as_bytes(), b""])?;
+        let text = missed(home.path(), [&printed.replace("~", path), ""])?;
         text.split_once("없는 항목: ")
             .map(|(_, items)| items.to_owned())
     }

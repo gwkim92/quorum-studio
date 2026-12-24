@@ -177,6 +177,8 @@ pub(in crate::studio) use receipts::ProofView;
 pub(crate) use receipts::{Handover, Offer, Ran, ReviewCache, ReviewProofs, Stamp, Target, Unrun};
 mod report;
 mod screen;
+#[cfg(test)]
+pub(crate) mod secrets;
 pub(crate) use screen::{browser_review, look_again};
 mod tally;
 mod verdict;

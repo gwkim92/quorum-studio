@@ -533,10 +533,13 @@ pub(crate) async fn read_bounded(
     (out, truncated)
 }
 
-/// What an agent and the user may read of an output, and whether a part of it
-/// is left out. A secret can begin in that part, so it has to be hidden first.
-fn readable(bytes: &[u8]) -> (String, bool) {
-    let text = crate::source::hide_values(&String::from_utf8_lossy(bytes));
+fn scrub_output(bytes: &[u8]) -> String {
+    crate::source::hide_credentials(&String::from_utf8_lossy(bytes)).0
+}
+
+/// What an agent and the user read of a text, and whether a part of it is left
+/// out. A secret can begin in that part, so it has to be hidden before.
+fn shortened(text: &str) -> (String, bool) {
     let mut output = text.trim_end().as_bytes().to_vec();
     let long = leave_out_middle(&mut output);
     (String::from_utf8_lossy(&output).into_owned(), long)
@@ -830,21 +833,19 @@ async fn run_read_only_verify(
             }
         }
     }
+    let [plain_out, plain_err] = [&stdout_bytes, &stderr_bytes].map(|bytes| scrub_output(bytes));
     let missed = (inspect && !outcome.success())
-        .then(|| missed::missed(home.path(), [&stdout_bytes, &stderr_bytes]))
+        .then(|| missed::missed(home.path(), [&plain_out, &plain_err]))
         .flatten();
     let mut truncated = out_cut || err_cut;
-    let mut shown = |bytes: &[u8]| {
-        let (text, long) = readable(bytes);
+    let mut shown = |text: &str| {
+        let (text, long) = shortened(text);
         truncated |= long;
         text
     };
     let (stdout, stderr) = match check {
-        Check::Command(_) => (shown(&stdout_bytes), shown(&stderr_bytes)),
-        Check::ListFiles(_) => (
-            verification::listed_files(&stdout_bytes),
-            shown(&stderr_bytes),
-        ),
+        Check::Command(_) => (shown(&plain_out), shown(&plain_err)),
+        Check::ListFiles(_) => (verification::listed_files(&stdout_bytes), shown(&plain_err)),
         Check::Syntax { .. } => syntax::output(&stdout_bytes, &stderr_bytes, outcome.code()),
     };
     let mut result = json!({
@@ -1566,22 +1567,58 @@ mod tests {
         let start = "line\n".repeat(OUTPUT_BYTES / 16);
         let output =
             format!("{start}-----BEGIN PRIVATE KEY-----\n{key}-----END PRIVATE KEY-----\ndone\n");
-        let (text, long) = readable(output.as_bytes());
+        let (text, long) = shortened(&scrub_output(output.as_bytes()));
         assert!(long && !text.contains("MIIEvQ"));
         assert!(text.starts_with("line\n") && text.ends_with("\ndone"));
-        assert_eq!(readable(b"a\nb"), ("a\nb".into(), false));
+        assert_eq!(shortened("a\nb"), ("a\nb".into(), false));
     }
 
     #[test]
     fn no_output_shows_a_secret_in_a_form_that_was_once_shown() {
         for case in crate::source::measured() {
             let output = format!("ok 1 - first\n{}\nnot ok 2 - last\n", case.text);
-            let (text, _) = readable(output.as_bytes());
+            let (text, _) = shortened(&scrub_output(output.as_bytes()));
             let mut secrets = case.secrets.iter();
             let left = secrets.any(|secret| text.contains(secret.as_str()));
             assert_eq!(left, case.harmless, "{}: {text}", case.name);
             assert!(text.starts_with("ok 1 - first\n"), "{text}");
             assert!(text.ends_with("\nnot ok 2 - last"), "{text}");
+        }
+    }
+
+    // Main cuts an output before it hides the lines of secrets.
+    #[test]
+    fn no_output_shows_more_of_a_secret_than_before() {
+        let home = tempfile::tempdir().unwrap();
+        for (at, text) in workflow::secrets::texts().enumerate() {
+            // Only a few of them stand beside a part that is left out.
+            let long = if at % 100 == 0 { 2 * OUTPUT_BYTES } else { 26 };
+            let filler = "ok 1 - first\n".repeat(long / 13);
+            for output in [
+                text.text.clone(),
+                format!("{filler}{}\n", text.text),
+                format!("{}\n{filler}", text.text),
+            ] {
+                let (shown, _) = shortened(&scrub_output(output.as_bytes()));
+                text.assert_hidden(&shown);
+                for result in [
+                    json!({"stdout":shown,"stderr":""}),
+                    json!({"stdout":"","stderr":shown}),
+                ] {
+                    text.assert_hidden(&printed_last(&result));
+                }
+            }
+            for output in [
+                format!("{} is not set", text.text),
+                format!("Error: spawn {} ENOENT", text.text),
+                format!("sh: {}: command not found", text.text),
+                format!("open '{}/{}'", home.path().display(), text.text),
+            ] {
+                let plain = scrub_output(output.as_bytes());
+                let missed = missed::missed(home.path(), [&plain, ""]);
+                let text = text.within(output);
+                text.assert_hidden(&missed.unwrap_or_default());
+            }
         }
     }
 

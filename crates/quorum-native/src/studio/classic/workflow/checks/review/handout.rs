@@ -2,6 +2,7 @@
 //! diffs, and apart from them what had changed before. The host recorded both.
 //! Every text in them comes from the project, so it is data.
 use super::super::changes::{Edit, Edits, output};
+use super::super::tally::{HIDDEN, holds_secret};
 use super::*;
 use crate::{
     source,
@@ -34,7 +35,7 @@ pub(super) async fn handout(run: &Value, project: &Path, versions: &Versions) ->
         let diff = match diff {
             Diff::Same => return,
             Diff::Hidden => String::new(),
-            Diff::Text(text) => without_secrets(&text),
+            Diff::Text(text) => readable_diff(&text).unwrap_or_default(),
         };
         edit.earlier |= start.changed.contains(path);
         let path = path.to_owned();
@@ -92,7 +93,7 @@ fn describe(rows: &[Row], partial: bool, start: &Start<'_>) -> String {
     if others > 0 {
         let own: BTreeSet<_> = rows.iter().map(|row| &row.path).collect();
         let names = start.changed.iter().filter(|path| !own.contains(path));
-        let names: Vec<_> = names.take(EARLIER).collect();
+        let names: Vec<_> = names.take(EARLIER).map(|path| named(path)).collect();
         text.push_str(&format!(
             "[이번 실행 전부터 있던 변경]\n다른 파일 {others}개는 이번 실행 전에 이미 바뀌어 있었습니다. 이번 작업의 결과가 아니므로 결함으로 판정하지 마세요.\n{}\n",
             json!(names)
@@ -103,7 +104,7 @@ fn describe(rows: &[Row], partial: bool, start: &Start<'_>) -> String {
 
 impl Row {
     fn describe(&self) -> Value {
-        let mut row = json!({"path":self.path,"status":self.edit.status});
+        let mut row = json!({"path":named(&self.path),"status":self.edit.status});
         if self.edit.earlier {
             row["earlierChanges"] = json!(true);
         }
@@ -117,20 +118,30 @@ impl Row {
     }
 }
 
-/// The value of a secret can stand below its name, so each side of a diff is
-/// read the way it stood in the file.
-fn without_secrets(diff: &str) -> String {
-    let mut lines: Vec<_> = diff.lines().map(str::to_owned).collect();
-    for other in ['+', '-'] {
-        let side = lines.iter_mut().filter(|line| !line.starts_with(other));
-        let side: Vec<_> = side.filter(|line| line.is_char_boundary(1)).collect();
-        let text: Vec<_> = side.iter().map(|line| &line[1..]).collect();
-        let shown = source::hide_values(&text.join("\n"));
-        for (line, shown) in side.into_iter().zip(shown.split('\n')) {
-            line.replace_range(1.., shown);
-        }
+/// The name of a file can hold a secret as well.
+fn named(path: &str) -> &str {
+    match holds_secret(path) {
+        true => HIDDEN,
+        false => path,
     }
-    lines.join("\n")
+}
+
+/// The diff as a reviewer reads it. One with a secret stays out completely. The
+/// value can stand below its name, so each side is also read the way it stood
+/// in the file, and the changed lines without those around them.
+fn readable_diff(diff: &str) -> Option<String> {
+    let plain = |c: &char| !c.is_control() || matches!(c, '\t' | '\n');
+    let diff: String = diff.trim_end().chars().filter(plain).collect();
+    let side = |other: char| {
+        let lines = diff.lines().filter(|line| !line.starts_with(other));
+        let lines = lines.map(|line| line.strip_prefix(['+', '-', ' ']).unwrap_or(line));
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    let changed = diff.lines().filter(|line| !line.starts_with(' '));
+    let changed = changed.collect::<Vec<_>>().join("\n");
+    let mut texts = [side('+'), side('-'), changed].into_iter();
+    let secret = holds_secret(&diff) || texts.any(|text| holds_secret(&text));
+    (!secret).then_some(diff)
 }
 
 // Small diffs stay whole. What they leave is shared by the longer ones.
@@ -172,7 +183,7 @@ enum Diff {
 
 impl Diff {
     fn between((before, after): &Version) -> Self {
-        excerpt(before, after).map_or(Self::Same, Self::Text)
+        excerpt(before, after)
     }
 }
 
@@ -246,8 +257,10 @@ impl<'a> Start<'a> {
         if self.result.is_none() && edit.status == "A" {
             // Git does not compare a file that nobody has added yet.
             let text = current_text(self.project, path).await;
-            let lines = text.and_then(|text| excerpt("", &text));
-            return lines.map_or(Diff::Hidden, Diff::Text);
+            return match text.as_deref() {
+                None | Some("") => Diff::Hidden,
+                Some(text) => excerpt("", text),
+            };
         }
         if let (Some(history), Some(commit)) = (&self.history, self.commit) {
             if let Ok(hunks) = history.hunks(commit, self.result, path).await {
@@ -284,9 +297,9 @@ fn readable(path: &str) -> bool {
 
 // One block from the first to the last changed line, for texts that Git does
 // not have.
-fn excerpt(before: &str, after: &str) -> Option<String> {
+fn excerpt(before: &str, after: &str) -> Diff {
     if before == after {
-        return None;
+        return Diff::Same;
     }
     let left: Vec<_> = before.split_inclusive('\n').collect();
     let right: Vec<_> = after.split_inclusive('\n').collect();
@@ -297,8 +310,12 @@ fn excerpt(before: &str, after: &str) -> Option<String> {
         .zip(right[start..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    let old = &left[start..left.len() - end];
-    let new = &right[start..right.len() - end];
+    let old = start..left.len() - end;
+    let new = start..right.len() - end;
+    // The name of a secret can stand above the changed lines.
+    if hides(before, old.clone()) || hides(after, new.clone()) {
+        return Diff::Hidden;
+    }
     let mut patch = format!(
         "@@ -{},{} +{},{} @@\n",
         start + usize::from(!old.is_empty()),
@@ -306,10 +323,8 @@ fn excerpt(before: &str, after: &str) -> Option<String> {
         start + usize::from(!new.is_empty()),
         new.len()
     );
-    for (sign, count, text) in [('-', old.len(), before), ('+', new.len(), after)] {
-        // The name of a secret can stand above the changed lines.
-        let text = source::hide_values(text);
-        for line in text.split_inclusive('\n').skip(start).take(count) {
+    for (sign, lines) in [('-', &left[old]), ('+', &right[new])] {
+        for line in lines {
             patch.push(sign);
             patch.push_str(line);
             if !line.ends_with('\n') {
@@ -317,7 +332,16 @@ fn excerpt(before: &str, after: &str) -> Option<String> {
             }
         }
     }
-    Some(patch)
+    Diff::Text(patch)
+}
+
+/// Whether one of these lines is among those that no text may show.
+fn hides(text: &str, mut lines: std::ops::Range<usize>) -> bool {
+    let (shown, hidden) = source::hide_credentials(text);
+    let shown: Vec<_> = shown.lines().collect();
+    let same = |(line, at): (&str, usize)| shown.get(at) == Some(&line);
+    let whole: Vec<_> = text.lines().zip(0..).map(same).collect();
+    hidden > 0 && lines.any(|at| whole.get(at) != Some(&true))
 }
 
 #[cfg(test)]

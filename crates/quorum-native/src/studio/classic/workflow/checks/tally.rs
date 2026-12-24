@@ -2,6 +2,7 @@
 //! the project: they are shown and compared, never obeyed.
 use super::before::{Compared, Standing};
 use super::*;
+use crate::source;
 use std::collections::BTreeSet;
 
 /// Stands for a text that must not be shown.
@@ -25,9 +26,17 @@ pub(crate) struct Tally {
     pub(crate) by_agent: bool,
 }
 
+/// Whether a text could show a key or a password. Quotes can split a value or
+/// hide where it ends.
+pub(super) fn holds_secret(text: &str) -> bool {
+    let bare = text.replace(['\'', '"'], "");
+    let mut texts = [text, &bare].into_iter();
+    texts.any(|text| source::contains_credential(text) || source::hide_credentials(text).1 > 0)
+}
+
 /// A name that could hold a secret is only good for comparing.
 pub(super) fn known_as(name: &str) -> String {
-    if name.chars().count() > 160 || rooms::contains_credential(name) {
+    if name.chars().count() > 160 || holds_secret(name) {
         format!("#{:x}", Sha256::digest(name.as_bytes()))
     } else {
         name.to_owned()
@@ -182,5 +191,27 @@ impl Tally {
         .filter_map(|(word, count)| Some(format!("{word} {}", count?)))
         .collect::<Vec<_>>()
         .join(" · ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_name_of_a_test_shows_a_secret() {
+        let one_line = |text: &secrets::Text| text.within(text.text.replace('\n', " "));
+        for text in secrets::texts().flat_map(|text| [one_line(&text), text]) {
+            let name = &text.text;
+            let report = json!({"format":"summary","counts":{"failed":1},
+                "names":{"failed":[name]}});
+            let tally = Tally::of(&report, true, false);
+            text.assert_hidden(&list(&tally.failing, 3));
+            let located = json!({"cases":{},"names":{"failed":[format!("cart.test.js: {name}")]}});
+            let tally = Tally::of(&located, true, false);
+            assert_eq!(tally.failing.len(), 1);
+            text.assert_hidden(&list(&tally.failing, 3));
+        }
+        assert_eq!(known_as("password is required"), "password is required");
     }
 }

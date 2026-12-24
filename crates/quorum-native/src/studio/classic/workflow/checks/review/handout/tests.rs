@@ -148,11 +148,7 @@ async fn what_nobody_can_read_or_needs_to_read_is_named_only() {
     changed.push(json!({"path":"env.js","status":"A"}));
     let (own, _) = lists(&handout(&run(&head, json!(changed)), &root, &Versions::new()).await);
     for row in rows(&own) {
-        let expected = match row["path"].as_str() {
-            Some("env.js") => json!("@@ -0,0 +1,2 @@\n+a\n+const token = \"[redacted]\""),
-            _ => Value::Null,
-        };
-        assert_eq!(row["diff"], expected, "{row}");
+        assert_eq!(row["diff"], Value::Null, "{row}");
     }
     assert_eq!(rows(&own).len(), 5);
 }
@@ -202,13 +198,76 @@ async fn no_diff_shows_a_secret_in_a_form_that_was_once_shown() {
             // Both are in the order of the names.
             assert_eq!(rows(&own).len(), cases.len());
             for (row, case) in rows(&own).iter().zip(cases) {
-                let diff = row["diff"].as_str().unwrap();
+                let diff = row["diff"].as_str().unwrap_or_default();
                 let mut secrets = case.secrets.iter();
                 let left = secrets.any(|secret| diff.contains(secret.as_str()));
-                assert_eq!(left, case.harmless, "{}: {diff}", case.name);
+                assert!(!left || case.harmless, "{}: {diff}", case.name);
             }
         }
     }
+}
+
+// A patch with a secret has always stayed out of the prompt, whatever form its
+// value has. The files, the record of an attempt and Git show the same text.
+#[tokio::test]
+async fn no_diff_shows_more_of_a_secret_than_before() {
+    let texts: Vec<_> = secrets::texts().collect();
+    let kept_out = |text: &secrets::Text| {
+        let lines = text.text.lines().map(|line| format!("+{line}\n"));
+        let patch = lines.collect::<String>().replace(['\'', '"'], "");
+        rooms::contains_credential(&patch)
+    };
+    assert!(texts.iter().filter(|text| kept_out(text)).count() > texts.len() / 2);
+    let check = |shown: &str, part: &[&secrets::Text]| {
+        let (own, _) = lists(shown);
+        assert_eq!(rows(&own).len(), part.len());
+        for (row, text) in rows(&own).iter().zip(part) {
+            let diff = row["diff"].as_str().unwrap_or_default();
+            text.assert_hidden(diff);
+            if kept_out(text) {
+                assert_eq!(row["diff"], Value::Null, "{}", text.text);
+            }
+        }
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let all: Vec<_> = texts.iter().collect();
+    for part in all.chunks(NAMES) {
+        let version = |text: &str| ("start\n".to_owned(), format!("start\n{text}\nend\n"));
+        let files = part.iter().enumerate();
+        let files = files.map(|(at, text)| (format!("{at:03}.txt"), version(&text.text)));
+        let run = run("", json!([]));
+        check(&handout(&run, folder.path(), &files.collect()).await, part);
+    }
+    let (_tmp, root, head) = shop().await;
+    let some: Vec<_> = texts.iter().step_by(11).collect();
+    for (new, part) in some.chunks(SHOWN).enumerate() {
+        let mut changed = Vec::new();
+        for (at, text) in part.iter().enumerate() {
+            let path = format!("{at:03}.txt");
+            fs::write(root.join(&path), format!("start\n{}\nend\n", text.text)).unwrap();
+            // One half comes from the file, the other one from Git.
+            let status = if new % 2 == 0 { "A" } else { "M" };
+            changed.push(json!({"path":path,"status":status}));
+        }
+        git(&root, &["add", "-A"]).await;
+        let run = run(&head, json!(changed));
+        check(&handout(&run, &root, &Versions::new()).await, part);
+    }
+}
+
+#[tokio::test]
+async fn the_name_of_a_file_shows_no_secret() {
+    let (_tmp, root, _) = shop().await;
+    let value = "Inv1ntedZq7kP9wLx2";
+    let path = format!("notes/password={value} old.txt");
+    let version = (String::new(), "one\n".to_owned());
+    let versions = Versions::from([(path.clone(), version)]);
+    let mut run = run("", json!([]));
+    run["priorChanges"]["count"] = json!(1);
+    run["priorChanges"]["files"] = json!([format!("api_key={value}.txt")]);
+    let text = handout(&run, &root, &versions).await;
+    assert!(!text.contains(value), "{text}");
+    assert_eq!(lists(&text).0[0]["path"], HIDDEN);
 }
 
 #[tokio::test]
@@ -225,14 +284,12 @@ async fn a_secret_that_changed_below_its_name_is_not_shown() {
     fs::write(root.join("cart.js"), &new).unwrap();
     let row = json!([{"path":"cart.js","status":"M"}]);
     let from_git = handout(&run(&head, row), &root, &Versions::new()).await;
-    let hidden = "-    \"[redacted]\"\n+    \"[redacted]\"";
-    let around = format!("@@ -1,4 +1,4 @@\n one\n api_key=\n{hidden}\n two");
-    assert_eq!(lists(&from_git).0[0]["diff"], around);
+    let named = json!([{"path":"cart.js","status":"M"}]);
+    assert_eq!(lists(&from_git).0, named);
     // Between two attempts only the changed lines are known.
     let versions = Versions::from([("cart.js".to_owned(), (old, new))]);
     let between = handout(&run("", json!([])), &root, &versions).await;
-    let changed = format!("@@ -3,1 +3,1 @@\n{hidden}");
-    assert_eq!(lists(&between).0[0]["diff"], changed);
+    assert_eq!(lists(&between).0, named);
 }
 
 #[tokio::test]
