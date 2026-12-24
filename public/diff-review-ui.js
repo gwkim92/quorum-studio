@@ -143,6 +143,11 @@ export function commitMessage(request) {
 
 const uncommittable = new Set(['special', 'foreign']);
 
+// 커밋할 파일 한 줄의 설명입니다. 호스트가 알려 준 까닭(label)이 이미 말하는 '새 파일'과 '스테이징'은 되풀이하지 않습니다.
+const commitLabel = file => [
+  file.reason !== 'unfamiliar' && changeLabel(file), file.label, file.staged && file.reason !== 'staged' && '스테이징됨',
+].filter(Boolean).join(' · ');
+
 // workflow: GET git-workflow의 응답, paths: 이 실행이 바꾼 파일(없으면 모두 고릅니다), earlier: 실행 전부터 커밋하지 않은 변경이 있었는지
 export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths, request = '', earlier = false } = {}) {
   const mine = new Set(paths || files.map(file => file.path));
@@ -150,7 +155,7 @@ export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths
   const rows = [...files, ...leftOut].map(file => {
     const disabled = Boolean(file.hidden) || uncommittable.has(file.reason);
     return {
-      path: file.path, label: [changeLabel(file), file.label].filter(Boolean).join(' · '), disabled, checked: mine.has(file.path) && !disabled && !asked.has(file),
+      path: file.path, label: commitLabel(file), disabled, checked: mine.has(file.path) && !disabled && !asked.has(file),
       note: file.hidden ? '비밀 정보가 들어 있을 수 있어 여기서는 커밋하지 않습니다.' : disabled ? '프로젝트 밖과 연결된 파일이라 커밋할 수 없습니다.' : asked.has(file) ? '내용을 확인한 뒤 커밋하려면 고르세요.' : '',
     };
   });

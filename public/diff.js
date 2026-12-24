@@ -86,12 +86,12 @@ export function numberDiffLines(lines) {
 }
 
 // 달라진 파일 한 줄의 표시 이름입니다(5C). before·after는 실행 전후 git status --porcelain의 두 글자 코드입니다.
-// 실행 뒤 코드가 없으면 '변경 해소', 새로 생긴 추적 안 된 파일은 '새 파일', 실행 뒤 코드에 D가 있으면(충돌 표시 U 제외) '삭제'입니다.
+// 실행 뒤 코드가 없으면 '변경 해소', 새로 생긴 파일(추적하지 않는 ??, 스테이징한 A)은 '새 파일', 실행 뒤 코드에 D가 있으면(충돌 표시 U 제외) '삭제'입니다.
 export function changeLabel(file) {
   const after = String(file?.after || '');
   if (!after) return '변경 해소';
-  if (after === '??' && !file.before) return '새 파일';
   if (after.includes('D') && !after.includes('U')) return '삭제';
+  if (!file.before && (after === '??' || (after.includes('A') && !/AA|U/.test(after)))) return '새 파일';
   return '변경';
 }
 
