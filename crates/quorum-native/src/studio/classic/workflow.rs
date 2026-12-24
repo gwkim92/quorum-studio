@@ -26,7 +26,7 @@ pub(in crate::studio) use continuity::Binding;
 pub(super) use continuity::has_work_session;
 mod check_output;
 pub(crate) mod commit;
-pub(crate) use check_output::{check_feedback, repairs_check};
+pub(crate) use check_output::{check_feedback, keep_output, repairs_check};
 mod delivery;
 mod earlier_files;
 pub(crate) mod edit_result;
@@ -56,8 +56,10 @@ pub(crate) mod requirements;
 mod retained;
 mod reviewer;
 mod run_action;
+mod shown_run;
 mod steering;
 pub(super) use run_action::{needs_user, offer, open_run, settle_archived};
+pub(crate) use shown_run::shown_run;
 pub(super) use steering::steering_state;
 pub(crate) use steering::{deliver, follow_steering, review_ended, steer_decision, steering_due};
 // Reuse the pure session decisions without linking the Node-API wrapper.
@@ -259,7 +261,6 @@ fn project_run(room: &Value, n: &Value) -> Value {
         "inputRuns",
         "outputPolicy",
         "quality",
-        "verification",
         "autoReview",
         "parallelWorktrees",
         "computerUse",
@@ -271,6 +272,9 @@ fn project_run(room: &Value, n: &Value) -> Value {
         if let Some(v) = n.get(field).filter(|v| !v.is_null()) {
             out[field] = v.clone();
         }
+    }
+    if n["verification"].is_object() {
+        out["verification"] = rooms::fields(&n["verification"], shown_run::CHECK);
     }
     let blocker = failures::blocked_step(n);
     if let Some(reason) = failures::review_stop(n) {
@@ -2515,6 +2519,7 @@ fn duplicate_error(r: &Value, n: &Value, st: &Value, author: &str) -> bool {
 // Run transitions are applied in the same transaction as visible messages.
 // Preserve the status of a completed task during a read-only follow-up.
 pub(crate) fn sync(r: &mut Value) -> Result<()> {
+    check_output::forget(r);
     if r["nativeRun"]["classic"] != true {
         return Ok(());
     }

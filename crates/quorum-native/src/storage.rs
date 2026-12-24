@@ -18,7 +18,7 @@ use crate::{
 };
 use combined::{Combined, Member};
 use encoding::Encoded;
-pub(crate) use import::{import_room, prepare_import};
+pub(crate) use import::{import_room, prepare_import, share, share_room};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},

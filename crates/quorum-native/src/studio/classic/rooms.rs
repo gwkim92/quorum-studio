@@ -525,7 +525,8 @@ fn public_value(v: &Value) -> Value {
     }
 }
 
-fn fields(v: &Value, keys: &str) -> Value {
+/// The named fields of this record. A field that is not named stays private.
+pub(super) fn fields(v: &Value, keys: &str) -> Value {
     let mut output = json!({});
     for key in keys.split_ascii_whitespace() {
         if let Some(value) = v.get(key).filter(|item| visible(item)) {
@@ -613,7 +614,7 @@ fn archived_run(record: &Value) -> Value {
     out
 }
 
-fn run(r: &Value) -> Value {
+pub(crate) fn run(r: &Value) -> Value {
     let native = &r["nativeRun"];
     if native["classic"] == true {
         return workflow::run(r);

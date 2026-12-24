@@ -1134,8 +1134,7 @@ async fn run_waves(
                             .ok_or("INVALID_STORE")?
                             .push(row);
                         room["nativeRun"]["verification"] = result;
-                        // Private. It never becomes a part of the view.
-                        room["nativeRun"]["checkOutput"] = json!(ending);
+                        workflow::keep_output(&mut room["nativeRun"], ending);
                         room["nativeRun"]["stage"] = json!("review");
                         Ok(())
                     })?;

@@ -289,6 +289,10 @@ impl Lab {
         self.room()["nativeRun"].clone()
     }
 
+    pub(super) fn list(&self) -> Value {
+        rooms::list(&self.projects).unwrap()
+    }
+
     pub(super) fn view(&self) -> Value {
         self.look(|s| rooms::view(s, "r").unwrap())
     }

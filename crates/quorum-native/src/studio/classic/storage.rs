@@ -59,18 +59,19 @@ fn backup(c: &Call<'_>) -> Result<Value> {
 }
 
 pub(super) fn download(c: &Call<'_>) -> Option<Reply> {
+    let shared = |text: String| crate::storage::share(&text);
     let content = if c.path == "/api/storage/export" {
-        crate::studio::blocking(|| crate::storage::export(c.root))
+        crate::studio::blocking(|| crate::storage::export(c.root).and_then(shared))
     } else if let Some(name) = c.path.strip_prefix("/api/storage/backups/") {
         if !quorum_files::is_backup_name(name) {
             return Some(super::fail("UNKNOWN_ROUTE"));
         }
-        crate::studio::blocking(|| crate::storage::download(c.root, name))
+        crate::studio::blocking(|| crate::storage::download(c.root, name).and_then(shared))
     } else {
         return None;
     };
     Some(match content {
-        Ok(text) if quorum_store::validate_backup(&text).is_ok() => {
+        Ok(text) => {
             let mut res = reply(200, "application/json", text);
             res.headers_mut().insert(
                 "content-disposition",

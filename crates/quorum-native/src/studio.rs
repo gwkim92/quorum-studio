@@ -447,14 +447,10 @@ impl Studio {
                 let tasks:Vec<_>=r["tasks"].as_array().into_iter().flatten().map(|t|json!({
                     "title":t["title"].as_str(),"agent":t["agent"].as_str(),"status":t["status"].as_str(),"messages":messages(t)
                 })).collect();
-                let mut run=r["nativeRun"].clone();
-                if let Some(progress)=classic::workflow::metrics::project(&run) {
-                    run["reviewProgress"]=progress;
-                }
                 let mut row=json!({"id":r["id"],"name":r["name"],"coordinator":preference(r),
                     "createdAt":r["createdAt"].as_str(),"updatedAt":r["updatedAt"].as_str(),"messages":messages(r),"tasks":tasks,
               "routing":routing::summary(r),"automationRemote":self.remote_room(r),"automations":r["nativeAutomations"].as_array(),"savedTrees":r["savedTrees"].as_array(),"checkpoints":r["nativeCheckpoints"].as_array(),"partial":live.map(Live::combined)});
-                row["run"]=run;
+                row["run"]=classic::workflow::shown_run(&r["nativeRun"]);
                 row
             })
             .collect();

@@ -2,6 +2,7 @@
 // host in a private HOME. Only the CLI is scripted.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -101,15 +102,16 @@ function repository(home,root) {
 }
 
 async function studio(t,replies = {},{git = false,npm} = {}) {
-  const {home,projects,start} = fixture(t);
+  const {home,dir,projects,start} = fixture(t);
   const workspace = projects[0].root;
+  const store = join(dir,'projects',createHash('sha256').update(workspace).digest('hex'),'native-rooms.json');
   const file = name => join(home,name);
   writeFileSync(file('claude'),'#!'+process.execPath+'\n('+provider.toString()+')();\n',{mode:0o700});
   writeFileSync(file('replies.json'),JSON.stringify({write:[{edit:'cart.js'}],...replies}));
   writeFileSync(join(workspace,'cart.js'),'export const total = 0;\n');
   if (git) repository(home,workspace);
   if (npm) writeFileSync(file('npm'),'#!/bin/sh\n'+npm+'\n',{mode:0o700});
-  const {classic} = await start();
+  const {classic,request} = await start();
   const {id} = await classic('rooms',{body:{name:'장바구니',workspace,enabledAgents:['claude']},status:201});
   const path = 'rooms/'+id;
   // The CLI may still be writing the last line.
@@ -125,6 +127,9 @@ async function studio(t,replies = {},{git = false,npm} = {}) {
   };
   return {
     classic, path, workspace, calls, until,
+    // The routes of the host's own page, and what the host has saved.
+    native: request,
+    saved: () => readFileSync(store,'utf8'),
     // The calls of the local tools and what came back.
     used: () => existsSync(file('used'))
       ? readFileSync(file('used'),'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
@@ -590,9 +595,9 @@ test('a retry uses the project check that is configured now',async t => {
 });
 
 // Whoever repairs a failed check has to know what failed, and may have no
-// right to run it.
+// right to run it. Nobody else gets it, and it is gone when it was repaired.
 test('a repair sees how the output of the failed project check ends',async t => {
-  const npm = `[ "$1" = test ] || exit 0
+  const npm = `[ "$1" = test ] && [ ! -e fixed ] || exit 0
 i=0; while [ $i -lt 400 ]; do echo "ok $i - 장바구니 $i"; i=$((i+1)); done
 printf '\\033[31mnot ok 401 - 할인 합계\\033[0m\\n'
 echo 'expected 18000, got 17100'
@@ -618,9 +623,17 @@ exit 1`;
     const again = await s.ended(runId);
     assert.equal(s.prompts('write').length,rounds.length+1);
     seen(s.prompts('write').at(-1),text);
-    // Only that agent gets it.
-    for (const room of [failed,again,await s.classic('rooms')])
-      assert.doesNotMatch(JSON.stringify(room),/할인 합계|17100/u);
+    const printed = /할인 합계|17100/u;
+    const {backups} = await s.classic('storage/backup',{body:{}});
+    const places = ['rooms',s.path,'storage/export','storage/backups/'+backups[0].name];
+    const answers = [failed,again,await s.native('state'),await s.native('rooms')];
+    for (const place of places) answers.push(await s.classic(place));
+    for (const answer of answers) assert.doesNotMatch(JSON.stringify(answer),printed);
+    assert.equal(s.saved().split('할인 합계').length,2);
+    writeFileSync(join(s.workspace,'fixed'),'');
+    const last = await s.post('run-action',{runId,action:'fix_findings'});
+    assert.equal((await s.ended(last.runId)).run.outcome.state,'done');
+    assert.doesNotMatch(s.saved(),printed);
   }
 });
 
