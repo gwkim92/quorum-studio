@@ -104,7 +104,7 @@ fn variables(line: &str) -> impl Iterator<Item = &str> {
 /// The program that this line calls missing.
 fn program(line: &str) -> Option<&str> {
     let after = |sign: &str| line.split_once(sign).map(|(_, rest)| rest);
-    let name = if let Some(rest) = after("spawn ") {
+    let name = if let Some(rest) = after("spawn ").or_else(|| after("spawnSync ")) {
         rest.split_once(" ENOENT")?.0
     } else if let Some(rest) = after("exec: \"") {
         rest.split_once("\": executable file not found")?.0
@@ -180,6 +180,10 @@ mod tests {
             ),
             ("/bin/sh: 1: shop-tool-x: not found", "프로그램 shop-tool-x"),
             ("error: 'spawn shop-tool-x ENOENT'", "프로그램 shop-tool-x"),
+            (
+                "Error: spawnSync shop-tool-x ENOENT",
+                "프로그램 shop-tool-x",
+            ),
             (
                 "exec: \"shop-tool-x\": executable file not found in $PATH",
                 "프로그램 shop-tool-x",
