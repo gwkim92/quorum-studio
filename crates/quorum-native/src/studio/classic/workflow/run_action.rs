@@ -228,7 +228,7 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
         ("unverified", "permission_tests") => {
             &["allow_tests_retry", "accept", "view_changes", "undo"]
         }
-        ("unverified", "tests_unavailable" | "check_changed") => {
+        ("unverified", "tests_unavailable" | "tests_unread" | "check_changed") => {
             &["view_changes", "accept", "retry_review", "undo"]
         }
         ("unverified", "quota") => &[

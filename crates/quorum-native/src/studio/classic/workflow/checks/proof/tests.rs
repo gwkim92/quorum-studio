@@ -504,7 +504,7 @@ async fn a_manifest_that_nobody_could_read_keeps_the_result_open() {
     let told = lost.told_to_reviewers().unwrap();
     assert!(told.contains("package.json"), "{told}");
     let proof = prove(&mut room, &report, &proofs.view_at("rev"));
-    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert_eq!(result(&proof), ("unverified", "tests_unread"));
     assert!(proof["detail"].as_str().unwrap().contains("package.json"));
 
     // Somebody could read it in the next turn.

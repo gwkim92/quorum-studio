@@ -110,7 +110,7 @@ async fn a_manifest_that_nobody_can_read_any_more_names_no_tests() {
     scene.changes("package.json", "{\"scripts\":{\"test\":");
     let round = scene.review(async |r| r.tests().await).await;
     assert!(round.passed(), "{}", round.step);
-    assert_eq!(result(&scene.proof()), ("unverified", "tests_unavailable"));
+    assert_eq!(result(&scene.proof()), ("unverified", "tests_unread"));
 }
 
 #[tokio::test]

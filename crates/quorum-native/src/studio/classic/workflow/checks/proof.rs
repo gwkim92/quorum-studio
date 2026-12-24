@@ -290,7 +290,7 @@ impl Review<'_> {
             open("tests_unavailable", command, told)
         });
         let unread = self.unread().filter(|_| self.edited());
-        let unread = unread.map(|told| open("tests_unavailable", "", told));
+        let unread = unread.map(|told| open("tests_unread", "", told));
         let gone = !lost.missing.is_empty();
         let doubt = lost.doubt().filter(|_| !gone && !self.proofs.all_named());
         let doubt = doubt.map(|doubt| {
@@ -323,9 +323,7 @@ impl Review<'_> {
         let unread = &self.proofs.lost().unread;
         (!unread.is_empty()).then(|| {
             let names = list(unread, 3);
-            format!(
-                "읽지 못한 항목이 있어 프로젝트의 테스트를 모두 확인했는지 알 수 없습니다: {names}"
-            )
+            format!("읽지 못한 항목이 있어 어떤 테스트가 있는지 모두 알 수 없습니다: {names}")
         })
     }
 
@@ -480,7 +478,7 @@ impl Review<'_> {
                 "읽을 수 없는 항목이 있어 검사 결과를 확인하지 못했습니다: {}",
                 stats["unreadable"].as_str()?
             ),
-            "tests_unavailable" | "timeout" | "check_changed" if lost.is_some() => lost?.told,
+            _ if lost.is_some() => lost?.told,
             "tests_unavailable" | "timeout" => {
                 let Unrun { command, hindrance } = self.proofs.unrun()?;
                 let reason = &hindrance.as_ref()?.reason;
