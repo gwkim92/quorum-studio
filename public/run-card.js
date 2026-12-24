@@ -97,7 +97,7 @@ function settleActions(run, state, actions, { autoResume, heldJobs }) {
   if (autoResume) return [{ id: 'settle', label: '자동으로 이어가지 않기' }];
   if (heldJobs && !run.worktree) return [{ id: 'settle', label: '예약 실행 계속하기' }];
   const ends = state === 'merge_pending' || actions.some(({ id }) => id === 'accept');
-  return needsUser(state) && !ends ? [{ id: 'settle', label: '확인 필요에서 빼기' }] : [];
+  return needsUser(state) && !ends ? [{ id: 'settle', label: '확인 필요에서 빼기', quiet: true }] : [];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -162,11 +162,15 @@ function offered(run, { current, actions, committable, saved, enable }) {
   return run.undo?.undone && !list.some(({ id }) => id === 'redo') ? [...list, { id: 'redo' }] : list;
 }
 
-// 모르는 동작(더 새로운 호스트)과 넘겨받을 에이전트가 없는 동작은 그리지 않습니다.
-function actionList(actions, agents) {
+// 모르는 동작(더 새로운 호스트)과 넘겨받을 에이전트가 없는 동작은 그리지 않습니다. quiet는 일을 하지 않는 동작이라 글자만 떨어뜨려 둡니다.
+// 한도가 풀렸으면(over) 하던 에이전트가 이어가는 것이 기본이고, 다른 에이전트로 바꾸는 것은 자세히(aside)에 둡니다.
+function actionList(actions, agents, over) {
+  const resumes = over && actions.some(({ id }) => id === 'resume');
   return actions.map(action => ({ ...RUN_ACTIONS[action.id], ...action }))
     .filter(({ id, label }) => label && (id !== 'switch_agent' || agents.length))
-    .map(({ id, label, primary = false, confirm = false }) => ({ id, label, primary, confirm }));
+    .map(({ id, label, primary = false, confirm = false, quiet = false }) => ({
+      id, label, primary: resumes ? id === 'resume' : primary, confirm, ...(quiet && { quiet }), ...(resumes && id === 'switch_agent' && { aside: true }),
+    }));
 }
 
 // 결과가 아니라 진행 과정을 말하는 안내입니다. 카드에는 두지 않고 자세히 안에 적습니다.
@@ -232,13 +236,13 @@ const macTools = 'MCP 도구는 Quorum을 실행 중인 Mac에서 연결하세�
 const toolsHelp = 'MCP 도구가 필요하면 설정의 연결(MCP)에서 고른 뒤 /work로 요청하세요.';
 // 다른 기기와 공유하는 동안 호스트가 버튼을 빼면 outcome.notes에 이 말과 함께 원격 접속을 끄면 다시 나타난다고 적어 보냅니다.
 const sharedNote = '다른 기기와 공유하는 동안';
-function nextText(cause, { state, resetAt }, list, files, { autoResume, remote, shared }) {
+function nextText(cause, state, list, files, { autoResume, remote, shared }) {
   if (!cause || !cause.always && list.some(({ primary }) => primary)) return '';
   if (remote && [RUN_CAUSES.permission_tests, RUN_CAUSES.permission_full].includes(cause)) return macPermission;
   if (cause === PAGE_CAUSES.commit_left) return !list.some(({ id }) => id === 'commit') && list.some(({ id }) => id === 'accept') ? cause.next : '';
-  // 한도가 풀리면 스스로 이어가므로 할 일이 없습니다. 이미 풀렸으면 바로 이어갈 수 있습니다.
-  if (cause === RUN_CAUSES.quota && autoResume) return '';
-  const { next, again } = cause === RUN_CAUSES.quota && Date.parse(resetAt) <= Date.now() ? RUN_CAUSES.unanswered : cause;
+  // 한도가 풀리면 스스로 이어가므로 할 일이 없습니다.
+  if ([RUN_CAUSES.quota, PAGE_CAUSES.limit_over].includes(cause) && autoResume) return '';
+  const { next, again } = cause;
   const canGoOn = list.some(({ id }) => goingOn.has(id));
   if (next === lookText) return files ? lookText : canGoOn || shared ? '' : RUN_CAUSES.unknown.again;
   if (canGoOn || !again) return next;
@@ -247,6 +251,13 @@ function nextText(cause, { state, resetAt }, list, files, { autoResume, remote, 
   // 빠진 버튼을 되찾으면 이어갈 수 있습니다. 요청을 다시 보내면 처음부터 다시 합니다.
   return shared && !cause.always ? '' : again;
 }
+// 이어갈 수 있는 카드에서 누를 버튼의 이름입니다. 없으면 빈 글자입니다.
+export function goingOnLabel(model) {
+  const able = (model?.actions || []).filter(({ id, aside }) => goingOn.has(id) && !aside);
+  const action = able.find(({ primary }) => primary) || able[0];
+  return action ? actionLabel(action, model.agents) : '';
+}
+const actionLabel = ({ id, label }, agents) => (id === 'switch_agent' && agents.length === 1 ? withRo(agents[0].name) + ' 이어서' : label);
 const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
@@ -264,11 +275,12 @@ export function runCard(run, { current = false, actions, committable = true, age
   const given = offered(run, { current, actions, committable, saved, enable });
   const settle = canSettle ? settleActions(run, state, given, { autoResume, heldJobs }) : [];
   const { list: allowed, macText } = reachable([...given, ...settle], run, remote);
-  const list = actionList(allowed, agents);
+  const over = current && outcome.cause === 'quota' && Date.parse(outcome.resetAt) <= Date.now();
+  const list = actionList(allowed, agents, over);
   if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
   const refused = run.refusedRequests || [];
   // 켜야 할 권한(enable)이 따로 있으면 그 권한이 까닭입니다.
-  const cause = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? PAGE_CAUSES.question
+  const cause = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? PAGE_CAUSES.question : over ? PAGE_CAUSES.limit_over
     : causeInfo({ cause: outcome.cause, state }, enable ? { status: run.status } : run);
   // 답을 받거나 커밋해야 끝나는 실행의 안내입니다. 사용자가 할 일이므로 다른 안내보다 크게 보입니다.
   const waits = current && [RUN_CAUSES.user_action, PAGE_CAUSES.commit_left].includes(cause);
@@ -276,16 +288,18 @@ export function runCard(run, { current = false, actions, committable = true, age
   const refusedItems = refused.map(({ request, text }) => ({ label: text, evidence: '', command: request })).filter(item => item.label);
   const stuck = [PAGE_CAUSES.request_closed, PAGE_CAUSES.tool_missing].includes(cause);
   // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
-  const reasons = [outcome.detail, outcome.cause === 'unknown' ? reported : ''];
+  // 언제 풀리는지 아는 한도에서는 카드가 다 말하므로 제공사의 글(영어)은 자세히로 갑니다.
+  const provider = outcome.cause === 'quota' && dayTime(outcome.resetAt) ? outcome.detail || '' : '';
+  const reasons = [provider ? '' : outcome.detail, outcome.cause === 'unknown' ? reported : ''];
   const open = [...(stuck ? refusedItems : []), ...openList(run)];
-  const title = titles[state] || cause?.title || '';
+  const title = titles[state] || (cause === PAGE_CAUSES.limit_over && list.some(({ id }) => goingOn.has(id)) ? cause.ready : cause?.title) || '';
   const kept = state === 'stopped' && files && !list.some(({ primary }) => primary) ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '';
   // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
   const { label: testsLabel, effect } = RUN_ACTIONS.allow_tests_retry;
   const lasting = list.some(({ label }) => label === testsLabel) ? effect : '';
   const connect = current && cause === PAGE_CAUSES.tool_missing ? (remote ? macTools : toolsHelp) : '';
   const shared = told.some(text => text.includes(sharedNote));
-  const advice = current ? nextText(cause, { state, resetAt: outcome.resetAt }, list, files, { autoResume, remote, shared }) || kept : '';
+  const advice = current ? nextText(cause, state, list, files, { autoResume, remote, shared }) || kept : '';
   return {
     runId: run.id, state, boxed: current && needsUser(state), busy, title,
     ask, detail: open.length || ask.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',
@@ -293,12 +307,12 @@ export function runCard(run, { current = false, actions, committable = true, age
     open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
     notes: [
-      resetText(outcome.resetAt, autoResume), heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',
+      !over && resetText(outcome.resetAt, autoResume), heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',
       ...told, ...undoNotes(run, state, files, { current, list, told }),
     ].filter(Boolean),
     actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
     refused: stuck ? [] : refusedItems,
-    code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
+    provider, code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
     way: (outcome.notes || []).filter(text => wayNotes.has(text)).join(' '),
   };
 }
@@ -403,7 +417,7 @@ export function createRunCards({ node, button, act }) {
 
   function more(model) {
     const details = disclosure(model, 'more', 'run-card-more', node('summary', 'disclosure', '자세히'));
-    const rows = [['코드', model.code], ['에이전트', model.people], ['작업 위치', model.copy ? '작업 사본' : '프로젝트 폴더'], ['진행 방식', model.way]].filter(([, value]) => value);
+    const rows = [['제공사 메시지', model.provider], ['코드', model.code], ['에이전트', model.people], ['작업 위치', model.copy ? '작업 사본' : '프로젝트 폴더'], ['진행 방식', model.way]].filter(([, value]) => value);
     const list = node('dl', 'run-card-meta');
     for (const [name, value] of rows) list.append(node('dt', '', name), node('dd', '', value));
     details.append(list);
@@ -413,7 +427,7 @@ export function createRunCards({ node, button, act }) {
       details.append(node('p', 'run-card-refused', '허용하지 않은 요청'), refused);
     }
     const links = node('div', 'run-card-links');
-    links.append(actionButton(model, { id: 'log', label: '실행 기록 보기' }));
+    links.append(...model.actions.filter(({ aside }) => aside).map(action => actionButton(model, action)), actionButton(model, { id: 'log', label: '실행 기록 보기' }));
     if (!model.actions.some(action => action.id === 'environment')) links.append(actionButton(model, { id: 'environment', label: RUN_ACTIONS.environment.label }));
     details.append(links);
     return details;
@@ -473,9 +487,8 @@ export function createRunCards({ node, button, act }) {
   // 화면 안에서 열기만 하는 동작은 다른 실행이 도는 동안에도 누를 수 있습니다.
   const viewOnly = new Set(['view_changes', 'environment', 'login', 'log']);
   function actionButton(model, action) {
-    const label = action.id === 'switch_agent' && model.agents.length === 1 ? withRo(model.agents[0].name) + ' 이어서' : action.label;
     const waiting = model.busy && !viewOnly.has(action.id);
-    const item = button(action.primary ? 'primary' : 'quiet-button', label, () => { if (!waiting) choose(model, action); });
+    const item = button(action.primary ? 'primary' : action.quiet ? 'text-button' : 'quiet-button', actionLabel(action, model.agents), () => { if (!waiting) choose(model, action); });
     item.dataset.action = action.id;
     if (waiting) {
       item.setAttribute('aria-disabled', 'true');
@@ -483,7 +496,7 @@ export function createRunCards({ node, button, act }) {
     }
     return item;
   }
-  const actionButtons = model => model.actions.map(action => actionButton(model, action));
+  const actionButtons = model => model.actions.filter(({ aside }) => !aside).map(action => actionButton(model, action));
 
   function build(model) {
     const card = node('section', 'run-card' + (model.boxed ? ' is-boxed' : ''));
@@ -498,7 +511,7 @@ export function createRunCards({ node, button, act }) {
     const error = node('p', 'form-error run-card-error');
     error.setAttribute('role', 'alert');
     const parts = [head, ...model.ask.map(text => node('p', 'run-card-question', text)), model.detail && node('p', 'run-card-detail', model.detail), ...openItems(model), fileList(model), factList(model),
-      model.next && node('p', 'run-card-next', model.next), actions, error, model.boxed || model.code || model.way || model.refused.length ? more(model) : null];
+      model.next && node('p', 'run-card-next', model.next), actions, error, model.boxed || model.code || model.provider || model.way || model.refused.length ? more(model) : null];
     card.append(...parts.filter(Boolean));
     return card;
   }

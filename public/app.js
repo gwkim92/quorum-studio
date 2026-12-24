@@ -222,6 +222,7 @@ let links = [];
 let checking = true;
 let stream;
 let switched = 0;
+let renderedAt = 0;
 let sending = false;
 let acceptedRun;
 let planViewId;
@@ -3395,7 +3396,16 @@ function renderRunRail(host, tasks) {
   if (view.parentNode !== host) host.replaceChildren(view);
 }
 
-setInterval(() => { renderProgressTimes(); offerNotifications(); }, 1000);
+// 한도가 풀리는 때가 지나면 결과 카드의 말과 버튼이 달라집니다.
+const limitJustOver = () => [room?.run, room?.openRun].some(run => {
+  const at = Date.parse(run?.outcome?.resetAt);
+  return at > renderedAt && at <= Date.now();
+});
+setInterval(() => {
+  renderProgressTimes();
+  offerNotifications();
+  if (limitJustOver()) render();
+}, 1000);
 
 // 작업 대화 아래의 이어가기 줄입니다. 권한이 없어 멈춘 작업은 그대로 다시 실행해도 또 막히므로 권한을 허용하는 버튼으로 바꿉니다.
 function renderTaskRecovery(prefix, task) {
@@ -4796,6 +4806,7 @@ window.addEventListener('unhandledrejection', ({ reason }) => {
 
 function render(force = false) {
   if (!room) return renderWelcome();
+  renderedAt = Date.now();
   document.body.classList.remove('no-session');
   $('welcome').hidden = true;
   noteProjectAccess();

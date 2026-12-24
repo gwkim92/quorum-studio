@@ -86,6 +86,8 @@ export const PAGE_CAUSES = {
   request_closed: { title: '허용할 수 없는 요청이 있어 멈췄습니다', next: '설정을 바꿔도 허용되지 않습니다. 이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '설정을 바꿔도 허용되지 않습니다. 이 요청 없이 진행해 달라고 보내세요.', always: true },
   // 이것도 서버는 permission_full로 보냅니다. 도구를 어디에서 연결하는지는 화면마다 달라 카드가 덧붙입니다.
   tool_missing: { title: '연결하지 않은 도구가 필요해 멈췄습니다', next: '이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '이 요청 없이 진행해 달라고 보내세요.', always: true },
+  // 서버는 한도가 풀린 뒤에도 quota로 보냅니다. title은 이어갈 버튼이 없을 때, ready는 있을 때의 첫 줄입니다.
+  limit_over: { title: '사용 한도가 풀렸습니다', ready: '사용 한도가 풀려 이어서 진행할 수 있습니다', next: '이어서 진행하세요.', again: resend },
   // 보류된 실행의 마지막 답변에 질문이 남아 있을 때입니다.
   question: { title: '답변이 필요합니다', next: '답은 입력창에 적어 보내세요.', always: true },
   // 요청한 커밋만 남은 실행입니다. 서버는 답을 받아야 하는 실행과 같은 user_action으로 보내지만 실행은 완료(done)로 적습니다.

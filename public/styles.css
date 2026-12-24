@@ -707,6 +707,9 @@ button.git-branch-pill:hover { background: var(--surface-hover); color: var(--in
 .quiet-button:hover:not(:disabled) { background: var(--surface-hover); color: var(--ink); }
 .quiet-button.has-icon { display: inline-flex; align-items: center; gap: 5px; background: transparent; }
 .quiet-button.has-icon svg { flex: none; width: 16px; height: 16px; stroke: currentColor; }
+/* 글자 버튼: 일을 시작하지 않는 동작입니다. 쉬는 동안에는 배경이 없습니다. */
+.text-button { min-height: var(--control-h); padding: 0 6px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--body); font-size: var(--font-sm); font-weight: 500; white-space: nowrap; }
+.text-button:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-hover); color: var(--ink); }
 .quiet-button:disabled, .secondary:disabled, .primary:disabled, .question-option:disabled { border-color: var(--line); background: var(--quiet-fill); color: var(--muted); box-shadow: none; }
 
 /* 팀 창: 에이전트마다 한 줄(이름·상태, 역할과 모델, 컨텍스트 사용률)이고 누르면 역할 창이 열립니다. */
@@ -2730,7 +2733,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   .workspace-head:has(#git-branch-pill[hidden]) #open-git-mobile, .workspace-head:has(#open-team-panel[hidden]) [popovertarget="team-popover"].mobile-only { display: none; }
   .room-model-btn, .coordinator-chip select { min-height: var(--touch-h); }
   /* 터치 영역(G5): 주 동작은 44px, 그 밖에 누를 수 있는 것은 40px 이상입니다. */
-  .workspace :is(.quiet-button, .secondary, .message-task, .question-option, .code-copy, .mention-option, .attachment-remove), .sidebar :is(.sidebar-search, .sidebar-row, .project-toggle, .sidebar-foot-button) { min-height: var(--touch-h-sub); }
+  .workspace :is(.quiet-button, .text-button, .secondary, .message-task, .question-option, .code-copy, .mention-option, .attachment-remove), .sidebar :is(.sidebar-search, .sidebar-row, .project-toggle, .sidebar-foot-button) { min-height: var(--touch-h-sub); }
   .sidebar .room-link { min-height: var(--touch-h); }
   .workspace .icon-button { width: var(--touch-h-sub); height: var(--touch-h-sub); }
   .workspace .primary, .new-room { min-height: var(--touch-h); }
@@ -4554,6 +4557,9 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .run-card-facts > li { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
 .run-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .run-card-actions:empty { display: none; }
+/* 목록에서 빼는 버튼은 이어가는 버튼들과 떨어져 섭니다. 혼자면 글자가 카드의 왼쪽 끝에 맞습니다. */
+.run-card-actions > .text-button { margin-inline-start: -7px; }
+.run-card-actions > * + .text-button { margin-inline-start: var(--space-2); }
 /* 카드 안에 나란히 선 버튼은 높이가 같습니다. 조용한 버튼은 주·보조 버튼과 한 줄에 설 때만 그 높이를 따르고, 좁은 화면의 높이는 아래에서 정합니다. */
 @media (min-width: 621px) {
   :is(.run-card-actions, .inline-plan-actions, .task-recovery-actions):has(> :is(.primary, .secondary)) > button { min-height: var(--field-h); padding-block: var(--space-1); }
