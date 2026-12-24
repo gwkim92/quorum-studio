@@ -1562,6 +1562,19 @@ mod tests {
         assert_eq!(readable(b"a\nb"), ("a\nb".into(), false));
     }
 
+    #[test]
+    fn no_output_shows_a_secret_in_a_form_that_was_once_shown() {
+        for case in crate::source::measured() {
+            let output = format!("ok 1 - first\n{}\nnot ok 2 - last\n", case.text);
+            let (text, _) = readable(output.as_bytes());
+            let mut secrets = case.secrets.iter();
+            let left = secrets.any(|secret| text.contains(secret.as_str()));
+            assert_eq!(left, case.harmless, "{}: {text}", case.name);
+            assert!(text.starts_with("ok 1 - first\n"), "{text}");
+            assert!(text.ends_with("\nnot ok 2 - last"), "{text}");
+        }
+    }
+
     /// A package whose tests and scripts leave a mark for every start.
     struct Package {
         root: tempfile::TempDir,

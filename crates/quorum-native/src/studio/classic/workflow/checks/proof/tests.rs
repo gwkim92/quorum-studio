@@ -408,6 +408,17 @@ fn texts_of_agents_are_bounded_and_never_carry_a_secret() {
 }
 
 #[test]
+fn no_line_shows_a_secret_in_a_form_that_was_once_shown() {
+    for case in source::measured() {
+        let shown = line(&format!("실패: {}", case.text), 9999).unwrap();
+        let mut secrets = case.secrets.iter();
+        let left = secrets.any(|secret| shown.contains(secret.as_str()));
+        assert_eq!(left, case.harmless, "{}: {shown}", case.name);
+        assert!(shown.starts_with("실패: "), "{shown}");
+    }
+}
+
+#[test]
 fn a_project_check_speaks_for_itself() {
     let check = |status: &str, passed: u64, failed: u64, skipped: u64| {
         json!({"runId":"run","command":TEST,"ok":status == "passed","status":status,"exitCode":i32::from(failed > 0),

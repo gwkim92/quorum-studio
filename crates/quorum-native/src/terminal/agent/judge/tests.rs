@@ -145,6 +145,10 @@ fn a_real_secret_stays_closed_however_a_command_reaches_it() {
         Err(shown),
         "a real value never reaches the record"
     );
+    for case in crate::source::measured() {
+        let command = format!("cat > note.txt <<'E'\n{}\nE", case.text);
+        assert_eq!(judge(&command).is_ok(), case.harmless, "{}", case.name);
+    }
 }
 
 #[test]
