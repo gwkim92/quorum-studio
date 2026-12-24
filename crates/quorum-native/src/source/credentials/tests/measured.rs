@@ -106,7 +106,24 @@ pub(crate) fn measured() -> Vec<Measured> {
         ("below", format!("api_key=\n    {token}")),
         ("apart", format!("api_key =\n    \"{token}\"")),
         ("in a bracket", format!("api_key=(\n    \"{token}\")")),
+        (
+            "below three quotes",
+            format!("api_key = \"\"\"\n{token}\n\"\"\""),
+        ),
+        ("below a backslash", format!("api_key=\\\n    {token}")),
+        (
+            "in a here-document",
+            format!("api_key=$(cat <<E\n{token}\nE\n)"),
+        ),
+        (
+            "in a diff",
+            format!("+  api_key = '''\n+    {token}\n+  '''"),
+        ),
         ("harmless setting", format!("API_KEY=\nBUILD_ID={token}")),
+        (
+            "harmless setting in a diff",
+            format!("+API_KEY=\n+BUILD_ID={token}"),
+        ),
     ] {
         add(name, text, &[&token]);
     }

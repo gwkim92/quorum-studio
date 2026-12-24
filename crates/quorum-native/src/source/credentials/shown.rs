@@ -2,10 +2,10 @@
 //! output of a failed check. Every line stays. Here the name of a secret
 //! decides and not how its value looks: a word too much that is hidden does
 //! less harm than a password that is shown.
-use super::assigned::{belongs, names_secret};
+use super::assigned::names_secret;
 use super::value::{Form, plausible};
 use super::{
-    BLANKS, HIDDEN, QUOTES, REACH, Range, login, private_key, reach, real_values, service_key,
+    BLANKS, HIDDEN, QUOTES, Range, below, login, private_key, reach, real_values, service_key,
     words,
 };
 
@@ -234,24 +234,51 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
     if name.to_ascii_lowercase().ends_with("cookie") && at.near().contains('=') {
         return at.cookies();
     }
-    let line = start_of_line(front);
+    let line = below::start_of_line(front);
     let assigned = matches!(sign, Sign::Equals | Sign::Colon | Sign::Arrow);
     if let Some(lines) = at.block(line).filter(|_| assigned) {
         return lines;
     }
-    let below = assigned && at.next_line(line);
     if sign == Sign::Colon {
         at.skip_type();
     } else if sign == Sign::Told {
         let _ = at.take("is ") || at.take("was ");
     }
+    let below = (assigned || at.near().starts_with('\\')) && at.next_line(line);
+    if below && sign == Sign::Colon {
+        at.skip_type();
+    }
     // A quote that belongs to a text around the name
-    let open = |quote| !quoted && line.is_some_and(|line| is_open(line, quote));
+    let open = |quote| !quoted && line.is_some_and(|line| below::is_open(line, quote));
+    let value = Value {
+        at,
+        length: 0,
+        sign,
+        quoted,
+        bare: false,
+        below,
+        counted: counts(&name),
+    };
+    // `"""` in the next line begins the description of a class.
+    let lines = (!below).then(|| at.opened(line, open)).flatten();
+    if let Some(lines) = lines {
+        let part = |(at, length)| Value {
+            at,
+            length,
+            ..value
+        };
+        return lines
+            .into_iter()
+            .map(part)
+            .filter_map(Value::place)
+            .collect();
+    }
     at.unwrap(open);
     let (slashes, quote) = at.quote();
     if slashes == 0 && quote.is_some_and(open) {
         return Vec::new();
     }
+    let start = at;
     if assigned && at.skip_scheme() {
         let list = at.line().trim_end();
         let hidden = harmless::word(list, true);
@@ -260,18 +287,19 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
             .into_iter()
             .collect();
     }
-    let length = at.length(quote, slashes);
+    // The scheme can be all that stands in this line.
+    let below = below || at.at > start.at && at.next_line(line);
+    if at.near().is_empty() {
+        at = start;
+    }
     let value = Value {
         at,
-        length,
-        sign,
-        quoted,
+        length: at.length(quote, slashes),
         bare: quote.is_none(),
         below,
-        counted: counts(&name),
+        ..value
     };
-    let place = value.is_secret().then_some(at.at..at.at + length);
-    place.into_iter().collect()
+    value.place().into_iter().collect()
 }
 
 /// What stands behind the name of a secret
@@ -290,6 +318,11 @@ struct Value<'a> {
 }
 
 impl Value<'_> {
+    fn place(self) -> Option<Range<usize>> {
+        let start = self.at.at;
+        self.is_secret().then_some(start..start + self.length)
+    }
+
     fn is_secret(&self) -> bool {
         let value = &self.at.rest()[..self.length];
         let near = self.at.near();
@@ -354,28 +387,6 @@ fn parsed(front: &str) -> bool {
     let front = front.trim_end_matches([' ', '"', '\'', '`']);
     let word = front.rsplit(|c: char| !c.is_ascii_alphabetic()).next();
     word.is_some_and(|word| PARSED.contains(&word.to_ascii_lowercase().as_str()))
-}
-
-/// The line up to here, unless that is a long way.
-fn start_of_line(front: &str) -> Option<&str> {
-    let mut start = front.len().saturating_sub(REACH);
-    while !front.is_char_boundary(start) {
-        start += 1;
-    }
-    match front[start..].rfind('\n') {
-        Some(at) => Some(&front[start + at + 1..]),
-        None => (start == 0).then_some(front),
-    }
-}
-
-/// Whether this quote stands open at the end of the line. An apostrophe is none.
-fn is_open(line: &str, quote: char) -> bool {
-    let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let quotes = line.match_indices(quote).filter(|(at, sign)| {
-        let inside = letter(line[..*at].chars().next_back());
-        !(inside && letter(line[at + sign.len()..].chars().next()))
-    });
-    quotes.count() % 2 == 1
 }
 
 /// Nothing but closing signs or a comment follows in this line.
@@ -482,21 +493,23 @@ impl<'a> At<'a> {
             return None;
         }
         let front = front.unwrap_or_default();
-        let column = front.find(|c| c != ' ' && c != '-').unwrap_or(front.len());
         let mut end = self.at;
         let mut places = Vec::new();
         for line in self.rest().split_inclusive('\n') {
             let start = end;
             end += line.len();
-            let right = line.len() - line.trim_start().len();
+            let same = below::front(front, line);
+            let text = line[same..].trim();
             // The first one is the rest of the line with the name.
-            if start == self.at || line.trim().is_empty() {
+            if start == self.at || text.is_empty() {
                 continue;
             }
-            if right <= column {
+            let right = line.len() - line[same..].trim_start().len();
+            let name = front[same..].find(|c| c != ' ' && c != '-');
+            if right <= name.map_or(front.len(), |at| same + at) {
                 break;
             }
-            if !harmless::word(line.trim(), true) {
+            if !harmless::word(text, true) {
                 places.push(start + right..start + line.trim_end().len());
             }
         }
@@ -505,20 +518,25 @@ impl<'a> At<'a> {
 
     /// Goes on in the next line if this one ends here and that one belongs to it.
     fn next_line(&mut self, front: Option<&str>) -> bool {
-        let line = self.near();
-        if !matches!(line.trim_end(), "" | "[" | "(") {
-            return false;
-        }
-        let rest = &self.rest()[line.len()..];
-        let next = rest.trim_start();
-        let gap = &rest[..rest.len() - next.len()];
-        let below = gap
-            .rsplit_once('\n')
-            .is_some_and(|(_, blank)| front.is_none_or(|front| belongs(front, blank, next)));
-        if below {
-            self.at = self.text.len() - next.len();
-        }
-        below
+        let next = below::next_line(front.unwrap_or_default(), self.rest(), front.is_none());
+        self.at += next.unwrap_or_default();
+        next.is_some()
+    }
+
+    /// The lines of a text that begins below this place, and their lengths
+    fn opened(
+        self,
+        front: Option<&str>,
+        open: impl Fn(char) -> bool,
+    ) -> Option<Vec<(Self, usize)>> {
+        let lines = below::opened(front.unwrap_or_default(), self.rest(), open)?;
+        let part = |line: Range<usize>| {
+            let mut at = self;
+            at.at += line.start;
+            at.skip_scheme();
+            (at, self.at + line.end - at.at)
+        };
+        Some(lines.into_iter().map(part).collect())
     }
 
     /// `name: Type = value`
@@ -540,10 +558,8 @@ impl<'a> At<'a> {
             return;
         };
         let front = line[..end].trim_end_matches('\\');
-        let part = |c: u8| c.is_ascii_alphanumeric() || b"_:.!&([".contains(&c);
-        let call = front.ends_with(['(', '[', '&']) && front.bytes().all(part);
-        let prefix = ["b", "br", "f", "r", "rb", "u"].contains(&front);
-        if call || prefix && !line[end..].starts_with(open) {
+        let call = front.ends_with(['(', '[', '&']);
+        if below::wraps(front) && (call || !line[end..].starts_with(open)) {
             self.at += front.len();
         }
     }
@@ -565,15 +581,15 @@ impl<'a> At<'a> {
     /// Goes to the value behind its scheme. Some have a list of values up to
     /// the end of the line.
     fn skip_scheme(&mut self) -> bool {
-        let scheme = self.near().split(' ').next().unwrap_or_default();
+        let line = self.near().trim_end();
+        let scheme = line.split(' ').next().unwrap_or_default();
         let name = scheme.to_ascii_lowercase();
-        let list = SIGNED.contains(&name.as_str());
-        let there = scheme.len() < self.near().trim_end().len();
-        if there && (list || SCHEMES.contains(&name.as_str())) {
+        let list = SIGNED.contains(&name.as_str()) && scheme.len() < line.len();
+        if list || SCHEMES.contains(&name.as_str()) {
             self.at += scheme.len();
             self.skip(BLANKS);
         }
-        there && list
+        list
     }
 
     /// How long the value here is.

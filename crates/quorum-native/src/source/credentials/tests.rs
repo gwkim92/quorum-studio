@@ -54,10 +54,75 @@ const FORMS: &[(&str, &str)] = &[
         "\"password\":\n  \"hunter2hunter2\"",
         "\"password\":\n  \"string\"",
     ),
+    // The line with the name opens a text that begins below it.
+    (
+        "password = \"\"\"\nhunter2hunter2\n\"\"\"",
+        "password = \"\"\"\nEnter your password\n\"\"\"",
+    ),
+    (
+        "password = dedent('''\\\n    hunter2hunter2\n    ''')",
+        "password = dedent('''\\\n    ${body2}\n    ''')",
+    ),
+    (
+        "const passwd = `\n  hunter2hunter2\n`;",
+        "const passwd = ``;\nconst build = hunter2hunter2;",
+    ),
+    (
+        "PASSWD=\"\\\nhunter2hunter2\"",
+        "echo \"PASSWD=\"\nhunter2hunter2",
+    ),
+    (
+        "PASSWD=\\\n  hunter2hunter2",
+        "PASSWD=\\\n  ${OTHER2_PASSWD}",
+    ),
+    (
+        "PASSWD=$(cat <<'EOF'\nhunter2hunter2\nEOF\n)",
+        "PASSWD=$(cat <<'EOF'\n$PASSWD2\nEOF\n)\nhunter2hunter2",
+    ),
+    (
+        "passwd = <<-EOT\n  hunter2hunter2\nEOT",
+        "passwd = 1 << BITS;\nhunter2hunter2",
+    ),
+    (
+        "passwd = Some(\n  \"hunter2hunter2\")",
+        "passwd = hash2(\n  hunter2hunter2)",
+    ),
+    // Alone in its line, or with a comment behind it, a value can be short.
+    ("PASSWD=\nhunter2!ab", "PASSWD=\nstep2/3"),
+    ("passwd:\n  hunter2!ab  # local", "passwd:\n  step2 is next"),
+    (
+        "The passwd:\n```\nhunter2hunter2\n```",
+        "The passwd:\n```\nnpm run app2\n```",
+    ),
+    (
+        "class Login:\n  passwd = \"\"\"\n  hunter2hunter2\"\"\"",
+        "class Passwd:\n  \"\"\"Step2of2 of it\n  hunter2hunter2\"\"\"",
+    ),
+    // A tool puts signs of its own in front of each line.
+    (
+        "+  passwd = '''\n+    hunter2hunter2\n+  '''",
+        "+  passwd = ''\n+  user = 'hunter2hunter2'",
+    ),
+    (
+        " passwd = \"\"\"\n-Example\n+hunter2hunter2\n \"\"\"",
+        " passwd = \"\"\"\n-Example\n+Sample\n \"\"\"",
+    ),
+    (
+        "E   PASSWD=\nE     hunter2hunter2",
+        "E   PASSWD=\nE   BUILD=hunter2hunter2",
+    ),
+    (
+        " 12 | PASSWD=(\n 13 |   hunter2hunter2",
+        " 12 | PASSWD=()\n 13 |   hunter2hunter2",
+    ),
     // Headers
     (
         "Authorization: Bearer 9f86d081884c7d65",
         "Authorization: Bearer <token>",
+    ),
+    (
+        "Authorization: Bearer\n  9f86d081884c7d65",
+        "Authorization: Bearer\n  ${ACCESS2}",
     ),
     (
         "Authorization: Token 9f86d081884c7d65",
@@ -490,9 +555,22 @@ fn a_real_value_that_was_refused_before_is_still_refused() {
                     ("=<", ">"),
                     (" => '", "'"),
                     ("=\\\"", "\\\""),
+                    (" = \"\"\"\n", "\n\"\"\""),
+                    (" = '''\\\n    ", "\n    '''"),
+                    (": `\n  ", "\n`"),
+                    ("=\"\n", "\""),
+                    ("=\\\n    ", ""),
+                    (" = \\\n    '", "'"),
+                    ("='\\\n", "'"),
+                    ("=$(cat <<E\n", "\nE\n)"),
+                    ("=\"$(cat <<-'END'\n\t", "\n\tEND\n)\""),
+                    (" = <<~EOS\n  ", "\nEOS"),
                 ] {
                     check(format!("- {name}{sign}{value}{close}\nnext: 1"));
                     check(format!("DB_{name}{sign}{value}{close}"));
+                    // The same lines in a diff
+                    let text = format!("    {name}{sign}{value}{close}");
+                    check(format!("+{}", text.replace('\n', "\n+")));
                 }
             }
             check(format!("Authorization: Bearer {value}"));

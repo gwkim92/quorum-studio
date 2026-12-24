@@ -83,6 +83,63 @@ const FORMS: &[(&str, &str, &str)] = &[
         "\"apiKey\":\n  null,\n\"n\": 1",
     ),
     (
+        "+  password: |\n+    hunter two\n+  user: app",
+        "+  password: |\n+    [redacted]\n+  user: app",
+        "+  password:\n+    min_length: 8\n+  user: app",
+    ),
+    // The line with the name opens a text that begins below it.
+    (
+        "password = \"\"\"\nhunter two\nthree\n\"\"\"\nuser = 1",
+        "password = \"\"\"\n[redacted]\n[redacted]\n\"\"\"\nuser = 1",
+        "password = \"\"\"\nEnter your password\n\"\"\"\nuser = 1",
+    ),
+    (
+        "key(token=dedent('''\\\n    x'''), n=1)",
+        "key(token=dedent('''\\\n    [redacted]'''), n=1)",
+        "key(token=dedent('''\\\n    ${body}'''), n=1)",
+    ),
+    (
+        "const token: string = `\n  x\n`;\nnext()",
+        "const token: string = `\n  [redacted]\n`;\nnext()",
+        "const token: string = ``;\nx",
+    ),
+    (
+        "export TOKEN=\"\\\nx\" next",
+        "export TOKEN=\"\\\n[redacted]\" next",
+        "echo \"TOKEN=\"\nnext",
+    ),
+    (
+        "tool --token \\\n  \"x\" run",
+        "tool --token \\\n  \"[redacted]\" run",
+        "tool --token \\\n  \"$TOKEN\" run",
+    ),
+    (
+        "TOKEN=$(cat <<'EOF'\nx y\nEOF\n) next",
+        "TOKEN=$(cat <<'EOF'\n[redacted]\nEOF\n) next",
+        "TOKEN=$(cat <<'EOF'\n<token>\nEOF\n) next",
+    ),
+    (
+        "  token = <<-EOT\n    x\n  EOT\n  n = 1",
+        "  token = <<-EOT\n    [redacted]\n  EOT\n  n = 1",
+        "  token = 1 << BITS;\n  x",
+    ),
+    // A tool puts signs of its own in front of each line.
+    (
+        " token = '''\n-x\n+y\n '''\n+n = 1",
+        " token = '''\n-[redacted]\n+[redacted]\n '''\n+n = 1",
+        " token = ''\n-x\n+y",
+    ),
+    (
+        "E   - token = '''\nE   - x\nE   - '''",
+        "E   - token = '''\nE   - [redacted]\nE   - '''",
+        "E   - token = ''\nE   - x",
+    ),
+    (
+        "08:00:11 TOKEN=\n08:00:12   \"x\"",
+        "08:00:11 TOKEN=\n08:00:12   \"[redacted]\"",
+        "08:00:11 TOKEN=\n08:00:12 NEXT=x",
+    ),
+    (
         "- name: DB_PASSWORD\n  value: hunter2hunter2",
         "- name: DB_PASSWORD\n  value: [redacted]",
         "- name: DB_PASSWORD\n  valueFrom: app1-secrets2",
@@ -303,6 +360,8 @@ fn many_names_in_one_line_are_no_problem() {
         ("token: null, ", "token: null, "),
         ("password=", "password=[redacted]"),
         ("a://b:", "a://b:"),
+        ("password=\"\"\"\n", "password=\"\"\"\n"),
+        ("password=$(cat <<E\n", "password=$(cat <<E\n"),
     ] {
         assert!(hide_values(&part.repeat(5000)).starts_with(shown));
     }
