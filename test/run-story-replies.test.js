@@ -135,8 +135,9 @@ test('답한 질문은 고를 것이 없는 글로 남고, 기다리는 질문�
   assert.equal(box.classList.contains('is-open'), false);
   assert.equal(box.querySelectorAll('.question-option').length, 0);
   assert.match(box.textContent, /부분 환불을 허용할까요\?/);
-  context.renderQuestions(box, context.room.messages[0], false, true);
+  context.renderQuestions(box, context.room.messages[0], true, true);
   assert.equal(box.hidden, true, '결과 카드가 보이는 질문은 답변에서 되풀이하지 않는다');
+  assert.equal(box.classList.contains('is-open'), false, '감춘 질문을 답할 자리로 보지 않는다');
   context.renderQuestions(box, context.room.messages[0], false);
   assert.equal(box.hidden, false, '카드가 사라지면 질문은 답변에 다시 남는다');
 });

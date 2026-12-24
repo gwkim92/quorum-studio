@@ -37,7 +37,7 @@ test('입력창 아래에는 아무것도 없어, 상태 줄이 나타나고 사
   const area = html.slice(html.indexOf('<div class="composer-area">'), html.indexOf('<section id="terminal-drawer"'));
   assert.match(area, /<\/form>\s*<\/div>\s*$/u);
   assert.ok(area.indexOf('class="composer-meta"') > area.indexOf('id="diff-review-bar"') && area.indexOf('class="composer-meta"') < area.indexOf('<form id="composer"'));
-  assert.match(css, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\), #composer-hint:not\(:empty\), #compose-status:not\(:empty\)\)\) \{ padding: 0; \}/u, '적을 것이 없으면 자리도 없다');
+  assert.match(css, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\), #composer-hint:not\(:empty\), #compose-status:not\(:empty\), #show-result:not\(\[hidden\]\)\)\) \{ padding: 0; \}/u, '적을 것이 없으면 자리도 없다');
 });
 
 test('보내는 중이거나 멈추는 중에는 보내기를 받지 않는다', () => {

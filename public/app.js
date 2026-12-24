@@ -371,10 +371,10 @@ function statusText(element, value) {
   if (element && element.textContent !== value) element.textContent = value;
 }
 
-// 조각(글자, 실패 조각은 위험 색)을 ' · '로 이어 넣습니다. 같으면 다시 넣지 않습니다. state가 있으면 앞에 그 상태의 그림을 둡니다.
-function renderStatusParts(element, parts, state = '') {
+// 조각(글자, 실패 조각은 위험 색)을 ' · '로 이어 넣습니다. 같으면 다시 넣지 않습니다. state가 있으면 앞에 그 상태의 그림을, go가 있으면 뒤에 누르면 하는 일을 둡니다.
+function renderStatusParts(element, parts, state = '', go = '') {
   const list = parts.filter(part => part.text);
-  const key = JSON.stringify([list, state]);
+  const key = JSON.stringify([list, state, go]);
   if (element.dataset.parts === key) return;
   element.dataset.parts = key;
   if (!list.length) {
@@ -388,7 +388,7 @@ function renderStatusParts(element, parts, state = '') {
   // 글자 묶음을 한 span에 넣어 아이콘과 글자 사이 간격(gap)이 조각마다 생기지 않게 합니다.
   const text = node('span', 'status-line-text');
   text.append(...pieces);
-  element.replaceChildren(...(state ? [createStatusIcon(state, 14), text] : [text]));
+  element.replaceChildren(...(state ? [createStatusIcon(state, 14), text] : [text]), ...(go ? [node('span', 'status-line-go', go)] : []));
 }
 
 // 상태 그림과 말을 한자리에 그립니다. 달라지지 않았으면 그대로 두어 움직이는 그림이 처음으로 돌아가지 않게 합니다.
@@ -911,9 +911,7 @@ const renderRooms = () => sidebarUi?.renderRooms();
 function updateRoomSummary(summary) {
   sidebarUi?.updateRoomSummary(withSeen(summary));
   settleAttention();
-  if (summary?.id !== room?.id) return;
-  renderRoomState();
-  markSeen();
+  if (summary?.id === room?.id) markSeen();
 }
 // 설정을 저장한 세션의 줄을 고칩니다. 상태와 시각처럼 설정이 바꾸지 않는 것은 그대로 둡니다.
 function relistRoom({ id, name, workspace, coordinator = 'codex', ghAccount = '' }) {
@@ -1492,7 +1490,7 @@ function renderQuestions(questions, entry, open, told) {
   if (questions.dataset.list !== key) {
     questions.dataset.list = key;
     questions.hidden = !list.length;
-    questions.classList.toggle('is-open', open);
+    questions.classList.toggle('is-open', open && list.length > 0);
     const focused = questions.contains(document.activeElement) ? document.activeElement.dataset.choice : '';
     const options = node('ol');
     options.append(...list.map((text, index) => {
@@ -3673,16 +3671,40 @@ function renderComposer() {
   renderAttention();
 }
 
-// 입력창 아래 상태 줄입니다. 오류를 먼저 적고, 진행 중에는 입력창 위 표시줄에 맡깁니다.
+// 입력창 위 상태 줄입니다. 오류와 업로드만 적습니다. 실행의 상태는 진행 중에는 그 위 표시줄이, 끝난 뒤에는 결과 카드가 말합니다.
 function renderStatusLine({ busy, uploading }) {
   const line = $('compose-status');
-  const key = busy || uploading || composerError ? 'idle' : currentStateKey();
-  const parts = composerError ? [{ text: composerError }]
-    : uploading && !busy ? [{ text: '파일 업로드 중…' }] : stateLine(key, tasksBehind(key));
+  // 입력창을 채웠다는 안내처럼 다른 곳에서 적은 말은 요청을 보내거나 세션을 옮기면 지웁니다.
+  const scope = busy ? 'busy' : room.id;
+  if (line.dataset.scope !== scope) delete line.dataset.parts;
+  line.dataset.scope = scope;
   line.classList.toggle('error', Boolean(composerError));
-  // 끝난 실행은 앞의 점 대신 사이드바·결과 카드와 같은 상태 그림을 둡니다.
-  line.classList.toggle('has-state', key !== 'idle');
-  renderStatusParts(line, parts, key === 'idle' ? '' : key);
+  renderStatusParts(line, [{ text: composerError || (uploading && !busy ? '파일 업로드 중…' : '') }]);
+  syncStateJump({ quiet: busy || uploading || Boolean(composerError) });
+}
+
+// 지금 상태를 말하는 자리입니다. 답을 기다리는 질문이거나, 끝나지 않은 실행(openRun)이나 마지막 실행의 결과 카드입니다.
+function statePlace() {
+  const feed = $('messages');
+  const question = feed.querySelector('.message-questions.is-open');
+  if (question) return { element: question, key: 'reply', go: '질문 보기' };
+  const card = [room.openRun?.id, latestRunId()].map(id => id && feed.querySelector(`.run-card[data-run-id="${CSS.escape(id)}"]`)).find(Boolean);
+  return card ? { element: card, key: card.dataset.state, go: '결과 보기' } : null;
+}
+
+// 그 자리가 보이지 않을 때만 입력창 위에 단추로 상태를 적습니다. 카드의 첫 줄(64px)만 보여도 같은 말이 한 화면에 두 번 나옵니다.
+function syncStateJump({ quiet = running() || sending || awaitingRun() || composerExtras.isUploading() || Boolean(composerError) } = {}) {
+  const jump = $('show-result');
+  const place = room && !quiet ? statePlace() : null;
+  jump.hidden = !place || onScreen(place.element, 64);
+  if (!jump.hidden) renderStatusParts(jump, stateLine(place.key, tasksBehind(place.key)), place.key, place.go);
+}
+function showStatePlace() {
+  const element = room && statePlace()?.element;
+  if (!element) return;
+  element.tabIndex = -1;
+  element.focus({ preventScroll: true });
+  element.scrollIntoView({ behavior: glide(), block: 'center' });
 }
 
 // 그 상태인 실행이 나눈 작업입니다. 질문만 오간 뒤에는 마지막 실행이 아니라 끝나지 않은 실행(openRun)의 것입니다.
@@ -4671,7 +4693,7 @@ function renderWelcome() {
   $('room-title').textContent = 'Quorum';
   $('empty-state').hidden = true;
   $('welcome').hidden = false;
-  for (const id of ['mail-direction', 'demo-tag', 'git-branch-pill', 'room-state', 'open-settings']) $(id).hidden = true;
+  for (const id of ['mail-direction', 'demo-tag', 'git-branch-pill', 'open-settings']) $(id).hidden = true;
   if (!$('draft').value) $('draft').value = savedDraft('new');
   renderWelcomeAgents();
   renderComposer();
@@ -4687,14 +4709,6 @@ function renderWelcomeAgents() {
     if (link && !engineReady(link)) row.append(button('quiet-button', '연결하기', showUsage));
     return row;
   }));
-}
-
-// 상단 바의 제목 옆에 세션 상태를 사이드바와 같은 그림과 말로 둡니다.
-function renderRoomState() {
-  const slot = $('room-state');
-  const key = running() ? 'idle' : currentStateKey();
-  slot.hidden = key === 'idle';
-  if (!slot.hidden) showState(slot, key);
 }
 
 // 화면을 부분마다 따로 그립니다. 한 부분이 실패해도 입력창과 중단 버튼을 포함한 나머지는 그려집니다.
@@ -4727,7 +4741,6 @@ function render(force = false) {
   const scroll = $('scroll');
   const follow = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   $('room-title').textContent = room.name;
-  draw('상태', renderRoomState);
   draw('세션 메시지', sessionMail.sync);
   roomTitleEdit?.sync?.();
   $('demo-tag').hidden = !room.demo;
@@ -4763,6 +4776,7 @@ function render(force = false) {
   draw('계획', () => renderPlan(follow));
   if ($('run-dialog').open) draw('실행 기록', renderRunTaskStates);
   draw('작업 대화', renderTask);
+  syncStateJump();
   updateJumpLatest();
 }
 
@@ -5029,14 +5043,16 @@ async function openNotice(id) {
   if (id === room?.id || await selectRoom(id)) showLatest();
 }
 
-// 대화의 마지막 항목(결과 카드나 답)이 절반 이상 보이는지입니다.
-function latestOnScreen() {
-  const box = $('messages').lastElementChild?.getBoundingClientRect();
+// 대화의 항목이 절반 이상 보이는지입니다. least(px)를 주면 그만큼만 보여도 됩니다.
+function onScreen(item, least = Infinity) {
+  const box = item?.getBoundingClientRect();
   if (!box) return false;
   const view = $('scroll').getBoundingClientRect();
   const visible = Math.min(view.bottom, box.bottom) - Math.max(view.top, box.top);
-  return visible > 0 && visible >= Math.min(box.height, view.height) / 2;
+  return visible > 0 && visible >= Math.min(least, box.height / 2, view.height / 2);
 }
+// 마지막 항목은 결과 카드나 답입니다.
+const latestOnScreen = () => onScreen($('messages').lastElementChild);
 function showLatest() {
   const item = $('messages').lastElementChild;
   if (!item) return;
@@ -6591,9 +6607,13 @@ $('scroll')?.addEventListener('scroll', () => {
   if (railScrollRaf) return;
   railScrollRaf = requestAnimationFrame(() => {
     railScrollRaf = 0;
+    syncStateJump();
     syncActiveDiffRailDot($('chat-diff-rail'), $('scroll'), $('messages'));
   });
 }, { passive: true });
+// 창의 크기나 입력창의 높이가 바뀌면 굴리지 않아도 카드가 가려지거나 드러납니다.
+new ResizeObserver(() => requestAnimationFrame(() => syncStateJump())).observe($('scroll'));
+$('show-result').onclick = showStatePlace;
 $('skip-to-draft').onclick = () => {
   drawers.close();
   focusDraft();

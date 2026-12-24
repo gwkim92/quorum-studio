@@ -945,7 +945,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     running: () => ['running', 'stopping'].includes(context.room?.run?.status), staticPreview: false, studioPage: false,
     api: async (path, body) => { log.calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path) ?? {}; },
     EventSource: Stream, Notification: Alert, setTimeout: () => 0, clearTimeout() {}, afterLiveRender: run => run(),
-    statusText: (element, text) => { element.textContent = text; }, renderRooms() {}, renderRoomState() {}, scheduleLiveRender() {}, promptRoomRender: () => true,
+    statusText: (element, text) => { element.textContent = text; }, renderRooms() {}, scheduleLiveRender() {}, promptRoomRender: () => true,
     soundUi: { playAttention: () => log.sounds.push('attention'), playCompletion: () => log.sounds.push('completion') },
     sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
     notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
@@ -1306,29 +1306,60 @@ test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른
   assert.doesNotMatch(show({ kind: 'shell', tool: 'npm start' }).text, /직전에 한 일/u, '대화에 이미 보이는 단계 이름뿐이면 되풀이하지 않는다');
 });
 
-// 일을 남긴 채 질문만 오갔을 때 그림은 남은 일, 말은 마지막 답변을 따라 서로 달랐다.
-test('입력창 아래 상태 줄의 그림과 말은 세션의 같은 상태를 가리킨다', t => {
+// '완료 · 미확인'이 상단 바, 결과 카드, 입력창 위에 한꺼번에 세 번 적혀 있었습니다.
+test('실행의 상태는 결과 카드가 말하고, 그 카드가 보이지 않을 때만 입력창 위에 카드로 가는 단추를 둔다', async t => {
   const document = installDom(t);
-  const line = node('p');
-  line.id = 'compose-status';
-  document.body.append(line);
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="room-state"/u, '상단 바에는 상태를 적지 않는다');
+  const [line, jump, messages, scroll] = [['p', 'compose-status'], ['button', 'show-result'], ['div', 'messages'], ['div', 'scroll']].map(([tag, id]) => {
+    assert.match(html, new RegExp(`id="${id}"`, 'u'));
+    const element = Object.assign(node(tag), { id });
+    document.body.append(element);
+    return element;
+  });
+  const box = (top, bottom) => ({ top, bottom, height: bottom - top });
+  let place = box(500, 600);
+  const moves = [];
+  const put = (element, extra) => { messages.append(Object.assign(element, { getBoundingClientRect: () => place, scrollIntoView: options => moves.push([element, options.block]) })); Object.assign(element.dataset, extra); return element; };
+  scroll.getBoundingClientRect = () => box(0, 700);
+  // 일을 남긴 채 질문만 오간 세션입니다. 단추의 그림과 말은 마지막 답변이 아니라 남은 일을 따릅니다.
   const work = { id: 'a', status: 'done', taskIds: ['1', '2', '3'], outcome: { version: 1, state: 'unverified' } };
   const context = {
-    ...rules, ...icons, ...states, node, document, $: id => document.getElementById(id), composerError: '',
-    byId: () => null, rooms: [], endedRun: id => (id === 'a' ? work : null),
+    ...rules, ...icons, ...states, node, document, CSS: { escape: value => value }, $: id => document.getElementById(id), composerError: '', busy: false, glide: () => 'auto',
+    byId: () => null, rooms: [], endedRun: id => (id === 'a' ? work : null), latestRunId: () => 'b', running: () => context.busy, sending: false, awaitingRun: () => false, composerExtras: { isUploading: () => false },
     room: { id: 'r', history: [work], run: { id: 'b', status: 'done', outcome: { version: 1, state: 'answered' } }, openRun: { id: 'a', status: 'done', outcome: work.outcome },
       tasks: ['1', '2', '3'].map((id, i) => ({ id, status: i ? 'done' : 'blocked' })) },
   };
-  runInNewContext(part('function renderStatusParts(', '// 상태 그림과 말을 한자리에') + part('function currentStateKey()', 'const awaitingRun =') + part('// 입력창 아래 상태 줄입니다.', 'function syncPlanBanner('), context);
-  const draw = (options = {}) => { context.renderStatusLine({ busy: false, uploading: false, ...options }); return line.textContent; };
-  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3');
-  assert.equal(line.querySelector('.us-status-icon').getAttribute('data-icon'), states.RUN_STATES.unverified.icon);
-  assert.equal(draw({ busy: true }), '', '진행 중에는 표시줄이 말한다');
-  assert.equal(line.classList.contains('has-state'), false);
-  assert.equal(draw({ uploading: true }), '파일 업로드 중…');
+  runInNewContext(part('function renderStatusParts(', '// 상태 그림과 말을 한자리에') + part('// 입력창 위 상태 줄입니다.', 'function syncPlanBanner(') + part('// 대화의 항목이 절반 이상', 'let badgeCount ='), context);
+  const card = put(node('section', 'run-card'), { runId: 'a', state: 'unverified' });
+  const draw = (options = {}) => { context.renderStatusLine({ busy: context.busy, uploading: false, ...options }); return jump.hidden ? '' : jump.textContent; };
+
+  assert.equal(draw(), '', '카드가 보이면 되풀이하지 않는다');
+  assert.equal(line.textContent, '');
+  place = box(720, 820);
+  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3결과 보기');
+  assert.equal(jump.querySelector('.us-status-icon').getAttribute('data-icon'), states.RUN_STATES.unverified.icon);
+  await context.showStatePlace();
+  assert.deepEqual([moves, document.activeElement], [[[card, 'center']], card], '누르면 카드로 가고 초점도 옮긴다');
+  place = box(680, 1080);
+  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3결과 보기', '가장자리만 걸친 카드에서는 상태를 읽을 수 없다');
+  place = box(620, 1020);
+  assert.equal(draw(), '', '카드의 첫 줄이 보이면 상태도 보인다');
+  place = box(680, 1080);
+  context.busy = true;
+  assert.equal(draw(), '', '진행 중에는 입력창 위 표시줄이 말한다');
+  context.busy = false;
   context.composerError = '보내지 못했습니다.';
-  assert.equal(draw({ busy: true }), '보내지 못했습니다.');
-  assert.equal(line.classList.contains('error'), true);
+  assert.deepEqual([draw(), line.textContent, line.classList.contains('error')], ['', '보내지 못했습니다.', true], '오류를 먼저 적는다');
+  context.composerError = '';
+  assert.equal(draw({ uploading: true }), '');
+  assert.equal(line.textContent, '파일 업로드 중…');
+
+  // 답을 기다리는 세션에는 카드 대신 질문이 있습니다. 카드도 질문도 없으면 갈 곳이 없습니다.
+  put(node('div', 'message-questions is-open'));
+  assert.equal(draw(), '답변 대기질문 보기');
+  messages.replaceChildren();
+  assert.equal(draw(), '');
 });
 
 test('가져온 이름을 같은 파일에서 다시 선언하지 않는다(가려진 함수는 그 화면을 그릴 때에야 오류가 난다)', () => {
