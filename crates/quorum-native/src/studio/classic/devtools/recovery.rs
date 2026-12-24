@@ -1,6 +1,6 @@
 //! The private copies of a run. Paths in imported records are untrusted: only
 //! a copy that native execution created is eligible for a project write.
-use super::{Call, Result, Value, field, json, room, rows, save};
+use super::{Call, Result, Value, field, json, rollback::named_paths, room, rows, save};
 use crate::{
     isolation, refusal,
     studio::{classic::workflow, dispatch::copies, kept},
@@ -107,6 +107,11 @@ pub(super) async fn worktree(
         (field(c.body, "worktree", 4096)?.to_owned(), current(c)?)
     };
     let data = store.parent().ok_or("INVALID_STORE")?;
+    // The files that the user agreed to have in the commit.
+    let files = match &c.body["commitFiles"] {
+        Value::Array(none) if none.is_empty() => Value::Null,
+        files => json!(named_paths(files)?),
+    };
     let Ok(record) = tree(&run, &requested) else {
         if !local_copies(c)? || c.action == "worktree-remove" {
             return Err("WORKTREE_GRANT");
@@ -117,11 +122,11 @@ pub(super) async fn worktree(
             let (project, data) = (project.to_owned(), data.to_owned());
             let work = async move {
                 let _turn = turn;
-                isolation::sibling_merge(&project, &data, &path, true).await
+                isolation::sibling_merge(&project, &data, &path, Some(&files)).await
             };
             refusal::detached(work).await?
         } else {
-            isolation::sibling_merge(project, data, &path, false).await?
+            isolation::sibling_merge(project, data, &path, None).await?
         };
         if publish {
             // The checkout existed before this request and belongs to its owner.
@@ -162,6 +167,8 @@ pub(super) async fn worktree(
         .ok_or("INVALID_INPUT")?;
     let mut out = json!({"branch":label,"into":branch});
     if !remove {
+        let mut run = run.clone();
+        run["worktree"]["commitFiles"] = files;
         let app = &c.entry.app;
         let result = copies::publish(app, c.room, project, data, &run, turn, |r| {
             r["nativeRun"]["status"] = json!("done");

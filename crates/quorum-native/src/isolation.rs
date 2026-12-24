@@ -10,7 +10,7 @@ mod landing;
 mod parallel;
 mod registered;
 mod removal;
-use crate::{Result, git_call, refusal, tools, undo::Earlier};
+use crate::{Result, file_rule, git_call, refusal, tools, undo::Earlier};
 pub(crate) use arrival::{Landing, unwind};
 use capture::{Capture, Owner};
 pub use landing::merge;
@@ -350,6 +350,33 @@ struct Change {
     /// The mode of the new version, all zero for a deleted file.
     mode: String,
     path: String,
+}
+
+impl Change {
+    /// The earlier side does not have the file.
+    fn added(&self) -> bool {
+        self.status == 'A'
+    }
+}
+
+/// The files that no commit takes without a word of the user: a new hidden file
+/// that nobody can place, and what can hold a password. `confirmed` has the
+/// names that the user agreed to.
+fn undecided(changes: &[Change], confirmed: &Value) -> Vec<Value> {
+    let confirmed = confirmed.as_array();
+    let left = changes.iter().filter(|change| change.status != 'D');
+    left.filter(|change| {
+        let known = !change.added();
+        let asks =
+            !file_rule::readable(&change.path, known) || file_rule::unfamiliar(&change.path, known);
+        asks && !confirmed.is_some_and(|names| names.iter().any(|name| *name == change.path))
+    })
+    .map(|change| {
+        let mut row = json!({"path":change.path});
+        file_rule::describe(&mut row, &change.path, !change.added());
+        row
+    })
+    .collect()
 }
 
 async fn delta(git: Git<'_>, from: &str, to: &str) -> Result<Vec<Change>> {

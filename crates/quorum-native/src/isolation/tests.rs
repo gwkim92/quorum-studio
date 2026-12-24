@@ -364,7 +364,7 @@ async fn selected_registered_branch_has_preview_and_never_removes_existing_copy(
     let git = Git::new(&sibling);
     fs::write(sibling.join("feature"), "new").unwrap();
     assert_eq!(
-        sibling_merge(&repo.root, &repo.data, &sibling, false)
+        sibling_merge(&repo.root, &repo.data, &sibling, None)
             .await
             .unwrap()["dirtyWorktree"],
         true
@@ -373,13 +373,13 @@ async fn selected_registered_branch_has_preview_and_never_removes_existing_copy(
     git.run(&["commit", "-qm", "feature"]).await.unwrap();
     let alias = repo.data.join("project-alias");
     symlink(&repo.root, &alias).unwrap();
-    let preview = sibling_merge(&alias, &repo.data, &sibling, false)
+    let preview = sibling_merge(&alias, &repo.data, &sibling, None)
         .await
         .unwrap();
     assert_eq!(preview["aheadCount"], 1);
     assert_eq!(preview["canMerge"], true);
     assert_eq!(
-        sibling_merge(&alias, &repo.data, &sibling, true)
+        sibling_merge(&alias, &repo.data, &sibling, Some(&Value::Null))
             .await
             .unwrap()["cleaned"],
         false

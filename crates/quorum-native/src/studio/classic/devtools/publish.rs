@@ -10,7 +10,11 @@ use super::{
     git::{self, GIT, git, valid_ref},
     json, save, save_room,
 };
-use crate::{accounts, git_call, refusal, studio::Shared, tools};
+use crate::{
+    accounts, git_call, refusal,
+    studio::{Shared, kept},
+    tools,
+};
 use intent::Intent;
 use quorum_process::child;
 use std::{
@@ -188,7 +192,10 @@ impl Commit {
         }
         let out = json!({"committed":true,"sha":sha,"branch":branch,"message":message,
             "filesCommitted":self.paths,"leftOut":self.left_out});
-        save_room(&self.app, &self.room, out, Some(&text), |_| Ok(()))
+        save_room(&self.app, &self.room, out, Some(&text), |room| {
+            kept::committed(room, &self.paths);
+            Ok(())
+        })
     }
 }
 

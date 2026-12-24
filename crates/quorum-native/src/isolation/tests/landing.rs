@@ -499,6 +499,115 @@ async fn commits_are_made_only_when_asked_for_and_only_on_an_unmoved_branch() {
 }
 
 #[tokio::test]
+async fn a_new_hidden_file_is_committed_only_with_a_word_of_the_user() {
+    let (known, new) = (".tool/known.json", ".tool/session.json");
+    for confirmed in [json!(null), json!(["shared"]), json!([new])] {
+        let repo = Repo::new().await;
+        put(&repo.root, known, "one\n");
+        let head = commit_all(&repo.root).await;
+        let (mut record, path) = repo.committing().await;
+        for name in ["shared", known, new] {
+            put(&path, name, "agent\n");
+        }
+        repo.review(&mut record).await;
+        // Whoever reviews the result hears about the file.
+        let files = changes(&repo.root, &record).await.unwrap()["files"].clone();
+        let marked = files.as_array().unwrap().iter();
+        let marked: Vec<_> = marked.filter(|row| !row["reason"].is_null()).collect();
+        assert_eq!((marked.len(), &marked[0]["path"]), (1, &json!(new)));
+        assert_eq!(marked[0]["reason"], "unfamiliar");
+        let shown = preview(&repo.root, &repo.data, &record).await.unwrap();
+        assert_eq!(
+            (names(&shown["undecided"]), &shown["canMerge"]),
+            (vec![new], &json!(true))
+        );
+
+        record["commitFiles"] = confirmed.clone();
+        let result = repo.publish(&record).await.unwrap();
+        let agreed = confirmed == json!([new]);
+        assert_eq!(result["commit"].is_object(), agreed);
+        let now = Git::new(&repo.root).oid("HEAD").await.unwrap();
+        assert_eq!(now != head, agreed);
+        // Nothing of the result is lost either way.
+        for name in ["shared", known, new] {
+            assert_eq!(repo.read(name), "agent\n");
+        }
+        let left = if agreed { vec![] } else { vec![new] };
+        assert_eq!(names(&result["uncommitted"]), left);
+        let status = [
+            " M .tool/known.json\0 M shared\0?? .tool/session.json\0",
+            "",
+        ];
+        assert_eq!(repo.status().await, status[usize::from(agreed)]);
+    }
+    // Without commits there is nothing to ask.
+    let repo = Repo::new().await;
+    let (mut record, path) = repo.start().await;
+    put(&path, new, "agent\n");
+    repo.review(&mut record).await;
+    let shown = preview(&repo.root, &repo.data, &record).await.unwrap();
+    assert_eq!(shown["undecided"], json!([]));
+    assert!(repo.publish(&record).await.unwrap()["uncommitted"].is_null());
+}
+
+#[tokio::test]
+async fn the_merge_of_a_branch_waits_for_files_that_a_commit_asks_about() {
+    let repo = Repo::new().await;
+    put(&repo.root, ".npmrc", "registry=one\n");
+    let head = commit_all(&repo.root).await;
+    let sibling = repo.root.with_file_name("other");
+    let source = Git::new(&repo.root);
+    let add = ["worktree", "add", "-b", "topic", "--"];
+    let add = [&add[..], &[sibling.to_str().unwrap()]].concat();
+    source.run(&add).await.unwrap();
+    let sibling = sibling.canonicalize().unwrap();
+    for name in [".npmrc", ".mcp.json", "prod.tfvars", "feature"] {
+        put(&sibling, name, "new\n");
+    }
+    commit_all(&sibling).await;
+    let asked = [".mcp.json", "prod.tfvars"];
+    let answers = [Value::Null, json!([".mcp.json", "feature"]), json!(asked)];
+    let merge = |files| sibling_merge(&repo.root, &repo.data, &sibling, files);
+    let shown = merge(None).await.unwrap();
+    assert_eq!(
+        (names(&shown["undecided"]), &shown["canMerge"]),
+        (asked.into(), &json!(true))
+    );
+    for (files, left) in answers.iter().zip([&asked[..], &asked[1..]]) {
+        let refused = repo.refusal(merge(Some(files))).await;
+        assert_eq!(refused, ("COMMIT_CONFIRM", json!(left)));
+        assert_eq!(source.oid("HEAD").await.unwrap(), head);
+        assert!(!repo.root.join("feature").exists());
+    }
+    assert_eq!(merge(Some(&answers[2])).await.unwrap()["merged"], true);
+    assert_ne!(source.oid("HEAD").await.unwrap(), head);
+    assert_eq!(repo.read(".mcp.json"), "new\n");
+}
+
+#[tokio::test]
+async fn a_secret_that_is_only_in_the_index_never_gets_into_a_copy() {
+    let repo = Repo::new().await;
+    for name in [".npmrc", "prod.tfvars", ".tool/state.json", "notes"] {
+        put(&repo.root, name, "token\n");
+    }
+    let source = Git::new(&repo.root);
+    let staged = ["add", ".npmrc", ".tool/state.json", "notes"];
+    source.run(&staged).await.unwrap();
+    let announced = ["add", "--intent-to-add", "prod.tfvars"];
+    source.run(&announced).await.unwrap();
+    let (record, path) = repo.start().await;
+    assert_eq!(names(&record["leftOut"]), [".npmrc", "prod.tfvars"]);
+    for (name, there) in [
+        (".npmrc", false),
+        ("prod.tfvars", false),
+        (".tool/state.json", true),
+        ("notes", true),
+    ] {
+        assert_eq!(path.join(name).exists(), there, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn a_file_saved_in_the_last_moment_stops_the_whole_write() {
     let repo = Repo::new().await;
     put(&repo.root, "other", "old\n");

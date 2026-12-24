@@ -48,7 +48,7 @@ test('a copy never contains the half-finished edit of another session', async t 
 });
 
 test('a question to Git that fails once does not cost a session its copy', async t => {
-  for (const words of ['rev-parse --show-toplevel','worktree add','commit-tree','log -1']) {
+  for (const words of ['rev-parse --show-toplevel','worktree add','commit-tree','--format=%s']) {
     const s = await studio(t);
     const id = await s.room('화면 정리');
     s.job('alpha',{'shared.txt':'agent\n'});

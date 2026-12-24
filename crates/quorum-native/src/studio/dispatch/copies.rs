@@ -256,6 +256,14 @@ fn enter(
             &refusal::sentence(text, &vec![("paths", json!(left_out))]),
         )?;
     }
+    let undecided = &landing.merged["uncommitted"];
+    if !undecided.is_null() {
+        let text = "새 숨김 파일이 있어 커밋하지 않고 프로젝트 파일에만 반영했습니다. 로그인 정보나 개인 설정이 없는지 확인한 뒤, 변경 목록에서 커밋할 파일을 고르세요.";
+        note(
+            room,
+            &refusal::sentence(text, &vec![("paths", undecided.clone())]),
+        )?;
+    }
     if let Some(place) = landing.recovery() {
         room["nativeRun"]["merge"]["recoveryCopy"] = json!(place);
         let text = format!(

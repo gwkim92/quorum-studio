@@ -122,12 +122,9 @@ async fn joined(
 }
 
 /// Unsaved changes only stand in the way of a merge that touches these files.
-async fn overlapping(git: Git<'_>, head: &str, tree: &str) -> Result<bool> {
-    let merged: std::collections::BTreeSet<_> = delta(git, head, tree)
-        .await?
-        .into_iter()
-        .map(|change| change.path)
-        .collect();
+async fn overlapping(git: Git<'_>, changes: Vec<Change>) -> Result<bool> {
+    let merged: std::collections::BTreeSet<_> =
+        changes.into_iter().map(|change| change.path).collect();
     let unsaved = git.status("all", false).await?;
     Ok(unsaved
         .split_terminator('\0')
@@ -135,11 +132,13 @@ async fn overlapping(git: Git<'_>, head: &str, tree: &str) -> Result<bool> {
         .any(|name| merged.contains(name)))
 }
 
+/// `confirmed` has the files that the user agreed to bring into the branch.
+/// Without it nothing is written.
 pub(crate) async fn sibling_merge(
     project: &Path,
     data: &Path,
     path: &Path,
-    publish: bool,
+    confirmed: Option<&Value>,
 ) -> Result<Value> {
     let project = project.canonicalize().map_err(|_| UNAVAILABLE)?;
     let root = Git::new(&project);
@@ -152,20 +151,30 @@ pub(crate) async fn sibling_merge(
         .await?
         .parse()
         .map_err(|_| FAILED)?;
+    // Whoever made these commits, the user has not seen such a file yet.
+    let mut waiting = Vec::new();
     let (conflict, dirty) = match joined(root, &head, &other).await? {
         _ if ahead == 0 => (vec![], false),
-        Ok(tree) => (vec![], overlapping(root, &head, &tree).await?),
+        Ok(tree) => {
+            let changes = delta(root, &head, &tree).await?;
+            waiting = undecided(&changes, confirmed.unwrap_or(&Value::Null));
+            (vec![], overlapping(root, changes).await?)
+        }
         Err(paths) => (paths, false),
     };
     let allowed = !dirty && !changed && ahead > 0 && conflict.is_empty();
-    if !publish {
+    if confirmed.is_none() {
         return Ok(
             json!({"worktreeBranch":name,"mainBranch":branch,"dirtyMain":dirty,
-            "dirtyWorktree":changed,"aheadCount":ahead,"canMerge":allowed,"conflicts":conflict}),
+            "dirtyWorktree":changed,"aheadCount":ahead,"canMerge":allowed,"conflicts":conflict,
+            "undecided":waiting}),
         );
     }
     if !allowed {
         return Err(if dirty || changed { OVERLAP } else { CONFLICT });
+    }
+    if !waiting.is_empty() {
+        return Err(refusal::files("COMMIT_CONFIRM", waiting));
     }
     let title = "Merge selected Quorum worktree";
     let next = landing::integrate(root, &head, &other, title).await?;

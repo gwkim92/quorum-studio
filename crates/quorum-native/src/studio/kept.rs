@@ -34,6 +34,30 @@ fn published(run: &Value) -> bool {
     run["merge"]["head"].is_string()
 }
 
+/// New files of the current result that are in the project but in no commit,
+/// because the user has not agreed to them yet.
+pub(super) fn uncommitted(room: &Value) -> Option<Value> {
+    let run = &room["nativeRun"];
+    let records = room["nativeCheckpoints"].as_array().into_iter().flatten();
+    let records = records.filter(|record| record["runId"] == run["id"]);
+    let undone: Vec<_> = records
+        .flat_map(|record| record["changes"].as_array().into_iter().flatten())
+        .filter(|change| change["undone"] == true)
+        .map(|change| &change["path"])
+        .collect();
+    let mut rows = run["merge"]["uncommitted"].as_array()?.clone();
+    rows.retain(|row| !undone.contains(&&row["path"]));
+    (!rows.is_empty()).then(|| json!(rows))
+}
+
+/// The user agreed to these files.
+pub(super) fn committed(room: &mut Value, paths: &[String]) {
+    let rows = room.pointer_mut("/nativeRun/merge/uncommitted");
+    if let Some(rows) = rows.and_then(Value::as_array_mut) {
+        rows.retain(|row| !paths.iter().any(|path| row["path"] == **path));
+    }
+}
+
 /// The current run and those that were set aside.
 pub(super) fn runs(room: &Value) -> impl Iterator<Item = &Value> {
     let kept = room[RUNS].as_array().into_iter().flatten();
@@ -550,6 +574,39 @@ mod tests {
         let rows = list.as_array().into_iter().flatten();
         rows.filter_map(|row| row["runId"].as_str().or(row["id"].as_str()))
             .collect()
+    }
+
+    #[test]
+    fn files_that_wait_for_a_commit_are_named_until_they_are_in_one_or_gone() {
+        let names = |room: &Value| -> Vec<String> {
+            let rows = uncommitted(room).unwrap_or_default();
+            let rows = rows.as_array().into_iter().flatten();
+            rows.map(|row| row["path"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let mut room = room(run("a"));
+        assert!(uncommitted(&room).is_none());
+        let rows = json!([{"path":".mcp.json"},{"path":".tool/a"},{"path":".tool/b"}]);
+        room["nativeRun"]["merge"] = json!({"head":"h","uncommitted":rows});
+        assert_eq!(names(&room), [".mcp.json", ".tool/a", ".tool/b"]);
+        committed(&mut room, &[".tool/a".to_owned(), "other".to_owned()]);
+        assert_eq!(names(&room), [".mcp.json", ".tool/b"]);
+        let change = json!({"path":".mcp.json","undone":true});
+        room["nativeCheckpoints"] = json!([
+            {"runId":"a","changes":[change,{"path":".tool/b","undone":false}]},
+            {"runId":"other","changes":[{"path":".tool/b","undone":true}]}]);
+        assert_eq!(names(&room), [".tool/b"]);
+        committed(&mut room, &[".tool/b".to_owned()]);
+        assert!(uncommitted(&room).is_none());
+        // Nothing is added to a room without such files.
+        for plain in [
+            json!({"id":"r"}),
+            json!({"nativeRun":{"merge":{"head":"h"}}}),
+        ] {
+            let mut room = plain.clone();
+            committed(&mut room, &[".tool/b".to_owned()]);
+            assert_eq!(room, plain);
+        }
     }
 
     #[test]

@@ -108,3 +108,51 @@ test('a login that is only staged is not stored, shown or sent anywhere', async 
   assert.equal(s.text('site/.npmrc'),'registry=old\n');
   assert.equal(s.text('.npmrc'),'second-token\n');
 });
+
+test('the commit of a private copy waits for a new hidden file, and nothing else does', async t => {
+  const s = await project(t);
+  const id = await s.room('도구 추가');
+  const path = 'rooms/' + id + '/';
+  const files = {'.tool/session.json':'{}\n','shared.txt':'agent\n'};
+  s.job('alpha',files);
+  const {run, messages} = await s.settled(id,await s.ask(id,'alpha',{isolate:true}));
+  assert.equal(run.status,'done',run.error);
+  assert.equal(s.git('rev-list','--count','HEAD'),'1');
+  assert.equal(s.git('status','--porcelain','--untracked-files=all'),'M shared.txt\n?? .tool/session.json');
+  assert.match(messages.map(message => message.text).join('\n'),/커밋하지 않고 프로젝트 파일에만 반영했습니다\..*\.tool\/session\.json/u);
+  const review = s.calls('alpha').find(call => call.role === 'review');
+  assert.match(review.prompt,/새 숨김 파일이 생겼습니다\..*\["\.tool\/session\.json"\]/u);
+  assert.deepEqual(paths(run.uncommitted),['.tool/session.json']);
+
+  // The user agrees by picking it.
+  const {filesCommitted, room} = await s.api(path + 'git-commit',{body:{message:'도구',files:Object.keys(files)}});
+  assert.deepEqual(filesCommitted.sort(),Object.keys(files));
+  assert.equal(room.run.uncommitted,undefined);
+  // Now it has a history, and the next result is committed as chosen.
+  s.job('beta',{'.tool/session.json':'{"a":1}\n'});
+  const next = await s.settled(id,await s.ask(id,'beta',{isolate:true}));
+  assert.equal(next.run.status,'done',next.run.error);
+  assert.equal(s.git('rev-list','--count','HEAD'),'3');
+  assert.equal(s.git('status','--porcelain'),'');
+});
+
+test('a selected branch is merged after the user agreed to the files that a commit asks about', async t => {
+  const s = await project(t);
+  const id = await s.room('브랜치 병합');
+  const beside = join(realpathSync(s.home),'beside');
+  s.git('worktree','add','-q','-b','topic','--',beside);
+  for (const name of ['.mcp.json','feature.txt']) writeFileSync(join(beside,name),'new\n');
+  s.git('-C',beside,'add','-A');
+  s.git('-C',beside,'commit','-qm','topic');
+  const path = 'rooms/' + id + '/worktree-merge';
+  const shown = await s.api(path + '?worktree=' + encodeURIComponent(beside));
+  assert.deepEqual([shown.canMerge,paths(shown.undecided)],[true,['.mcp.json']]);
+  const refused = await s.api(path,{body:{worktree:beside},status:409});
+  assert.equal(refused.code,'COMMIT_CONFIRM');
+  assert.match(refused.error,/해당 파일: \.mcp\.json/u);
+  assert.ok(!existsSync(join(s.root,'feature.txt')));
+  const {merged} = await s.api(path,{body:{worktree:beside,commitFiles:['.mcp.json']}});
+  assert.equal(merged,true);
+  assert.equal(s.text('.mcp.json'),'new\n');
+  assert.equal(s.git('status','--porcelain'),'');
+});

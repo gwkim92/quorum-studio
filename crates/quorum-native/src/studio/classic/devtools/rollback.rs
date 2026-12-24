@@ -98,7 +98,8 @@ fn records_of(r: &Value, id: &str) -> Vec<Value> {
 }
 
 /// The changes of the current run that a reviewer cannot judge by a diff:
-/// settings that run by themselves, secrets, and files without a record.
+/// settings that run by themselves, secrets, new hidden files, and files
+/// without a record.
 pub(crate) fn notable(r: &Value) -> Vec<Value> {
     let run = &r["nativeRun"];
     let copied = rows(&run["mergedChanges"]["files"])
@@ -108,7 +109,10 @@ pub(crate) fn notable(r: &Value) -> Vec<Value> {
     let marked = changes(&records)
         .filter(|change| pending(change))
         .chain(copied)
-        .filter(|row| row["sensitive"] == true || row["hidden"] == true);
+        .filter(|row| {
+            let new = file_rule::Reason::Unfamiliar.key();
+            row["sensitive"] == true || row["hidden"] == true || row["reason"] == new
+        });
     let unrecorded = records
         .iter()
         .flat_map(|record| rows(&record["unrecorded"]));
@@ -200,10 +204,11 @@ fn last_step(r: &Value, body: &Value) -> Result<Vec<Value>> {
     Ok(vec![record.clone()])
 }
 
-fn named_paths(body: &Value) -> Result<Option<BTreeSet<String>>> {
-    let Some(files) = body.get("files").filter(|files| !files.is_null()) else {
+/// The files that the user picked, if a choice was sent at all.
+pub(super) fn named_paths(files: &Value) -> Result<Option<BTreeSet<String>>> {
+    if files.is_null() {
         return Ok(None);
-    };
+    }
     let files = files.as_array().ok_or("INVALID_INPUT")?;
     if files.is_empty() || files.len() > 1000 {
         return Err("INVALID_INPUT");
@@ -393,7 +398,7 @@ pub(super) async fn rollback(
         root,
         store,
         records,
-        chosen: named_paths(c.body)?,
+        chosen: named_paths(&c.body["files"])?,
         confirmed,
         step,
         redo,
@@ -851,11 +856,11 @@ mod tests {
 
     #[test]
     fn a_selection_names_files_and_is_never_empty() {
-        assert_eq!(named_paths(&json!({})), Ok(None));
+        assert_eq!(named_paths(&json!(null)), Ok(None));
         let one = Some(BTreeSet::from(["a".to_owned()]));
-        assert_eq!(named_paths(&json!({"files":["a","a"]})), Ok(one));
+        assert_eq!(named_paths(&json!(["a", "a"])), Ok(one));
         for files in [json!([]), json!("a"), json!([1])] {
-            assert_eq!(named_paths(&json!({"files":files})), Err("INVALID_INPUT"));
+            assert_eq!(named_paths(&files), Err("INVALID_INPUT"));
         }
     }
 }

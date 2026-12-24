@@ -31,6 +31,8 @@ pub(super) struct Capture {
 
 struct Entry {
     name: String,
+    /// The throwaway index has exactly what the commit has, so this is also
+    /// what the history knows.
     tracked: bool,
 }
 

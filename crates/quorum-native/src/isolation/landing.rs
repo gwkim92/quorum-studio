@@ -170,7 +170,7 @@ async fn occupied(root: &Path, git: Git<'_>, from: &str, to: &str) -> Result<Vec
         .collect();
     Ok(changes
         .into_iter()
-        .filter(|change| change.status == 'A' && !vacant(root, &change.path, &removed))
+        .filter(|change| change.added() && !vacant(root, &change.path, &removed))
         .map(|change| Clash {
             path: change.path,
             kind: Kind::Occupied,
@@ -262,19 +262,25 @@ pub async fn merge(project: &Path, data: &Path, record: &Value, about: Value) ->
         return Err(REVIEW);
     }
     let root = project.canonicalize().map_err(|_| CHANGED)?;
-    if record["commit"] == true
-        && record["sourceHead"].is_null()
-        && let Some(landing) = commit(&root, data, record, (base, review), &about).await?
-    {
-        return landing.recorded(data).await;
-    }
     let git = Git::new(&root);
+    let mut uncommitted = Vec::new();
+    if commits(record) {
+        uncommitted = waiting(git, record, base, review).await?;
+        if uncommitted.is_empty()
+            && let Some(landing) = commit(&root, data, record, (base, review), &about).await?
+        {
+            return landing.recorded(data).await;
+        }
+    }
     let mut earlier = None;
     for _ in 0..ATTEMPTS {
         let (found, next, merged) = once_more(|| plan(&root, base, review)).await?;
         let changed = match patch(git, data, &found, &next, &about).await? {
             Ok(mut landing) => {
                 landing.merged = merged;
+                if !uncommitted.is_empty() {
+                    landing.merged["uncommitted"] = json!(uncommitted);
+                }
                 return landing.recorded(data).await;
             }
             Err(Trouble::Changed(paths)) => paths,
@@ -286,6 +292,18 @@ pub async fn merge(project: &Path, data: &Path, record: &Value, about: Value) ->
         }
     }
     Err(CHANGED)
+}
+
+/// The user asked for commits, and the copy started from one.
+fn commits(record: &Value) -> bool {
+    record["commit"] == true && record["sourceHead"].is_null()
+}
+
+/// The files that a commit of this result has to wait for: the ordinary commit
+/// asks about them as well.
+async fn waiting(git: Git<'_>, record: &Value, base: &str, review: &str) -> Result<Vec<Value>> {
+    let changes = delta(git, base, review).await?;
+    Ok(undecided(&changes, &record["commitFiles"]))
 }
 
 /// Only the files change. Commit, branch and staging area stay.
@@ -458,11 +476,17 @@ pub(crate) async fn preview(project: &Path, data: &Path, record: &Value) -> Resu
     let edited = record["reviewTree"] != own.tree;
     let clashes = &found.merged.clashes;
     let names: Vec<_> = clashes.iter().take(MAX_NAMED).map(|c| &c.path).collect();
+    let undecided = if commits(record) {
+        waiting(Git::new(&root), record, base, &own.tree).await?
+    } else {
+        Vec::new()
+    };
     Ok(
         json!({"worktreeBranch":format!("detached {}",string(record,"id")?),"mainBranch":found.branch,
         "dirtyMain":false,"dirtyWorktree":edited,"aheadCount":usize::from(pending),
         "canMerge":pending && !edited && clashes.is_empty(),"conflicts":names,
-        "files":both_sides(Git::new(&root), &found.merged).await,"leftOut":own.left_out()}),
+        "files":both_sides(Git::new(&root), &found.merged).await,"leftOut":own.left_out(),
+        "undecided":undecided}),
     )
 }
 

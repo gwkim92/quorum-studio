@@ -4037,6 +4037,16 @@ function runTasksSummary(run) {
   }));
 }
 
+// Files that no commit takes until the user has agreed to their names.
+const undecidedPaths = status => (status.undecided || []).map(file => file.path);
+
+function confirmMerge(status, question) {
+  const paths = undecidedPaths(status);
+  const shown = paths.slice(0, 10).join('\n') + (paths.length > 10 ? `\n외 ${paths.length - 10}개` : '');
+  const asked = paths.length ? `\n\n로그인 정보나 개인 설정이 들어 있을 수 있는 파일도 함께 커밋합니다.\n${shown}` : '';
+  return window.confirm(`${status.worktreeBranch} 브랜치(${status.aheadCount}개 커밋)를 ${status.mainBranch}에 ${question}${asked}`);
+}
+
 function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, viewerEl, isModal }) {
   renderReviewProgress($(isModal ? 'run-review' : 'studio-run-review'), run);
   const rows = (run.taskIds || []).map(id => {
@@ -4140,11 +4150,11 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
           mergeBtn.disabled = false;
           return;
         }
-        if (!window.confirm(`${status.worktreeBranch} 브랜치(${status.aheadCount}개 커밋)를 ${status.mainBranch}에 병합할까요?`)) {
+        if (!confirmMerge(status, '병합할까요?')) {
           mergeBtn.disabled = false;
           return;
         }
-        const out = await api(route() + '/worktree-merge', { worktree: run.worktree });
+        const out = await api(route() + '/worktree-merge', { worktree: run.worktree, commitFiles: undecidedPaths(status) });
         if (out.room) room = out.room;
         await fetchGitInfo(room.id);
         render();
@@ -6947,10 +6957,10 @@ $('task-worktree-merge')?.addEventListener('click', async () => {
       statusText(statusEl, reason);
       return;
     }
-    if (!window.confirm(`${status.worktreeBranch} 브랜치(${status.aheadCount}개 커밋)를 ${status.mainBranch}에 병합하고 작업 사본을 정리할까요?`)) {
+    if (!confirmMerge(status, '병합하고 작업 사본을 정리할까요?')) {
       return;
     }
-    const out = await api(route() + '/worktree-merge', { worktree: task.worktree, cleanup: true });
+    const out = await api(route() + '/worktree-merge', { worktree: task.worktree, cleanup: true, commitFiles: undecidedPaths(status) });
     if (out.room) room = out.room;
     await fetchGitInfo(room.id);
     render();

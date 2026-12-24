@@ -59,9 +59,7 @@ pub(crate) async fn changes(project: &Path, record: &Value) -> Result<Value> {
                 _ => " M",
             };
             let mut row = json!({"path":change.path,"before":"","after":after});
-            if let Some(reason) = crate::file_rule::reason(&change.path, true) {
-                reason.mark(&mut row);
-            }
+            crate::file_rule::describe(&mut row, &change.path, !change.added());
             row
         })
         .collect();

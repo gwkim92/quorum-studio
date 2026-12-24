@@ -113,8 +113,9 @@ pub(crate) fn groups(rows: &[Value]) -> Value {
 pub(crate) fn caution(rows: &[Value]) -> String {
     const SHOWN: usize = 20;
     let (settings, rest): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row["sensitive"] == true);
-    let (secrets, unseen): (Vec<_>, Vec<_>) =
-        rest.into_iter().partition(|row| row["hidden"] == true);
+    let (secrets, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|row| row["hidden"] == true);
+    let new = Reason::Unfamiliar.key();
+    let (new, unseen): (Vec<_>, Vec<_>) = rest.into_iter().partition(|row| row["reason"] == new);
     let mut text = String::new();
     for (rows, note) in [
         (
@@ -124,6 +125,10 @@ pub(crate) fn caution(rows: &[Value]) -> String {
         (
             secrets,
             "비밀 정보가 들어 있을 수 있는 파일이 바뀌었습니다. 내용을 열거나 옮겨 적지 말고 파일 이름만 보고하세요.",
+        ),
+        (
+            new,
+            "새 숨김 파일이 생겼습니다. 로그인 정보나 개인 설정이 들어 있을 수 있습니다. 내용을 옮겨 적지 말고, 요청에 필요한 파일인지 확인해 아니면 결함으로 보고하세요.",
         ),
         (
             unseen,
@@ -857,6 +862,10 @@ mod tests {
     #[test]
     fn a_reviewer_hears_what_a_diff_does_not_show() {
         assert_eq!(caution(&[]), "");
+        let new = json!({"path":".tool/state.json","reason":"unfamiliar","label":"새 숨김 파일"});
+        let told = caution(&[new, json!({"path":"big.bin","reason":"large"})]);
+        assert!(told.contains("새 숨김 파일이 생겼습니다."), "{told}");
+        assert!(told.contains("기록하지 못한 변경입니다."), "{told}");
         let text = caution(&[
             Reason::Secret.row(".env"),
             Reason::Automation.row(".github/workflows/ci.yml"),
