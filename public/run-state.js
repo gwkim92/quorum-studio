@@ -20,7 +20,7 @@ export const RUN_STATES = {
   reverted: { word: '되돌림', tone: 'quiet', icon: 'stopped' },
   accepted: { word: '완료', tone: 'good', icon: 'done' },
   done: { word: '완료', tone: 'good', icon: 'done' },
-  answered: { word: '답변함', tone: 'quiet', icon: 'done' },
+  answered: { word: '답변함', tone: 'quiet', icon: 'answered' },
   idle: { word: '', tone: 'quiet', icon: 'idle' },
 };
 
@@ -178,14 +178,34 @@ export const mostUrgent = keys => attentionOrder.find(key => keys.includes(key))
 // 답해야 이어지는 상태입니다. 끝난 실행의 결과와 달리 보는 것만으로는 해결되지 않습니다.
 export const waitsForAnswer = key => ['approval', 'reply', 'plan'].includes(key);
 
-// 볼 일이 있는 세션의 수(탭 제목, 앱 아이콘, 확인할 세션)에 넣을지 정합니다. 답할 것은 답할 때까지, 결과는 볼 때까지(seen) 셉니다.
-// 정리한 결과에는 서버가 attention을 비워 보냅니다. 수에서 빠져도 상태 그림은 남습니다.
-// attention은 마지막 실행만 말하므로, 질문 뒤에 남은 일(openRun)과 끊긴 실행은 본 것을 적어 두는(seen) 호스트에서만 따로 셉니다.
-export function needsLook(room) {
+// 끝난 뒤 할 일이 남지 않은 상태입니다. 읽고 나면 목록의 그림이 조용해집니다.
+export const isSettled = key => ['done', 'accepted', 'answered', 'stopped', 'reverted'].includes(key);
+
+// 해결하지 않은 일이 있는 세션입니다. 열어 봐도 남고, 이어서 끝내거나 되돌리거나 정리해야(settled) 빠집니다.
+// 정리한 결과에는 서버가 attention을 비워 보냅니다. attention은 마지막 실행만 말하므로, 질문 뒤에 남은 일(openRun)과
+// 끊긴 실행은 본 것을 적어 두는(seen) 호스트에서만 따로 셉니다.
+export function isOpen(room) {
   const key = sessionStateKey(room);
-  if (room.demo || !needsUser(key)) return false;
+  if (room.demo || room.settled || !needsUser(key)) return false;
   const left = typeof room.seen === 'boolean' && (room.openRun || key === 'interrupted');
-  return waitsForAnswer(key) || Boolean((room.attention || left) && room.seen !== true);
+  return waitsForAnswer(key) || Boolean(room.attention || left);
+}
+
+// 그 가운데 새로 볼 것입니다(탭 제목, 앱 아이콘). 답할 것은 답할 때까지, 결과는 볼 때까지(seen) 셉니다.
+export const needsLook = room => isOpen(room) && (waitsForAnswer(sessionStateKey(room)) || room.seen !== true);
+
+// 끝난 뒤 아직 열어 보지 않은 세션입니다. since는 이 화면이 읽은 것을 표시하기 시작한 시각이고, 그전에 끝난 것은 새 소식으로 치지 않습니다.
+// 본 것을 적어 두지 않는 호스트는 seen을 보내지 않으므로 늘 false입니다.
+export const isUnread = (room, since) => room.seen === false && !room.demo
+  && !['running', 'stopping'].includes((room.run || room).status) && Date.parse(room.updatedAt) > Date.parse(since);
+
+// 목록 한 줄의 오른쪽 글입니다. 기다리는 세션은 언제인지보다 까닭이 먼저이고, 그때 시각(time)은 도움말(title)로 갑니다.
+// filtered면 확인할 세션만 보는 중이라 나머지 줄도 상태를 적습니다.
+export function sessionSide(room, { filtered = false, time = '' } = {}) {
+  const { word, tone } = stateInfo(sessionStateKey(room));
+  const open = isOpen(room);
+  const text = room.demo ? '데모' : (open || filtered) && word ? word : time;
+  return { text, title: [room.name, word, text === word ? time : ''].filter(Boolean).join(' · '), tone: open ? tone : 'quiet' };
 }
 
 // 일은 끝났고 확인만 남은 결과입니다. 까닭을 몰라도 '마치지 못했다'고 하면 상태 말(완료 · 미확인)과 어긋납니다.

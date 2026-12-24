@@ -20,6 +20,7 @@
   --sidebar-muted: #65656e;
   --sidebar-hover: rgba(15, 15, 20, 0.05);
   --sidebar-active: #ffffff;
+  --sidebar-current: rgba(15, 15, 20, 0.09);  /* 지금 보는 세션의 줄 */
   --sidebar-border: rgba(15, 15, 20, 0.08);
 
   --ink: #111114;
@@ -27,6 +28,7 @@
   --muted: #65656e;
   --line: rgba(15, 15, 20, 0.08);
   --line-strong: rgba(15, 15, 20, 0.15);
+  --control-line: #85858f;                /* 누르는 것의 테두리. 종이·면 위에서 3:1을 넘습니다 */
 
   --primary-bg: #18181b;
   --primary-ink: #ffffff;
@@ -99,6 +101,7 @@
   --radius-md: 10px;    /* 카드·메뉴 */
   --radius-lg: 14px;    /* 대화상자·입력창 */
   --radius-full: 999px;
+  --stop-gap: 12px;     /* 중단과 보내기의 간격 */
   --field-h: 32px;      /* 입력·선택·주 버튼 높이 */
   --row-h: 32px;        /* 사이드바·목록 한 줄 높이 */
   --head-h: 56px;       /* 넓은 화면에서 가운데 상단 바와 오른쪽 패널 탭 줄의 높이(5차 보정). 두 구분선이 한 줄로 이어집니다 */
@@ -124,6 +127,7 @@
   --sidebar-muted: #9a9aa6;
   --sidebar-hover: rgba(255, 255, 255, 0.055);
   --sidebar-active: #1b1b1f;
+  --sidebar-current: rgba(255, 255, 255, 0.12);
   --sidebar-border: rgba(255, 255, 255, 0.07);
 
   --ink: #f4f4f6;
@@ -131,6 +135,7 @@
   --muted: #9a9aa6;
   --line: rgba(255, 255, 255, 0.075);
   --line-strong: rgba(255, 255, 255, 0.14);
+  --control-line: #6f6f7b;
 
   --primary-bg: #f4f4f6;
   --primary-ink: #111113;
@@ -197,6 +202,7 @@
     --sidebar-muted: #9a9aa6;
     --sidebar-hover: rgba(255, 255, 255, 0.055);
     --sidebar-active: #1b1b1f;
+    --sidebar-current: rgba(255, 255, 255, 0.12);
     --sidebar-border: rgba(255, 255, 255, 0.07);
 
     --ink: #f4f4f6;
@@ -204,6 +210,7 @@
     --muted: #9a9aa6;
     --line: rgba(255, 255, 255, 0.075);
     --line-strong: rgba(255, 255, 255, 0.14);
+    --control-line: #6f6f7b;
 
     --primary-bg: #f4f4f6;
     --primary-ink: #111113;
