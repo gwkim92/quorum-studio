@@ -14,6 +14,7 @@ pub(crate) async fn settle(shared: &Shared) {
         return;
     };
     let Some(data) = data else { return };
+    classic::devtools::settle_commits(&project, &data).await;
     let looked = data.clone();
     let notes = tokio::task::spawn_blocking(move || Exchange::leftovers(&looked)).await;
     for note in notes.unwrap_or_default() {

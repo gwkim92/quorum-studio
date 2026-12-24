@@ -16,7 +16,7 @@ pub(crate) use github_merge::{
 pub(crate) use github_read::{fetch_branch, repository_status};
 pub(crate) use github_read::{valid_branch, valid_oid};
 pub(crate) use nested::{changed as changed_inside, text as inside};
-pub(crate) use publish::{publish_topic, push_topic};
+pub(crate) use publish::{publish_topic, push_topic, settle as settle_commits};
 
 pub(crate) async fn github_origin(project: &std::path::Path) -> Result<String> {
     check_verification_repo(project).await?;
@@ -479,8 +479,8 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
             copies::act(c, project, store).await
         }
         ("POST", "git-commit") => {
-            let _place = hold(c, &project).await?;
-            publish::commit(c, &project).await
+            let place = hold(c, &project).await?;
+            publish::commit(c, project, place).await
         }
         ("POST", "git-pr") => {
             let _place = hold(c, &project).await?;

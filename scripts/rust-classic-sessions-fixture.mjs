@@ -93,17 +93,21 @@ export async function studio(t, {repository = true} = {}) {
   const ask = async (id, name, extra = {}) => (await api('rooms/' + id + '/message',{
     body:{mode:'work',text:'@클로 job-' + name + ' 요청한 파일을 고쳐 줘.',...extra},status:202,
   })).runId;
+  // Every Git command with these words does this first.
+  const before = (words, step) => {
+    rmSync(join(f.home,'git'));
+    writeFileSync(join(f.home,'git'),[
+      '#!/bin/sh',
+      `case "$*" in *"${words}"*) ${step};; esac`,
+      `exec "${binary}" "$@"`,
+    ].join('\n') + '\n',{mode:0o700});
+  };
   // The next Git commands with these words fail, as on a busy machine.
   const disturb = (words, times = 1) => {
     const flags = Array.from({length:times},(_, i) => join(f.home,'disturb-' + i));
     for (const flag of flags) writeFileSync(flag,'');
     const fail = flags.map(flag => `/bin/rm "${flag}" 2>/dev/null`).join(' || ');
-    rmSync(join(f.home,'git'));
-    writeFileSync(join(f.home,'git'),[
-      '#!/bin/sh',
-      `case "$*" in *"${words}"*) if ${fail}; then exit 128; fi;; esac`,
-      `exec "${binary}" "$@"`,
-    ].join('\n') + '\n',{mode:0o700});
+    before(words,`if ${fail}; then exit 128; fi`);
     return () => !flags.some(existsSync);
   };
   // The button that lets a run go on after a failure.
@@ -136,10 +140,24 @@ export async function studio(t, {repository = true} = {}) {
     const now = () => {
       try { return text(name); } catch { return null; }
     };
-    const before = now(), end = Date.now() + 20000;
-    while (now() === before) if (Date.now() > end) assert.fail(name + ' did not change');
+    const old = now(), end = Date.now() + 20000;
+    while (now() === old) if (Date.now() > end) assert.fail(name + ' did not change');
     child.kill('SIGKILL');
     await restart();
   };
-  return {...f,root,git,put,text,api,room,job,hold,release,ready,ask,again,disturb,editing,settled,calls,until,restart,crash};
+  // The same, but at the moment when it asks Git for something. Git never gets
+  // to do it.
+  const crashBefore = words => {
+    const [wait, reached] = ['wait','reached'].map(name => join(f.home,name));
+    writeFileSync(wait,'');
+    before(words,`: > "${reached}"; while [ -e "${wait}" ]; do /bin/sleep 0.02; done; exit 128`);
+    return async () => {
+      await until(() => existsSync(reached));
+      child.kill('SIGKILL');
+      rmSync(wait);
+      before('no such words',':');
+      await restart();
+    };
+  };
+  return {...f,root,git,put,text,api,room,job,hold,release,ready,ask,again,disturb,editing,settled,calls,until,restart,crash,crashBefore};
 }

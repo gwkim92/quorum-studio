@@ -2,7 +2,7 @@
 //! what a commit takes by default and what the user has to pick.
 use super::{Result, Value, json};
 use crate::{
-    file_rule::{self, Reason},
+    file_rule::{self, Known, Reason},
     refusal,
 };
 use std::path::Path;
@@ -19,20 +19,23 @@ pub(super) struct Entry<'a> {
     pub unfamiliar: bool,
 }
 
-pub(super) fn entries(raw: &str) -> impl Iterator<Item = Entry<'_>> {
-    raw.split_terminator('\0').filter_map(|row| {
-        let (status, path) = (row.get(..2)?, row.get(3..)?);
-        // What is only staged is not in the history yet.
-        let reason = match file_rule::reason(path, false) {
-            Some(Reason::Secret) if status.starts_with('A') => Some(Reason::Secret),
-            _ => file_rule::reason(path, status != "??"),
-        };
-        Some(Entry {
+/// The status and the path of each row.
+pub(super) fn rows(raw: &str) -> impl Iterator<Item = (&str, &str)> {
+    let rows = raw.split_terminator('\0');
+    rows.filter_map(|row| Some((row.get(..2)?, row.get(3..)?)))
+}
+
+/// The status alone does not tell what the history has: a new file can be
+/// staged, or only announced to the index.
+pub(super) fn entries<'a>(raw: &'a str, known: &Known) -> impl Iterator<Item = Entry<'a>> {
+    rows(raw).map(|(status, path)| {
+        let known = known.has(path);
+        Entry {
             path,
             status,
-            reason,
-            unfamiliar: status == "??" && file_rule::unfamiliar(path),
-        })
+            reason: file_rule::reason(path, known),
+            unfamiliar: file_rule::unfamiliar(path, known),
+        }
     })
 }
 
@@ -50,15 +53,18 @@ impl Entry<'_> {
     }
 
     /// Look at the file itself. One with a second name elsewhere may show
-    /// content from outside of the project, and one that was only taken out
-    /// of the index would come back with a commit of its path.
+    /// content from outside of the project. A commit takes what is on the
+    /// disk: it would bring back a file that was only taken out of the index,
+    /// and forget one that is only in there.
     pub(super) fn inspect(mut self, root: &Path) -> Self {
         use std::os::unix::fs::MetadataExt;
-        if let Ok(meta) = root.join(self.path).symlink_metadata() {
-            let linked = meta.is_file() && meta.nlink() != 1;
-            if self.plain() && (linked || self.deleted()) {
-                self.reason = Some(Reason::Special);
-            }
+        let found = root.join(self.path).symlink_metadata();
+        let linked = |meta: std::fs::Metadata| meta.is_file() && meta.nlink() != 1;
+        let staged = found.is_ok() && self.deleted() || self.status == "AD";
+        if self.plain() && staged {
+            self.reason = Some(Reason::Staged);
+        } else if self.plain() && found.is_ok_and(linked) {
+            self.reason = Some(Reason::Special);
         }
         self
     }
@@ -117,6 +123,10 @@ pub(super) fn selection<'a>(
     entries: Vec<Entry<'a>>,
     body: &Value,
 ) -> Result<(Vec<Entry<'a>>, Vec<Value>)> {
+    // Git makes no commit at all then.
+    if let Some(entry) = entries.iter().find(|entry| entry.unmerged()) {
+        return Err(refusal::file("GIT_UNMERGED", entry.path));
+    }
     let Some(files) = body.get("files").filter(|files| !files.is_null()) else {
         let (taken, rest): (Vec<_>, Vec<_>) = entries.into_iter().partition(Entry::ordinary);
         let left_out: Vec<_> = rest.iter().map(Entry::row).collect();
@@ -147,6 +157,16 @@ pub(super) fn selection<'a>(
         );
         refusal::explain("COMMIT_UNSAFE", text);
     }
+    if let Some(entry) = taken
+        .iter()
+        .find(|entry| entry.reason == Some(Reason::Staged))
+    {
+        let text = format!(
+            "스테이징에만 있는 변경은 앱에서 커밋할 수 없습니다. 터미널에서 커밋하거나 스테이징을 취소하세요. 해당 파일: {}",
+            entry.path
+        );
+        refusal::explain("COMMIT_UNSAFE", text);
+    }
     let refuse = |code, unwanted: &dyn Fn(&Entry<'_>) -> bool| {
         let rows: Vec<_> = taken
             .iter()
@@ -162,7 +182,7 @@ pub(super) fn selection<'a>(
     refuse("COMMIT_UNSAFE", &|entry| {
         matches!(
             entry.reason,
-            Some(Reason::Special | Reason::Repository | Reason::Foreign)
+            Some(Reason::Special | Reason::Staged | Reason::Repository | Reason::Foreign)
         )
     })?;
     if body["confirmSecret"] != true {
@@ -197,9 +217,6 @@ fn bounded(taken: Vec<Entry<'_>>) -> Result<Vec<Entry<'_>>> {
         let text = "파일이 너무 많아 한 번에 커밋할 수 없습니다. 나누어서 선택하세요.";
         return Err(refusal::explain("TOO_LARGE", text.into()));
     }
-    if let Some(entry) = taken.iter().find(|entry| entry.unmerged()) {
-        return Err(refusal::file("GIT_UNMERGED", entry.path));
-    }
     Ok(taken)
 }
 
@@ -208,6 +225,10 @@ mod tests {
     use super::*;
 
     const RAW: &str = "M  .env\0 M a/b\0?? c\0MM d\0?? dist/app.js\0 M dist/kept.js\0?? .github/workflows/ci.yml\0 M .gitignore\0";
+
+    fn known() -> Known {
+        Known::of(&["dist/kept.js", ".tool/kept.json"])
+    }
 
     fn names(entries: &[Entry<'_>]) -> Vec<String> {
         entries.iter().map(|entry| entry.path.to_owned()).collect()
@@ -220,7 +241,7 @@ mod tests {
 
     #[test]
     fn every_changed_path_is_listed_by_name_with_its_reason() {
-        let view = summary(entries(RAW));
+        let view = summary(entries(RAW, &known()));
         assert_eq!(
             paths(&view["files"]),
             [
@@ -249,7 +270,7 @@ mod tests {
     #[test]
     fn a_new_hidden_file_is_shown_and_waits_until_the_user_picks_it() {
         let raw = "?? .tool/state.json\0?? .mcp.json\0?? .nvmrc\0 M .tool/kept.json\0A  .npmrc\0";
-        let view = summary(entries(raw));
+        let view = summary(entries(raw, &known()));
         assert_eq!(paths(&view["files"]), [".nvmrc", ".tool/kept.json"]);
         let left_out = &view["leftOut"];
         assert_eq!(paths(left_out), [".tool/state.json", ".mcp.json", ".npmrc"]);
@@ -260,18 +281,17 @@ mod tests {
         assert_eq!(left_out[2]["hidden"], true);
 
         let picked = json!({"files":[".tool/state.json",".mcp.json"]});
-        let (taken, _) = selection(entries(raw).collect(), &picked).unwrap();
+        let (taken, _) = selection(entries(raw, &known()).collect(), &picked).unwrap();
         assert_eq!(names(&taken), [".tool/state.json", ".mcp.json"]);
         let secret = json!({"files":[".npmrc"]});
-        let refused = selection(entries(raw).collect(), &secret).err();
+        let refused = selection(entries(raw, &known()).collect(), &secret).err();
         assert_eq!(refused, Some("COMMIT_SECRET"));
     }
 
     #[test]
     fn staged_unstaged_and_untracked_counts_are_independent() {
-        let view = summary(entries(
-            "MM src/test.rs\0 M a b\0?? c\0?? .env\0A  secret.key\0",
-        ));
+        let raw = "MM src/test.rs\0 M a b\0?? c\0?? .env\0A  secret.key\0";
+        let view = summary(entries(raw, &known()));
         assert_eq!(view["stagedCount"], 1);
         assert_eq!(view["unstagedCount"], 2);
         assert_eq!(view["untrackedCount"], 1);
@@ -281,7 +301,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_commit_takes_ordinary_files_and_names_what_it_leaves_out() {
-        let all: Vec<_> = entries(RAW).collect();
+        let all: Vec<_> = entries(RAW, &known()).collect();
         let (taken, left_out) = selection(all.clone(), &json!({})).unwrap();
         assert_eq!(names(&taken).len(), 6);
         assert_eq!(paths(&json!(left_out)), [".env", "dist/app.js"]);
@@ -298,16 +318,17 @@ mod tests {
         );
         let many: Vec<_> = (0..513).map(|n| format!("?? {n}.js\0")).collect();
         let many = many.concat();
-        let (code, noted) =
-            crate::refusal::scope(async { selection(entries(&many).collect(), &json!({})) })
-                .await
-                .err()
-                .unwrap();
+        let (code, noted) = crate::refusal::scope(async {
+            selection(entries(&many, &known()).collect(), &json!({}))
+        })
+        .await
+        .err()
+        .unwrap();
         assert_eq!((code, noted[0].0), ("TOO_LARGE", refusal::EXPLANATION));
         for files in [json!([]), json!(["a"]), json!(["*"]), json!("c")] {
             assert!(selection(all.clone(), &json!({"files":files})).is_err());
         }
-        let hidden: Vec<_> = entries("?? .env\0 M libs/common/\0").collect();
+        let hidden: Vec<_> = entries("?? .env\0 M libs/common/\0", &known()).collect();
         assert_eq!(hidden[1].reason, Some(Reason::Repository));
         assert_eq!(
             selection(hidden.clone(), &json!({})).err(),
@@ -315,7 +336,7 @@ mod tests {
         );
         let repository = json!({"files":["libs/common/"]});
         assert_eq!(selection(hidden, &repository).err(), Some("COMMIT_UNSAFE"));
-        let unmerged = entries("UU a\0 M b\0").collect();
+        let unmerged = entries("UU a\0 M b\0", &known()).collect();
         assert_eq!(selection(unmerged, &json!({})).err(), Some("GIT_UNMERGED"));
     }
 
@@ -327,7 +348,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::hard_link(dir.path().join("outside"), root.join("a.txt")).unwrap();
         std::os::unix::fs::symlink("a.txt", root.join("link")).unwrap();
-        let found: Vec<_> = entries("?? a.txt\0?? link\0")
+        let found: Vec<_> = entries("?? a.txt\0?? link\0", &known())
             .map(|entry| entry.inspect(&root))
             .collect();
         assert_eq!(found[0].reason, Some(Reason::Special));

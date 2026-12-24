@@ -5,7 +5,10 @@
 //! Every path is listed by name. Only keys and passwords keep their content
 //! out of rooms, undo records, copies and prompts. What a tool generates, and a
 //! new hidden file nobody can place, stays out of a commit until the user picks
-//! it, unless Git already tracks it.
+//! it. Files that the history already has are judged less strictly.
+mod known;
+pub(crate) use known::{Known, present};
+
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -20,6 +23,7 @@ pub(crate) enum Reason {
     System,
     Large,
     Special,
+    Staged,
     Repository,
     Ignored,
     Limit,
@@ -38,6 +42,7 @@ impl Reason {
             Self::System => "system",
             Self::Large => "large",
             Self::Special => "special",
+            Self::Staged => "staged",
             Self::Repository => "repository",
             Self::Ignored => "ignored",
             Self::Limit => "limit",
@@ -56,6 +61,7 @@ impl Reason {
             Self::System => "시스템 파일",
             Self::Large => "큰 파일",
             Self::Special => "링크·특수 파일",
+            Self::Staged => "스테이징에만 있는 변경",
             Self::Repository => "안에 있는 다른 Git 저장소",
             Self::Ignored => "Git이 무시하는 파일",
             Self::Limit => "한도를 넘은 파일",
@@ -143,10 +149,11 @@ pub(crate) fn inside(path: &str) -> bool {
         })
 }
 
-/// None is an ordinary project file. A file that Git tracks belongs to the
-/// project even when its folder is usually generated. Among files, Git lists a
-/// folder with a slash at its end only when it is a repository of its own.
-pub(crate) fn reason(path: &str, tracked: bool) -> Option<Reason> {
+/// None is an ordinary project file. `known` says that the history has it, see
+/// `Known`: such a file belongs to the project even when its folder is usually
+/// generated. Among files, Git lists a folder with a slash at its end only when
+/// it is a repository of its own.
+pub(crate) fn reason(path: &str, known: bool) -> Option<Reason> {
     let nested = path.ends_with('/');
     let path = path.strip_suffix('/').unwrap_or(path);
     if !inside(path) {
@@ -155,13 +162,13 @@ pub(crate) fn reason(path: &str, tracked: bool) -> Option<Reason> {
     let path = path.to_ascii_lowercase();
     let parts: Vec<_> = path.split('/').collect();
     let (name, folders) = parts.split_last()?;
-    if !tracked && parts.iter().any(|part| part.starts_with(OWN)) {
+    if !known && parts.iter().any(|part| part.starts_with(OWN)) {
         return Some(Reason::System);
     }
-    if secret(folders, name, tracked) {
+    if secret(folders, name, known) {
         return Some(Reason::Secret);
     }
-    if !tracked {
+    if !known {
         if let Some(kind) = generated(folders, name) {
             return Some(kind);
         }
@@ -173,11 +180,8 @@ pub(crate) fn reason(path: &str, tracked: bool) -> Option<Reason> {
 }
 
 /// The content may be stored, compared, copied and shown.
-pub(crate) fn readable(path: &str, tracked: bool) -> bool {
-    !matches!(
-        reason(path, tracked),
-        Some(Reason::Secret | Reason::Foreign)
-    )
+pub(crate) fn readable(path: &str, known: bool) -> bool {
+    !matches!(reason(path, known), Some(Reason::Secret | Reason::Foreign))
 }
 
 const CODE: &[&str] = &[
@@ -202,7 +206,7 @@ const SETTINGS: &[&str] = &[
     "csv",
 ];
 
-fn secret(folders: &[&str], name: &str, tracked: bool) -> bool {
+fn secret(folders: &[&str], name: &str, known: bool) -> bool {
     const KEY_FILES: &[&str] = &[
         ".pem",
         ".key",
@@ -269,7 +273,7 @@ fn secret(folders: &[&str], name: &str, tracked: bool) -> bool {
         || folders.last() == Some(&".docker") && name == "config.json"
         || folders.ends_with(&[".config", "gh"]) && name == "hosts.yml"
         || folders.windows(2).any(|pair| pair == [".config", "gcloud"])
-        || !tracked && (MIXED.contains(&name) || terraform_values(name))
+        || !known && (MIXED.contains(&name) || terraform_values(name))
 }
 
 /// The name says that the values themselves are inside: "app-secrets.yml",
@@ -366,7 +370,10 @@ fn service_account(stem: &str, ext: &str) -> bool {
 
 /// A new hidden file that is not one of the usual settings of a project. Many
 /// tools keep a login in such a file, so the user decides about it.
-pub(crate) fn unfamiliar(path: &str) -> bool {
+pub(crate) fn unfamiliar(path: &str, known: bool) -> bool {
+    if known {
+        return false;
+    }
     const FOLDERS: &[&str] = &[
         ".agents",
         ".cargo",
@@ -707,8 +714,8 @@ mod tests {
     #[test]
     fn every_usual_place_of_a_key_or_a_password_is_known() {
         for path in VALUES {
-            for tracked in [true, false] {
-                assert_eq!(reason(path, tracked), Some(Reason::Secret), "{path}");
+            for known in [true, false] {
+                assert_eq!(reason(path, known), Some(Reason::Secret), "{path}");
             }
         }
         for path in MIXED {
@@ -747,7 +754,8 @@ mod tests {
             ".tool/state.json",
             "apps/web/.unknownrc",
         ] {
-            assert!(unfamiliar(path), "{path}");
+            assert!(unfamiliar(path, false), "{path}");
+            assert!(!unfamiliar(path, true), "{path}");
         }
         for path in [
             "README.md",
@@ -773,7 +781,7 @@ mod tests {
             ".storybook/main.ts",
             ".mvn/wrapper/maven-wrapper.properties",
         ] {
-            assert!(!unfamiliar(path), "{path}");
+            assert!(!unfamiliar(path, false), "{path}");
         }
     }
 

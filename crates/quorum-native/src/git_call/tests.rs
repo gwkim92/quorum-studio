@@ -306,7 +306,8 @@ fn every_start_of_git_and_every_look_at_the_files_is_known() {
         "isolation/removal.rs diff",
         "review_cli.rs diff",
         "studio/classic/devtools/git.rs diff status",
-        "studio/classic/devtools/publish.rs add",
+        // Only names that the user chose for a commit.
+        "studio/classic/devtools/publish/intent.rs add status",
         "studio/classic/devtools/revision.rs diff status",
         "studio/classic/projects/files.rs status",
         "studio/classic/workflow/checks/review/impact.rs diff",
