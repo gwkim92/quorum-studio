@@ -557,7 +557,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     runGit('푸시하고 PR을 만드는 중입니다…', '/git-pr', { title, body: $('code-git-pr-body').value.trim() }, result => `PR을 만들었습니다: ${result.url}`);
   }
 
-  // Git 메뉴에서 '커밋하기'나 '푸시하고 PR 만들기'를 고르면 접힌 칸을 펴고 쓸 자리로 초점을 옮깁니다.
+  // Git 메뉴에서 '커밋'이나 '푸시하고 PR 만들기'를 고르면 접힌 칸을 펴고 쓸 자리로 초점을 옮깁니다.
   async function openGit(fieldId) {
     await refreshGitWorkflow();
     $('code-git-details').open = true;

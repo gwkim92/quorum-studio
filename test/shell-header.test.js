@@ -107,8 +107,8 @@ test('Git 메뉴는 한국어로 변경 수를 말하고, 커밋을 앞세우고
   assert.doesNotMatch(text, /Staged|Modified|Untracked|3-AI|Worktree/u);
   assert.match(text, /main에는 바로 푸시하지 않습니다/u);
   const primary = menu.pop.querySelectorAll('button').filter(item => item.classList.contains('primary'));
-  assert.deepEqual(primary.map(item => item.textContent), ['커밋하기']);
-  menu.press('커밋하기');
+  assert.deepEqual(primary.map(item => item.textContent), ['커밋']);
+  menu.press('커밋');
   assert.deepEqual(menu.calls, ['commit']);
 });
 
@@ -117,7 +117,7 @@ test('토픽 브랜치에서는 푸시와 PR 단추가 있고, 바뀐 파일이 
   const menu = gitMenu({ workflow: clean, info: { isGit: true, branch: 'feature/cart', dirtyCount: 0 } });
   await menu.git.refreshWorkflow();
   assert.match(menu.pop.textContent, /바뀐 파일 없음 · 푸시하지 않은 커밋 2/u);
-  assert.doesNotMatch(menu.pop.textContent, /커밋하기/u);
+  assert.doesNotMatch(menu.pop.textContent, /변경 보기/u);
   menu.press('푸시하고 PR 만들기');
   assert.deepEqual(menu.calls, ['pr']);
 });

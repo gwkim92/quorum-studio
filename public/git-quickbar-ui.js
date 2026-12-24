@@ -51,8 +51,8 @@ export function createGitQuickbarController({
     const blocker = pushBlocker(workflow);
     if (workflow.hasChanges) {
       actions.append(
-        item('primary', '커밋하기', onCommit),
-        item('quiet-button', '변경 내용 보기', onOpenChanges),
+        item('primary', '커밋', onCommit),
+        item('quiet-button', '변경 보기', onOpenChanges),
         item('quiet-button', '변경 내용 검토 (/review)', onStartReview),
       );
     }
