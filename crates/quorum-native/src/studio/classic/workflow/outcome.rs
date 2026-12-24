@@ -64,9 +64,10 @@ pub(super) fn line(text: &str, max: usize) -> Option<String> {
     Some(cut)
 }
 
-/// A command with a mask is not the one that runs.
+/// A command with a mask is not the one that runs, nor is the sentence that
+/// stands for a hidden text.
 fn whole_command(command: &str) -> Option<String> {
-    line(command, LABEL).filter(|shown| !shown.contains(MASK))
+    line(command, LABEL).filter(|shown| !shown.contains(MASK) && shown != source::UNCHECKED)
 }
 
 /// Why a step or a run stopped, in the shared vocabulary of the screen.
