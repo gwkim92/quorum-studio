@@ -2420,7 +2420,7 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
         ),
         "WORKTREE_MISSING" => (
             "unknown",
-            "작업 사본을 찾을 수 없습니다. 지웠다면 새로 요청하세요.",
+            "작업 사본을 찾을 수 없습니다. 폴더를 옮기거나 지웠는지 확인하세요.",
         ),
         "WORKTREE_CHANGED" => (
             "unknown",

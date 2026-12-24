@@ -5,7 +5,11 @@ use crate::isolation;
 const BATCH: &str = "11111111-1111-4111-8111-111111111111";
 
 fn click() -> Value {
-    json!({"runId":"first","action":"accept"})
+    request("accept")
+}
+
+fn request(action: &str) -> Value {
+    json!({"runId":"first","action":action})
 }
 
 fn result(lab: &Lab) -> Value {
@@ -244,14 +248,16 @@ async fn a_private_copy_is_merged_only_as_its_card_showed_it() {
 }
 
 #[tokio::test]
-async fn a_copy_that_cannot_be_read_is_not_offered_for_accepting() {
+async fn nothing_goes_on_in_a_private_copy_that_is_gone() {
     // It is gone when the run ends, or only later when the user clicks.
     for later in [false, true] {
         let lab = Lab::new();
         let copy = apart(&lab);
-        let offered = |id: &str| lab.actions().contains(&id.to_owned());
         let notes = || result(&lab)["notes"].to_string();
-        assert!(offered("accept"));
+        let shown = lab.actions();
+        for id in ["allow_tests_retry", "accept", "keep_copy", "discard_copy"] {
+            assert!(shown.iter().any(|a| a == id), "{id}");
+        }
         let aside = copy.with_extension("aside");
         std::fs::rename(&copy, &aside).unwrap();
         if later {
@@ -259,17 +265,62 @@ async fn a_copy_that_cannot_be_read_is_not_offered_for_accepting() {
         } else {
             lab.show();
         }
-        assert!(!offered("accept"));
-        assert!(notes().contains("작업 사본을 찾을 수 없어"), "{}", notes());
-        assert_eq!(lab.act(click()), Err("STALE_RUN"));
-        for id in ["allow_tests_retry", "keep_copy", "discard_copy"] {
-            assert!(offered(id), "{id}");
+        let left = ["view_changes", "keep_copy", "discard_copy"];
+        assert_eq!(lab.actions(), left);
+        assert!(notes().contains("작업 결과 버리기"), "{}", notes());
+        for action in ["accept", "allow_tests_retry", "retry_review"] {
+            assert_eq!(lab.act(request(action)), Err("STALE_RUN"), "{action}");
         }
+        // Another end of the run explains itself in the same way.
+        lab.edit(|room, _| {
+            room["nativeRun"]["status"] = json!("stopped");
+            room["nativeRun"]["error"] = json!("INTERRUPTED");
+        });
+        assert_eq!(lab.actions(), left);
+        assert!(notes().contains("작업 결과 버리기"), "{}", notes());
+        lab.edit(|room, _| {
+            room["nativeRun"]["status"] = json!("failed");
+            room["nativeRun"]["error"] = json!("REVIEW_BLOCKED");
+        });
+        // The user has put the folder back.
         std::fs::rename(&aside, &copy).unwrap();
-        lab.show();
-        assert!(offered("accept"));
+        assert_eq!(lab.actions(), shown);
         assert!(!notes().contains("작업 사본"), "{}", notes());
+        // Nobody knows whether these are the files of the card.
+        assert_eq!(lab.act(click()), Err(CHANGED));
+        lab.act(click()).unwrap();
     }
+}
+
+#[tokio::test]
+async fn only_the_folder_of_the_copy_itself_can_be_missing() {
+    let lab = Lab::new();
+    let copy = apart(&lab);
+    let shown = lab.actions();
+    // The project is away for a while, for example on a drive.
+    let main = lab.look(|s| s.project.clone());
+    let aside = main.with_extension("aside");
+    std::fs::rename(&main, &aside).unwrap();
+    lab.show();
+    assert_eq!(lab.actions(), shown);
+    assert_eq!(result(&lab)["notes"], json!([]));
+    assert_eq!(lab.act(click()), Err("FILES_UNKNOWN"));
+    assert_eq!(result(&lab)["notes"], json!([]));
+    std::fs::rename(&aside, &main).unwrap();
+    // The repository has forgotten the copy, but its files are still there.
+    let known = main.join(".git/worktrees").join(copy.file_name().unwrap());
+    std::fs::rename(&known, known.with_extension("aside")).unwrap();
+    lab.show();
+    let notes = result(&lab)["notes"].to_string();
+    assert!(notes.contains("Git 상태가 바뀌어"), "{notes}");
+    assert!(!lab.actions().iter().any(|a| a == "accept"));
+    std::fs::rename(known.with_extension("aside"), &known).unwrap();
+    lab.show();
+    assert_eq!(lab.actions(), shown);
+    // A run that stopped before it had a copy has none that could be gone.
+    lab.edit(|room, _| room["nativeRun"]["worktree"] = Value::Null);
+    lab.show();
+    assert_eq!(lab.run()["facts"]["unreadable"], Value::Null);
 }
 
 #[tokio::test]

@@ -6,7 +6,8 @@ use super::{
     Value, checks_possible, commit, enabled, failures, json, permits_tests, request_message,
     reviewer, rooms, rows, steering, verification_status, vote,
 };
-use crate::source;
+use crate::{source, studio::dispatch::facts::MISSING};
+use std::path::Path;
 
 const OPEN: usize = 8;
 const NOTES: usize = 5;
@@ -269,7 +270,7 @@ fn failure(state: &'static str, step: &Value, code: &str) -> Verdict {
 
 // The reviewed result is kept in its own copy until the project takes it.
 fn unmerged(code: &str) -> Verdict {
-    let state = if code == "WORKTREE_MISSING" {
+    let state = if code == MISSING {
         "failed"
     } else {
         "merge_pending"
@@ -796,14 +797,33 @@ fn unlisted(n: &Value) -> Option<String> {
     })
 }
 
+/// What the last look found wrong with a private copy. A folder that was
+/// gone then can be back.
+pub(super) fn unreadable(n: &Value) -> Option<&str> {
+    let code = n["facts"]["unreadable"].as_str()?;
+    let back = || Path::new(n["worktree"]["path"].as_str().unwrap_or_default()).exists();
+    (code != MISSING || !back()).then_some(code)
+}
+
+/// Nothing can go on in a private copy that is not there any more.
+pub(super) fn gone(n: &Value) -> bool {
+    unreadable(n) == Some(MISSING)
+}
+
 /// Why the host cannot take a private copy as it is.
-fn unreadable(n: &Value) -> Option<&'static str> {
-    Some(match n["facts"]["unreadable"].as_str()? {
-        "WORKTREE_MISSING" => {
-            "작업 사본을 찾을 수 없어 이대로 완료할 수 없습니다. 지웠다면 새로 요청하세요."
+fn untaken(n: &Value, state: &str) -> Option<&'static str> {
+    let code = unreadable(n)?;
+    match state {
+        "unverified" | "needs_fix" => {}
+        "blocked" | "failed" | "interrupted" | "stopped" if code == MISSING => {}
+        _ => return None,
+    }
+    Some(match code {
+        MISSING => {
+            "작업 사본을 찾을 수 없어 더 진행할 수 없습니다. 지웠다면 ‘작업 결과 버리기’를 누른 뒤 새로 요청하세요."
         }
         "WORKTREE_CHANGED" => {
-            "작업 사본의 브랜치나 커밋이 바뀌어 이대로 완료할 수 없습니다. 되돌린 뒤 다시 검토하세요."
+            "작업 사본의 Git 상태가 바뀌어 이대로 완료할 수 없습니다. 되돌린 뒤 다시 검토하세요."
         }
         _ => {
             "작업 사본에 합칠 수 없는 파일이 있어 이대로 완료할 수 없습니다. 링크와 보호된 파일을 확인한 뒤 다시 검토하세요."
@@ -856,7 +876,7 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
     if let Some(note) = commit::note(room, n, verdict.state) {
         verdict.notes.insert(0, note.into());
     }
-    if let (Some(note), "unverified" | "needs_fix") = (unreadable(n), verdict.state) {
+    if let Some(note) = untaken(n, verdict.state) {
         verdict.notes.insert(0, note.into());
     }
     if n["facts"]["changed"] == true {

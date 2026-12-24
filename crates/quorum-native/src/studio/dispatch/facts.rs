@@ -191,8 +191,9 @@ impl Look {
 
 /// A slow repository or a failing Git may be fine again soon. A private copy
 /// stays like this until somebody changes it.
-pub(crate) const UNREADABLE: [&str; 3] =
-    ["WORKTREE_UNSAFE", "WORKTREE_CHANGED", "WORKTREE_MISSING"];
+pub(crate) const UNREADABLE: [&str; 3] = ["WORKTREE_UNSAFE", CHANGED, MISSING];
+pub(crate) const MISSING: &str = "WORKTREE_MISSING";
+const CHANGED: &str = "WORKTREE_CHANGED";
 
 /// How the files of a run compare with the ones its card was about.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -320,7 +321,7 @@ impl Ended {
                 .ok();
             facts["state"] = json!({"tree":tree});
         }
-        if let Some(code) = sealed.as_ref().err().filter(|e| UNREADABLE.contains(e)) {
+        if let Some(code) = sealed.as_ref().err().and_then(|code| self.unusable(code)) {
             facts["unreadable"] = json!(code);
         }
         Some(Look {
@@ -328,6 +329,17 @@ impl Ended {
             changes,
             known: sealed.map(drop),
         })
+    }
+
+    /// What is wrong with the private copy itself. Its project can also be
+    /// away for a while, and then nothing is known about the copy.
+    fn unusable(&self, code: &'static str) -> Option<&'static str> {
+        let folder = Path::new(self.run["worktree"]["path"].as_str()?);
+        match code {
+            MISSING if !folder.exists() => Some(MISSING),
+            MISSING => self.main.is_dir().then_some(CHANGED),
+            _ => UNREADABLE.contains(&code).then_some(code),
+        }
     }
 
     async fn state(&self, found: Found) -> Result<Value> {

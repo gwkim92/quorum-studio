@@ -199,7 +199,7 @@ fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bo
     match id {
         "undo" => undoable(room, n),
         "commit" => s.edits && commit::offered(room, n, result),
-        "accept" => n["classic"] == true && n["facts"]["unreadable"].is_null(),
+        "accept" => n["classic"] == true && outcome::unreadable(n).is_none(),
         "keep_copy" | "discard_copy" | "merge_retry" => s.edits,
         _ => continues(s, room, n, id),
     }
@@ -256,6 +256,7 @@ fn restartable(s: &Studio, room: &Value, n: &Value) -> bool {
         && matches!(n["status"].as_str(), Some("failed" | "stopped"))
         && (!n["rollback"].is_object() || n["error"] == "RESTORED")
         && unfinished(n).next().is_some()
+        && !outcome::gone(n)
         && (n["write"] != true || s.edits)
         && (!browser_review(n) || browser_grant(s, room, n).is_some())
         && if n["automationId"].is_string() {

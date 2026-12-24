@@ -545,16 +545,33 @@ fn a_result_says_why_its_files_are_not_exactly_known() {
 #[test]
 fn a_private_copy_that_cannot_be_taken_says_why() {
     let mut room = reviewed_room(not_run());
-    for (code, reason) in [
-        ("WORKTREE_MISSING", "찾을 수 없어"),
-        ("WORKTREE_CHANGED", "브랜치나 커밋이 바뀌어"),
-        ("WORKTREE_UNSAFE", "합칠 수 없는 파일이 있어"),
+    let notes = |room: &Value| rows(&outcome(room)["outcome"]["notes"]).to_vec();
+    for (code, reason, way) in [
+        (
+            "WORKTREE_MISSING",
+            "더 진행할 수 없습니다",
+            "작업 결과 버리기",
+        ),
+        (
+            "WORKTREE_CHANGED",
+            "이대로 완료할 수 없습니다",
+            "되돌린 뒤 다시 검토",
+        ),
+        (
+            "WORKTREE_UNSAFE",
+            "이대로 완료할 수 없습니다",
+            "보호된 파일을 확인",
+        ),
     ] {
+        room["nativeRun"]["status"] = json!("failed");
+        room["nativeRun"]["error"] = json!("REVIEW_BLOCKED");
         room["nativeRun"]["facts"]["unreadable"] = json!(code);
-        let result = outcome(&room)["outcome"].take();
-        let note = result["notes"][0].as_str().unwrap();
-        assert!(note.contains(reason), "{note}");
-        assert!(note.contains("이대로 완료할 수 없습니다"), "{note}");
+        let note = notes(&room)[0].as_str().unwrap().to_owned();
+        assert!(note.contains(reason) && note.contains(way), "{note}");
+        // Where nobody could accept it anyway, only a missing copy matters.
+        room["nativeRun"]["status"] = json!("stopped");
+        room["nativeRun"]["error"] = json!("INTERRUPTED");
+        assert_eq!(notes(&room).len(), (code == "WORKTREE_MISSING") as usize);
     }
     // Nobody is asked about a result that is in the project already.
     room["nativeRun"]["status"] = json!("done");
