@@ -794,6 +794,19 @@ test('커밋 안 한 파일에서 연 창은 화면을 읽은 뒤에 바뀐 파�
   assert.deepEqual(plain(calls.at(-1)), ['git', 'r']);
 });
 
+// 새 이름만 되돌리면 새 파일은 지워지고 옛 파일은 돌아오지 않아, 프로젝트에서 내용이 사라졌습니다.
+test('이름을 바꾼 파일은 파일의 메뉴에서도 두 이름을 함께 되돌린다', async t => {
+  const files = [{ path: 'docs/old.md', kind: 'delete', renamedTo: 'docs/new.md' }, { path: 'docs/new.md', kind: 'add', renamedFrom: 'docs/old.md' }];
+  const run = work({ undo: { files: 2, maybeMine: 0, undone: 0 } });
+  const { calls, on, model } = changesApp(t, run, { reply: (path, body) => (body ? {} : { files }) });
+  model();
+  await settled();
+  const [, undo] = on.fileActions({ path: 'docs/new.md', label: '새 파일' }, { kind: 'new', runId: 'a', undone: false });
+  assert.equal(undo.label, '이름 바꾸기 되돌리기');
+  await undo.act();
+  assert.deepEqual(plain(calls.find(call => call[1]?.files)[1]), { runId: 'a', files: ['docs/new.md', 'docs/old.md'] });
+});
+
 // 되돌린 파일은 바뀐 파일의 목록에서 곧바로 빠지고 기록을 읽어야 돌아옵니다. 그사이 파일이 사라졌다 나타나며 초점도 잃었습니다.
 test('되돌린 직후 기록을 읽는 동안에는 보던 파일을 치우지 않는다', async t => {
   let answer;

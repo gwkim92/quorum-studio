@@ -4288,11 +4288,14 @@ async function fileDiff(run, path) {
 function fileActions(run, { path, label }, result) {
   const copy = run?.worktree && run.worktree !== room.workspace;
   const restorable = result?.runId && !result.changedSince && !running() && !sending;
+  // 이름을 바꾼 파일은 두 이름을 함께 되돌립니다. 새 이름만 되돌리면 어느 이름으로도 남지 않습니다.
+  const row = undoRecords.get(run?.id)?.found?.files.find(file => file.path === path);
+  const twin = !result?.undone && (row?.renamedFrom || row?.renamedTo);
   return [
     !copy && label !== '삭제' && result?.kind !== 'denied' && { label: '코드에서 열기', act: () => openInCode(path) },
     restorable && {
-      label: result.undone ? '이 파일 되돌리기 취소' : '이 파일만 되돌리기', apart: true,
-      act: () => restoreRunFiles(run, [path], { redo: result.undone }),
+      label: result.undone ? '이 파일 되돌리기 취소' : twin ? '이름 바꾸기 되돌리기' : '이 파일만 되돌리기', apart: true,
+      act: () => restoreRunFiles(run, [path, ...(twin ? [twin] : [])], { redo: result.undone }),
     },
   ].filter(Boolean);
 }

@@ -108,16 +108,28 @@ const together = rows => rows.filter(row => !row.renamedFrom || !row.twin || !ro
 // 서버가 가진 실행 기록(GET rollback)에서 되돌릴 수 있는 파일을 고릅니다. 에이전트가 바꿨다는 기록이 있는 파일만 미리 골라 둡니다.
 export function undoChoices({ files = [], unrecorded = [], commits = [], moved = false }) {
   const left = files.filter(file => !file.undone).map(file => ({
-    path: file.path, added: file.added, removed: file.removed, label: undoEffects[file.kind] || '', maybeMine: file.maybeMine,
+    path: file.path, added: file.added, removed: file.removed, label: undoEffects[file.kind] || '', maybeMine: file.maybeMine, renamedFrom: file.renamedFrom,
     checked: !file.maybeMine && !file.changedSince, disabled: Boolean(file.changedSince),
     note: file.changedSince ? '실행이 끝난 뒤 다시 바뀌어 되돌릴 수 없습니다.' : file.mixed ? '직접 고친 내용도 함께 되돌아갈 수 있습니다.' : '',
   }));
+  // 이름을 바꾼 파일은 두 이름을 함께 되돌립니다. 새 이름만 되돌리면 어느 이름으로도 남지 않으므로, 옛 이름을 되돌릴 수 없으면 골라 두지 않습니다.
+  for (const row of left) {
+    const old = row.renamedFrom && left.find(({ path }) => path === row.renamedFrom);
+    if (!old) continue;
+    if (old.disabled || row.disabled) {
+      row.checked = false;
+      continue;
+    }
+    const maybeMine = old.maybeMine && row.maybeMine;
+    Object.assign(old, { twin: row.path, maybeMine, checked: !maybeMine });
+    Object.assign(row, { twin: old.path, maybeMine, checked: !maybeMine, label: '이름 바꿈', note: `${old.path}에서 이름을 바꿨습니다. 두 파일을 함께 고릅니다.` });
+  }
   return {
     title: '되돌릴 파일 고르기', danger: true,
     lead: '고른 파일만 이 실행 전 내용으로 되돌립니다. 되돌린 뒤에도 ‘되돌리기 취소’로 다시 바꿀 수 있습니다.',
     groups: [
       maybeMineGroup(left.filter(file => file.maybeMine)),
-      { title: '이 실행이 바꾼 파일', files: left.filter(file => !file.maybeMine) },
+      { title: '이 실행이 바꾼 파일', files: together(left.filter(file => !file.maybeMine)) },
     ],
     notes: [
       unrecorded.length ? `이전 내용을 저장하지 못해 되돌릴 수 없는 파일: ${names(unrecorded)}` : '',

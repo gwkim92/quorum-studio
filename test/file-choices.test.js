@@ -22,6 +22,15 @@ test('실행 뒤에 다시 바뀐 파일은 고를 수 없고 까닭을 적는�
   assert.match(row.note, /다시 바뀌어/u);
 });
 
+test('이름을 바꾼 파일은 되돌릴 때도 두 이름을 함께 골라 둔다', () => {
+  const pair = (old, fresh) => undoChoices({ files: [file('new.md', { kind: 'add', renamedFrom: 'old.md', ...fresh }), file('old.md', { kind: 'delete', renamedTo: 'new.md', ...old }), file('src/a.js')] });
+  const choice = pair({ maybeMine: true });
+  assert.deepEqual(choice.groups[1].files.map(({ path, twin, checked }) => [path, twin, checked]), [['old.md', 'new.md', true], ['new.md', 'old.md', true], ['src/a.js', undefined, true]]);
+  assert.match(choice.groups[1].files[1].note, /old\.md에서 이름을 바꿨습니다/u);
+  assert.deepEqual(rows(pair({ maybeMine: true }, { maybeMine: true })).map(([, checked]) => checked), [false, false, true]);
+  assert.deepEqual(rows(pair({ changedSince: true })).slice(0, 2), [['new.md', false, false], ['old.md', false, true]], '옛 이름을 되돌릴 수 없으면 새 이름을 골라 두지 않는다');
+});
+
 // 여러 번에 걸쳐 바뀐 파일에는 에이전트가 고친 내용과 직접 고친 내용이 섞일 수 있습니다. 짝지은 기기의 요청에는 Mac의 확인 창이 이것을 말하는데, 이 화면은 알리지 않았습니다.
 test('직접 고친 내용까지 되돌아갈 수 있는 파일과, 실행 뒤에 바뀐 커밋을 알린다', () => {
   const choice = undoChoices({ files: [file('src/cart.js', { mixed: true }), file('src/button.js', { mixed: false }), file('src/late.js', { mixed: true, changedSince: true })], moved: true });
