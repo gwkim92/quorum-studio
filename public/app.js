@@ -4037,14 +4037,13 @@ function runTasksSummary(run) {
   }));
 }
 
-// Files that no commit takes until the user has agreed to their names.
-const undecidedPaths = status => (status.undecided || []).map(file => file.path);
-
-function confirmMerge(status, question) {
-  const paths = undecidedPaths(status);
-  const shown = paths.slice(0, 10).join('\n') + (paths.length > 10 ? `\n외 ${paths.length - 10}개` : '');
+// 병합해도 되는지 묻고, 요청에 더 보낼 것을 돌려줍니다. 새 숨김 파일은 사용자가 이름을 보고 동의해야 커밋합니다.
+function agreeToMerge(status, question) {
+  const paths = (status.undecided || []).map(file => file.path);
+  const shown = paths.slice(0, 30).join('\n') + (paths.length > 30 ? `\n외 ${paths.length - 30}개` : '');
   const asked = paths.length ? `\n\n로그인 정보나 개인 설정이 들어 있을 수 있는 파일도 함께 커밋합니다.\n${shown}` : '';
-  return window.confirm(`${status.worktreeBranch} 브랜치(${status.aheadCount}개 커밋)를 ${status.mainBranch}에 ${question}${asked}`);
+  const agreed = window.confirm(`${status.worktreeBranch} 브랜치(${status.aheadCount}개 커밋)를 ${status.mainBranch}에 ${question}${asked}`);
+  return agreed && (paths.length ? { commitFiles: paths } : {});
 }
 
 function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, viewerEl, isModal }) {
@@ -4150,11 +4149,12 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
           mergeBtn.disabled = false;
           return;
         }
-        if (!confirmMerge(status, '병합할까요?')) {
+        const agreed = agreeToMerge(status, '병합할까요?');
+        if (!agreed) {
           mergeBtn.disabled = false;
           return;
         }
-        const out = await api(route() + '/worktree-merge', { worktree: run.worktree, commitFiles: undecidedPaths(status) });
+        const out = await api(route() + '/worktree-merge', { worktree: run.worktree, ...agreed });
         if (out.room) room = out.room;
         await fetchGitInfo(room.id);
         render();
@@ -6957,10 +6957,11 @@ $('task-worktree-merge')?.addEventListener('click', async () => {
       statusText(statusEl, reason);
       return;
     }
-    if (!confirmMerge(status, '병합하고 작업 사본을 정리할까요?')) {
+    const agreed = agreeToMerge(status, '병합하고 작업 사본을 정리할까요?');
+    if (!agreed) {
       return;
     }
-    const out = await api(route() + '/worktree-merge', { worktree: task.worktree, cleanup: true, commitFiles: undecidedPaths(status) });
+    const out = await api(route() + '/worktree-merge', { worktree: task.worktree, cleanup: true, ...agreed });
     if (out.room) room = out.room;
     await fetchGitInfo(room.id);
     render();
