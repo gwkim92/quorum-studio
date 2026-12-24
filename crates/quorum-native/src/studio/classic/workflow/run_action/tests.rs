@@ -1031,6 +1031,52 @@ fn a_restored_session_does_not_advise_what_nobody_can_do_there() {
 }
 
 #[test]
+fn an_old_card_does_not_offer_an_unanswered_request_again() {
+    let on_the_old_card = |hint: &str, restored: bool| {
+        let lab = Lab::with_finding();
+        lab.edit(|room, _| {
+            let run = &mut room["nativeRun"];
+            run["error"] = json!("TASK_BLOCKED");
+            run["steps"][0]["status"] = json!("failed");
+            run["steps"][0]["blockedReason"] = json!("permission");
+            run["steps"][0]["errorDetail"] = json!(hint);
+            run["steps"][1]["status"] = json!("waiting");
+        });
+        let now = lab.view()["run"]["outcome"].take();
+        assert_eq!(now["cause"], "unanswered");
+        assert!(hint.ends_with(now["detail"].as_str().unwrap()), "{now}");
+        if restored {
+            lab.bring_back();
+        } else {
+            // Another edit has begun, so nobody goes on with this one.
+            lab.answer();
+            lab.edit(|room, _| room["nativeOpenRun"] = Value::Null);
+        }
+        let mut view = lab.view();
+        let entries = view["history"].as_array_mut().unwrap();
+        let entry = entries.iter_mut().find(|entry| entry["id"] == "first");
+        let result = entry.unwrap()["outcome"].take();
+        assert_eq!(result["cause"], "unanswered");
+        assert!(ids(&result["actions"]).is_empty());
+        result["detail"].clone()
+    };
+    for restored in [true, false] {
+        for next in [
+            "이어서 진행하면 같은 요청을 다시 표시합니다.",
+            "이어서 진행하면 에이전트가 필요할 때 다시 요청합니다.",
+        ] {
+            let hint = format!("확인 요청에 답이 없어 멈췄습니다. {next}");
+            assert_eq!(on_the_old_card(&hint, restored), Value::Null, "{next}");
+        }
+        let hint = "확인 요청에 답이 없어 멈췄습니다. GitHub 작업과 컴퓨터 사용은 이어서 진행할 때 쓸 수 없으니 새로 요청하세요.";
+        assert_eq!(
+            on_the_old_card(hint, restored),
+            "GitHub 작업과 컴퓨터 사용은 새로 요청하세요."
+        );
+    }
+}
+
+#[test]
 fn an_agent_names_the_buttons_as_the_screen_does() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../public/run-state.js");
     let screen = std::fs::read_to_string(path).unwrap();

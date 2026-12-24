@@ -813,6 +813,12 @@ pub(super) fn drop_undone(back: &Undone, out: &mut Value) -> usize {
 /// to do so back. The words of an agent stay as they are.
 pub(super) fn settle_advice(room: &Value, entry: &mut Value) {
     const GOING_ON: [&str; 4] = ["이어서 진행", "다시 반영", "다시 검토", "검토를 다시"];
+    if entry["outcome"]["cause"] == "unanswered" {
+        // The cause says it all. Only the way of going on stood below it.
+        let next = entry["outcome"]["detail"].as_str();
+        entry["outcome"]["detail"] = json!(next.and_then(integrations::ask_anew));
+        return;
+    }
     // Only the full record knows why the review stopped.
     let mut records = rows(&room["history"]).iter();
     let record = records.find(|record| record["id"] == entry["id"]);
