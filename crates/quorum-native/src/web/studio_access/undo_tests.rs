@@ -275,7 +275,8 @@ async fn nobody_is_asked_about_an_undo_that_cannot_happen() {
 
 #[tokio::test]
 async fn a_yes_counts_only_for_what_the_question_showed() {
-    let changes: [(fn(&Path), &str); 3] = [
+    type Change = fn(&Path);
+    let changes: [(Change, &str); 3] = [
         (
             |root| fs::write(root.join("a.js"), "mine\n").unwrap(),
             "mine\n",
