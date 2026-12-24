@@ -2,7 +2,10 @@
 //! answer that somebody gives at the Mac and read what was asked there.
 use super::{remote_policy::MAC, *};
 use crate::undo::{self, Touched};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 const DEVICE: &str = "0123456789abcdef0123456789abcdef";
 
@@ -16,7 +19,7 @@ struct Mac {
 impl Mac {
     /// A project with one commit and a session whose run has ended.
     fn new(files: &[&str]) -> Self {
-        MAC.set((false, Vec::new()));
+        MAC.take();
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let root = base.join("project");
@@ -44,7 +47,7 @@ impl Mac {
         for file in files {
             mac.write(file, "one\n");
         }
-        mac.git(&["init", "-q", "-b", "main"]);
+        git(&mac.root, &["init", "-q", "-b", "main"]);
         mac.commit("start");
         let workspace = json!(mac.root);
         mac.record(|data| {
@@ -77,20 +80,9 @@ impl Mac {
         self.data.join("native-rooms.json")
     }
 
-    fn git(&self, args: &[&str]) {
-        let done = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .current_dir(&self.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .output();
-        assert!(done.unwrap().status.success(), "{args:?}");
-    }
-
     fn commit(&self, message: &str) {
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-qm", message]);
+        git(&self.root, &["add", "-A"]);
+        git(&self.root, &["commit", "-qm", message]);
     }
 
     fn write(&self, file: &str, text: &str) {
@@ -130,6 +122,15 @@ impl Mac {
 
     /// What the device gets, and what was asked at the Mac for it.
     async fn send(&self, action: &str, body: Value) -> (u16, Value, Vec<String>) {
+        self.send_from(Arc::new(|| true), action, body).await
+    }
+
+    async fn send_from(
+        &self,
+        active: Active,
+        action: &str,
+        body: Value,
+    ) -> (u16, Value, Vec<String>) {
         let request = Request::builder()
             .method("POST")
             .uri(format!("/api/rooms/r/{action}"))
@@ -137,17 +138,32 @@ impl Mac {
             .header("content-type", "application/json")
             .body(Full::new(Bytes::from(body.to_string())))
             .unwrap();
-        let active: Active = Arc::new(|| true);
         let answer = dispatch(&self.app, request, DEVICE.into(), "Phone".into(), active).await;
         let status = answer.status().as_u16();
         let bytes = answer.into_body().collect().await.unwrap().to_bytes();
-        let asked = MAC.with_borrow_mut(|(_, asked)| std::mem::take(asked));
+        let asked = MAC.with_borrow_mut(|screen| std::mem::take(&mut screen.asked));
         (status, serde_json::from_slice(&bytes).unwrap(), asked)
     }
 }
 
+fn git(root: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output();
+    assert!(done.unwrap().status.success(), "{args:?}");
+}
+
 fn allow(answer: bool) {
-    MAC.with_borrow_mut(|mac| mac.0 = answer);
+    MAC.with_borrow_mut(|screen| screen.answer = answer);
+}
+
+/// This happens while the next question is open.
+fn meanwhile(change: impl FnOnce() + 'static) {
+    MAC.with_borrow_mut(|screen| screen.meanwhile = Some(Box::new(change)));
 }
 
 fn undo(files: &[&str]) -> Value {
@@ -255,6 +271,129 @@ async fn nobody_is_asked_about_an_undo_that_cannot_happen() {
         assert!(asked.is_empty(), "{asked:?}");
     }
     assert_eq!([mac.read("a.js"), mac.read("b.js")], ["two\n", "mine\n"]);
+}
+
+#[tokio::test]
+async fn a_yes_counts_only_for_what_the_question_showed() {
+    let changes: [(fn(&Path), &str); 3] = [
+        (
+            |root| fs::write(root.join("a.js"), "mine\n").unwrap(),
+            "mine\n",
+        ),
+        (|root| fs::remove_file(root.join("a.js")).unwrap(), ""),
+        (|root| git(root, &["commit", "-qam", "later"]), "two\n"),
+    ];
+    for (change, text) in changes {
+        let mac = Mac::new(&["a.js", "b.js"])
+            .step("two\n", &["a.js", "b.js"], &["a.js", "b.js"])
+            .await;
+        allow(true);
+        let root = mac.root.clone();
+        meanwhile(move || change(&root));
+        let (status, told, asked) = mac.send("rollback", undo(&["a.js"])).await;
+        assert_eq!((status, asked.len()), (409, 1), "{told}");
+        assert_eq!(told["code"], "STALE_RUN");
+        assert_eq!(
+            fs::read_to_string(mac.root.join("a.js")).unwrap_or_default(),
+            text
+        );
+    }
+    // What happens to the other files does not matter.
+    let mac = Mac::new(&["a.js", "b.js"])
+        .step("two\n", &["a.js", "b.js"], &["a.js", "b.js"])
+        .await;
+    allow(true);
+    let root = mac.root.clone();
+    meanwhile(move || fs::write(root.join("b.js"), "mine\n").unwrap());
+    let (status, told, _) = mac.send("rollback", undo(&["a.js"])).await;
+    assert_eq!(status, 200, "{told}");
+    assert_eq!([mac.read("a.js"), mac.read("b.js")], ["one\n", "mine\n"]);
+}
+
+#[tokio::test]
+async fn the_host_refuses_a_file_that_changed_after_the_last_look() {
+    let mac = Mac::new(&["a.js", "b.js"])
+        .step("two\n", &["a.js", "b.js"], &["a.js", "b.js"])
+        .await;
+    mac.write("b.js", "mine\n");
+    // As after a yes, without any look of the device channel.
+    let app = &mac.app;
+    let (body, none) = (undo(&["a.js", "b.js"]), None);
+    let answer = classic::Request {
+        last_event_id: None,
+        method: "POST",
+        path: "/api/rooms/r/rollback",
+        query: "",
+        range: "",
+        body: &body,
+        projects: app.projects.as_ref().unwrap(),
+        accounts: &app.accounts,
+        host: app.installed.as_ref().unwrap(),
+        pass: "studio.test",
+        key: "",
+        version: "asset",
+        active_device: none,
+    }
+    .serve()
+    .await;
+    assert_eq!(answer.status(), 409);
+    let bytes = answer.into_body().collect().await.unwrap().to_bytes();
+    let told: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(told["code"], "UNDO_CONFLICT");
+    assert_eq!([mac.read("a.js"), mac.read("b.js")], ["two\n", "mine\n"]);
+}
+
+#[tokio::test]
+async fn a_device_that_is_gone_hears_nothing_about_the_project() {
+    let mac = Mac::new(&["a.js", "b.js"])
+        .step("two\n", &["a.js", "b.js"], &["a.js", "b.js"])
+        .await;
+    mac.write("b.js", "mine\n");
+    allow(true);
+    let mut other = undo(&["a.js"]);
+    other["runId"] = json!("run-2");
+    let many = vec!["a-long-name.js".repeat(8); 1_000];
+    let many: Vec<_> = many.iter().map(String::as_str).collect();
+    let gone = "이 기기에서 사용할 수 없거나 Mac의 승인이 필요합니다.";
+    for body in [
+        undo(&["b.js"]),
+        undo(&["c.js"]),
+        undo(&[".env"]),
+        undo(&many),
+        other,
+    ] {
+        // It is there when the request comes in, and never after that.
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let once = move || first.swap(false, std::sync::atomic::Ordering::SeqCst);
+        let (status, told, asked) = mac.send_from(Arc::new(once), "rollback", body).await;
+        assert_eq!(status, 403);
+        assert_eq!(told, json!({"code":"LOCAL_REQUIRED","error":gone}));
+        assert!(asked.is_empty(), "{asked:?}");
+    }
+    // Gone while the question is open.
+    let here = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag = here.clone();
+    let active = Arc::new(move || flag.load(std::sync::atomic::Ordering::SeqCst));
+    meanwhile(move || here.store(false, std::sync::atomic::Ordering::SeqCst));
+    let (status, told, asked) = mac.send_from(active, "rollback", undo(&["a.js"])).await;
+    assert_eq!((status, asked.len()), (403, 1));
+    assert_eq!(told["error"], gone);
+    assert_eq!(mac.read("a.js"), "two\n");
+}
+
+#[tokio::test]
+async fn an_error_of_the_inner_look_brings_no_names_along() {
+    let list = json!({"code":"UNDO_NO_RECORD","paths":[{"path":"private.key"}],
+        "error":"남아 있지 않습니다. 해당 파일: private.key","blockedBy":"other"});
+    let answer = reply(409, "application/json", list.to_string());
+    let answer = looked_up(answer).await.unwrap_err();
+    assert_eq!(answer.status(), 409);
+    let bytes = answer.into_body().collect().await.unwrap().to_bytes();
+    let told: Value = serde_json::from_slice(&bytes).unwrap();
+    let code = "UNDO_NO_RECORD";
+    assert_eq!(told, json!({"error":errors::text(code),"code":code}));
+    let answer = reply(200, "application/json", r#"{"files":[]}"#);
+    assert_eq!(looked_up(answer).await.ok(), Some(json!({"files":[]})));
 }
 
 #[tokio::test]

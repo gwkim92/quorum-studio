@@ -33,6 +33,18 @@ fn refuse_as(code: &str, text: &str) -> Reply {
     let body = json!({"code":code,"error":text});
     reply(status, "application/json", body.to_string())
 }
+/// What this Mac has found out about an undo, or why it cannot tell. A device
+/// gets no more than the reason, since the answer for the page of the Mac can
+/// name files as well.
+async fn looked_up(answer: Reply) -> std::result::Result<Value, Reply> {
+    let known = answer.status().is_success();
+    let Ok(bytes) = answer.into_body().collect().await;
+    let told: Value = serde_json::from_slice(&bytes.to_bytes()).unwrap_or_default();
+    if known {
+        return Ok(told);
+    }
+    Err(told["code"].as_str().map_or_else(reject, classic::fail))
+}
 fn asset(path: &str, id: &str) -> Option<Reply> {
     let js = "text/javascript; charset=utf-8";
     if let Some(module) = classic_source(path) {
@@ -122,6 +134,9 @@ where
     if !active() || device_id.len() != 32 || !device_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return reject();
     }
+    // Reading, looking and asking take time. A device that is gone by then
+    // hears nothing about the project.
+    let tell = |answer: Reply| if active() { answer } else { reject() };
     let path = req.uri().path().to_string();
     let get = req.method() == "GET";
     if get {
@@ -191,9 +206,9 @@ where
         let Ok(buf) = Limited::new(req.into_body(), limit).collect().await else {
             // All that can be long in an undo is its list of files.
             if path.ends_with("/rollback") {
-                return refuse(remote_policy::too_many(false));
+                return tell(refuse(remote_policy::too_many(false)));
             }
-            return classic::fail("SIZE");
+            return tell(classic::fail("SIZE"));
         };
         match serde_json::from_slice::<Value>(&buf.to_bytes()) {
             Ok(v) if v.is_object() => v,
@@ -224,21 +239,16 @@ where
     let known = if run.is_none() {
         classic::workflow::said(projects, &path, &body)
     } else if let Some(text) = remote_policy::only_on_the_mac(&path, &body) {
-        return refuse(&text);
+        return tell(refuse(&text));
     } else {
         // The person at the Mac has to know what the undo takes along. The
         // device only gets to know why it is not possible.
-        let list = serve("GET", changed.as_str(), &none).await;
-        if !list.status().is_success() {
-            return list;
-        }
-        let list = list.into_body().collect().await;
-        let list = list.map(|bytes| serde_json::from_slice::<Value>(&bytes.to_bytes()));
-        let Ok(Ok(list)) = list else {
-            return reject();
+        let list = match looked_up(serve("GET", changed.as_str(), &none).await).await {
+            Ok(list) => list,
+            Err(answer) => return tell(answer),
         };
         if let Some((code, text)) = remote_policy::impossible(&body, &list) {
-            return refuse_as(code, &text);
+            return tell(refuse_as(code, &text));
         }
         list
     };
@@ -246,13 +256,21 @@ where
         || remote_policy::authorize(method, &path, &query, &body, &known, &name).await)
     {
         let text = remote_policy::only_on_the_mac(&path, &body);
-        return text.map_or_else(reject, |text| refuse(&text));
+        return tell(text.map_or_else(reject, |text| refuse(&text)));
+    }
+    if run.is_some() {
+        // The question can stay open for a while, and its answer only counts
+        // for what it said.
+        match looked_up(serve("GET", changed.as_str(), &none).await).await {
+            Ok(now) if remote_policy::unchanged(&body, &known, &now) => {}
+            Ok(_) => return tell(classic::fail("STALE_RUN")),
+            Err(answer) => return tell(answer),
+        }
     }
     if !active() {
         return reject();
     }
-    let answer = serve(method, query.as_str(), &body).await;
-    if active() { answer } else { reject() }
+    tell(serve(method, query.as_str(), &body).await)
 }
 
 #[cfg(test)]

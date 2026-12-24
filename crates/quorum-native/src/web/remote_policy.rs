@@ -145,6 +145,14 @@ pub(super) fn impossible(body: &Value, list: &Value) -> Option<(&'static str, St
     })
 }
 
+/// Whether a second look finds the chosen files as the question told of them.
+pub(super) fn unchanged(body: &Value, shown: &Value, now: &Value) -> bool {
+    let redo = body["redo"] == true;
+    let same = |path: &&str| undoable(shown, path, redo) == undoable(now, path, redo);
+    shown["moved"] == now["moved"]
+        && picked(&body["files"]).is_some_and(|files| files.iter().all(same))
+}
+
 /// All files of an undo as its question shows them, each in a row of its own,
 /// and what the person at this Mac has to know about them. None if this Mac
 /// does not know one of them.
@@ -469,20 +477,31 @@ pub(super) async fn authorize(
     }
 }
 
-// Tests have nobody at a screen. They set the answer and read the questions.
+/// Tests have nobody at a screen. They set the answer, read the questions and
+/// let something happen while one is open.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Screen {
+    pub(super) answer: bool,
+    pub(super) asked: Vec<String>,
+    pub(super) meanwhile: Option<Box<dyn FnOnce()>>,
+}
+
 #[cfg(test)]
 thread_local! {
-    pub(super) static MAC: std::cell::RefCell<(bool, Vec<String>)> = const {
-        std::cell::RefCell::new((false, Vec::new()))
-    };
+    pub(super) static MAC: std::cell::RefCell<Screen> = std::cell::RefCell::default();
 }
 
 #[cfg(test)]
 async fn confirm(prompt: &str) -> bool {
-    MAC.with_borrow_mut(|(answer, asked)| {
-        asked.push(prompt.to_owned());
-        *answer
-    })
+    let meanwhile = MAC.with_borrow_mut(|screen| {
+        screen.asked.push(prompt.to_owned());
+        screen.meanwhile.take()
+    });
+    if let Some(change) = meanwhile {
+        change();
+    }
+    MAC.with_borrow(|screen| screen.answer)
 }
 
 #[cfg(all(not(test), not(target_os = "macos")))]
