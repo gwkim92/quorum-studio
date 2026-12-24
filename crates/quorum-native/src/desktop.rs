@@ -15,7 +15,7 @@ pub(crate) async fn typed_permission(path: &std::path::Path) -> Result<bool> {
     let source = r#"on run argv
     activate
     set thePath to item 1 of argv
-    set prompt to "이 Mac의 쿠우룸에 작업 폴더를 연결할까요?" & return & return & thePath & return & return & "편집을 허용하면 파일을 바꾸고 터미널 명령을 실행할 수 있습니다."
+    set prompt to "이 Mac의 합류에 작업 폴더를 연결할까요?" & return & return & thePath & return & return & "편집을 허용하면 파일을 바꾸고 터미널 명령을 실행할 수 있습니다."
     return button returned of (display dialog prompt buttons {"취소","편집 허용","읽기 전용"} default button "읽기 전용" cancel button "취소" with title "Quorum Studio")
 end run"#;
     let choice = dialog_with_args(source, &[path.to_str().ok_or("PROJECT_MISSING")?]).await?;
@@ -95,7 +95,7 @@ pub async fn window(url: &str) {
     let _=dialog(&format!(r#"open location "{url}"
 with timeout of 2147483 seconds
     repeat
-        set choice to button returned of (display dialog "브라우저에서 쿠우룸이 실행 중입니다. 종료하면 진행 중인 요청을 중단합니다." buttons {{"다시 열기", "종료"}} with title "Quorum Native")
+        set choice to button returned of (display dialog "브라우저에서 합류가 실행 중입니다. 종료하면 진행 중인 요청을 중단합니다." buttons {{"다시 열기", "종료"}} with title "Quorum Native")
         if choice is "종료" then exit repeat
         open location "{url}"
     end repeat

@@ -185,7 +185,7 @@ fn pairing_page(projects: &Projects, query: &str) -> Reply {
     let error = if query.is_empty() {
         ""
     } else {
-        r#"<p class="form-error" role="alert">연결 코드가 만료되었거나 이미 사용되었습니다. 맥에서 새 QR 코드를 생성하세요.</p>"#
+        r#"<p class="form-error" role="alert">연결 코드가 만료되었거나 이미 사용되었습니다. Mac에서 새 QR 코드를 만드세요.</p>"#
     };
     let page = include_str!("pair.html")
         .replace("${appVersion}", markdown::version())
@@ -1003,6 +1003,19 @@ mod tests {
         let text = std::str::from_utf8(&bytes).unwrap();
         assert!(!text.contains("private"));
         assert!(text.contains("검증") && text.contains("ok"));
+    }
+
+    #[tokio::test]
+    async fn an_old_pairing_code_names_the_place_of_the_next_one() {
+        let page = async |query: &str| {
+            let reply = pairing_page(&Projects::installed(), query);
+            let bytes = reply.into_body().collect().await.unwrap().to_bytes();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+        let error = "Mac에서 새 QR 코드를 만드세요.";
+        assert!(!page("").await.contains(error));
+        let old = page("code=0123456789ab").await;
+        assert!(old.contains(error) && !old.contains("맥에서"));
     }
 
     #[test]
