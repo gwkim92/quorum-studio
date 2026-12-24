@@ -54,7 +54,15 @@ fn a_file_outside_of_the_project_is_not_deleted_silently() {
             // The history of the project
             "rm -rf .git",
             "rm -rf lib/.git/",
+            "rm -rf .git/objects",
+            "rm .git/index",
+            "find .git/objects -delete",
+            "find .git -name '*.pack' -delete",
             "mv .git /tmp/x",
+            // Everything that a list names
+            "git ls-files | xargs rm",
+            "git ls-files -z | xargs -0 rm -f",
+            "rg --files | xargs rm",
             // Inside of a program
             "perl -e 'use File::Path; rmtree(\"/\")'",
             "python3 -c \"import shutil;shutil.rmtree('/')\"",
@@ -142,6 +150,18 @@ fn what_others_see_waits_for_the_user() {
             "helm upgrade x y",
             "ansible-playbook site.yml",
             "docker buildx build --push -t a/b .",
+            "mvn clean deploy",
+            "./mvnw -B -DskipTests clean deploy",
+            "gradle clean publish",
+            "./gradlew :lib:build :lib:publish",
+            "deno publish",
+            "python3 setup.py upload",
+            "python setup.py sdist bdist_wheel upload",
+            "npx gh-pages -d dist",
+            "railway up",
+            "gem yank x -v 1.0.0",
+            "aws logs delete-log-group --log-group-name x",
+            "aws logs put-retention-policy --log-group-name x",
         ],
     );
     all_are(
@@ -168,6 +188,42 @@ fn what_others_see_waits_for_the_user() {
             "fastlane test",
             "helm template x",
             "ansible-playbook --check site.yml",
+            "mvn clean package",
+            "mvn -q -pl app test",
+            "gradle clean build",
+            "deno publish --dry-run",
+            "deno task deploy:check",
+            "python3 setup.py sdist",
+            "railway logs",
+            "gem list",
+            "aws logs describe-log-groups",
+            "aws logs tail x",
+        ],
+    );
+}
+
+#[test]
+fn the_data_of_a_container_is_not_deleted_silently() {
+    all_are(
+        &Ok(Care::Ask),
+        &[
+            "docker volume rm data",
+            "docker volume prune -f",
+            "docker compose down -v",
+            "docker compose down --volumes",
+            "docker system prune --volumes -f",
+            "podman volume rm data",
+        ],
+    );
+    all_are(
+        &Ok(Care::Usual),
+        &[
+            "docker volume ls",
+            "docker volume create data",
+            "docker compose down",
+            "docker system df -v",
+            "docker rm web",
+            "docker compose logs web",
         ],
     );
 }

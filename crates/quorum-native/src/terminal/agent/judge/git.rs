@@ -5,6 +5,7 @@ use super::roles::Role::{
     self, Choice, Command, File, ForEach, Joined, Name, Other, Script, Setting, Text,
 };
 use super::roles::{Options, Program, SEARCH, SEARCH_LETTERS, Taken};
+use super::shell::UNKNOWN;
 use super::{Care, Judged};
 
 /// Options in front of the action.
@@ -250,6 +251,7 @@ fn action_effects(action: &str, words: &[&str]) -> Judged {
         },
         "clean" if !words.contains(&"--dry-run") && !letter('n') => Rule::LosesWork.on("git clean"),
         "credential" => Rule::Login.on("git credential"),
+        "config" if only_reads_a_setting(words) => return Ok(Care::Usual),
         "config" => return Ok(Care::Ask),
         "grep" => return Ok(Care::Usual),
         "lfs" if words.first().is_some_and(|word| LFS_USUAL.contains(word)) => {
@@ -276,6 +278,34 @@ fn action_effects(action: &str, words: &[&str]) -> Judged {
         _ => return Ok(Care::Usual),
     };
     Err(refused)
+}
+
+/// Whether `git config` shows one value that is no login, or only the names of
+/// the settings. A name alone reads, a name with a value writes.
+fn only_reads_a_setting(words: &[&str]) -> bool {
+    const PLACES: &[&str] = &[
+        "--global",
+        "--local",
+        "--show-origin",
+        "--show-scope",
+        "--system",
+    ];
+    const READ: &[&str] = &["--get", "--get-all", "get"];
+    // The rest can hold a login, name a program or lead to another file.
+    const SHOWN: &[&str] = &[
+        "branch.", "core.", "init.", "pull.", "push.", "remote.", "user.",
+    ];
+    let words: Vec<_> = words.iter().filter(|word| !PLACES.contains(word)).collect();
+    let key = match words[..] {
+        [list, names] | [names, list] if *names == "--name-only" => {
+            return matches!(*list, "--list" | "-l" | "list");
+        }
+        [key] => key,
+        [read, key] if READ.contains(read) => key,
+        _ => return false,
+    };
+    let key = key.to_ascii_lowercase();
+    SHOWN.iter().any(|start| key.starts_with(start)) && !key.contains(UNKNOWN)
 }
 
 /// Whether `git reset` stays at the commit, so that it only takes back what

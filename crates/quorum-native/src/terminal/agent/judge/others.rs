@@ -104,7 +104,14 @@ const ASK: &[(&str, &[&str])] = &[
     ("age", &["--decrypt", "-d"]),
     ("ansible-playbook", &[]),
     ("ansible-vault", &["decrypt", "edit", "view"]),
-    ("aws", &["--with-decryption"]),
+    (
+        "aws",
+        &[
+            "--with-decryption",
+            "aws_secret_access_key",
+            "aws_session_token",
+        ],
+    ),
     ("bw", &["export", "get", "list", "unlock"]),
     ("doppler", &["secrets"]),
     ("eas", &["submit", "update"]),
@@ -112,6 +119,8 @@ const ASK: &[(&str, &[&str])] = &[
         "fastlane",
         &["beta", "deliver", "deploy", "pilot", "release", "supply"],
     ),
+    ("gem", &["owner", "yank"]),
+    ("gh-pages", &[]),
     ("goreleaser", &["release"]),
     (
         "gpg",
@@ -124,6 +133,7 @@ const ASK: &[(&str, &[&str])] = &[
     ("helm", &["install", "rollback", "uninstall", "upgrade"]),
     ("infisical", &["export", "secrets"]),
     ("np", &[]),
+    ("nx", &["release"]),
     ("op", &["document", "inject", "item", "read"]),
     ("pass", &["-c", "show"]),
     ("pulumi", &["--show-secrets"]),
@@ -131,6 +141,7 @@ const ASK: &[(&str, &[&str])] = &[
     ("semantic-release", &[]),
     ("sops", &["--decrypt", "-d", "decrypt"]),
     ("stripe", &["config"]),
+    ("surge", &[]),
     ("vault", &["kv", "login", "read", "token"]),
 ];
 /// With these nothing leaves the computer.
@@ -160,7 +171,9 @@ const REMOTE: &[(&str, usize)] = &[
     ("kubectl", 1),
     ("netlify", 1),
     ("pulumi", 1),
+    ("railway", 1),
     ("serverless", 1),
+    ("sls", 1),
     ("sst", 1),
     ("tea", 2),
     ("terraform", 1),
@@ -170,9 +183,16 @@ const REMOTE: &[(&str, usize)] = &[
 ];
 /// What they do without changing anything there.
 const LOOKS: &[&str] = &[
-    "build", "checkout", "clone", "describe", "dev", "diff", "explain", "fmt", "get", "help",
-    "init", "list", "logs", "ls", "plan", "show", "status", "synth", "validate", "version", "view",
-    "whoami",
+    "build", "checkout", "clone", "describe", "dev", "diff", "explain", "filter", "fmt", "get",
+    "head", "help", "init", "list", "logs", "ls", "plan", "read", "show", "status", "synth",
+    "tail", "validate", "version", "view", "whoami",
+];
+/// Where such a word names a group of actions or does more, as in
+/// `aws logs delete-log-group` and `az acr build`.
+const NO_LOOKS: &[(&str, &[&str])] = &[
+    ("aws", &["logs"]),
+    ("az", &["build", "plan"]),
+    ("gcloud", &["logs"]),
 ];
 /// Actions of the GitHub tool that change nothing on GitHub.
 const GITHUB_READS: &[&str] = &[
@@ -183,13 +203,53 @@ const HANDS_OVER: &[&str] = &["deploy", "publish", "push", "unpublish", "upload"
 /// Known programs that do so, and how many words name an action, as in
 /// `docker image push`.
 const SENDERS: &[(&str, usize)] = &[
+    ("dart", 2),
+    ("deno", 1),
     ("docker", 2),
     ("dotnet", 2),
+    ("flutter", 2),
     ("gem", 1),
     ("pod", 2),
     ("podman", 2),
     ("prisma", 2),
     ("supabase", 2),
+];
+
+/// Programs that take any number of actions at once, as in
+/// `mvn clean deploy`, and their options with a value.
+const SEVERAL: &[(&str, &[&str])] = &[
+    ("cap", &[]),
+    ("gradle", GRADLE),
+    ("gradlew", GRADLE),
+    ("mvn", MAVEN),
+    ("mvnw", MAVEN),
+    ("rake", &["-f", "-I", "-r"]),
+    ("sbt", &[]),
+];
+const GRADLE: &[&str] = &[
+    "--exclude-task",
+    "--init-script",
+    "--project-dir",
+    "--tests",
+    "-I",
+    "-P",
+    "-b",
+    "-c",
+    "-g",
+    "-p",
+    "-x",
+];
+const MAVEN: &[&str] = &[
+    "--activate-profiles",
+    "--file",
+    "--projects",
+    "--settings",
+    "-P",
+    "-T",
+    "-f",
+    "-pl",
+    "-rf",
+    "-s",
 ];
 
 /// None if nothing here is about this program.
@@ -200,7 +260,11 @@ pub(super) fn of(name: &str, args: &[&str]) -> Option<Judged> {
     if PACKAGE_MANAGERS.contains(&name) {
         return Some(package(name, args));
     }
-    if name.starts_with("docker-credential-") || shows_or_hands_over(name, args) {
+    if name.starts_with("docker-credential-")
+        || shows_or_hands_over(name, args)
+        || releases(name, args)
+        || drops_data(name, args)
+    {
         return Some(Ok(Care::Ask));
     }
     let words = operands(args, &[]);
@@ -210,8 +274,12 @@ pub(super) fn of(name: &str, args: &[&str]) -> Option<Judged> {
     };
     let asks = match length(REMOTE) {
         Some(length) => {
+            let others = NO_LOOKS.iter().find(|(program, _)| *program == name);
+            let others = others.map_or(&[][..], |(_, words)| words);
             // `aws ec2 describe-instances`
-            let looks = |word: &&str| LOOKS.contains(&word.split('-').next().unwrap_or(word));
+            let looks = |word: &&str| {
+                LOOKS.contains(&word.split('-').next().unwrap_or(word)) && !others.contains(word)
+            };
             let help = |arg: &&str| matches!(*arg, "-h" | "--help" | "--version");
             let changes = !words.iter().take(length).any(looks) && !args.iter().any(help);
             let names = name == "kubectl" && shows_only_names(args);
@@ -219,13 +287,54 @@ pub(super) fn of(name: &str, args: &[&str]) -> Option<Judged> {
         }
         None => {
             let strange = roles::of(name, args).later == Later::Perhaps;
-            let length = length(SENDERS).unwrap_or(usize::from(strange));
+            let known = length(SENDERS);
+            let length = known.unwrap_or(usize::from(strange));
             let mut action = words.iter().take(length);
-            action.any(|word| HANDS_OVER.contains(word))
+            let only_tries = known.is_some() && args.contains(&"--dry-run");
+            action.any(|word| HANDS_OVER.contains(word)) && !only_tries
                 || length > 1 && (args.contains(&"--push") || is_about_logins(&words))
         }
     };
     asks.then_some(Ok(Care::Ask))
+}
+
+/// `mvn clean deploy`, `gradle :lib:publish` and `python setup.py upload`
+fn releases(name: &str, args: &[&str]) -> bool {
+    if roles::is_python(name) {
+        let mut args = args.iter().skip_while(|arg| !arg.ends_with("setup.py"));
+        return args.any(|arg| matches!(*arg, "register" | "upload"));
+    }
+    let Some((_, values)) = SEVERAL.iter().find(|(program, _)| *program == name) else {
+        return false;
+    };
+    let mut args = args.iter();
+    let mut found = false;
+    while let Some(arg) = args.next() {
+        if values.contains(arg) {
+            args.next();
+        } else if !arg.starts_with('-') && !arg.contains('=') {
+            found |= arg.split(':').any(|part| {
+                // `publishToMavenLocal` and `publishLocal` stay here.
+                let here = part.ends_with("Local") || part == "publishM2";
+                let action = ["deploy", "publish", "upload"];
+                let sends = action.iter().any(|action| part.starts_with(action));
+                sends && !here || matches!(part, "release" | "site-deploy")
+            });
+        }
+    }
+    found
+}
+
+/// The data of a container is nowhere else.
+fn drops_data(name: &str, args: &[&str]) -> bool {
+    if !matches!(name, "docker" | "docker-compose" | "nerdctl" | "podman") {
+        return false;
+    }
+    let has = |word: &str| args.contains(&word);
+    let volumes = has("-v") || has("--volumes");
+    has("volume") && (has("rm") || has("remove") || has("prune"))
+        || volumes && (has("down") && (has("compose") || name == "docker-compose"))
+        || has("--volumes") && has("system") && has("prune")
 }
 
 fn shows_or_hands_over(name: &str, args: &[&str]) -> bool {

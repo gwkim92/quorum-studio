@@ -198,6 +198,7 @@ fn script(text: &str, scene: &Scene) -> Judged {
         return Err(Rule::Downloaded.on(&shell));
     }
     let mut judge = Judge::new(scene, &read.commands);
+    judge.ask_if(deletes::takes_a_whole_list(&read.commands));
     let outputs = output::of_all(&read.commands, scene.output);
     for (command, output) in read.commands.iter().zip(outputs) {
         judge.command(command, output)?;

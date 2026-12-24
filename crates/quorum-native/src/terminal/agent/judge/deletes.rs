@@ -2,10 +2,14 @@
 //! ordinary work. Outside of it nobody can undo it.
 use super::super::refusal::Rule;
 use super::places::steps;
-use super::shell::UNKNOWN;
-use super::{Care, Judged};
+use super::shell::{self, Command, UNKNOWN};
+use super::{Care, Judged, written};
 
 const DELETE: &[&str] = &["rm", "rmdir", "shred", "srm", "trash", "unlink"];
+/// Programs that hand over a list of names as they get it.
+const HAND_ON: &[&str] = &["cat", "sort", "tee", "tr", "uniq"];
+/// Options with which a search names some of the files only.
+const SOME: &[&str] = &["--glob", "--iglob", "--type", "-e", "-g", "-t"];
 /// Tests with which `find` chooses some of the files in its folders.
 const CHOOSE: &[&str] = &[
     "-empty", "-iname", "-ipath", "-mmin", "-mtime", "-name", "-path", "-regex", "-size",
@@ -92,6 +96,45 @@ fn found(args: &[&str], folder: &str) -> Judged {
     Ok(care)
 }
 
+/// `git ls-files | xargs rm` and `rm $(ls)`: whether a list that nobody has
+/// narrowed tells what goes.
+pub(super) fn takes_a_whole_list(commands: &[Command]) -> bool {
+    let mut start = 0;
+    commands.iter().enumerate().any(|(at, command)| {
+        if !command.piped {
+            start = at;
+        }
+        let program = written::innermost(command).map(|(name, _)| name);
+        if !program.is_some_and(|name| DELETE.contains(&name.as_str())) {
+            return false;
+        }
+        let whole = |commands: &[Command]| !commands.is_empty() && commands.iter().all(names_all);
+        let mut inner = command.words.iter().flat_map(|word| &word.inner);
+        whole(&commands[start..at])
+            || inner.any(|inner| whole(&shell::read(&inner.text).unwrap_or_default().commands))
+    })
+}
+
+fn names_all(command: &Command) -> bool {
+    let Some((name, args)) = written::innermost(command) else {
+        return false;
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let has = |option: &&str| args.iter().any(|arg| arg.starts_with(option));
+    let mut words = operands(&args);
+    let mut everything = || words.all(|word| matches!(word.trim_end_matches('/'), "." | "*"));
+    match name.as_str() {
+        "fd" | "ls" => everything() && !SOME.iter().any(|option| has(option)),
+        "find" => found(&[&args[..], &["-delete"]].concat(), "") != Ok(Care::Usual),
+        // Files that Git does not know are nowhere else.
+        "git" if args.first() == Some(&"ls-files") => {
+            has(&"-o") || has(&"--others") || operands(&args[1..]).next().is_none()
+        }
+        "rg" => has(&"--files") && everything() && !SOME.iter().any(|option| has(option)),
+        _ => HAND_ON.contains(&name.as_str()),
+    }
+}
+
 fn moved(args: &[&str], folder: &str) -> Care {
     let words: Vec<_> = operands(args).collect();
     // The last word tells where it goes, unless an option does.
@@ -161,6 +204,8 @@ fn place_of(path: &str) -> Place {
     }
     let below = below_temporary(path);
     let all = steps(path);
+    // A lock that a stopped command has left is nothing to keep.
+    let history = all.contains(&".git") && !path.ends_with(".lock");
     let first = steps(below.unwrap_or(path)).first().copied();
     let first = first.unwrap_or_default();
     match below {
@@ -170,7 +215,7 @@ fn place_of(path: &str) -> Place {
         _ if first.starts_with(UNKNOWN) => Place::Unknown,
         // `/tmp/*`
         Some(_) => Place::Outside,
-        None if all.last() == Some(&".git") => Place::History,
+        None if history => Place::History,
         None if all.iter().any(|step| named(step)) => Place::Inside,
         None => Place::Whole,
     }
