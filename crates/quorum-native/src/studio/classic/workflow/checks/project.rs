@@ -52,7 +52,7 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
 pub(crate) struct Hindrance {
     pub(crate) cause: &'static str,
     pub(crate) reason: String,
-    /// The host has not tried it, so its permission still helps.
+    /// The host has no answer yet, so its permission still helps.
     pub(super) untried: bool,
 }
 
@@ -91,6 +91,19 @@ impl Hindrance {
         Self {
             cause: "tests_unavailable",
             reason: "코덱이 읽기 전용 셸에서 실행했지만 통과하지 못했습니다.".into(),
+            untried: true,
+        }
+    }
+
+    /// The result belongs to other versions of these files.
+    pub(crate) fn moved(files: impl IntoIterator<Item = String>) -> Self {
+        let files: Vec<_> = files.into_iter().take(3).collect();
+        Self {
+            cause: "source_changed",
+            reason: format!(
+                "검사하는 동안이나 그 뒤에 {} 파일이 바뀌었습니다.",
+                files.join(", ")
+            ),
             untried: true,
         }
     }

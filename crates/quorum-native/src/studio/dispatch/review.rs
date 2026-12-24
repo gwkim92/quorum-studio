@@ -233,7 +233,8 @@ impl Attempt<'_> {
                 break;
             }
             if let Some(files) = self.unchecked(cache, proofs, &now) {
-                if !self.repeat_project_check(cache, proofs, &files).await? {
+                let repeated = self.repeat_project_check(cache, proofs, &now, &files);
+                if !repeated.await? {
                     break;
                 }
             }
@@ -283,8 +284,11 @@ impl Attempt<'_> {
         }
         .drift();
         let restart = workflow::review_can_restart(run, step);
+        // What the check always writes would move during the next review, too.
+        let record = run_record(self.shared, self.id)?;
+        let helps = !workflow::always_written(&record, &moved.others);
         match drift {
-            Drift::Elsewhere(files) if !stands && restart => {
+            Drift::Elsewhere(files) if !stands && restart && helps => {
                 *outcome = ReviewOutcome::Again(files);
             }
             Drift::Caught(files) => {

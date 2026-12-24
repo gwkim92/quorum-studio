@@ -356,6 +356,10 @@ impl Review<'_> {
             self.proofs.expired_for(),
         );
         note(
+            "검사할 때마다 새로 쓰는 파일이라서 변경을 비교하지 않았습니다",
+            Ground::of(self.run).written(),
+        );
+        note(
             "Git이 없는 프로젝트라서 생성 폴더의 변경은 비교하지 않았습니다",
             &words(rows(&self.step["reviewStats"]["leftOut"])),
         );

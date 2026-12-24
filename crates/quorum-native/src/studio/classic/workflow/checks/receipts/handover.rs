@@ -7,25 +7,30 @@ use crate::terminal::Checked;
 pub(crate) struct Handover {
     pub(crate) command: String,
     pub(crate) checked: Checked,
-    // The checkout that the result belongs to.
-    pub(crate) state: Arc<SourceState>,
-    // Files that moved while the check ran.
-    pub(crate) moved: BTreeSet<String>,
+    pub(crate) ran: Ran,
     origin: Origin,
 }
 
+/// The project around one execution of a check.
+pub(crate) struct Ran {
+    /// The checkout that the result belongs to.
+    pub(crate) state: Arc<SourceState>,
+    /// The checkout as the check left it.
+    pub(crate) left: Arc<SourceState>,
+    /// Nobody saved a file while the check ran.
+    pub(crate) settled: bool,
+    /// Files that moved while the check ran.
+    pub(crate) moved: BTreeSet<String>,
+    /// Files that somebody saved during the execution before this one.
+    pub(crate) repeated_for: BTreeSet<String>,
+}
+
 impl Handover {
-    pub(crate) fn of_host(
-        command: String,
-        checked: Checked,
-        state: Arc<SourceState>,
-        moved: BTreeSet<String>,
-    ) -> Self {
+    pub(crate) fn of_host(command: String, checked: Checked, ran: Ran) -> Self {
         Self {
             command,
             checked,
-            state,
-            moved,
+            ran,
             origin: Origin::Host,
         }
     }
@@ -47,8 +52,13 @@ impl Handover {
                 output: String::new(),
                 missed: None,
             },
-            state,
-            moved: BTreeSet::new(),
+            ran: Ran {
+                left: state.clone(),
+                state,
+                settled: true,
+                moved: BTreeSet::new(),
+                repeated_for: BTreeSet::new(),
+            },
             origin: Origin::Agent,
         }
     }
@@ -86,11 +96,11 @@ impl ReviewProofs {
         let Handover {
             command,
             checked,
-            state,
-            moved,
+            ran,
             origin,
         } = given;
-        self.note_noise(moved);
+        self.note_noise(&ran.moved);
+        self.note_repeat(&ran.repeated_for);
         let Some(check) = self.ids.first().cloned() else {
             return Ok(Value::Null);
         };
@@ -104,7 +114,7 @@ impl ReviewProofs {
             receipt: self.known_as(command),
             origin: *origin,
         };
-        let stamp = self.stamp(&target, state);
+        let stamp = self.stamp(&target, &ran.state);
         let mut result = json!({"command":command,"ok":checked.exit == Some(0),
             "exitCode":checked.exit,"truncated":checked.truncated});
         if let Some(missed) = &checked.missed {

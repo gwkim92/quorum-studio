@@ -2,17 +2,14 @@
 use super::*;
 use crate::terminal::{Checked, Terminal};
 use std::time::Duration;
-use workflow::{Before, Ground, Handover, Hindrance, Moved, Offer, Recalled, Unrun};
+use workflow::{Before, Ground, Handover, Hindrance, Moved, Offer, Ran, Recalled, Unrun};
 
 pub(super) struct Measured {
     /// As it is stored with the run.
     pub(super) result: Value,
     checked: Checked,
-    // The checkout that the result belongs to.
-    pub(super) state: Option<Arc<SourceState>>,
-    // Nobody saved a file while the check ran.
-    settled: bool,
-    moved: Files,
+    // Nothing if the checkout could not be read before and after the check.
+    ran: Option<Ran>,
 }
 
 impl Measured {
@@ -20,10 +17,18 @@ impl Measured {
         self.result["ok"] == true
     }
 
+    pub(super) fn settled(&self) -> bool {
+        self.ran.as_ref().is_none_or(|ran| ran.settled)
+    }
+
+    pub(super) fn state(&self) -> Option<&SourceState> {
+        self.ran.as_ref().map(|ran| ran.state.as_ref())
+    }
+
     /// The next run then knows what was open before it, without a check of its
     /// own.
     pub(super) fn remember(&self, shared: &Shared, id: &str) -> Result<()> {
-        let Some(state) = self.state.as_ref().filter(|_| self.settled) else {
+        let Some(state) = self.state().filter(|_| self.settled()) else {
             return Ok(());
         };
         let command = self.result["command"].as_str().unwrap_or_default();
@@ -41,13 +46,11 @@ impl Measured {
     pub(super) fn hand_over(self, cache: &ReviewCache, run: &Value) -> Value {
         let command = self.result["command"].as_str().unwrap_or_default();
         let command = command.to_owned();
-        let offer = match self.state {
-            Some(state) => Offer::Measured(Arc::new(Handover::of_host(
-                command,
-                self.checked,
-                state,
-                self.moved,
-            ))),
+        let offer = match self.ran {
+            Some(ran) => {
+                let given = Handover::of_host(command, self.checked, ran);
+                Offer::Measured(Arc::new(given))
+            }
             None => Offer::Unrun(Unrun {
                 command,
                 hindrance: Some(Hindrance::unknown()),
@@ -164,10 +167,20 @@ impl<'a> OwnCheck<'a> {
     /// moved earlier may move on: the check passes with each version of it.
     pub(super) async fn measure(&self, earlier: &Files) -> Result<Measured> {
         let first = self.once(earlier).await?;
-        if !first.passed() || first.settled {
+        let Some(ran) = first.ran.as_ref().filter(|ran| !ran.settled) else {
+            return Ok(first);
+        };
+        let mut again = self.once(&ran.moved).await?;
+        // A failure is not over because somebody changed its test.
+        let changed = ran.moved.iter().any(|path| workflow::governs_checks(path));
+        if changed && again.passed() && !first.passed() {
             return Ok(first);
         }
-        self.once(&first.moved).await
+        if let Some(last) = &mut again.ran {
+            let saved = ran.moved.iter().filter(|path| !workflow::output(path));
+            last.repeated_for = saved.cloned().collect();
+        }
+        Ok(again)
     }
 
     async fn once(&self, earlier: &Files) -> Result<Measured> {
@@ -180,26 +193,51 @@ impl<'a> OwnCheck<'a> {
         let read = async || SourceState::read(project).await.map(Arc::new).ok();
         let before = read().await;
         let checked = self.execute().await?;
-        let after = read().await;
-        let moved = before.as_ref().zip(after.as_ref());
-        let moved = moved.map(|(before, after)| Moved::between(&Ground::of(run), before, after));
-        let mut moved: Moved = moved.unwrap_or_default();
-        let all = moved.all();
-        moved.incidental.retain(|path| !earlier.contains(path));
-        let settled = moved.saved().is_empty();
-        let state = if settled { after } else { before };
+        let ran = match before.zip(read().await) {
+            Some((before, left)) => Some(self.ran(before, left, earlier)?),
+            None => None,
+        };
+        let state = ran.as_ref().map(|ran| ran.state.as_ref());
         let compared = Before::of(run).map(|record| {
-            let rules = state.as_deref().map(workflow::rules).unwrap_or_default();
+            let rules = state.map(workflow::rules).unwrap_or_default();
             record.compare(command, &rules, checked.exit, &checked.report)
         });
         let mut result = workflow::check_result(command, &checked, compared.as_ref());
-        result["revision"] = json!(state.as_ref().map(|state| state.revision()));
+        result["revision"] = json!(state.map(SourceState::revision));
         Ok(Measured {
             result,
             checked,
-            state,
+            ran,
+        })
+    }
+
+    fn ran(
+        &self,
+        before: Arc<SourceState>,
+        left: Arc<SourceState>,
+        earlier: &Files,
+    ) -> Result<Ran> {
+        let all = left.changed_since(&before).into_iter().collect();
+        let ground = self.note_writes(&all)?;
+        let mut moved = Moved::between(&ground, &before, &left);
+        let explained = |path: &String| earlier.contains(path) || ground.written().contains(path);
+        moved.incidental.retain(|path| !explained(path));
+        let settled = moved.saved().is_empty();
+        Ok(Ran {
+            state: if settled { left.clone() } else { before },
+            left,
             settled,
             moved: all,
+            repeated_for: Files::new(),
+        })
+    }
+
+    /// Remember what moved while the check ran. Returns which files count now.
+    pub(super) fn note_writes(&self, moved: &Files) -> Result<Ground> {
+        update(self.shared, self.id, |room| {
+            let run = &mut room["nativeRun"];
+            workflow::note_writes(run, moved);
+            Ok(Ground::of(run))
         })
     }
 }

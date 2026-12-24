@@ -162,6 +162,23 @@ pub(crate) fn output(path: &str) -> bool {
     leftover(path) || built(path) || database(Name::of(&name).kind)
 }
 
+/// Data that tests can write whenever they run, for example the file in which a
+/// small app keeps its orders, or a report. Never code, and nothing that
+/// decides what a check means.
+pub(crate) fn data(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let name = Name::of(&lower);
+    !governs_checks(path)
+        && match name.kind {
+            "json" | "jsonl" | "ndjson" | "csv" | "tsv" | "txt" | "xml" => true,
+            "png" | "jpg" | "jpeg" | "webp" | "pdf" => true,
+            "html" => ["report", "result", "coverage"]
+                .iter()
+                .any(|word| name.stem.contains(word)),
+            _ => false,
+        }
+}
+
 fn database(kind: &str) -> bool {
     ["db", "sqlite", "sqlite3"].iter().any(|name| {
         let rest = kind.strip_prefix(name);
@@ -266,6 +283,30 @@ mod tests {
         }
         for path in ["README.md", "docs/screen.png", "src/app.js", "package.json"] {
             assert!(!output(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn data_is_neither_code_nor_a_rule_of_a_check() {
+        for path in [
+            "orders.json",
+            "data/orders.csv",
+            "shots/home.png",
+            "reports/bundle-report.html",
+        ] {
+            assert!(data(path), "{path}");
+        }
+        for path in [
+            "src/cart.js",
+            "index.html",
+            "style.css",
+            "deploy",
+            "package.json",
+            "requirements.txt",
+            "tests/orders.json",
+            "tsconfig.json",
+        ] {
+            assert!(!data(path), "{path}");
         }
     }
 

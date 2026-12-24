@@ -22,7 +22,13 @@ impl Scene {
         let scripts = json!({"scripts":{"test":CHECK}});
         scene.save("package.json", &scripts.to_string());
         scene.save("runs.log", "");
-        scene.change(|room| {
+        scene.wait_for_the_writer();
+        Some(scene)
+    }
+
+    /// Nobody has edited a file for this run yet.
+    pub(super) fn wait_for_the_writer(&self) {
+        self.change(|room| {
             let run = &mut room["nativeRun"];
             run["batch"] = run["id"].clone();
             run["text"] = json!("할인 계산을 고쳐 줘");
@@ -30,7 +36,6 @@ impl Scene {
             writer["status"] = json!("waiting");
             writer.as_object_mut().unwrap().shift_remove("editedFiles");
         });
-        Some(scene)
     }
 
     /// What happens before the writer starts.

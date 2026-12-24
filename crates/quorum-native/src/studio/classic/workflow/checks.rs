@@ -146,7 +146,10 @@ mod before;
 mod claims;
 pub(crate) use before::{Before, Compared, Recalled, Standing, begin, recall, remember, rules};
 mod changes;
-pub(crate) use changes::{Ground, Moved, SourceWatch, governs_checks, output, record_edits};
+pub(crate) use changes::{
+    Ground, Moved, SourceWatch, always_written, data, governs_checks, note_writes, output,
+    record_edits,
+};
 mod limit;
 pub(crate) use limit::{check_minutes, check_seconds, choose_limit};
 mod project;
@@ -160,7 +163,7 @@ pub(crate) use question::{
 pub(crate) use report::claims_pass;
 mod receipts;
 pub(in crate::studio) use receipts::ProofView;
-pub(crate) use receipts::{Handover, Offer, ReviewCache, ReviewProofs, Stamp, Target, Unrun};
+pub(crate) use receipts::{Handover, Offer, Ran, ReviewCache, ReviewProofs, Stamp, Target, Unrun};
 mod report;
 mod screen;
 pub(crate) use screen::look_again;

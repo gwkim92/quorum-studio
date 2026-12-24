@@ -10,8 +10,7 @@ use std::{
 mod edits;
 mod kinds;
 pub(super) use edits::{Edit, Edits};
-pub(crate) use kinds::governs_checks;
-pub(crate) use kinds::output;
+pub(crate) use kinds::{data, governs_checks, output};
 
 // Nobody reads a longer list, and a run of that size can be anywhere.
 const RECORDED: usize = 1000;
@@ -20,6 +19,10 @@ const RECORDED: usize = 1000;
 const UNKNOWN: &str = "unknown";
 // How many of the files that were changed before a run are kept by name.
 const NAMED: usize = 50;
+// Somebody who saves a file does so during one run of a check, or during two. A
+// file that moves in every run is written by the check.
+const WRITTEN: u64 = 2;
+const ALWAYS: u64 = 3;
 
 /// Which files can change what a check or a reviewer of a run found. Without a
 /// record of its edits all of them can, and none is known to be its own.
@@ -31,16 +34,29 @@ struct Known {
     own: BTreeSet<String>,
     // What the user asked for. A note that it names is part of the work.
     request: String,
+    // Data that the project's own check writes whenever it runs.
+    written: BTreeSet<String>,
 }
 
 impl Ground {
     pub(crate) fn of(run: &Value) -> Self {
         Self(edited(run).map(|own| {
+            let request = request(run);
+            let mut written = moved_in_a_row(run, WRITTEN);
+            written.retain(|path| data(path) && !request.contains(&kinds::file(path)));
             Arc::new(Known {
                 own,
-                request: request(run),
+                request,
+                written,
             })
         }))
+    }
+
+    /// Data that the project's own check writes itself. The check passes with
+    /// each version of it, so nobody compares it.
+    pub(crate) fn written(&self) -> &BTreeSet<String> {
+        const NONE: &BTreeSet<String> = &BTreeSet::new();
+        self.0.as_ref().map_or(NONE, |known| &known.written)
     }
 
     fn named(&self, word: &str) -> bool {
@@ -60,6 +76,9 @@ impl Ground {
     fn counts(&self, path: &str) -> bool {
         if kinds::leftover(path) {
             return self.named(&kinds::file(path));
+        }
+        if self.written().contains(path) {
+            return false;
         }
         self.0.as_ref().is_none_or(|known| {
             known.own.contains(path) || !kinds::incidental(path) || self.named(&kinds::word(path))
@@ -82,6 +101,34 @@ impl Ground {
 fn edited(run: &Value) -> Option<BTreeSet<String>> {
     let edits = Edits::of(run);
     (!edits.partial).then(|| edits.files.into_keys().collect())
+}
+
+/// Remember which files moved while the project's own check ran, and in how many
+/// runs in a row.
+pub(crate) fn note_writes(run: &mut Value, moved: &BTreeSet<String>) {
+    let earlier = &run["checkWrites"];
+    let runs = |path: &String| earlier[path].as_u64().unwrap_or(0) + 1;
+    let moved = moved.iter().filter(|path| !output(path)).take(RECORDED);
+    let moved: serde_json::Map<_, _> = moved
+        .map(|path| (path.clone(), json!(runs(path))))
+        .collect();
+    if !earlier.is_null() || !moved.is_empty() {
+        run["checkWrites"] = moved.into();
+    }
+}
+
+fn moved_in_a_row(run: &Value, runs: u64) -> BTreeSet<String> {
+    let rows = run["checkWrites"].as_object().into_iter().flatten();
+    let often = rows.filter(|(_, count)| count.as_u64() >= Some(runs));
+    often.map(|(path, _)| path.clone()).collect()
+}
+
+/// Another run of the check would only move these files again.
+pub(crate) fn always_written(run: &Value, files: &BTreeSet<String>) -> bool {
+    let known = moved_in_a_row(run, ALWAYS);
+    files
+        .iter()
+        .all(|path| output(path) || known.contains(path))
 }
 
 fn writes(run: &Value, step: &Value) -> bool {

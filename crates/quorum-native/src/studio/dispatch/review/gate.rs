@@ -55,8 +55,10 @@ pub(in super::super) async fn check(
         }
         Ok(measured) => {
             if passed_before && workflow::verification_status(&measured.result) != Some("passed") {
-                let files = match (cache.offer(run), &measured.state) {
-                    (Some(Offer::Measured(given)), Some(now)) => now.changed_since(&given.state),
+                let files = match (cache.offer(run), measured.state()) {
+                    (Some(Offer::Measured(given)), Some(now)) => {
+                        now.changed_since(&given.ran.state)
+                    }
                     _ => Default::default(),
                 };
                 stop(shared, id, index, files.into_iter().collect())?;
@@ -127,8 +129,24 @@ impl Attempt<'_> {
         let Some(Offer::Measured(given)) = cache.offer(self.run) else {
             return Some(Files::new());
         };
-        let files = proofs.changes(&given.state, now).all();
+        let files = proofs.changes(&given.ran.state, now).all();
         (!files.is_empty()).then_some(files)
+    }
+
+    // Nobody saved a file since the check ran, and it writes these itself.
+    fn repeats_itself(
+        &self,
+        cache: &ReviewCache,
+        now: &SourceState,
+        files: &Files,
+    ) -> Result<bool> {
+        let run = run_record(self.shared, self.id)?;
+        Ok(match cache.offer(&run) {
+            Some(Offer::Measured(given)) => {
+                given.ran.left.revision() == now.revision() && workflow::always_written(&run, files)
+            }
+            _ => false,
+        })
     }
 
     /// Run the project check again because these files moved. Returns whether
@@ -137,8 +155,12 @@ impl Attempt<'_> {
         &self,
         cache: &ReviewCache,
         proofs: &ReviewProofs,
+        now: &SourceState,
         files: &Files,
     ) -> Result<bool> {
+        if self.repeats_itself(cache, now, files)? {
+            return Ok(false);
+        }
         let Self {
             shared, id, run, ..
         } = *self;
@@ -160,9 +182,13 @@ impl Attempt<'_> {
                 return Ok(false);
             }
         };
+        let settled = measured.settled();
         let mut result = measured.hand_over(cache, run);
         if let Some(Offer::Measured(given)) = cache.offer(run) {
-            proofs.adopt(&given)?;
+            proofs.note_noise(&given.ran.moved);
+            if settled {
+                proofs.adopt(&given)?;
+            }
         }
         update(shared, id, |room| {
             let stored = &mut room["nativeRun"]["verification"];
@@ -172,6 +198,6 @@ impl Attempt<'_> {
             *stored = result;
             Ok(())
         })?;
-        Ok(true)
+        Ok(settled)
     }
 }

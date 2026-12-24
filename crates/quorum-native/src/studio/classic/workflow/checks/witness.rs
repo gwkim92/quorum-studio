@@ -230,11 +230,12 @@ impl Seen {
         let Handover {
             command,
             checked,
-            state,
+            ran,
             ..
         } = &self.result;
+        let revision = Ground::of(run).saved_revision(&ran.state);
         json!({"command":command,"exitCode":checked.exit,"at":self.at,"durationMs":checked.ms,
-            "report":checked.report,"revision":Ground::of(run).saved_revision(state)})
+            "report":checked.report,"revision":revision})
     }
 }
 

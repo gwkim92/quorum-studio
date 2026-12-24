@@ -13,7 +13,7 @@ use crate::{
     terminal::{checksum_digest, review_checksum},
     undo::{SourceState, verification_stamp},
 };
-pub(crate) use handover::{Handover, Offer, Unrun};
+pub(crate) use handover::{Handover, Offer, Ran, Unrun};
 #[cfg(test)]
 mod tests;
 use serde::{Deserialize, Serialize};
@@ -961,7 +961,9 @@ impl ReviewProofs {
     pub(crate) fn changes(&self, before: &SourceState, now: &SourceState) -> Moved {
         let mut moved = Moved::between(&self.ground, before, now);
         if let Ok(view) = self.state.lock() {
-            moved.incidental.retain(|path| !view.noise.contains(path));
+            let written = self.ground.written();
+            let explained = |path: &String| view.noise.contains(path) || written.contains(path);
+            moved.incidental.retain(|path| !explained(path));
         }
         moved
     }
@@ -1023,9 +1025,10 @@ impl ReviewProofs {
 
     /// A check runs once more because of these files.
     pub(crate) fn note_repeat(&self, files: &BTreeSet<String>) {
+        let files: Vec<_> = files.difference(self.ground.written()).cloned().collect();
         if let Ok(mut view) = self.state.lock() {
             view.repeated.extend(files.iter().cloned());
-            view.noise.extend(files.iter().cloned());
+            view.noise.extend(files);
         }
     }
 

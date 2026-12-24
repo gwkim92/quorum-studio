@@ -47,8 +47,9 @@ pub(in super::super) async fn offer(
     let Ok(now) = SourceState::read(project).await else {
         return Ok(());
     };
+    // Nobody saved a file since then. Another run would end the same way.
     if let Some(Offer::Measured(given)) = cache.offer(run) {
-        if given.command == own.command && given.state.revision() == now.revision() {
+        if given.command == own.command && given.ran.left.revision() == now.revision() {
             return Ok(());
         }
     }
@@ -124,18 +125,21 @@ impl Attempt<'_> {
         if !takes_results(&cache, run, index) {
             return Ok(());
         }
-        // Somebody may have changed the project since the check ran.
-        let offer = cache.offer(run).filter(|offer| match offer {
-            Offer::Measured(given) => source
-                .began_with()
-                .is_some_and(|now| reports.proofs.same_ground(&given.state, now)),
-            Offer::Unrun(_) => true,
-        });
-        let unrun = match offer {
+        let now = source.began_with();
+        let unrun = match cache.offer(run) {
             Some(Offer::Measured(given)) => {
-                let result = reports.proofs.adopt(&given)?;
-                prompt.push_str(&format!("\n{BY_HOST} {GIVEN}{result}"));
-                return Ok(());
+                let ran = &given.ran;
+                if now.is_some_and(|now| reports.proofs.same_ground(&ran.state, now)) {
+                    let result = reports.proofs.adopt(&given)?;
+                    prompt.push_str(&format!("\n{BY_HOST} {GIVEN}{result}"));
+                    return Ok(());
+                }
+                reports.proofs.note_noise(&ran.moved);
+                let moved = now.map(|now| reports.proofs.changes(&ran.state, now).all());
+                Unrun {
+                    command: given.command.clone(),
+                    hindrance: Some(moved.map_or_else(Hindrance::unknown, Hindrance::moved)),
+                }
             }
             Some(Offer::Unrun(unrun)) => unrun,
             None if reads_only => {
@@ -152,7 +156,6 @@ impl Attempt<'_> {
         };
         reports.proofs.note_unrun(unrun.clone());
         let Unrun { command, hindrance } = &unrun;
-        let now = source.began_with();
         if let Some(seen) = now.and_then(|now| workflow::witnessed(run, command, now)) {
             let result = reports.proofs.adopt(&seen)?;
             prompt.push_str(&format!("\n{BY_AGENT} {GIVEN}{result}"));
@@ -163,7 +166,7 @@ impl Attempt<'_> {
         prompt.push_str(&match hindrance {
             None => format!("\n이 프로젝트의 테스트 명령은 {command}입니다."),
             Some(Hindrance { reason, .. }) => {
-                format!("\n호스트가 프로젝트 검사({command})를 실행하지 못했습니다. {reason}")
+                format!("\n호스트에는 프로젝트 검사({command})의 결과가 없습니다. {reason}")
             }
         });
         if !reads_only {

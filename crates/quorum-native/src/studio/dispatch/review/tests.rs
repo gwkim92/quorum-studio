@@ -8,6 +8,7 @@ mod surroundings;
 mod time_limit;
 mod unseen;
 mod witnessed;
+mod written;
 
 const CHECK: &str = "node --test cart.test.mjs";
 const PASSES: &str = "import test from 'node:test'; test('합계', () => {});";
@@ -169,9 +170,9 @@ impl Scene {
     /// One turn of the reviewer with this report.
     async fn reported(&self, during: impl AsyncFnOnce(&Reviewer<'_>) -> Value) -> Round {
         self.change(|room| room["nativeRun"]["steps"][1]["status"] = json!("running"));
+        self.offer().await.unwrap();
         let run = self.run();
         let attempt = self.attempt(&run, 1);
-        self.offer().await.unwrap();
         let tools = local::Local::open(&self.app, "one", 1, &self.project, &run, false).unwrap();
         let mut reports = tools.map(|tools| tools.reports()).unwrap_or_default();
         let source = attempt.watch_source().await.unwrap();
@@ -522,6 +523,9 @@ async fn a_project_check_runs_again_when_a_file_moves_during_or_after_it() {
     let runs = || fs::read_to_string(&count).unwrap().len();
     scene.check().await.unwrap().unwrap();
     assert_eq!(runs(), 2);
+    let round = scene.review(async |_| None).await;
+    assert!(round.passed(), "{}", round.step);
+    assert!(notes(&scene.proof()).contains("한 번 더 실행했습니다: README.md"));
     let measured = scene.run()["verification"]["revision"].clone();
     let round = scene
         .review(async |r| {

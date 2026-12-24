@@ -58,9 +58,14 @@ pub(in super::super) async fn measure(
         (Ok(checked), Ok(after)) => (checked, after),
         _ => return Ok(()),
     };
+    let moved = after.changed_since(&state).into_iter().collect();
+    own.note_writes(&moved)?;
     // Somebody was working here at the same time.
-    let mut moved = after.changed_since(&state).into_iter();
-    if moved.any(|path| state.contains(&path) && !workflow::output(&path)) {
+    let written = |path: &String| workflow::output(path) || workflow::data(path);
+    if moved
+        .iter()
+        .any(|path| state.contains(path) && !written(path))
+    {
         return Ok(());
     }
     let before = Before::measured(
