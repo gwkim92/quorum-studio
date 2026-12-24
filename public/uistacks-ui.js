@@ -213,7 +213,7 @@ function reviewParts(p) {
     if (reason) more.push(reason);
   }
   if (p.browser === 'observed') more.push('브라우저 실행 확인');
-  if (positive(p.elapsedMs)) usage.push('누적 ' + (p.elapsedMs < 1000 ? '1초 미만' : elapsedLabel(p.elapsedMs)));
+  if (positive(p.elapsedMs)) usage.push('에이전트 실행 합계 ' + (p.elapsedMs < 1000 ? '1초 미만' : elapsedLabel(p.elapsedMs)));
   const tokens = [];
   if (count(p.inputTokens)) tokens.push('입력 ' + p.inputTokens.toLocaleString('ko-KR'));
   if (count(p.outputTokens)) tokens.push('출력 ' + p.outputTokens.toLocaleString('ko-KR'));
