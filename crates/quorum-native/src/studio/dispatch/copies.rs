@@ -199,7 +199,13 @@ pub(in crate::studio) async fn publish(
             left_out.add(Names::of(&step["parallelTree"], "stayed"));
         }
         let about = json!({"kind":"result","room":id});
-        let landing = isolation::merge(&main, &data, record, about).await?;
+        let landing = match isolation::merge(&main, &data, record, about).await {
+            Ok(landing) => landing,
+            Err(reason) => {
+                unfinished::settle(&shared).await;
+                return Err(reason);
+            }
+        };
         let saved = update(&shared, &id, |room| {
             if room["nativeRun"]["id"] != run["id"] {
                 return Err("STALE_RUN");
@@ -218,7 +224,10 @@ pub(in crate::studio) async fn publish(
             }
             Err(reason) => {
                 let file = landing.undo["id"].as_str().map(undo);
-                landing.take_back().await?;
+                if let Err(reason) = landing.take_back().await {
+                    unfinished::settle(&shared).await;
+                    return Err(reason);
+                }
                 if let Some(file) = file {
                     let _ = fs::remove_file(file);
                 }
@@ -572,6 +581,32 @@ mod tests {
         assert_eq!(world.undo_files(), 1);
         let room = world.app.lock().unwrap().draft_room("r").unwrap();
         assert_eq!(room["nativeCheckpoints"][0]["runId"], "run");
+    }
+
+    #[tokio::test]
+    async fn files_saved_while_a_result_arrives_are_named_and_kept() {
+        let world = world().await;
+        let run = world.edited_with(&[("b.txt", "agent\n")]).await;
+        let project = world.project.clone();
+        undo::interfere(&world.project, "b.txt", move || {
+            for path in ["a.txt", "b.txt"] {
+                fs::write(project.join(path), "mine\n").unwrap();
+            }
+        });
+        let refused = refusal::scope(world.publish(&run)).await.unwrap_err();
+        let named = ("paths", json!([{"path":"a.txt"},{"path":"b.txt"}]));
+        assert_eq!(refused, ("WORKTREE_CHANGED", vec![named]));
+        assert_eq!(world.text(), "mine\n");
+        let left = fs::read_dir(&world.project).unwrap().count();
+        assert_eq!(left, [".git", "a.txt", "b.txt"].len());
+        assert!(undo::Exchange::leftovers(&world.data).is_empty());
+        let room = world.room();
+        let said = said(&room);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].ends_with("해당 파일: a.txt"), "{said:?}");
+        // The next attempt finds an ordinary conflict.
+        let refused = world.publish(&run).await;
+        assert_eq!(refused, Err("WORKTREE_CONFLICT"));
     }
 
     #[tokio::test]

@@ -17,13 +17,13 @@ pub(super) type Tried<T> = std::result::Result<T, Trouble>;
 /// What to say when it did not work. Somebody else's change is a reason to
 /// look again, not a failure.
 pub(super) fn failed(trouble: Trouble) -> &'static str {
-    match trouble {
-        Trouble::Changed(paths) | Trouble::Stuck(paths) if !paths.is_empty() => {
-            let rows = paths.iter().map(|path| json!({"path":path})).collect();
-            refusal::files(FAILED, rows)
-        }
-        _ => unwritten(),
-    }
+    let (code, paths) = match trouble {
+        Trouble::Changed(paths) | Trouble::Edited(paths) => (CHANGED, paths),
+        Trouble::Stuck(paths) => (FAILED, paths),
+        Trouble::Write => return unwritten(),
+    };
+    let rows = paths.iter().map(|path| json!({"path":path})).collect();
+    refusal::files(code, rows)
 }
 
 fn unwritten() -> &'static str {
@@ -138,7 +138,7 @@ pub(super) async fn renew(git: Git<'_>, data: &Path, now: &Capture, to: &str) ->
     });
     match done.await? {
         Ok(()) => Ok(true),
-        Err(Trouble::Changed(_)) => Ok(false),
+        Err(Trouble::Changed(_) | Trouble::Edited(_)) => Ok(false),
         Err(trouble) => Err(failed(trouble)),
     }
 }

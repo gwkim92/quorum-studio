@@ -57,6 +57,14 @@ struct Clash {
 }
 
 impl Clash {
+    fn occupied(path: String) -> Self {
+        Self {
+            kept: path.clone(),
+            path,
+            kind: Kind::Occupied,
+        }
+    }
+
     fn row(&self) -> Value {
         json!({"path":self.path,"kind":self.kind.key(),"label":self.kind.label()})
     }
@@ -191,12 +199,24 @@ async fn occupied(root: &Path, git: Git<'_>, from: &str, to: &str) -> Result<Vec
     Ok(changes
         .into_iter()
         .filter(|change| change.added() && !vacant(root, &change.path, &removed))
-        .map(|change| Clash {
-            kept: change.path.clone(),
-            path: change.path,
-            kind: Kind::Occupied,
-        })
+        .map(|change| Clash::occupied(change.path))
         .collect())
+}
+
+/// The same, and files that the capture has only as they were, because there is
+/// a link in their place now.
+async fn in_the_way(root: &Path, git: Git<'_>, now: &Capture, to: &str) -> Result<Vec<Clash>> {
+    let mut clashes = occupied(root, git, &now.tree, to).await?;
+    let changes = delta(git, &now.tree, to).await?;
+    let known = changes.into_iter().filter(|change| !change.added());
+    clashes.extend(
+        known
+            .map(|change| change.path)
+            .filter(|path| now.lacks(path))
+            .map(Clash::occupied),
+    );
+    clashes.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(clashes)
 }
 
 // The removed names are in lower case: a new spelling of the same name is one
@@ -261,7 +281,7 @@ async fn check(root: &Path, base: &str, result: &str) -> Result<Check> {
     let now = Capture::take(root, &head, Owner::User).await?;
     let mut merged = combined(git, base, &now.tree, result).await?;
     if merged.clashes.is_empty() {
-        merged.clashes = occupied(root, git, &now.tree, &merged.tree).await?;
+        merged.clashes = in_the_way(root, git, &now, &merged.tree).await?;
     }
     Ok(Check {
         head,
@@ -307,7 +327,7 @@ pub async fn merge(project: &Path, data: &Path, record: &Value, about: Value) ->
             Err(Trouble::Changed(paths)) => paths,
             Err(trouble) => return Err(arrival::failed(trouble)),
         };
-        // Nobody else was in the way: these files stayed out of the capture.
+        // The same files again: another attempt would not help.
         if earlier.replace(found.now.tree.clone()) == Some(found.now.tree) {
             return Err(arrival::failed(Trouble::Changed(changed)));
         }
@@ -588,7 +608,7 @@ pub(crate) async fn refresh(
     let own = Capture::take(&path, base, Owner::Run).await?;
     let mut merged = combined(git, base, &current, &own.tree).await?;
     if merged.clashes.is_empty() {
-        merged.clashes = occupied(&path, git, &own.tree, &merged.tree).await?;
+        merged.clashes = in_the_way(&path, git, &own, &merged.tree).await?;
     }
     // Files first. Should the host stop here, the same changes on both sides
     // merge again without a trace.

@@ -307,6 +307,38 @@ async fn a_new_file_never_replaces_one_the_project_does_not_share() {
 }
 
 #[tokio::test]
+async fn a_link_in_the_place_of_a_file_is_named_and_stays() {
+    for place in ["src/cart.js", "src"] {
+        let repo = Repo::new().await;
+        put(&repo.root, "src/cart.js", "old\n");
+        commit_all(&repo.root).await;
+        let (mut record, path) = repo.start().await;
+        put(&path, "src/cart.js", "agent\n");
+        put(&path, "shared", "agent\n");
+        repo.review(&mut record).await;
+        let outside = repo.data.join("outside");
+        fs::rename(repo.root.join(place), &outside).unwrap();
+        symlink(&outside, repo.root.join(place)).unwrap();
+        for commit in [false, true] {
+            record["commit"] = json!(commit);
+            let refused = repo.refusal(repo.publish(&record)).await;
+            assert_eq!(refused, (CONFLICT, json!(["src/cart.js"])), "{place}");
+        }
+        let shown = preview(&repo.root, &repo.data, &record).await.unwrap();
+        assert_eq!(shown["canMerge"], false);
+        assert_eq!(shown["conflicts"], json!(["src/cart.js"]));
+        assert!(repo.root.join(place).is_symlink());
+        assert_eq!(repo.read("src/cart.js"), "old\n");
+        assert_eq!(repo.read("shared"), "original\n");
+        // The same result arrives once the file is back.
+        fs::remove_file(repo.root.join(place)).unwrap();
+        fs::rename(&outside, repo.root.join(place)).unwrap();
+        repo.publish(&record).await.unwrap();
+        assert_eq!(repo.read("src/cart.js"), "agent\n");
+    }
+}
+
+#[tokio::test]
 async fn files_and_folders_can_trade_places_and_change_their_spelling() {
     let repo = Repo::new().await;
     put(&repo.root, "one", "file");

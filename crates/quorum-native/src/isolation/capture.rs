@@ -205,6 +205,14 @@ impl Capture {
         Ok(ours.map(str::to_owned).collect())
     }
 
+    /// Whether this file, or the folder it was in, stayed out.
+    pub(super) fn lacks(&self, path: &str) -> bool {
+        self.left_out.iter().any(|(name, _)| {
+            let rest = path.strip_prefix(name.trim_end_matches('/'));
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    }
+
     pub(super) fn left_out(&self) -> Vec<Value> {
         self.left_out
             .iter()

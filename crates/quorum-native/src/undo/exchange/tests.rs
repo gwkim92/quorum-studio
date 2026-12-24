@@ -19,6 +19,21 @@ pub(super) fn step() {
     }
 }
 
+type Act = Box<dyn FnOnce() + Send>;
+static ACTS: Mutex<BTreeMap<PathBuf, Act>> = Mutex::new(BTreeMap::new());
+
+/// Do something right before it is the turn of this file.
+pub(crate) fn interfere(root: &Path, path: &str, act: impl FnOnce() + Send + 'static) {
+    ACTS.lock().unwrap().insert(root.join(path), Box::new(act));
+}
+
+pub(super) fn turning(root: &Path, path: &str) {
+    let act = ACTS.lock().unwrap().remove(&root.join(path));
+    if let Some(act) = act {
+        act();
+    }
+}
+
 /// Run something until it has made this many steps. None: it was cut off.
 fn cut<T>(steps: usize, work: impl FnOnce() -> T) -> Option<T> {
     LEFT.set(steps);
@@ -352,6 +367,40 @@ fn a_file_saved_in_the_last_moment_stays_and_stops_everything() {
         drop(exchange);
         assert_eq!(World::tree(&world.root).get(path), before.get(path));
         assert_eq!(after.get("a.txt").unwrap(), "644 one\n");
+        world.quiet();
+    }
+}
+
+#[test]
+fn files_saved_while_others_were_exchanged_are_not_a_problem_of_the_disk() {
+    for (path, kept) in [("a.txt", "old"), ("new/deep/y.txt", "new")] {
+        let world = World::new();
+        let before = World::tree(&world.root);
+        let mut exchange = world.staged();
+        let (first, last) = (world.root.join(path), world.root.join("run.sh"));
+        // The first one has its new version already, the other is next.
+        interfere(&world.root, "run.sh", move || {
+            for path in [&first, &last] {
+                fs::write(path, "mine\n").unwrap();
+            }
+        });
+        let result = exchange.go();
+        let edited = vec![path.to_owned(), "run.sh".to_owned()];
+        assert_eq!(result, Err(Trouble::Edited(edited)), "{path}");
+        drop(exchange);
+        assert_eq!(world.settle(), [path]);
+        let mut after = World::tree(&world.root);
+        assert_eq!(after.remove("run.sh").unwrap(), "755 mine\n");
+        assert_eq!(after.remove(path).unwrap(), "644 mine\n");
+        let others = after.iter().filter(|(name, _)| before.contains_key(*name));
+        assert!(others.count() > 10);
+        assert!(
+            after
+                .iter()
+                .all(|(name, what)| before.get(name).is_none_or(|was| was == what))
+        );
+        let recovered: &[&str] = if kept == "old" { &[path] } else { &[] };
+        assert_eq!(world.recovered(), recovered);
         world.quiet();
     }
 }

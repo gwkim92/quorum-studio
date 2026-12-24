@@ -27,15 +27,19 @@ fn alive<T>(work: impl FnOnce(&mut BTreeSet<Uuid>) -> T) -> T {
     work(&mut ALIVE.lock().unwrap_or_else(|held| held.into_inner()))
 }
 
-/// Why nothing changed. Only with `Stuck` something did.
+/// Why it did not happen. After the last two something is left, and the note
+/// stays for a clean-up.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Trouble {
     /// Somebody else changed these files in the meantime.
     Changed(Vec<String>),
     /// The disk or a folder did not take the files.
     Write,
+    /// Somebody else wrote these files while others were being exchanged. They
+    /// keep that, and all others are as before.
+    Edited(Vec<String>),
     /// These files hold neither what was there before nor what was planned.
-    /// Their earlier versions are safe, and the note stays.
+    /// Their earlier versions are safe.
     Stuck(Vec<String>),
 }
 
@@ -126,11 +130,39 @@ enum Stand {
     Changed,
 }
 
+/// What did not go back to what it was.
+#[derive(Default)]
+struct Left {
+    paths: Vec<String>,
+    /// Not because somebody else wrote it.
+    stuck: bool,
+}
+
+impl Left {
+    fn add(&mut self, path: &str, why: &Trouble) {
+        self.paths.push(path.to_owned());
+        self.stuck |= matches!(why, Trouble::Write | Trouble::Stuck(_));
+    }
+
+    fn trouble(self) -> Option<Trouble> {
+        match (self.paths.is_empty(), self.stuck) {
+            (true, _) => None,
+            (_, true) => Some(Trouble::Stuck(self.paths)),
+            (_, false) => Some(Trouble::Edited(self.paths)),
+        }
+    }
+}
+
 /// Between two of these the process can end. The tests try every one.
 #[cfg(not(test))]
 fn step() {}
+/// Somebody else can write right before the turn of a file. The tests do.
+#[cfg(not(test))]
+fn turning(_: &Path, _: &str) {}
 #[cfg(test)]
-use tests::step;
+pub(crate) use tests::interfere;
+#[cfg(test)]
+use tests::{step, turning};
 
 pub(crate) struct Exchange {
     id: Uuid,
@@ -428,14 +460,13 @@ impl Exchange {
             }
             if let Err(trouble) = self.turn(&self.swaps[at], true) {
                 let mut left = self.back(at);
-                if let Trouble::Stuck(paths) = &trouble {
-                    left.extend(paths.iter().cloned());
+                let own = matches!(trouble, Trouble::Edited(_) | Trouble::Stuck(_));
+                // The one that stopped all others belongs to the reason.
+                if own || !left.paths.is_empty() && trouble != Trouble::Write {
+                    left.add(&self.swaps[at].path, &trouble);
                 }
-                if !left.is_empty() {
-                    return Err(Trouble::Stuck(left));
-                }
-                self.open = false;
-                return Err(trouble);
+                self.open = !left.paths.is_empty();
+                return Err(left.trouble().unwrap_or(trouble));
             }
         }
         for (path, stays) in &self.places {
@@ -457,13 +488,17 @@ impl Exchange {
     /// in its place. The file moves before it is compared, so that nobody can
     /// write to it in between.
     fn turn(&self, swap: &Swap, forward: bool) -> Done {
+        turning(&self.root, &swap.path);
         let ((from, to), (present, next)) = if forward {
             ((NEW, OLD), (&swap.old, &swap.new))
         } else {
             ((OLD, NEW), (&swap.new, &swap.old))
         };
         let changed = || Trouble::Changed(vec![swap.path.clone()]);
-        let stuck = || Trouble::Stuck(vec![swap.path.clone()]);
+        let stuck = |error| match error {
+            Errno::EEXIST => Trouble::Edited(vec![swap.path.clone()]),
+            _ => Trouble::Stuck(vec![swap.path.clone()]),
+        };
         if next.is_some() {
             create_folders(&self.root, &swap.path).map_err(|code| match code {
                 CONFLICT => changed(),
@@ -489,7 +524,7 @@ impl Exchange {
                 _ => Trouble::Write,
             })?;
             if !look_in(&keep, name).is_ok_and(|found| found == *present) {
-                bring(&keep, &dir, name).map_err(|_| stuck())?;
+                bring(&keep, &dir, name).map_err(stuck)?;
                 return Err(changed());
             }
             aside = Some(keep);
@@ -502,7 +537,7 @@ impl Exchange {
                 .and_then(|(stock, _)| bring(&stock, &dir, name));
             if let Err(error) = placed {
                 if let Some(keep) = aside {
-                    bring(&keep, &dir, name).map_err(|_| stuck())?;
+                    bring(&keep, &dir, name).map_err(stuck)?;
                 }
                 return Err(match error {
                     Errno::EEXIST => changed(),
@@ -594,9 +629,8 @@ impl Exchange {
     }
 
     /// Bring the first files back to what they were, the last one first.
-    /// Returns the names of those that somebody changed in the meantime.
-    fn back(&self, count: usize) -> Vec<String> {
-        let mut left = Vec::new();
+    fn back(&self, count: usize) -> Left {
+        let mut left = Left::default();
         let places = |there: bool| {
             let changed = self.places.iter().filter(|(_, stays)| *stays != there);
             changed.for_each(|(path, _)| self.set_place(path, there));
@@ -608,19 +642,19 @@ impl Exchange {
                 self.respell(false);
             }
             let done = match self.stand(swap) {
-                Stand::Before => true,
-                Stand::After => self.turn(swap, false).is_ok(),
-                Stand::Changed => false,
+                Stand::Before => Ok(()),
+                Stand::After => self.turn(swap, false),
+                Stand::Changed => Err(Trouble::Changed(Vec::new())),
             };
-            if !done {
-                left.push(swap.path.clone());
+            if let Err(trouble) = done {
+                left.add(&swap.path, &trouble);
             }
         }
         places(true);
         for folder in self.folders.iter().rev() {
             self.set_place(folder, false);
         }
-        left.reverse();
+        left.paths.reverse();
         self.sync();
         left
     }
@@ -636,16 +670,11 @@ impl Exchange {
         }
     }
 
-    /// Nothing could be recorded, so nothing happened. With `Stuck` the note
-    /// stays for the next look.
+    /// Nothing could be recorded, so nothing happened.
     pub(crate) fn take_back(mut self) -> Done {
-        let left = self.back(self.swaps.len());
-        self.open = !left.is_empty();
-        if left.is_empty() {
-            Ok(())
-        } else {
-            Err(Trouble::Stuck(left))
-        }
+        let left = self.back(self.swaps.len()).trouble();
+        self.open = left.is_some();
+        left.map_or(Ok(()), Err)
     }
 
     /// The room that keeps the change also names the exchange. So a start of
@@ -775,7 +804,7 @@ impl Exchange {
     pub(crate) fn undo(self) -> Vec<String> {
         let left = self.back(self.swaps.len());
         self.close(|_| false);
-        left
+        left.paths
     }
 
     /// Leave every file as it is. Returns the ones that were exchanged.

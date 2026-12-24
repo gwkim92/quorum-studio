@@ -15,6 +15,8 @@ mod verification;
 use crate::{Result, tools::git_bytes};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use exchange::Seal;
+#[cfg(test)]
+pub(crate) use exchange::interfere;
 pub(crate) use exchange::{Exchange, Trouble};
 pub(crate) use keep::Keeper;
 pub(crate) use lines::Lines;

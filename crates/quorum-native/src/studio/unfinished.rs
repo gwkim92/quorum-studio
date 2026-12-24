@@ -4,8 +4,8 @@
 use super::*;
 use crate::{isolation, refusal, undo::Exchange};
 
-/// Asked before anything else changes files of this project. Usually there is
-/// nothing to do.
+/// Asked before anything else changes files of this project, and right after
+/// that did not work. Usually there is nothing to do.
 pub(crate) async fn settle(shared: &Shared) {
     let Ok((project, data)) = shared
         .lock()

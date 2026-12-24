@@ -474,7 +474,11 @@ pub(super) async fn restore_file(
     let requested = requested.filter(|tree| Some(*tree) != project.to_str());
     if let Some(tree) = requested {
         if let Some((copy, base)) = private_copy(c, &project, &store, tree).await? {
-            return restore_in_copy(copy, base, store, path, guard).await;
+            let done = restore_in_copy(copy, base, store, path, guard).await;
+            if done.is_err() {
+                unfinished::settle(&c.entry.app).await;
+            }
+            return done;
         }
     }
     let find = |r: &Value| -> Vec<Value> {
@@ -589,7 +593,11 @@ impl Work {
             Some(head) => Some(Move::prepare(&self.root, &self.store, &self.records, head).await?),
             None => None,
         };
-        self.restore(plan, movement).await
+        let done = self.restore(plan, movement).await;
+        if done.is_err() {
+            unfinished::settle(&self.app).await;
+        }
+        done
     }
 
     async fn plan(&self) -> Result<Vec<Restore>> {
@@ -928,6 +936,46 @@ mod tests {
             let now = lab.room()["nativeRun"].take();
             assert_eq!(now["status"], run["status"], "{named:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn files_saved_during_an_undo_are_named_and_nothing_else_is_left_behind() {
+        let names = ["a.txt", "b.txt", "c.txt"];
+        let lab = Lab::new(&names.map(|path| (path, "one\n"))).await;
+        lab.run(
+            json!({"id":"run","batch":"b","classic":true,"write":true,"status":"done",
+            "steps":[{"role":"work","write":true,"status":"done"}]}),
+        );
+        lab.step(&names.map(|path| (path, "agent\n")), &names).await;
+        // The first two are back already.
+        let mine = lab.project.clone();
+        undo::interfere(&lab.project, "c.txt", move || {
+            crate::studio::classic::devtools::lab::write(&mine, &[("b.txt", "mine\n")]);
+            crate::studio::classic::devtools::lab::write(&mine, &[("c.txt", "mine\n")]);
+        });
+        let undo = |files: &[&str]| json!({"runId":"run","files":files});
+        let refused = refusal::scope(lab.post("rollback", undo(&names))).await;
+        let (code, details) = refused.unwrap_err();
+        assert_eq!(code, "UNDO_CONFLICT");
+        let named = ("paths", json!([{"path":"b.txt"},{"path":"c.txt"}]));
+        assert_eq!(details, [named]);
+        let text = |path: &str| std::fs::read_to_string(lab.project.join(path)).unwrap();
+        assert_eq!(names.map(text), ["agent\n", "mine\n", "mine\n"]);
+        // Only the files of the project are left there, and the session tells
+        // where the earlier content of the one that stays is.
+        let mut found: Vec<_> = std::fs::read_dir(&lab.project)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        found.sort();
+        assert_eq!(found, [".git", "a.txt", "b.txt", "c.txt"]);
+        assert!(undo::Exchange::leftovers(&lab.data()).is_empty());
+        let room = lab.room();
+        let said = room["messages"][0]["text"].as_str().unwrap();
+        assert!(said.contains("앱 데이터 폴더의 recovery/"), "{said}");
+        assert!(said.ends_with("해당 파일: b.txt"), "{said}");
+        lab.post("rollback", undo(&["a.txt"])).await.unwrap();
+        assert_eq!(text("a.txt"), "one\n");
     }
 
     #[tokio::test]

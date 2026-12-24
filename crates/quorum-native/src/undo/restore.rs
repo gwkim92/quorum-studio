@@ -295,7 +295,7 @@ impl Applied {
 
 fn refused(trouble: Trouble) -> &'static str {
     let (code, paths) = match trouble {
-        Trouble::Changed(paths) => (CONFLICT, paths),
+        Trouble::Changed(paths) | Trouble::Edited(paths) => (CONFLICT, paths),
         Trouble::Write => ("UNDO_WRITE", Vec::new()),
         Trouble::Stuck(paths) => (PARTIAL, paths),
     };
