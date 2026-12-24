@@ -119,7 +119,7 @@ impl Scene {
         .await;
         let store = self.project.with_file_name("undo.json");
         attempt
-            .finish_snapshot(Some(Err("NO_GIT")), &source, &store)
+            .finish_snapshot(Some(Err("GIT")), &source, &store)
             .await
             .unwrap();
         let reports = local::Reports::default();
