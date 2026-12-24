@@ -1303,8 +1303,8 @@ impl Attempt<'_> {
         let place = moved::place(shared, project).await;
         let snapshot = undo::finish(before, project, &place, store, touched).await;
         let note = match &snapshot {
-            Err(_) => copies::no_way_back(project, touched).await,
-            Ok(_) => None,
+            Ok((record, _)) if record.complete() => None,
+            _ => copies::no_way_back(project, touched).await,
         };
         let unchanged = matches!(snapshot, Ok((_, true)));
         let edits = copies::Edits {

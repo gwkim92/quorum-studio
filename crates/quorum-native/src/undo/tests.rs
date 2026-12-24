@@ -92,6 +92,7 @@ impl Repo {
             .await
             .unwrap()
             .0
+            .row
     }
 
     async fn begin(&self, records: &[Value], redo: bool, paths: &[&str]) -> Result<Applied> {
@@ -124,6 +125,28 @@ fn change<'a>(record: &'a Value, path: &str) -> &'a Value {
 fn names(rows: &Value) -> Vec<&str> {
     let rows = rows.as_array().map_or(&[][..], Vec::as_slice);
     rows.iter().filter_map(|row| row["path"].as_str()).collect()
+}
+
+#[tokio::test]
+async fn the_versions_of_a_step_wait_until_they_can_be_written() {
+    let repo = Repo::committed(&[("a.js", "one\n")]);
+    let data = repo.store.parent().unwrap();
+    let allow = |mode| fs::set_permissions(data, fs::Permissions::from_mode(mode)).unwrap();
+    let before = snapshot(&repo.root).await;
+    repo.write("a.js", "two\n");
+    allow(0o500);
+    let touched = Touched::default();
+    let ended = finish(before, &repo.root, &repo.root, &repo.store, &touched).await;
+    let (record, _) = ended.unwrap();
+    assert!(!record.complete());
+    assert!(record.save(&repo.store).is_err());
+    allow(0o700);
+    // The rooms can still fail to be saved right after that.
+    for _ in 0..2 {
+        record.save(&repo.store).unwrap();
+    }
+    repo.undo(&[record.row], false, &[]).await.unwrap();
+    assert_eq!(repo.read("a.js").as_deref(), Some("one\n"));
 }
 
 #[tokio::test]

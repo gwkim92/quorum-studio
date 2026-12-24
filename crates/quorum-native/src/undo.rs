@@ -32,7 +32,7 @@ pub(crate) use restore::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-pub(crate) use snapshot::Draft;
+pub(crate) use snapshot::{Draft, Record};
 pub use snapshot::{Snapshot, finish, snapshot};
 use std::{
     collections::{BTreeMap, BTreeSet},

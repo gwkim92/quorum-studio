@@ -350,7 +350,7 @@ pub(in crate::studio) struct Edits {
     pub(super) run: Value,
     pub(super) index: usize,
     pub(super) agent: Value,
-    pub(super) record: Result<Value>,
+    pub(super) record: Result<undo::Record>,
     /// For the user, if nothing in the app takes the edits back.
     pub(super) note: Option<String>,
 }
@@ -361,7 +361,7 @@ impl Edits {
     pub(super) fn save(self, shared: &Shared, id: &str) -> Result<()> {
         let mut s = shared.lock().map_err(|_| "STATE")?;
         let mut room = s.draft_room(id)?;
-        let expired = self.enter(&mut room)?;
+        let expired = self.enter(&mut room, &s.file)?;
         let saved = s.commit_room(id, room);
         if saved.is_ok() {
             discard(&s.file, expired);
@@ -372,16 +372,23 @@ impl Edits {
     }
 
     /// Returns the records that made room for this one.
-    pub(in crate::studio) fn enter(&self, room: &mut Value) -> Result<Vec<Uuid>> {
+    pub(in crate::studio) fn enter(&self, room: &mut Value, store: &Path) -> Result<Vec<Uuid>> {
         if room["nativeRun"]["id"] != self.run {
             return Ok(Vec::new());
         }
-        if let Some(text) = &self.note {
-            note_once(room, text)?;
-        }
-        let (state, expired) = match &self.record {
-            Ok(record) => checkpoint(room, record.clone(), self.index, self.agent.clone())?,
-            Err(reason) => (json!(reason), Vec::new()),
+        let record = self.record.as_ref().map_err(|reason| *reason);
+        let saved = record.and_then(|record| {
+            crate::studio::blocking(|| record.save(store))?;
+            Ok(record.row.clone())
+        });
+        let (state, expired) = match saved {
+            Ok(row) => checkpoint(room, row, self.index, self.agent.clone())?,
+            Err(reason) => {
+                if let Some(text) = &self.note {
+                    note_once(room, text)?;
+                }
+                (json!(reason), Vec::new())
+            }
         };
         room["nativeRun"]["steps"][self.index]["undo"] = state;
         Ok(expired)

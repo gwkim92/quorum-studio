@@ -167,7 +167,7 @@ async fn a_step_beside_such_a_repository_can_be_undone() {
     let (record, _) = undo::finish(before, &root, &root, &store, &touched)
         .await
         .unwrap();
-    let plan = undo::plan(&store, &[record], false).await.unwrap();
+    let plan = undo::plan(&store, &[record.row], false).await.unwrap();
     let names: Vec<_> = plan.iter().map(|file| file.path.as_str()).collect();
     assert_eq!(names, ["lib.txt", "vendor/deep/lib.txt", "vendor/lib.txt"]);
     let data = store.parent().unwrap();

@@ -71,7 +71,7 @@ impl Studio {
             self.settle_ended(&mut next)?;
             for (id, edits) in &self.unsaved_edits {
                 if let Ok(room) = find(&mut next, id) {
-                    expired.extend(edits.enter(room)?);
+                    expired.extend(edits.enter(room, &self.file)?);
                 }
             }
         }

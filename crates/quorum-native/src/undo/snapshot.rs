@@ -411,14 +411,14 @@ pub async fn finish(
     project: &Path,
     store: &Path,
     touched: &Touched,
-) -> Result<(Value, bool)> {
+) -> Result<(Record, bool)> {
     let before = before?;
     let after = snapshot(project).await?;
     let history = History::between(project, &before.position, &after.position).await;
     let (project, store) = (project.to_owned(), store.to_owned());
     let touched = touched.paths(named);
     let data = data_folder(named, &store);
-    tokio::task::spawn_blocking(move || {
+    let ended = tokio::task::spawn_blocking(move || {
         let step = Step {
             project: &project,
             before: &before,
@@ -427,11 +427,18 @@ pub async fn finish(
             touched: &touched,
             data: data.as_deref(),
         };
-        let unchanged = before.unchanged(&after);
-        Ok((step.record(&store)?, unchanged))
-    })
-    .await
-    .map_err(|_| IO)?
+        let mut record = step.record();
+        // Long enough for a scanner or a sync client to let go of the folder.
+        for pause in [0, 100, 400] {
+            std::thread::sleep(Duration::from_millis(pause));
+            if record.save(&store).is_ok() {
+                record.versions = None;
+                break;
+            }
+        }
+        (record, before.unchanged(&after))
+    });
+    ended.await.map_err(|_| IO)
 }
 
 /// The folder of this app, if it is in the project. Every run writes there.
@@ -572,7 +579,7 @@ impl Step<'_> {
             .collect()
     }
 
-    fn record(&self, store: &Path) -> Result<Value> {
+    fn record(&self) -> Record {
         let mut sheet = Sheet {
             left_out: self.unrecorded(),
             ..Sheet::default()
@@ -593,12 +600,34 @@ impl Step<'_> {
             let known = ends.any(|end| end.known.contains(change.name));
             sheet.add(change, known, row);
         }
-        let mut record = sheet.record(store, &self.after.position)?;
-        record["attributed"] = json!(self.touched.known());
+        let mut record = sheet.record(&self.after.position);
+        record.row["attributed"] = json!(self.touched.known());
         if !self.history.commits.is_empty() {
-            record["commits"] = json!(self.history.commits);
+            record.row["commits"] = json!(self.history.commits);
         }
-        Ok(record)
+        record
+    }
+}
+
+/// What the room keeps of a change. The versions of the files belong into a
+/// file beside the rooms. While nothing can be written, they wait here.
+pub(crate) struct Record {
+    pub(crate) row: Value,
+    versions: Option<String>,
+}
+
+impl Record {
+    pub(crate) fn complete(&self) -> bool {
+        self.versions.is_none()
+    }
+
+    /// Can be repeated until the room is saved as well.
+    pub(crate) fn save(&self, store: &Path) -> Result<()> {
+        let Some(versions) = &self.versions else {
+            return Ok(());
+        };
+        let id = self.row["id"].as_str().ok_or(IO)?;
+        quorum_files::write(&store.with_file_name(format!("undo-{id}.json")), versions)
     }
 }
 
@@ -643,27 +672,25 @@ impl Sheet {
         self.kept.push((row, bytes));
     }
 
-    fn record(mut self, store: &Path, position: &Position) -> Result<Value> {
+    fn record(mut self, position: &Position) -> Record {
         self.kept
             .sort_by(|(a, _), (b, _)| a["path"].as_str().cmp(&b["path"].as_str()));
         let (changes, rows): (Vec<_>, Vec<_>) = self.kept.into_iter().unzip();
         let id = Uuid::new_v4().to_string();
         let text = json!({"key":position.key,"rows":rows}).to_string();
         let hash = format!("{:x}", Sha256::digest(&text));
-        if !changes.is_empty() {
-            quorum_files::create(&store.with_file_name(format!("undo-{id}.json")), &text)?;
-        }
+        let versions = (!changes.is_empty()).then_some(text);
         let mut left_out = self.left_out;
-        let mut record = json!({"id":id,"hash":hash,"changes":changes,
+        let mut row = json!({"id":id,"hash":hash,"changes":changes,
             "skipped":left_out.len(),"attributed":true,"head":position.head});
         if !left_out.is_empty() {
             left_out.sort_by(|(a, x), (b, y)| (x, a).cmp(&(y, b)));
             let mut rows: Vec<_> = left_out.iter().map(|(name, why)| why.row(name)).collect();
-            record["groups"] = file_rule::groups(&rows);
+            row["groups"] = file_rule::groups(&rows);
             rows.truncate(MAX_NAMES);
-            record["unrecorded"] = json!(rows);
+            row["unrecorded"] = json!(rows);
         }
-        Ok(record)
+        Record { row, versions }
     }
 }
 
@@ -694,7 +721,9 @@ impl Draft {
     }
 
     pub(crate) async fn record(self, project: &Path, store: &Path) -> Result<Value> {
-        self.0.record(store, &Position::read(project).await?)
+        let record = self.0.record(&Position::read(project).await?);
+        record.save(store)?;
+        Ok(record.row)
     }
 }
 

@@ -2,7 +2,7 @@
 // hard. Only the provider is scripted; Git, files and room state are real.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {chmodSync, mkdirSync, readdirSync, renameSync, rmdirSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmdirSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -78,25 +78,44 @@ test('edits that ended while nothing could be saved can be undone later', async 
   const store = join(s.dir,'projects',createHash('sha256').update(s.root).digest('hex'));
   const records = join(store,'native-rooms.json');
   const undos = () => readdirSync(store).filter(name => name.startsWith('undo-')).length;
+  const failed = async () => (await s.api('storage')).health === 'error';
   const other = await s.room('다른 세션');
-  for (const [job, before] of [['alpha',0],['beta',1]]) {
+  const rename = extra => s.api('rooms/' + other + '/rename',{body:{name:'새 이름'},...extra});
+  const blocked = () => {
+    renameSync(records,records + '.held');
+    mkdirSync(records);
+  };
+  const free = () => {
+    rmdirSync(records);
+    renameSync(records + '.held',records);
+  };
+  const full = () => chmodSync(store,0o500);
+  const empty = () => existsSync(store) && chmodSync(store,0o700);
+  t.after(empty);
+  for (const [job, close, open, stopped] of [
+    ['alpha',blocked,free],
+    // The agent is still at work when another failure stops everything.
+    ['beta',blocked,free,true],
+    // Not even the earlier versions of the files can be put down.
+    ['gamma',full,empty],
+  ]) {
     const id = await s.room(job);
     s.job(job,{'shared.txt':job + '\n'});
     s.hold(job);
     const runId = await s.ask(id,job);
     await s.ready(job);
-    renameSync(records,records + '.held');
-    mkdirSync(records);
-    if (job === 'alpha') s.release(job);
-    // The agent is still at work when this stops everything.
-    else await s.api('rooms/' + other + '/rename',{body:{name:'새 이름'},status:503});
-    await s.until(() => undos() > before);
-    await s.until(async () => (await s.api('storage')).health === 'error');
+    const before = undos();
+    close();
+    if (stopped) await rename({status:503});
+    else s.release(job);
+    await s.until(failed);
+    if (close === blocked) await s.until(() => undos() > before);
+    else await delay(1500);
     await delay(200);
-    rmdirSync(records);
-    renameSync(records + '.held',records);
+    assert.equal(undos() > before,close === blocked);
+    open();
     // Any request that saves something settles the run.
-    await s.api('rooms/' + other + '/rename',{body:{name:'새 이름'}});
+    await rename();
 
     const {run} = await s.settled(id,runId);
     assert.deepEqual([run.status,run.error],['stopped','SAVE_FAILED']);
@@ -104,6 +123,8 @@ test('edits that ended while nothing could be saved can be undone later', async 
     await undo(s,id,runId);
     assert.equal(s.text('shared.txt'),'one\ntwo\nthree\nfour\nfive\n');
     assert.equal((await s.api('storage')).health,'ok');
+    const {messages} = await s.api('rooms/' + id);
+    assert.ok(messages.every(message => !/앱에서 되돌릴 수 없습니다/u.test(message.text)));
     // The run tries to end once more by itself.
     await delay(1500);
     assert.equal((await s.api('rooms/' + id)).run.error,'RESTORED');
