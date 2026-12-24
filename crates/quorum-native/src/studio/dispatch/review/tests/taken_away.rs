@@ -278,7 +278,7 @@ async fn a_test_script_with_another_name_is_run_as_the_same_check() {
         scene.changes("package.json", &scripts.to_string());
         let round = scene
             .review(async |r| {
-                assert!(r.prompt.contains("npm test에서 npm run test:unit"));
+                assert!(r.prompt.contains("npm test → npm run test:unit"));
                 assert_eq!(r.given().is_some(), allowed, "{}", r.prompt);
                 r.receipt()
             })
@@ -289,7 +289,7 @@ async fn a_test_script_with_another_name_is_run_as_the_same_check() {
         match allowed {
             true => {
                 assert_eq!(proof["checks"]["command"], moved, "{proof}");
-                assert!(notes(&proof).contains("npm test에서 npm run test:unit"));
+                assert!(notes(&proof).contains("npm test → npm run test:unit"));
             }
             false => {
                 assert_eq!(proof["open"][0]["command"], moved, "{proof}");

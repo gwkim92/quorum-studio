@@ -496,6 +496,12 @@ async fn a_check_that_only_reading_leaves_open_has_the_cause_of_the_tests() {
         assert!(goes_on, "{}", round.step);
     }
     assert_eq!(result(&scene.proof()), ("unverified", "permission_tests"));
+
+    // Nobody misses tests that the project never had.
+    let scene = Scene::new();
+    let open = async |_: &Reviewer<'_>| report("BLOCKED", "not_run", "inspection", "");
+    while scene.reported(open).await.goes_on {}
+    assert_eq!(result(&scene.proof()), ("unverified", "report_incomplete"));
 }
 
 #[tokio::test]

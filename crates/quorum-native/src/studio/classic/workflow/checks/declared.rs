@@ -236,7 +236,7 @@ impl Lost {
         }
         for (old, new) in &self.replaced {
             told.push(format!(
-                "프로젝트 검사 명령이 {old}에서 {new}로 바뀌었습니다. 새 명령이 같은 테스트를 실행하는지 확인하세요."
+                "프로젝트 검사 명령이 바뀌었습니다({old} → {new}). 새 명령이 같은 테스트를 실행하는지 확인하세요."
             ));
         }
         if !self.removed.is_empty() {

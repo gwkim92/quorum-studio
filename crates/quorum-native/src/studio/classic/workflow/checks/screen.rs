@@ -49,10 +49,11 @@ fn grant(room: &Value, run: &Value, project: &Path) -> Option<Value> {
     let kept = |key: &str| before[key] == true && now[key] == true;
     // Full access that one task was given ended with that task.
     let shared = run["retryScope"].is_null() || run["retryScope"]["prior"]["fullAccess"] == true;
-    Some(
-        json!({"workspace":project,"fullAccess":shared && kept("fullAccess"),
-        "allowTestShell":kept("allowTestShell"),"computerUse":true}),
-    )
+    // It includes the tests. The run says so as soon as it starts, and the page
+    // opens only for the grant of this click.
+    let full = shared && kept("fullAccess");
+    Some(json!({"workspace":project,"fullAccess":full,
+        "allowTestShell":full || kept("allowTestShell"),"computerUse":true}))
 }
 
 fn name_page(run: &mut Value, url: &str) {

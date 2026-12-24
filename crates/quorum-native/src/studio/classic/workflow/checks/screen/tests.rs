@@ -113,6 +113,18 @@ fn nothing_but_the_screen_comes_along() {
 }
 
 #[test]
+fn the_page_still_opens_when_the_run_with_full_access_has_started() {
+    let text = format!("{PLAIN} {PAGE}");
+    for before in [&["fullAccess"][..], &["allowTestShell"], &[]] {
+        let (mut room, run) = ended(&text, before);
+        allow(&mut room, &["fullAccess", "computerUse"]);
+        let mut next = retry(&room, &run, None).unwrap();
+        next["nativeAccess"] = held_access(&room, &next, project());
+        assert_eq!(page(&next), Some(PAGE), "{before:?}");
+    }
+}
+
+#[test]
 fn a_permission_that_was_taken_away_is_not_replaced() {
     let (mut room, run) = ended(&format!("{PLAIN} {PAGE}"), &["computerUse"]);
     assert!(retry(&room, &run, None).is_ok());

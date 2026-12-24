@@ -292,7 +292,7 @@ impl Review<'_> {
         let mut replaced = lost.replaced.iter();
         let (old, new) = replaced.find(|(_, new)| !self.passed(new))?;
         let told = format!(
-            "프로젝트 검사 명령이 {old}에서 {new}로 바뀌었지만 새 명령의 결과를 확인하지 못했습니다."
+            "프로젝트 검사 명령이 바뀌었지만({old} → {new}) 새 명령의 결과를 확인하지 못했습니다."
         );
         let mut open = unavailable(new, told);
         if let Some(Unrun { command, hindrance }) = self.proofs.unrun() {
@@ -396,7 +396,8 @@ impl Review<'_> {
             ("unverified", "browser_check")
         } else if let Some(cause) = self.lost().and_then(|lost| lost.cause) {
             ("unverified", cause)
-        } else if !missing.is_empty() && self.untested().is_some() {
+        } else if !missing.is_empty() && self.untested().is_some_and(|due| !due.command.is_empty())
+        {
             ("unverified", self.no_command(missing))
         } else {
             ("unverified", "report_incomplete")
@@ -480,9 +481,7 @@ impl Review<'_> {
             notes.push(text.into());
         }
         for (old, new) in lost.replaced.iter().filter(|(_, new)| self.passed(new)) {
-            notes.push(format!(
-                "프로젝트 검사 명령이 {old}에서 {new}로 바뀌었습니다"
-            ));
+            notes.push(format!("프로젝트 검사 명령이 바뀌었습니다: {old} → {new}"));
         }
         let results = self.proofs.results().map(|(_, tally)| &tally.compared);
         notes.extend(before::notes(
