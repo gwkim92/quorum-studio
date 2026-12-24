@@ -34,7 +34,7 @@ function fromPage(id) {
 
 const patch = (path, lines = '@@ -1,2 +1,2 @@\n keep\n-old\n+new') => ({ path, kind: 'diff', content: lines, truncated: false, runId: 'a', undone: false, changedSince: false });
 const row = (path, extra) => ({ path, label: '', added: 1, removed: 1, ...extra });
-const modelOf = (files, extra) => ({ key: 'r:a', title: `파일 ${files.length}개`, state: '', note: '', files, scopes: [], info: true, revision: '1', actions: [{ id: 'undo', label: '되돌리기' }, { id: 'commit', label: '3개 커밋', primary: true }], ...extra });
+const modelOf = (files, extra) => ({ key: 'r:a', title: `파일 ${files.length}개`, state: '', note: '', files, scopes: [], info: true, revision: '1', actions: [{ id: 'undo', label: '되돌리기' }, { id: 'commit', label: '파일 3개 커밋', primary: true }], ...extra });
 
 function mount(t, { load = async path => patch(path), ...on } = {}) {
   installDom(t);
@@ -76,8 +76,8 @@ test('실행이 바꾼 파일은 줄 수와 표시 이름을 함께 갖고, 되�
   };
   assert.deepEqual(runFiles(run, [{ path: 'src/back.js', undone: true, added: 3, removed: 1 }, { path: 'src/kept.js', undone: false }]), [
     { path: 'logo.png', label: '', added: 0, removed: 0 }, { path: 'src/back.js', label: '되돌림', undone: true, added: 3, removed: 1 },
-    { path: 'src/new.js', label: '새 파일', added: 6, removed: 0 }, { path: 'src/old.js', label: '삭제', added: 0, removed: 2 },
-  ]);
+    { path: 'src/kept.js', label: '', added: 0, removed: 0 }, { path: 'src/new.js', label: '새 파일', added: 6, removed: 0 }, { path: 'src/old.js', label: '삭제', added: 0, removed: 2 },
+  ], '목록이 끊긴 실행의 나머지 파일은 되돌리기 기록에서 가져온다');
   assert.deepEqual(runFiles({ outcome: { files: { list: [{ path: 'a.js', status: 'D', removed: 4 }] } } }), [{ path: 'a.js', label: '삭제', added: 0, removed: 4 }], '바뀐 파일의 기록이 없는 실행은 결과의 목록을 쓴다');
 });
 
@@ -145,7 +145,7 @@ test('머리 줄은 파일 수와 줄 수, 커밋할 수를 말하고, 휴대폰
   ui.render(modelOf([row('src/a.js', { added: 3, removed: 2 }), row('src/b.js', { added: 9, removed: 1 }), row('src/c.js', { added: 5, removed: 5, undone: true })]));
   assert.equal($('changes-title').textContent, '파일 3개');
   assert.equal($('changes-counts').textContent, '+12−3', '되돌린 파일은 세지 않는다');
-  assert.deepEqual($('changes-actions').querySelectorAll('button').map(item => [item.textContent, item.className]), [['되돌리기', 'quiet-button'], ['3개 커밋', 'primary']]);
+  assert.deepEqual($('changes-actions').querySelectorAll('button').map(item => [item.textContent, item.className]), [['되돌리기', 'quiet-button'], ['파일 3개 커밋', 'primary']]);
   const menu = $('changes-menu');
   await menu.dispatch('beforetoggle', { newState: 'open' });
   const [wrap, undo, ...rest] = menu.querySelectorAll('button');
@@ -154,6 +154,23 @@ test('머리 줄은 파일 수와 줄 수, 커밋할 수를 말하고, 휴대폰
   assert.deepEqual(calls, [['act', 'undo']]);
   ui.render(modelOf([row('src/a.js', { added: 0, removed: 4 })]));
   assert.equal($('changes-counts').textContent, '−4', '0줄은 적지 않는다');
+});
+
+// 커밋한 뒤 되돌리기가 커밋 버튼이 있던 자리로 밀려와, 같은 곳을 두 번 누르면 방금 한 일을 되돌리게 됐습니다.
+test('제목 아래 한 줄은 할 말이 있을 때만 있고, 커밋함은 커밋 버튼이 있던 자리에 온다', t => {
+  const { ui, $ } = mount(t);
+  ui.render(modelOf([row('src/a.js')]));
+  assert.deepEqual(['changes-line', 'changes-state'].map(id => $(id).hidden), [true, true]);
+  ui.render(modelOf([row('src/a.js')], { line: '3개 중 2개 커밋 가능 · 1개 확인 필요' }));
+  assert.deepEqual([$('changes-line').textContent, $('changes-line').hidden], ['3개 중 2개 커밋 가능 · 1개 확인 필요', false]);
+  const undo = [{ id: 'undo', label: '되돌리기' }];
+  ui.render(modelOf([row('src/a.js')], { state: '커밋함 a1b2c3d', done: true, actions: undo }));
+  const bar = $('changes-actions').parentElement.children;
+  assert.equal(bar[bar.indexOf($('changes-actions')) + 1], $('changes-state'), '되돌리기가 그 자리로 밀려오지 않는다');
+  assert.equal($('changes-state').children[0].tagName, 'SVG', '색이 아니라 표시로 끝났다고 말한다');
+  assert.match(css, /\.changes-state \{[^}]*min-width: 116px;[^}]*color: var\(--ink\);/);
+  ui.render(modelOf([row('src/a.js')], { state: '커밋할 변경 없음', actions: undo }));
+  assert.deepEqual([$('changes-state').children.length, $('changes-state').textContent], [1, '커밋할 변경 없음'], '커밋한 것을 모르면 끝났다는 표시를 하지 않는다');
 });
 
 test('버튼은 처리하는 동안 초점을 잃지 않고 한 번만 일하며, 사라지면 제목이 초점을 받는다', async t => {

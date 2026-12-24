@@ -2120,7 +2120,9 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-bar h2 { flex: none; font-size: var(--font-md); font-weight: 600; white-space: nowrap; }
 .changes-bar h2:focus-visible { outline-offset: 2px; border-radius: var(--radius-sm); }
 .changes-counts { flex: none; display: inline-flex; gap: 6px; }
-.changes-state { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--font-sm); text-overflow: ellipsis; white-space: nowrap; }
+/* 커밋한 뒤에는 이 글이 커밋 버튼의 자리를 지킵니다. 버튼만큼 넓어 되돌리기가 그 자리로 오지 않습니다. */
+.changes-state { flex: none; display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 116px; min-height: var(--control-h); margin-inline-start: 8px; color: var(--ink); font-size: var(--font-sm); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.changes-line { flex: none; margin: 0; padding: 0 16px 6px; color: var(--body); font-size: var(--font-sm); line-height: 20px; font-variant-numeric: tabular-nums; word-break: keep-all; overflow-wrap: anywhere; }
 .changes-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); margin-inline-start: auto; }
 /* 커밋을 누르려다 되돌리기를 누르지 않게 16px을 띄웁니다. */
 .changes-actions > .primary { flex: none; min-height: var(--control-h); padding-block: 0; }
@@ -4683,6 +4685,8 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
   .changes-scope-row { min-height: 48px; }
   :is(.changes-bar, .changes-scope-row) button, .changes-file, #changes-files-rest { min-height: var(--touch-h); }
   .changes-bar .icon-button { width: var(--touch-h-sub); }
+  .changes-state { min-width: 0; margin-inline-start: auto; }
+  .changes-actions:empty { display: none; }
   .changes-actions > .quiet-button, #changes-expand, #changes-wrap { display: none; }
   #changes-more { display: inline-grid; }
   .changes-actions > * + .primary { margin-inline-start: 0; }

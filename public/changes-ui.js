@@ -1,13 +1,15 @@
 // 변경 보기: 실행 하나가 바꾼 파일이나 커밋하지 않은 파일을 모두 이어서 보입니다.
 // 무엇을 보일지(모델)와 누르면 무엇을 할지는 app.js가 정하고, 여기서는 그리고 차례대로 불러옵니다.
 import { changeLabel, copyDiff, countNodes, diffBody, diffDisplayLines, hasDiff } from './diff.js';
-import { isTestFilePath } from './diff-review-ui.js';
+import { commitMax, isTestFilePath } from './diff-review-ui.js';
 import { panelWidths, splitPath } from './layout-rules.js';
 import { moveFocus } from './sidebar-ui.js';
 
 // 목록을 펼치기 전에 보이는 파일 수입니다. 이보다 많지 않으면 넓은 화면에는 목록을 두지 않습니다.
 export const shownFiles = 3;
 const loadsAtOnce = 3;
+// 한 화면에 이어 붙이는 파일 수입니다. 커밋 창이 한 번에 담는 수와 같아, 커밋하는 파일은 모두 여기서 볼 수 있습니다.
+export const viewMax = commitMax;
 const wrapKey = 'quorum:diff-wrap';
 
 // 고친 코드를 먼저, 그것을 확인하는 테스트를 뒤에 둡니다.
@@ -19,13 +21,19 @@ export function orderFiles(files) {
 const statusLabels = { A: '새 파일', D: '삭제', R: '이름 바꿈' };
 const plainLabel = label => (label === '변경' ? '' : label);
 
-// 실행이 바꾼 파일입니다. 되돌린 파일은 호스트가 목록에서 빼므로 되돌리기 기록(undone)에서 다시 가져와 함께 보입니다.
+const recordLabels = { add: '새 파일', delete: '삭제' };
+
+// 실행이 바꾼 파일입니다. 결과의 목록(outcome)은 50개에서 끊기므로 실행 기록(changes)과 되돌리기 기록(record)을 합칩니다.
+// 되돌린 파일은 호스트가 목록에서 빼므로 되돌리기 기록에서 다시 가져와 함께 보입니다.
 export function runFiles(run, record = []) {
   const counted = new Map((run.outcome?.files?.list || []).map(file => [file.path, file]));
   const numbers = file => ({ added: file?.added || 0, removed: file?.removed || 0 });
   const rows = new Map((run.changes?.files || []).map(file => [file.path, { path: file.path, label: plainLabel(changeLabel(file)), ...numbers(counted.get(file.path)) }]));
   for (const file of counted.values()) if (!rows.has(file.path)) rows.set(file.path, { path: file.path, label: statusLabels[file.status] || '', ...numbers(file) });
-  for (const file of record) if (file.undone) rows.set(file.path, { path: file.path, label: '되돌림', undone: true, ...numbers(file) });
+  for (const file of record) {
+    if (file.undone) rows.set(file.path, { path: file.path, label: '되돌림', undone: true, ...numbers(file) });
+    else rows.set(file.path, { path: file.path, label: recordLabels[file.kind] || '', ...numbers(counted.get(file.path) || file) });
+  }
   return orderFiles(rows.values());
 }
 
@@ -156,8 +164,10 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
 
   function drawBar() {
     title.textContent = model.title;
-    $('changes-state').textContent = model.state || '';
+    redraw('state', [model.state, model.done], $('changes-state'), () => $('changes-state').replaceChildren(...(model.done ? [icon('check')] : []), ...(model.state ? [node('span', '', model.state)] : [])));
     $('changes-state').hidden = !model.state;
+    $('changes-line').textContent = model.line || '';
+    $('changes-line').hidden = !model.line;
     redraw('actions', [model.key, model.actions], $('changes-actions'), () => $('changes-actions').replaceChildren(...model.actions.map(actionButton)));
     redraw('scopes', model.scopes, $('changes-scopes'), () => {
       $('changes-scopes').replaceChildren(...model.scopes.map(({ id, label, pressed }) => {
@@ -400,8 +410,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     actions.addEventListener('beforetoggle', event => {
       if (event.newState === 'open') fillMenu(actions, fileActions(part, actions), file.path);
     });
-    showText(part, '변경 내용을 불러오는 중입니다.', true);
     parts.set(file.path, part);
+    showText(part, '변경 내용을 불러오는 중입니다.', true);
     near?.observe(section);
     return part;
   }
@@ -440,7 +450,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     loadNext();
   }
 
-  // 모델: { key, title, state, note, files, actions, scopes, info, revision }
+  // 모델: { key, title, line, state, note, files, actions, scopes, info, revision }
+  // line은 제목 아래 한 줄, state는 커밋 버튼 자리에 적는 말(done이면 커밋을 마친 것)입니다.
   function render(next) {
     const moved = next.key !== model.key;
     const changed = !moved && next.revision !== model.revision;

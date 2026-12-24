@@ -32,9 +32,9 @@ import {
 } from './billing-ui.js';
 import { createAccountController } from './account-ui.js';
 import { formatCapabilitiesSummary, recordFault } from './diagnostics-ui.js';
-import { createChangesView, openFiles, runFiles } from './changes-ui.js';
+import { createChangesView, openFiles, runFiles, viewMax } from './changes-ui.js';
 import { createCitationsController } from './citations-ui.js';
-import { commitChoices, commitCount, createDiffReviewController, createFilePicker, finishedTitles, undoChoices, wholeRunChoice } from './diff-review-ui.js';
+import { commitChoices, commitCounts, commitLine, commitMax, commitRows, createDiffReviewController, createFilePicker, finishedTitles, undoChoices, wholeRunChoice } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
 import { createGhAccountController } from './gh-account-ui.js';
@@ -54,7 +54,7 @@ import {
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
 import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
-import { createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
+import { changedCount, createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
 } from './uistacks-ui.js';
@@ -327,6 +327,7 @@ function svgIcon(kind) {
   }
   const paths = {
     close: ['m4 4 8 8', 'M12 4l-8 8'],
+    check: ['m3 8.5 3.2 3.2L13 5'],
     pencil: ['M10.5 3.5l2 2L6 12l-2.7.7L4 10z', 'M9 5l2 2'],
   }[kind] || [];
   for (const d of paths) {
@@ -1251,15 +1252,22 @@ function legacyAbilities(run) {
   };
 }
 
+// 결과의 목록은 50개에서 끊깁니다. 실행 기록의 목록과 합쳐 이 실행이 바꾼 파일을 모두 돌려줍니다.
+const runPaths = run => [...new Set([...(run.changes?.files || []), ...(run.outcome?.files?.list || [])].map(file => file.path))];
+// 다른 폴더(작업 사본)에서 한 실행입니다. 커밋은 프로젝트 폴더의 파일을 기록합니다.
+const isElsewhere = run => Boolean(run.worktree) && run.worktree !== room.workspace;
+// Git이 말하는 바뀐 파일의 수입니다. 목록(files)에 두지 않은 파일(leftOut)도 바뀐 파일입니다.
+const uncommittedCount = info => (info?.changedCount || 0) + (info?.skippedSensitive ?? info?.leftOut?.length ?? 0);
+const listsAll = info => (info.files?.length || 0) >= (info.changedCount || 0) && (info.leftOut?.length || 0) >= (info.skippedSensitive || 0);
+
 // 이 실행이 바꾼 파일 가운데 프로젝트 폴더에서 아직 커밋하지 않은 것이 있는지 봅니다. 상태를 모르거나 목록이 잘렸으면 있는 것으로 봅니다.
-const runPaths = run => (run.outcome?.files?.list || run.changes?.files || []).map(file => file.path);
 function hasUncommitted(run) {
-  const elsewhere = run.worktree && run.worktree !== room.workspace;
-  if (elsewhere) return false;
+  if (isElsewhere(run)) return false;
   if (!gitInfo?.isGit) return !gitInfo;
-  const dirty = new Set((gitInfo.files || []).map(file => file.path));
+  const { files = [], leftOut = [] } = gitInfo;
+  const dirty = new Set([...files, ...leftOut.filter(file => !file.hidden)].map(file => file.path));
   const paths = runPaths(run);
-  return dirty.size < gitInfo.changedCount || (paths.length ? paths.some(path => dirty.has(path)) : dirty.size > 0);
+  return files.length < gitInfo.changedCount || (paths.length ? paths.some(path => dirty.has(path)) : files.length > 0);
 }
 
 // 따로 보관한 결과의 기록입니다. 보관하거나 버린 실행은 마지막 실행이어도 지금 하는 일이 아닙니다.
@@ -1440,9 +1448,10 @@ function showRunChanges(run, path) {
 // ---------------------------------------------------------------------------------------------
 // 되돌리기와 커밋
 
+const stampsOf = ({ files = [], leftOut = [] }) => new Map([...files, ...leftOut].map(file => [file.path, file.stamp ?? null]));
 const pickFiles = createFilePicker({ node, button, openModal, commandKey, canType: () => !touchScreen.matches });
-const lostIn = title => error => showAppToast({ kind: 'error', title, body: error.message });
 const undoRecord = run => api(route() + '/rollback?' + new URLSearchParams({ runId: run.id }));
+const lostIn = title => error => showAppToast({ kind: 'error', title, body: error.message });
 
 // 창을 닫으면 브라우저가 초점을 창을 연 버튼으로 돌려줍니다. 창에서 한 일로 화면을 새로 그려 그 버튼이 사라졌으면
 // 변경 보기에서 열었을 때(opener)는 그 제목이, 대화에서 열었을 때는 그 실행의 카드가 받습니다.
@@ -1474,25 +1483,58 @@ async function restoreRunFiles(run, files, { redo = false } = {}) {
   await fetchGitInfo(roomId);
 }
 
-// 이 실행이 바꾼 파일(paths)과, 그 가운데 직접 고쳤을 수 있는 파일(maybeMine)을 나눠 돌려줍니다.
-async function agentPaths(run) {
-  if (!run.undo?.maybeMine) return { paths: runPaths(run), maybeMine: [] };
-  const maybeMine = (await undoRecord(run)).files.filter(file => file.maybeMine).map(file => file.path);
-  return { paths: runPaths(run).filter(path => !maybeMine.includes(path)), maybeMine };
+// 실행이 바꾼 파일마다 커밋할 때 알아야 할 것입니다: 직접 고쳤을 수 있는지(maybeMine), 실행이 끝난 뒤 다시 바뀌었는지(later), 실행 전부터 바뀌어 있었는지(earlier).
+// 되돌리기 기록(record)이 있으면 내용을 견준 결과를 씁니다. 없으면(짝지은 기기, 예전 호스트) 그 뒤의 실행이 같은 파일을 바꿨는지와 파일을 저장한 시각으로 짐작합니다.
+// 짐작이 틀려도 골라 두지 않을 뿐이고, 사용자가 확인하고 고를 수 있습니다.
+function ownFiles(run, record, status) {
+  const known = new Map((record?.files || []).map(file => [file.path, file]));
+  const earlier = new Set(run.changes?.earlier);
+  const ended = Date.parse(run.endedAt);
+  const saved = new Map([...(status?.files || []), ...(status?.leftOut || [])].map(file => [file.path, file.modified]));
+  const runs = room?.history || [];
+  const next = runs.slice(runs.findIndex(({ id }) => id === run.id) + 1);
+  const touched = new Set((runs.some(({ id }) => id === run.id) ? next : []).filter(item => !isElsewhere(item)).flatMap(runPaths));
+  const secrets = (record?.unrecorded || []).filter(file => file.hidden).map(({ path }) => ({ path, hidden: true }));
+  return [...secrets, ...runFiles(run, record?.files).filter(file => !file.undone).map(({ path }) => {
+    const facts = known.get(path);
+    const later = facts ? facts.changedSince : touched.has(path) || saved.get(path) > ended + 1000;
+    return { path, later: Boolean(later), maybeMine: Boolean(facts?.maybeMine), mixed: Boolean(facts?.mixed), earlier: earlier.has(path) };
+  })];
 }
 
 // 실행이 바꾼 파일을 미리 골라 커밋합니다. 바꾼 파일이 없는 실행(커밋만 요청한 답변)이나 실행 없이 부르면 커밋하지 않은 변경을 모두 고릅니다.
+// 창은 늘 방금 읽은 상태로 엽니다. 고른 파일의 상태(stamp)를 함께 보내, 창을 연 뒤에 바뀐 파일이 있으면 호스트가 커밋하지 않습니다.
 async function openCommit(run, opener) {
+  if (running() || sending) throw Error('실행 중입니다. 끝나면 커밋할 수 있습니다.');
   const roomId = room.id;
   const closed = backTo(run, 'commit', opener);
-  const found = await api(route(roomId) + '/git-workflow');
+  const shown = opener && !run && gitInfo?.stamped && listsAll(gitInfo) ? stampsOf(gitInfo) : undefined;
+  const about = run && runPaths(run).length ? { tasks: finishedTitles(room, run), request: run.request } : null;
+  // 짝지은 기기에서는 이 기록을 읽는 것도 Mac이 묻습니다. 직접 고쳤을 수 있는 파일이 있어 꼭 필요할 때만 읽습니다.
+  const reads = about && run.undo && (!studioPage || run.undo.maybeMine > 0);
+  const [found, record] = await Promise.all([api(route(roomId) + '/git-workflow'), reads && undoRecord(run).catch(error => {
+    if (run.undo.maybeMine) throw error;
+  })]);
   if (!found.files?.length && !found.leftOut?.length) {
     await fetchGitInfo(roomId);
     throw Error('커밋할 변경이 없습니다.');
   }
-  const about = run && runPaths(run).length ? { ...await agentPaths(run), tasks: finishedTitles(room, run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
-  pickFiles({ ...commitChoices(found, about), closed, lost: lostIn('커밋하지 못했습니다'), async act({ files, message }) {
-    const reply = await api(route(roomId) + '/git-commit', { message, files });
+  if (about) Object.assign(about, { own: ownFiles(run, record, found), earlier: !run.changes?.earlier && Number(run.changes?.preexisting) > 0 });
+  let stamps = stampsOf(found);
+  // 보던 목록이 낡았으면 창 뒤의 화면도 새로 읽습니다.
+  if (shown && (shown.size !== stamps.size || [...stamps].some(([path, stamp]) => shown.get(path) !== stamp))) fetchGitInfo(roomId);
+  pickFiles({ ...commitChoices(found, about || { shown }), closed, lost: lostIn('커밋하지 못했습니다'), async act({ files, message }) {
+    let reply;
+    try {
+      reply = await api(route(roomId) + '/git-commit', { message, files, ...(found.stamped && { stamps: files.map(path => stamps.get(path) ?? null) }) });
+    } catch (error) {
+      if (error.code !== 'STALE_RUN') throw error;
+      const now = await api(route(roomId) + '/git-workflow').catch(() => null);
+      if (!now) throw error;
+      const last = stamps;
+      stamps = stampsOf(now);
+      throw Object.assign(error, { untick: files.filter(path => stamps.get(path) !== last.get(path)) });
+    }
     takeRoom(reply.room);
     await fetchGitInfo(roomId);
   } });
@@ -4396,99 +4438,154 @@ const changesUi = createChangesView({
     note: result => diffNote(changesRun(), result),
     fileActions: (file, result) => fileActions(changesRun(), file, result),
     act: (id, opener) => changeActs(id, changesRun(), opener),
-    scope(id) {
-      uncommittedShown = id === 'all';
-      renderHistory();
-    },
+    scope: id => showScope(id === 'all'),
     comments: path => diffReviewUi.getComments(room.id, path),
     addComment: (path, comment) => diffReviewUi.addComment(room.id, { ...comment, path }),
     removeComment: (path, id) => diffReviewUi.removeComment(room.id, id),
   },
 });
 
+function showScope(all) {
+  uncommittedShown = all;
+  renderHistory();
+}
+
 function changeActs(id, run, opener) {
+  if (id === 'all') return showScope(true);
   if (id === 'commit') return openCommit(run, opener);
   if (id === 'undo') return openUndo(run, opener);
   if (id === 'redo') return redoRun(run);
   return id === 'merge' ? mergeRunCopy(run) : actOnSavedCopy({ id }, run);
 }
 
-// 되돌린 파일이나 직접 고쳤을 수 있는 파일이 있을 때만 되돌리기 기록을 읽습니다. 읽는 동안에는 지난 기록을 씁니다.
+// 실행의 되돌리기 기록입니다. 파일의 목록이 끊기지 않고, 실행이 끝난 뒤 다시 바뀐 파일을 내용으로 가려냅니다.
+// 되돌리거나 Git 상태가 바뀌면 다시 읽고, 읽는 동안에는 지난 기록을 씁니다. 짝지은 기기에서는 읽을 때마다 Mac이 물으므로 스스로 읽지 않습니다.
 const undoRecords = new Map();
+// 읽은 Git 상태가 달라졌는지를 수 하나로 견줍니다. 큰 목록을 화면을 그릴 때마다 글로 바꾸지 않습니다.
+const gitMarks = new WeakMap();
+let lastGit = { text: '', mark: 0 };
+function gitMark() {
+  if (!gitInfo) return 0;
+  if (!gitMarks.has(gitInfo)) {
+    const text = JSON.stringify([gitInfo.head, gitInfo.diffHash, gitInfo.changedCount, gitInfo.files, gitInfo.leftOut]);
+    if (text !== lastGit.text) lastGit = { text, mark: lastGit.mark + 1 };
+    gitMarks.set(gitInfo, lastGit.mark);
+  }
+  return gitMarks.get(gitInfo);
+}
 function recordOf(run) {
-  if (!run.undo?.undone && !run.undo?.maybeMine) return [];
+  if (!run.undo || studioPage) return null;
   const { id } = room;
-  const key = JSON.stringify(run.undo);
+  const key = JSON.stringify([run.undo, gitMark()]);
   const kept = undoRecords.get(run.id);
-  if (kept?.key === key) return kept.files;
-  const record = { key, files: kept?.files || [], loading: true };
+  if (kept?.key === key) return kept.found;
+  const record = { key, found: kept?.found || null, loading: true };
   undoRecords.set(run.id, record);
-  undoRecord(run).then(({ files }) => { record.files = files; }, () => {}).then(() => {
+  undoRecord(run).then(found => { record.found = found; }, () => {}).then(() => {
     record.loading = false;
     if (room?.id === id) renderHistory();
   });
-  return record.files;
+  return record.found;
 }
 
-// 커밋 창이 미리 골라 둘 파일의 수입니다. 직접 고쳤을 수 있는 파일은 골라 두지 않습니다.
-function runCommitCount(run) {
-  const mine = recordOf(run).filter(file => file.maybeMine).map(file => file.path);
-  const paths = runPaths(run).filter(path => !mine.includes(path));
-  const cut = !gitInfo?.files || gitInfo.files.length < gitInfo.changedCount;
-  return Math.max(0, (cut ? paths.length : commitCount(gitInfo, paths)) - (mine.length ? 0 : run.undo?.maybeMine || 0));
+// 보이는 파일이 지금 커밋할 수 있는 것인지 셉니다. 커밋 창과 같은 규칙(commitRows)을 쓰므로 버튼의 수와 창이 골라 둔 수가 같습니다.
+function standingOf(run) {
+  const record = run && recordOf(run);
+  const pending = Boolean(run && !record && undoRecords.get(run.id)?.loading);
+  const own = run && ownFiles(run, record, gitInfo);
+  // 목록이 잘렸으면 몇 개가 남았는지 모릅니다. 그때는 세지 않습니다.
+  const known = Boolean(gitInfo?.isGit) && listsAll(gitInfo) && !pending;
+  const rows = gitInfo?.isGit && !(run && isElsewhere(run)) ? commitRows(gitInfo, run ? { own } : {}) : [];
+  const counts = commitCounts(rows);
+  // 짝지은 기기는 어느 파일인지 모르고 몇 개인지만 압니다.
+  const unsure = run && !record ? Math.min(run.undo?.maybeMine || 0, counts.ready) : 0;
+  const left = counts.ready + counts.check + counts.secret + counts.blocked;
+  const dirty = new Set(rows.map(row => row.path));
+  return {
+    record, pending, known, later: new Set(rows.filter(row => row.own && row.why === 'later').map(row => row.path)),
+    earlier: rows.filter(row => row.own && row.earlier && !row.why).length,
+    counts: { ...counts, ready: counts.ready - unsure, check: counts.check + unsure, left, clean: run ? own.filter(file => !file.hidden && !dirty.has(file.path)).length : 0 },
+  };
 }
 
-const commitAction = count => ({ id: 'commit', label: (count ? count + '개 ' : '') + RUN_ACTIONS.commit.label, primary: true });
+const commitAction = count => ({ id: 'commit', label: count ? `파일 ${Math.min(count, commitMax)}개 커밋` : RUN_ACTIONS.commit.label, primary: true });
 
 // 머리 줄의 버튼과, 원격 접속이라 뺀 일의 안내입니다. 실행하는 동안에는 둘 다 없습니다.
-function changeActions(run) {
+// 이 실행이 끝난 뒤 다시 바뀐 파일이 있으면 커밋은 여기 보이지 않는 내용까지 담습니다. 그때는 지금 내용을 보이는 화면으로 보냅니다.
+function changeActions(run, standing) {
+  const { counts, later, pending, known } = standing;
   if (room.demo || !room.workspace || running() || sending) return { actions: [] };
-  if (!run) return { actions: gitInfo.changedCount ? [commitAction(gitInfo.changedCount)] : [] };
+  const some = known ? counts.ready || counts.check : !pending && (run ? runPaths(run).length && hasUncommitted(run) : uncommittedCount(gitInfo));
+  const commit = some ? [commitAction(known ? counts.ready : 0)] : [];
+  if (!run) return { actions: commit };
   const undoable = run.undo ? run.undo.files > 0 : run.checkpoint;
   const { list, macText } = reachable([undoable && { id: 'undo' }, run.undo?.undone && { id: 'redo' }, ...savedActions(savedCopy(run))].filter(Boolean), run, studioPage);
   return {
     macText,
     actions: [
       ...list.map(({ id }) => ({ id, label: RUN_ACTIONS[id].label })),
-      ...(!run.copy && run.worktree && run.worktree !== room.workspace ? [{ id: 'merge', label: '작업 사본 병합' }] : []),
-      ...(runPaths(run).length && hasUncommitted(run) ? [commitAction(runCommitCount(run))] : []),
+      ...(!run.copy && isElsewhere(run) ? [{ id: 'merge', label: '작업 사본 병합' }] : []),
+      ...(later.size ? [{ id: 'all', label: '커밋 안 한 파일 보기', primary: true }] : commit),
     ],
   };
 }
 
-// 커밋 버튼이 없을 때 그 자리에 적는 말입니다.
-function changesState(run, actions) {
-  if (running() || sending) return '실행 중입니다. 끝나면 커밋할 수 있습니다.';
-  if (!run || actions.some(({ id }) => id === 'commit') || !gitInfo?.isGit || run.worktree && run.worktree !== room.workspace || !runPaths(run).length) return '';
-  const sha = run.outcome?.commits?.[0]?.sha;
-  return sha ? '커밋함 ' + sha.slice(0, 7) : '커밋할 변경이 없습니다.';
+// 제목 아래 한 줄(line)과, 커밋 버튼이 없어진 자리에 적는 말(state)입니다. done이면 이 실행의 내용을 커밋한 것입니다.
+function changesSummary(run, { counts, later, record, pending, known }, { total, secret, undone }) {
+  if (running() || sending) return { line: '실행 중입니다. 끝나면 커밋할 수 있습니다.' };
+  if (!gitInfo?.isGit || run && isElsewhere(run)) return {};
+  if (pending) return { line: '커밋할 파일을 확인하는 중입니다.' };
+  if (!known) return {};
+  const sha = run?.outcome?.commits?.[0]?.sha;
+  const committed = sha || record ? counts.clean : 0;
+  const hidden = Math.max(counts.secret, secret);
+  const line = commitLine({ total, ready: counts.ready, check: counts.check, secret: hidden, blocked: counts.blocked, committed, undone });
+  if (later.size) return { line: `파일 ${later.size}개가 이 실행이 끝난 뒤 다시 바뀌었습니다. 지금 내용은 ‘커밋 안 한 파일’에서 확인하고 커밋하세요.` };
+  if (!run || counts.ready || counts.check) return { line };
+  if (!counts.clean) return { line };
+  if (!committed) return { state: '커밋할 변경 없음' };
+  const state = '커밋함' + (sha ? ' ' + sha.slice(0, 7) : '');
+  return { state, done: true, line: committed === total ? '' : line };
 }
 
-// 목록에 없는 파일(missing)도 수에는 넣습니다. 결과 카드와 상단 바가 말하는 수와 어긋나지 않습니다.
-function filesOf(run) {
-  const files = room.demo || !room.workspace ? [] : run ? runFiles(run, recordOf(run)) : openFiles(gitInfo);
-  const missing = !files.length ? 0 : run ? run.outcome?.files?.hidden || 0 : Math.max(0, gitInfo.changedCount - (gitInfo.files?.length || 0));
-  return { files, missing, count: files.length + missing };
+// 호스트가 실행마다 이름을 적어 두는 파일 수입니다. 이보다 많으면 나머지는 수만 압니다.
+const listedMax = 250;
+
+// 목록에 없는 파일도 수에는 넣습니다. 결과 카드와 상단 바가 말하는 수와 어긋나지 않습니다. 비밀 파일이라고는 그렇게 알려 준 만큼만 말합니다.
+function filesOf(run, record) {
+  const all = room.demo || !room.workspace ? [] : run ? runFiles(run, record?.files) : openFiles(gitInfo);
+  const undone = all.filter(file => file.undone).length;
+  const listed = all.length - undone;
+  const missing = !all.length ? 0 : run ? Math.max(0, changedCount(run.outcome?.files) - listed) : Math.max(0, uncommittedCount(gitInfo) - listed);
+  const told = (record?.unrecorded || []).filter(file => file.hidden).length;
+  const secret = run ? Math.min(missing, record || listed >= listedMax ? told : missing) : 0;
+  return { files: all.slice(0, viewMax), missing: missing + Math.max(0, all.length - viewMax), secret, undone, count: all.length + missing };
 }
 
 function changesModel(run) {
-  const { files, missing, count } = filesOf(run);
-  const { actions, macText } = changeActions(run);
+  const standing = standingOf(run);
+  const found = filesOf(run, standing.record);
+  const { files, missing, secret, count } = found;
+  const { actions, macText } = changeActions(run, standing);
   const chosen = shownRun();
-  const copy = run?.worktree && run.worktree !== room.workspace ? '작업 사본 · ' + run.worktree : '';
+  const copy = run && isElsewhere(run) ? '작업 사본 · ' + run.worktree : '';
+  const summary = files.length ? changesSummary(run, standing, { ...found, total: count }) : {};
   const notes = files.length ? [
-    missing && (run ? '비밀 정보가 들어 있을 수 있는' : '그 밖의') + ` 파일 ${missing}개는 목록에 없습니다.`,
+    secret && !/비밀 파일/u.test(summary.line) && `비밀 정보가 들어 있을 수 있는 파일 ${secret}개는 목록에 없습니다.`,
+    missing > secret && `그 밖의 파일 ${missing - secret}개는 목록에 없습니다.`,
+    standing.earlier && !standing.later.size && !running() && `파일 ${standing.earlier}개에는 이 실행 전부터 커밋하지 않은 변경이 있어 커밋하면 함께 들어갑니다. 합친 내용은 ‘커밋 안 한 파일’에서 볼 수 있습니다.`,
   ] : [run ? noChangesText(run) : '커밋하지 않은 변경이 없습니다.'];
   return {
     key: room.id + ':' + (run?.id || ''),
     title: count ? `파일 ${count}개` : run ? '실행 정보' : '변경 없음',
-    state: files.length ? changesState(run, actions) : '', files, actions, info: Boolean(run),
+    state: summary.state || '', done: Boolean(summary.done), line: summary.line || '', actions, info: Boolean(run),
+    files: files.map(file => (standing.later.has(file.path) ? { ...file, label: '다시 바뀜' } : file)),
     note: [...notes, copy, macText].filter(Boolean).join(' '),
-    scopes: chosen && gitInfo?.isGit && (gitInfo.changedCount || !run) ? [
-      { id: 'run', label: `이 실행 ${filesOf(chosen).count}`, pressed: Boolean(run) },
-      { id: 'all', label: `커밋 안 한 파일 ${filesOf(null).count}`, pressed: !run },
+    scopes: chosen && gitInfo?.isGit && (uncommittedCount(gitInfo) || !run) ? [
+      { id: 'run', label: `이 실행 ${run ? count : filesOf(chosen, recordOf(chosen)).count}`, pressed: Boolean(run) },
+      { id: 'all', label: `커밋 안 한 파일 ${uncommittedCount(gitInfo)}`, pressed: !run },
     ] : [],
-    revision: JSON.stringify([run?.undo, gitInfo?.head, gitInfo?.diffHash, gitInfo?.files, diffReviewUi.getComments(room.id).length]),
+    revision: JSON.stringify([run?.undo, gitMark(), diffReviewUi.getComments(room.id).length]),
   };
 }
 
@@ -4595,7 +4692,7 @@ function renderHistory() {
   $('history-empty').hidden = history.length > 0;
   if (selectedRunId && !byId(history, selectedRunId)) selectedRunId = '';
   const list = $('history');
-  const uncommitted = gitInfo?.changedCount || 0;
+  const uncommitted = uncommittedCount(gitInfo);
   const signature = JSON.stringify([selectedRunId, uncommitted, history.map(run => [run.id, recordStateKey(run)])]);
   if (signature !== list.dataset.signature) {
     list.dataset.signature = signature;
@@ -5290,6 +5387,12 @@ async function fetchGitInfo(id) {
   const revision = ++gitRevision;
   const info = await readGitInfo(() => api(route(id) + '/git-info'), gitInfo);
   if (room?.id !== id || revision !== gitRevision) return;
+  // 이 답의 목록은 40개에서 끊깁니다. 무엇이 남았는지 세려면 모두 있어야 합니다.
+  if (info?.isGit && !info.unread && !listsAll(info)) {
+    const all = await api(route(id) + '/git-workflow').catch(() => null);
+    if (room?.id !== id || revision !== gitRevision) return;
+    if (all?.files && all.changedCount === info.changedCount) Object.assign(info, { files: all.files, leftOut: all.leftOut || info.leftOut });
+  }
   gitInfo = info;
   render();
 }

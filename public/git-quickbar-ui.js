@@ -20,7 +20,7 @@ export function pushBlocker({ branch = '', defaultBranch, hasRemote, ghAvailable
 
 const count = (label, list) => (list?.length ? [label + ' ' + list.length] : []);
 function changeText(flow) {
-  const changed = [...count('커밋 대기', flow.staged), ...count('수정', flow.unstaged), ...count('새 파일', flow.untracked)];
+  const changed = [...count('커밋 대기', flow.staged), ...count('수정', flow.unstaged), ...count('새 파일', flow.untracked), ...(flow.skippedSensitive ? ['따로 확인할 파일 ' + flow.skippedSensitive] : [])];
   return [...(changed.length ? changed : ['바뀐 파일 없음']), ...(flow.aheadCount ? ['푸시하지 않은 커밋 ' + flow.aheadCount] : [])].join(' · ');
 }
 
@@ -49,7 +49,7 @@ export function createGitQuickbarController({
     head.append(node('strong', 'git-quickbar-branch', workflow.branch || 'HEAD'));
     const actions = node('div', 'git-quickbar-actions');
     const blocker = pushBlocker(workflow);
-    if (workflow.hasChanges) {
+    if (workflow.hasChanges || workflow.skippedSensitive) {
       actions.append(
         item('primary', '커밋', onCommit),
         item('quiet-button', '변경 보기', onOpenChanges),
@@ -98,7 +98,8 @@ export function createGitQuickbarController({
       if (pop.matches(':popover-open')) pop.hidePopover();
       return;
     }
-    const dirty = Number(info.dirtyCount ?? info.changedCount ?? 0);
+    // 커밋하기 전에 확인할 파일(leftOut)도 바뀐 파일입니다. 변경 보기의 제목과 같은 수를 적습니다.
+    const dirty = Number(info.dirtyCount ?? info.changedCount ?? 0) + Number(info.skippedSensitive ?? 0);
     const branch = info.branch || 'Git';
     const signature = JSON.stringify([branch, dirty, info.unread]);
     if (pill.dataset.signature === signature) return;
