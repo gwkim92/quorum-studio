@@ -186,16 +186,20 @@ async fn inspected_since<'a>(root: &Path, base: &str, raw: &'a str) -> Result<Ve
     let known = Known::read(root, base, paths).await?;
     let found: Vec<_> = entries(raw, &known).collect();
     let (folder, text) = (root.to_owned(), raw.to_owned());
-    let reasons: Vec<_> = super::super::project_read(move || {
-        let found = entries(&text, &known).map(|entry| entry.inspect(&folder).reason);
-        Ok(found.collect())
+    let looked: Vec<_> = super::super::project_read(move || {
+        let found = entries(&text, &known).map(|entry| entry.inspect(&folder));
+        Ok(found.map(|entry| (entry.reason, entry.disk)).collect())
     })
     .await?;
     let mut seen = BTreeSet::new();
     Ok(found
         .into_iter()
-        .zip(reasons)
-        .map(|(entry, reason)| Entry { reason, ..entry })
+        .zip(looked)
+        .map(|(entry, (reason, disk))| Entry {
+            reason,
+            disk,
+            ..entry
+        })
         // A file that was only taken out of the index has a second row.
         .filter(|entry| seen.insert(entry.path))
         .collect())
@@ -332,6 +336,8 @@ pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> 
     })?;
     let mut result = summary(inspected(root, &raw).await?.into_iter());
     result["isGit"] = json!(true);
+    // The rows carry stamps, and a commit takes them back.
+    result["stamped"] = json!(true);
     result["branch"] = json!(branch);
     if workflow {
         let (remotes, default_ref, upstream) = tokio::join!(
@@ -564,7 +570,7 @@ async fn compared(root: &Path, entry: Entry<'_>, base: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::lab_tests::Lab, *};
     #[test]
     fn a_git_marker_cannot_grant_an_unrelated_checkout() {
         let temp = tempfile::tempdir().unwrap();
@@ -638,6 +644,45 @@ mod tests {
 
     fn code_of(value: &Value) -> String {
         value.as_str().unwrap_or("-").to_owned()
+    }
+
+    fn row<'a>(view: &'a Value, path: &str) -> &'a Value {
+        let rows = ["files", "leftOut"].map(|key| view[key].as_array().unwrap());
+        let mut rows = rows.into_iter().flatten();
+        rows.find(|row| row["path"] == path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_commit_refuses_a_file_that_changed_after_the_list_was_read() {
+        let lab = Lab::new(&[("a.txt", "one\n"), ("b.txt", "one\n")]).await;
+        lab.write(&[("a.txt", "two\n"), ("new.txt", "one\n")]);
+        std::fs::remove_file(lab.project.join("b.txt")).unwrap();
+        let picked = |view: &Value| {
+            let files = ["a.txt", "b.txt", "new.txt"];
+            let stamps = files.map(|path| row(view, path)["stamp"].clone());
+            json!({"files":files,"stamps":stamps})
+        };
+        let told = async |body: &Value| {
+            let raw = raw_status(&lab.project).await.unwrap();
+            let entries = inspected(&lab.project, &raw).await.unwrap();
+            let taken = async { changes::selection(entries, body).map(|(taken, _)| taken.len()) };
+            refusal::scope(taken).await
+        };
+        let view = status(&lab.project, true, None).await.unwrap();
+        let first = picked(&view);
+        assert!(first["stamps"][0].is_string() && first["stamps"][1].is_null());
+        assert_eq!(view["stamped"], true);
+        assert_eq!(told(&first).await.unwrap(), 3);
+        // The same size, and another file in the place of the first one.
+        lab.write(&[("a.new", "owt\n")]);
+        std::fs::rename(lab.project.join("a.new"), lab.project.join("a.txt")).unwrap();
+        let (code, details) = told(&first).await.unwrap_err();
+        assert_eq!(code, "STALE_RUN");
+        assert!(refusal::sentence("", &details).ends_with("해당 파일: a.txt"));
+        let again = picked(&status(&lab.project, true, None).await.unwrap());
+        assert_eq!(told(&again).await.unwrap(), 3);
+        // A page that says nothing about it is an older one.
+        assert_eq!(told(&json!({"files":first["files"]})).await.unwrap(), 3);
     }
 
     #[tokio::test]

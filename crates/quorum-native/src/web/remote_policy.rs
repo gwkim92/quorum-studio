@@ -314,6 +314,18 @@ pub(super) fn only_on_the_mac(path: &str, body: &Value) -> Option<String> {
     })
 }
 
+/// One state per file, or null for a file that is gone. Nothing in here can say
+/// anything to the person at the Mac.
+fn stamps(files: &Value, stamps: Option<Value>) -> bool {
+    let Some(stamps) = stamps else { return true };
+    let plain =
+        |stamp: &str| stamp.len() <= 80 && stamp.bytes().all(|b| b"0123456789abcdef-".contains(&b));
+    let fits = |stamp: &Value| stamp.is_null() || stamp.as_str().is_some_and(plain);
+    stamps.as_array().is_some_and(|stamps| {
+        files.as_array().map(Vec::len) == Some(stamps.len()) && stamps.iter().all(fits)
+    })
+}
+
 fn review(name: &str, action: &str, path: &str, data: &Value, list: &str) -> Option<Access> {
     // Never approve a preview with a hidden suffix. Bound the entire rendered
     // payload, including option values, and escape newlines as JSON text. Only
@@ -558,6 +570,10 @@ fn classify(
     let mut fields = body.as_object()?.clone();
     let list = if keys.contains(&"files") {
         fields.shift_remove("files");
+        // What the page saw of each file. The host only gets stricter by it.
+        if action == "git-commit" && !stamps(&body["files"], fields.shift_remove("stamps")) {
+            return None;
+        }
         let files = picked(&body["files"])?;
         if action == "rollback" {
             undone_files(&files, body["redo"] == true, known)?
@@ -888,6 +904,27 @@ mod tests {
         }
         let list = question(get("/api/rooms/r/rollback", "runId=run-1"));
         assert!(list.contains("파일의 목록") && list.contains("run-1"));
+        // What the device saw of the files changes nothing in the question, and
+        // it cannot hold anything else.
+        let commit = |stamps: Value| {
+            let mut body = json!({"message":"Fix the login","files":files});
+            body["stamps"] = stamps;
+            post("git-commit", body)
+        };
+        let plain = post(
+            "git-commit",
+            json!({"message":"Fix the login","files":files}),
+        );
+        assert_eq!(commit(json!(["1a-2b-3c", null])), plain);
+        for stamps in [
+            json!(["1a-2b-3c"]),
+            json!(["허용", null]),
+            json!([1, null]),
+            json!("1a"),
+            json!(null),
+        ] {
+            assert_eq!(commit(stamps.clone()), None, "{stamps}");
+        }
         // Without a choice it still says that everything goes into the commit.
         let all = question(post("git-commit", json!({"message":"test"})));
         assert!(all.contains("모든 변경 사항") && !all.contains("고른 파일"));
