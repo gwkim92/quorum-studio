@@ -1,6 +1,6 @@
 // 실행 결과 카드입니다. 실행 하나가 끝난 자리에 카드 하나만 두고 상태·까닭·남은 항목·바뀐 파일·다음 행동을 모읍니다.
 // 상태 이름과 문구는 run-state.js에서만 읽습니다. 서버가 결과(run.outcome)를 보내지 않으면 남은 기록으로 같은 모양을 만듭니다.
-import { RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, lookText, macWorkText, needsUser, runStateKey, stateInfo } from './run-state.js';
+import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, lookText, macWorkText, needsUser, runStateKey, stateInfo } from './run-state.js';
 import { agentName, dayTime, isBlockedFailure, permissionNames, withRo } from './ui-format.js';
 import { splitFailureText } from './feed-groups.js';
 import { changeLabel, pathNode } from './diff.js';
@@ -255,12 +255,12 @@ export function runCard(run, { current = false, actions, committable = true, age
   if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
   const refused = run.refusedRequests || [];
   // 켜야 할 권한(enable)이 따로 있으면 그 권한이 까닭입니다.
-  const cause = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? RUN_CAUSES.question
+  const cause = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? PAGE_CAUSES.question
     : causeInfo({ cause: outcome.cause, state }, enable ? [] : refused);
   // 답을 받아야 이어지는 실행의 물음입니다. 사용자가 할 일이므로 다른 안내보다 크게 보입니다.
-  const ask = cause === RUN_CAUSES.question ? asked : current && cause === RUN_CAUSES.user_action && outcome.detail ? [outcome.detail] : [];
+  const ask = cause === PAGE_CAUSES.question ? asked : current && cause === RUN_CAUSES.user_action && outcome.detail ? [outcome.detail] : [];
   const refusedItems = refused.map(({ request, text }) => ({ label: text, evidence: '', command: request })).filter(item => item.label);
-  const stuck = cause === RUN_CAUSES.request_closed;
+  const stuck = cause === PAGE_CAUSES.request_closed;
   // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
   const reasons = [outcome.detail, outcome.cause === 'unknown' ? reported : ''];
   const open = [...(stuck ? refusedItems : []), ...openList(run)];

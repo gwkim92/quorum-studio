@@ -56,8 +56,6 @@ export const lookText = '바뀐 내용을 직접 확인하세요.';
 export const RUN_CAUSES = {
   permission_tests: { title: '테스트 실행이 허용되지 않아 확인하지 못했습니다', next: '테스트 실행을 허용하면 검토만 이어서 합니다.', again: '테스트 실행을 허용한 뒤 요청을 다시 보내세요.' },
   permission_full: { title: '이 작업에 필요한 권한이 없습니다', next: '필요한 권한을 허용한 뒤 이어서 진행하세요.', again: '필요한 권한을 허용한 뒤 요청을 다시 보내세요.' },
-  // 서버가 보내는 까닭은 permission_full입니다. 거절한 요청의 까닭을 보고 causeInfo가 나눕니다.
-  request_closed: { title: '허용할 수 없는 요청이 있어 멈췄습니다', next: '설정을 바꿔도 허용되지 않습니다. 이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '설정을 바꿔도 허용되지 않습니다. 이 요청 없이 진행해 달라고 보내세요.', always: true },
   unanswered: { title: '확인 요청에 답이 없어 멈췄습니다', next: '이어서 진행하세요.', again: resend },
   tests_unavailable: { title: '실행할 수 있는 테스트가 없어 확인하지 못했습니다', next: lookText },
   report_incomplete: { title: '검토 보고가 완전하지 않습니다', next: '검토만 다시 실행하세요.', again: resend },
@@ -76,13 +74,18 @@ export const RUN_CAUSES = {
   merge_conflict: { title: '다른 변경과 겹쳐 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
   merge_changed: { title: '그사이 프로젝트가 바뀌어 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
   user_action: { title: '답변이나 조치가 필요합니다', next: '답은 입력창에 적어 보내세요. 조치를 마쳤으면 이어서 진행하세요.', again: '답이나 조치한 내용을 입력창에 적어 보내세요.', always: true },
-  // 서버가 보내는 까닭이 아닙니다. 보류된 실행의 마지막 답변에 질문이 남아 있으면 카드가 이 까닭으로 적습니다.
-  question: { title: '답변이 필요합니다', next: '답은 입력창에 적어 보내세요.', always: true },
   external: { title: '외부 조건을 기다리고 있습니다', next: '조건이 갖춰지면 이어서 진행하세요.', again: '조건이 갖춰지면 요청을 다시 보내세요.' },
   project: { title: '프로젝트에 필요한 항목이 없습니다', next: '빠진 항목을 갖춘 뒤 이어서 진행하세요.', again: '빠진 항목을 갖춘 뒤 요청을 다시 보내세요.' },
   interrupted: { title: '앱이 다시 시작되면서 끊겼습니다', next: '멈춘 작업부터 이어서 진행하세요.', again: resend },
   stopped_user: { title: '요청을 중단했습니다', next: '' },
   unknown: { title: '작업을 마치지 못했습니다', next: '멈춘 작업부터 이어서 진행하세요.', again: resend },
+};
+// 서버가 보내지 않고 화면이 기록을 보고 정하는 까닭입니다. 위의 표에는 서버가 보내는 까닭만 둡니다.
+export const PAGE_CAUSES = {
+  // 서버는 permission_full로 보냅니다. 거절한 요청의 까닭을 보고 causeInfo가 나눕니다.
+  request_closed: { title: '허용할 수 없는 요청이 있어 멈췄습니다', next: '설정을 바꿔도 허용되지 않습니다. 이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '설정을 바꿔도 허용되지 않습니다. 이 요청 없이 진행해 달라고 보내세요.', always: true },
+  // 보류된 실행의 마지막 답변에 질문이 남아 있을 때입니다.
+  question: { title: '답변이 필요합니다', next: '답은 입력창에 적어 보내세요.', always: true },
 };
 
 // 카드 버튼입니다. 서버가 outcome.actions로 보낸 id만 그립니다. path가 없는 동작은 화면 안에서 처리합니다.
@@ -186,7 +189,7 @@ const unproven = { title: '결과를 확인하지 못했습니다', next: lookTe
 const closedReasons = new Set(['forbidden', 'hidden', 'network', 'too_long', 'invisible', 'unreadable', 'lookup', 'read_only', 'question', 'connector']);
 // refused는 그 실행이 허용하지 않은 요청(run.refusedRequests)입니다. 권한을 켜서 풀리는 것이 하나도 없으면 권한이 없다는 말은 사실이 아닙니다.
 export function causeInfo(outcome, refused) {
-  if (outcome?.cause === 'permission_full' && refused?.length && refused.every(({ reason }) => closedReasons.has(reason))) return RUN_CAUSES.request_closed;
+  if (outcome?.cause === 'permission_full' && refused?.length && refused.every(({ reason }) => closedReasons.has(reason))) return PAGE_CAUSES.request_closed;
   const cause = RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);
   return cause === RUN_CAUSES.unknown && outcome.state === 'unverified' ? unproven : cause;
 }
