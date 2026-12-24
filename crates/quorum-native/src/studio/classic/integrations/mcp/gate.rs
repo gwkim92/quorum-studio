@@ -4,6 +4,7 @@
 mod access;
 mod command;
 mod held;
+mod input;
 mod refusal;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ pub(crate) use access::{ToolAccess, decide};
 pub(crate) use command::Judged;
 use command::{Extra, Once, RunDir, Seen};
 pub(crate) use held::{earlier_requests, offer_held, unanswered};
+pub(crate) use input::typed_request;
 use quorum_process::child::watchdog::TurnWatch;
 pub(crate) use refusal::Refusal;
 use serde_json::{Value, json};
@@ -37,6 +39,7 @@ use tokio::{
 
 const SHELL: &str = "명령 실행";
 const DAEMON: &str = "백그라운드 서버";
+const INPUT: &str = "실행 중인 프로그램에 입력";
 // A second notice for a card that is still open.
 const REMIND_BEFORE: Duration = Duration::from_secs(120);
 
@@ -44,29 +47,38 @@ const REMIND_BEFORE: Duration = Duration::from_secs(120);
 enum Kind {
     Tool,
     Shell,
+    /// Text for a program that an earlier command has left running.
+    Input,
     Daemon,
     Capability,
     GitHub,
 }
 impl Kind {
-    const ALL: [Self; 5] = [
+    /// All that a later attempt can show again. The program that waits for
+    /// some text ends with its turn.
+    const KEPT: [Self; 5] = [
         Self::Tool,
         Self::Shell,
         Self::Daemon,
         Self::Capability,
         Self::GitHub,
     ];
+    /// Whether this goes through the provider's own shell.
+    fn in_shell(self) -> bool {
+        matches!(self, Self::Shell | Self::Input)
+    }
     fn name(self) -> &'static str {
         match self {
             Self::Tool => "mcp",
-            Self::Shell => "shell",
+            // Screens show both in the same way.
+            Self::Shell | Self::Input => "shell",
             Self::Daemon => "daemon",
             Self::Capability => "capability",
             Self::GitHub => "github",
         }
     }
     fn named(name: &Value) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| *name == kind.name())
+        Self::KEPT.into_iter().find(|kind| *name == kind.name())
     }
 }
 
@@ -100,6 +112,8 @@ impl<'a> Ask<'a> {
             Kind::Capability => tool != "userAction",
             // `within` finds out more about a command.
             Kind::Shell | Kind::Daemon | Kind::GitHub => false,
+            // The next program can take the same text for something else.
+            Kind::Input => false,
         };
         Self {
             kind,
@@ -129,10 +143,20 @@ impl<'a> Ask<'a> {
     }
     /// The request as one text for the run card.
     fn subject(&self) -> String {
-        match (self.kind, self.tool) {
-            (Kind::Tool, tool) => format!("{} / {tool}", self.server),
-            (Kind::Capability, key) => permission(key).or(self.why).unwrap_or_default().into(),
-            (_, command) => self.extra.above(command),
+        match self.kind {
+            Kind::Tool => format!("{} / {}", self.server, self.tool),
+            Kind::Capability => permission(self.tool)
+                .or(self.why)
+                .unwrap_or_default()
+                .into(),
+            _ => self.shown(),
+        }
+    }
+    /// The words of the agent, below what they would open and where they go.
+    fn shown(&self) -> String {
+        match self.kind {
+            Kind::Input => self.extra.above(&input::shown(self.server, self.tool)),
+            _ => self.extra.above(self.tool),
         }
     }
     /// The same request as a line for the activity record. Of the commands
@@ -142,6 +166,7 @@ impl<'a> Ask<'a> {
             Kind::Tool => self.tool,
             Kind::Capability => "사용자 확인",
             Kind::Shell | Kind::Daemon | Kind::GitHub => SHELL,
+            Kind::Input => INPUT,
         }
     }
     fn remembered(&self) -> Allowed {
@@ -504,10 +529,10 @@ impl Gate {
     }
 
     /// The request as the user can decide about it, or why nobody is asked.
-    fn look<'a>(&self, command: &'a str, seen: &Seen) -> std::result::Result<Ask<'a>, Refusal> {
-        let dir = self.run_dir(command, seen.dirs.as_deref())?;
-        if command::is_forbidden(command) {
-            return Err(command::why_forbidden(command));
+    fn look<'a>(&self, ask: &Ask<'a>, seen: &Seen) -> std::result::Result<Ask<'a>, Refusal> {
+        let dir = self.run_dir(ask.tool, seen.dirs.as_deref())?;
+        if let Some(why) = command::refusal(ask.kind, ask.tool) {
+            return Err(why);
         }
         let extra = seen.extra.clone().ok_or(Refusal::ExtraAccess)?;
         if self.hides(&extra) {
@@ -519,7 +544,7 @@ impl Gate {
         let ask = Ask {
             extra,
             dir,
-            ..Ask::new(Kind::Shell, SHELL, command)
+            ..Ask::new(ask.kind, ask.server, ask.tool)
         };
         Ok(ask.within(&self.cwd))
     }
@@ -665,11 +690,29 @@ impl Gate {
         access: &Value,
     ) -> Result<Verdict> {
         let command = crate::terminal::unwrap_shell(command);
+        let ask = Ask::new(Kind::Shell, SHELL, &command);
+        self.verdict(&ask, raw, access).await
+    }
+    /// The same about text for a program that an earlier command has left
+    /// running, in the words of Codex. The program is that command.
+    pub(crate) async fn input(
+        &self,
+        raw: &Value,
+        command: &str,
+        access: &Value,
+        program: Option<&str>,
+    ) -> Result<Verdict> {
+        let into = input::into(program);
+        let ask = Ask::new(Kind::Input, &into, command);
+        self.verdict(&ask, raw, access).await
+    }
+
+    async fn verdict(&self, ask: &Ask<'_>, raw: &Value, access: &Value) -> Result<Verdict> {
         let seen = self.see(raw, access);
-        let refusal = self.judge(raw, &command, access, &seen).await?;
+        let refusal = self.judge(ask, raw, access, &seen).await?;
         // A hidden place stays closed, whatever is opened around it later.
-        let named = refusal != Some(Refusal::Hidden);
-        let request = seen.judged(Kind::Shell, command.into_owned());
+        let named = !matches!(refusal, Some(Refusal::Hidden | Refusal::Unreadable));
+        let request = seen.judged(ask.kind, ask.tool.to_owned());
         Ok(Verdict {
             refusal,
             request: request.filter(|_| named),
@@ -679,17 +722,17 @@ impl Gate {
     /// Why this request is not carried out, by what it named at the start.
     async fn judge(
         &self,
+        request: &Ask<'_>,
         raw: &Value,
-        command: &str,
         access: &Value,
         seen: &Seen,
     ) -> Result<Option<Refusal>> {
         let blocked = |why| {
             let plain = seen.extra.as_ref().is_some_and(Extra::is_empty);
-            let tests = plain && self.needs_tests(command);
+            let tests = plain && self.needs_tests(request.tool);
             Ok(Some(if tests { Refusal::TestsOff } else { why }))
         };
-        let ask = match self.look(command, seen) {
+        let ask = match self.look(request, seen) {
             Ok(ask) => ask,
             Err(why @ (Refusal::PrivateCopy | Refusal::Unavailable)) => return blocked(why),
             Err(why) => return Ok(Some(why)),
@@ -703,7 +746,7 @@ impl Gate {
         };
         // The provider hears only yes or no and uses the names of its request,
         // whatever they lead to by then. A card can be open for minutes.
-        match self.look(command, &self.see(raw, access)) {
+        match self.look(request, &self.see(raw, access)) {
             Ok(now) if now.is_still(&ask) => {}
             Err(why @ (Refusal::PrivateCopy | Refusal::Unavailable)) => return Ok(Some(why)),
             _ => return Ok(Some(Refusal::Moved)),
@@ -746,7 +789,9 @@ impl Gate {
             Kind::Tool if !tool_id(ask.tool) => return Err("PERMISSION_REQUIRED"),
             Kind::Tool => self.validate_server(ask.server)?,
             Kind::Capability => self.may_need(ask.tool)?,
-            Kind::Shell | Kind::Daemon if command::is_forbidden(ask.tool) => {
+            Kind::Shell | Kind::Input | Kind::Daemon
+                if command::refusal(ask.kind, ask.tool).is_some() =>
+            {
                 return Err("PERMISSION_REQUIRED");
             }
             _ => {}
@@ -771,7 +816,7 @@ impl Gate {
             self.validate_server(ask.server)?;
         } else {
             let s = self.shared.lock().map_err(|_| "STATE")?;
-            self.current_for(&s, ask.kind == Kind::Shell)?;
+            self.current_for(&s, ask.kind.in_shell())?;
         }
         Ok(Some(Allowed::Card(kept)))
     }
@@ -826,18 +871,18 @@ impl Gate {
     /// Admit a request that is already allowed, or open a card for it.
     fn enter(&self, ask: &Ask<'_>) -> Result<Entry> {
         let mut s = self.shared.lock().map_err(|_| "STATE")?;
-        let r = self.current_for(&s, ask.kind == Kind::Shell)?;
+        let r = self.current_for(&s, ask.kind.in_shell())?;
         let n = &r["nativeRun"];
         let step = &n["steps"][self.index];
         let mut allowed = None;
-        if ask.kind == Kind::Shell {
+        if ask.kind.in_shell() {
             let access = workflow::step_access(r, step, &s.project, true);
             allowed = automatic(&s, r, step, ask, access, &self.cwd)?.map(|(label, check)| {
                 Allowed::Known(label, refusal::shown(check).unwrap_or_default())
             });
         }
         if allowed.is_none()
-            && matches!(ask.kind, Kind::Shell | Kind::Daemon | Kind::GitHub)
+            && !matches!(ask.kind, Kind::Tool | Kind::Capability)
             && workflow::workspace_only(n, step)
         {
             // The restricted terminal path already admits known checks.
@@ -852,7 +897,7 @@ impl Gate {
             selection: n["mcp"].as_str().unwrap_or_default().into(),
             agent: agent.into(),
             server: ask.server.into(),
-            tool: ask.extra.above(ask.tool),
+            tool: ask.shown(),
             extra: ask.extra.clone(),
         };
         let task = step["taskId"].clone();

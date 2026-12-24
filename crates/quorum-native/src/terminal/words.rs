@@ -98,6 +98,20 @@ fn shell_script(words: Vec<String>) -> Option<String> {
     (!script.trim().is_empty()).then(|| script.clone())
 }
 
+/// The text that Codex wants to type into a program which already runs. It
+/// asks with `write_stdin --session-id 5 y`, and quotes for a shell what is
+/// more than one word. None for every other form.
+pub(crate) fn typed_text(command: &str) -> Option<String> {
+    let mut words = words(command)?;
+    let text = words.pop().filter(|text| !text.is_empty())?;
+    match words.as_slice() {
+        [program, option, session] if program == "write_stdin" && option == "--session-id" => {
+            session.parse::<u64>().is_ok().then_some(text)
+        }
+        _ => None,
+    }
+}
+
 /// The characters of a command that can be remembered. A chain, a redirect,
 /// an expansion or an invisible character has no place here, not even inside
 /// quotes that another program may evaluate.
@@ -183,6 +197,37 @@ pub(crate) fn only_names_secrets(command: &str, denied: impl Fn(&str) -> bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_for_a_running_program_is_read_as_codex_writes_it() {
+        let sent = |text: &str| typed_text(&format!("write_stdin --session-id 58420 {text}"));
+        // As two installed versions have sent it.
+        for (text, typed) in [
+            ("exit", "exit"),
+            ("'y\n'", "y\n"),
+            ("'one\r\ntwo\n'", "one\r\ntwo\n"),
+            ("'\u{1b}[A'", "\u{1b}[A"),
+            ("'\u{4}'", "\u{4}"),
+            ("'a\tb\n'", "a\tb\n"),
+            ("'한국어 \u{200b}\n'", "한국어 \u{200b}\n"),
+            ("'say \"x\" $HOME `id`\n'", "say \"x\" $HOME `id`\n"),
+            ("\"it's\n\"", "it's\n"),
+            (r#""a\\nb""#, r"a\nb"),
+            (r#""a'b\\'c""#, r"a'b\'c"),
+        ] {
+            assert_eq!(sent(text).as_deref(), Some(typed), "{text}");
+        }
+        for text in ["", "''", "a b", r#""$(id)""#, "a;b", "'a"] {
+            assert_eq!(sent(text), None, "{text}");
+        }
+        for command in [
+            "npm test",
+            "write_stdin 5 y",
+            "write_stdin --session-id x y",
+        ] {
+            assert_eq!(typed_text(command), None, "{command}");
+        }
+    }
 
     #[test]
     fn several_commands_are_told_from_one_with_a_redirect() {

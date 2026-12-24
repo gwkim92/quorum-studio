@@ -8,6 +8,8 @@ mod codex_scope;
 mod failure;
 mod helpers;
 #[cfg(test)]
+mod input_tests;
+#[cfg(test)]
 mod place_tests;
 mod rows;
 mod sandbox;
@@ -18,7 +20,7 @@ mod undone_tests;
 mod usage;
 use crate::{
     Result,
-    studio::classic::integrations::{Judged, Refusal, Verdict},
+    studio::classic::integrations::{Judged, Refusal, Verdict, typed_request},
 };
 pub(crate) use codex_scope::{SHOWS_SECRETS, TOO_LARGE, hiding_was_refused};
 pub(crate) use failure::{Failure, legacy_anti_notice};
@@ -30,6 +32,7 @@ pub(crate) use sandbox::{LeftOpen, closed_places, is_hidden, is_secret_file, lef
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
+    collections::HashMap,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -170,6 +173,12 @@ fn acp_denial(row: &Value) -> Value {
     json!({"id":row["id"],"result":{"outcome":outcome}})
 }
 
+/// What a request of Codex belongs to.
+fn item(params: &Value) -> Option<(String, String)> {
+    let [thread, item] = ["threadId", "itemId"].map(|key| params[key].as_str());
+    Some((thread?.to_owned(), item?.to_owned()))
+}
+
 fn unsupported(row: &Value) -> Value {
     json!({"id":row["id"],"error":{"code":-32601,"message":"Unsupported request"}})
 }
@@ -265,6 +274,9 @@ struct Link {
     // Wakes the record of started programs.
     tool: std::sync::Arc<Notify>,
     undone: undone::Undone,
+    // Commands that Codex was allowed to start, by thread and item. A request
+    // to type into one of them names the same item.
+    started: HashMap<(String, String), String>,
     // The reasons that Codex threads have heard in this turn.
     told: Vec<(String, String)>,
     notices: failure::Notices,
@@ -284,6 +296,18 @@ fn wants_network_rule(request: &Value) -> bool {
     ["networkApprovalContext", "proposedNetworkPolicyAmendments"]
         .iter()
         .any(|key| !request[*key].is_null())
+}
+
+/// Whether Codex asks about text for a program that already runs. Older
+/// versions ask only about commands and do not say so. None for any other
+/// kind, because nobody here knows what a yes would mean.
+fn is_input(request: &Value) -> Option<bool> {
+    match &request["kind"] {
+        Value::Null => Some(false),
+        kind if kind == "command" => Some(false),
+        kind if kind == "writeStdin" => Some(true),
+        _ => None,
+    }
 }
 
 fn valid_mcp_tool_name(name: &str) -> bool {
@@ -380,7 +404,7 @@ impl Link {
             return Ok(CommandReply::NotCommand);
         };
         let p = &row["params"];
-        let mut access = &Value::Null;
+        let (mut access, mut input) = (&Value::Null, false);
         let raw = if self.acp
             && row["method"] == "session/request_permission"
             && p["sessionId"] == session
@@ -394,6 +418,10 @@ impl Link {
             if wants_network_rule(p) {
                 return Ok(CommandReply::Refused(Refusal::Network, None));
             }
+            let Some(typed) = is_input(p) else {
+                return Ok(CommandReply::Refused(Refusal::Unreadable, None));
+            };
+            input = typed;
             access = &p["additionalPermissions"];
             p
         } else {
@@ -411,7 +439,16 @@ impl Link {
         let Some(command) = activity::command(raw) else {
             return Ok(CommandReply::Refused(Refusal::Unreadable, None));
         };
-        let Verdict { refusal, request } = gate.command(raw, command, access).await?;
+        let Verdict { refusal, request } = if input {
+            let program = self.program(p);
+            gate.input(raw, command, access, program).await?
+        } else {
+            gate.command(raw, command, access).await?
+        };
+        if let (None, false, Some(item)) = (refusal, input, item(p)) {
+            let command = crate::terminal::unwrap_shell(command);
+            self.started.insert(item, command.into_owned());
+        }
         if let (None | Some(Refusal::User), Some(request)) = (refusal, &request) {
             self.undone.settle(self.asked_in(p), request);
         }
@@ -648,7 +685,12 @@ impl Link {
             return self.send(reply).await;
         }
         let other = params.get("serverName").unwrap_or(&params["reason"]);
-        let request = requested(params, other);
+        let request = match activity::command(params) {
+            Some(text) if is_input(params) == Some(true) => {
+                typed_request(text, self.program(params))
+            }
+            _ => requested(params, other),
+        };
         if let Some(gate) = &self.options.gate {
             gate.trace("failed", "도구 요청 거절", why.cause());
             let access = &params["additionalPermissions"];
@@ -660,6 +702,11 @@ impl Link {
             self.undone.add(self.asked_in(params), judged.flatten());
         }
         self.send(reply).await
+    }
+
+    /// The command that has started the program of this request.
+    fn program(&self, params: &Value) -> Option<&str> {
+        self.started.get(&item(params)?).map(String::as_str)
     }
 
     /// The conversation in which an agent made a request.
@@ -1666,6 +1713,7 @@ async fn execute_once(
         registered: registered.to_owned(),
         tool: tool.clone(),
         undone: undone::Undone::default(),
+        started: HashMap::new(),
         told: vec![],
         notices: Default::default(),
     };
@@ -1891,6 +1939,7 @@ mod transport_tests {
             registered: "/tmp".into(),
             tool: Default::default(),
             undone: undone::Undone::default(),
+            started: HashMap::new(),
             told: vec![],
             notices: Default::default(),
             options,

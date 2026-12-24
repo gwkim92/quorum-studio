@@ -78,7 +78,7 @@ async function setup(t, {files = {}, personal = {}} = {}) {
     const {runId} = await classic(path + '/message', {body: {text: '@코덱 ' + text, mode}, status: 202});
     return runId;
   }
-  // `meanwhile` happens while a card is open.
+  // `allow` can depend on the card. `meanwhile` happens while one is open.
   async function ask(turn, {allow = false, meanwhile, ...message} = {}) {
     const runId = await send(turn, message);
     const cards = new Map();
@@ -88,7 +88,8 @@ async function setup(t, {files = {}, personal = {}} = {}) {
         if (cards.has(card.id)) continue;
         cards.set(card.id, card);
         meanwhile?.();
-        await classic(path + '/mcp-permission', {body: {id: card.id, allow}});
+        const yes = typeof allow === 'function' ? allow(card) : allow;
+        await classic(path + '/mcp-permission', {body: {id: card.id, allow: yes}});
       }
       return view.run?.id === runId && !['running', 'stopping'].includes(view.run.status) && view;
     }, 'the run did not end');
@@ -273,6 +274,23 @@ check('an allowed command reaches only the place that the card named', async t =
     assert.match(model.first.outputs[0], /^PLAN$/mu);
     assert.equal(existsSync(join(plans, 'new.txt')), access === 'write');
   }
+});
+
+check('text for a program that an allowed command has left running is asked about every time', async t => {
+  const {ask, model, root} = await setup(t);
+  const into = chars => ({name: 'write_stdin', arguments: ([started]) => ({session_id: Number(/session ID (\d+)/u.exec(started)?.[1]), chars, yield_time_ms: 500})});
+  const calls = [command('/bin/sh', {tty: true, yield_time_ms: 500, sandbox_permissions: 'require_escalated', justification: '파일을 준비합니다.'}),
+    ...['no', 'yes', 'yes'].map(answer => into(`echo x >> ../${answer}.txt\n`)), into('git push\n'), into('\u0004')];
+  const state = await ask({calls}, {mode: 'work', allow: card => !card.tool.includes('no.txt')});
+  const typed = text => '실행 중인 프로그램에 입력: /bin/sh\n' + text;
+  assert.deepEqual(state.cards.map(card => card.tool), ['/bin/sh',
+    ...['no', 'yes', 'yes'].map(answer => typed(`echo x >> ../${answer}.txt[Enter]`)), typed('[Ctrl+D]')]);
+  assert.ok(state.cards.every(card => card.rememberable === false));
+  assert.deepEqual(state.run.refusedRequests.map(row => [row.reason, row.request]),
+    [['user', typed('echo x >> ../no.txt[Enter]')], ['forbidden', typed('git push[Enter]')]]);
+  assert.deepEqual(['no', 'yes'].map(answer => existsSync(join(root, `../${answer}.txt`))), [false, true]);
+  assert.equal(readFileSync(join(root, '../yes.txt'), 'utf8'), 'x\nx\n');
+  assert.match(model.first.outputs.at(-1), /exited with code 0/u);
 });
 
 // Give the work of a turn to a sub-agent and wait until it ends.

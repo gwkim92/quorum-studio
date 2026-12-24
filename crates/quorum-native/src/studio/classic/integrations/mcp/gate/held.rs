@@ -23,7 +23,7 @@ pub(crate) fn unanswered(step: &Value) -> Option<&'static str> {
 /// Whether a continued run can make this request at all.
 fn comes_back(kind: Kind, tool: &str) -> bool {
     match kind {
-        Kind::Tool | Kind::Shell | Kind::Daemon => true,
+        Kind::Tool | Kind::Shell | Kind::Input | Kind::Daemon => true,
         Kind::Capability => matches!(tool, "testShell" | "fullAccess" | "userAction"),
         Kind::GitHub => false,
     }
@@ -249,9 +249,11 @@ impl Gate {
         let mut s = self.shared.lock().map_err(|_| "STATE")?;
         let step = self.step_mut(&mut s).ok_or("STALE_RUN")?;
         let agent = step["agent"].clone();
-        let secret = contains_credential(&ask.extra.above(ask.tool))
+        // A program that waits for a text ends with this turn.
+        let anew = ask.kind == Kind::Input
+            || contains_credential(&ask.shown())
             || ask.why.is_some_and(contains_credential);
-        step["heldRequest"] = if secret {
+        step["heldRequest"] = if anew {
             Value::Null
         } else {
             json!({"agent":agent,"kind":ask.kind.name(),"server":ask.server,"tool":ask.tool,
@@ -259,7 +261,7 @@ impl Gate {
         };
         step["resultStatus"] = json!("blocked");
         step["blockedReason"] = json!("permission");
-        step["errorDetail"] = json!(match (comes_back(ask.kind, ask.tool), secret) {
+        step["errorDetail"] = json!(match (comes_back(ask.kind, ask.tool), anew) {
             (true, false) => SHOWN_AGAIN,
             (true, true) => ASKED_ANEW,
             (false, _) => OVER,
@@ -278,7 +280,7 @@ impl Gate {
         let Ok(s) = self.shared.lock() else {
             return false;
         };
-        let Ok(room) = self.current_for(&s, ask.kind == Kind::Shell) else {
+        let Ok(room) = self.current_for(&s, ask.kind.in_shell()) else {
             return false;
         };
         let step = &room["nativeRun"]["steps"][self.index];

@@ -1,6 +1,6 @@
 //! What a command would touch, as far as its text tells. Only a command that
 //! is plainly one program inside the working folder can be remembered.
-use super::{Kind, Refusal};
+use super::{Kind, Refusal, input};
 use crate::agent::is_hidden;
 use crate::studio::classic::integrations::spelled_out;
 use crate::terminal::{
@@ -99,6 +99,14 @@ pub(super) fn why_forbidden(command: &str) -> Refusal {
         Refusal::Forbidden
     } else {
         Refusal::Invisible
+    }
+}
+
+/// Why nobody is asked about this request.
+pub(super) fn refusal(kind: Kind, command: &str) -> Option<Refusal> {
+    match kind {
+        Kind::Input => input::refusal(command),
+        _ => is_forbidden(command).then(|| why_forbidden(command)),
     }
 }
 
