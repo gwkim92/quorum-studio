@@ -135,6 +135,17 @@ fn a_template_and_the_name_of_a_secret_file_are_no_secrets() {
 fn a_real_secret_stays_closed_however_a_command_reaches_it() {
     for command in [
         "cat .env",
+        "cat .env~",
+        "cat .env1",
+        "cat .env2",
+        "cat .envrc~",
+        "cat .env.bak",
+        "cat .env.sample.bak",
+        "cat .env.example.local",
+        "cat prod.env~",
+        "cat .vault-password",
+        "cat 'credentials (1).json'",
+        "python3 -c \"print(open('.env1').read())\"",
         "cat ./app/.env.local",
         "cat .env*",
         "head -5 *.env",

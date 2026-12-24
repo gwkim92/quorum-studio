@@ -41,22 +41,72 @@ fn file_name(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase()
 }
 
-/// Templates such as .env.example document the variables and hold no values.
+/// Templates such as .env.example document the settings and hold no values.
+/// The word stands at the end or right before the kind of the file. Whatever
+/// follows makes it a copy that somebody could have filled in.
 fn template(name: &str) -> bool {
-    name.split(['.', '-', '_']).any(|part| {
-        matches!(
-            part,
-            "example" | "sample" | "template" | "dist" | "defaults"
-        )
-    })
+    let name = name.strip_suffix(".json").unwrap_or(name);
+    let kinds = [".env", ".tfvars"].iter();
+    let before = kinds.filter_map(|kind| name.strip_suffix(kind)).next();
+    let name = before.filter(|before| !before.is_empty()).unwrap_or(name);
+    matches!(
+        name.rsplit(['.', '-', '_']).next(),
+        Some("defaults" | "dist" | "example" | "sample" | "schema" | "template")
+    )
+}
+
+/// The name itself, and the ones that it could be a copy of: `.npmrc~`,
+/// `id_rsa.old`, `credentials (1).json` and `server.pem2`.
+fn originals(name: &str) -> [String; 3] {
+    let mut parts: Vec<String> = Vec::new();
+    for sign in name.chars() {
+        match parts.last_mut() {
+            Some(part) if !".-_ (~#".contains(sign) => part.push(sign),
+            _ => parts.push(sign.to_string()),
+        }
+    }
+    let is_mark = |part: &String| {
+        let word = part.trim_matches([' ', '(', ')', '-', '.', '_', '~', '#']);
+        word.chars().all(|c| c.is_ascii_digit())
+            || matches!(
+                word,
+                "backup"
+                    | "bak"
+                    | "copy"
+                    | "local"
+                    | "new"
+                    | "old"
+                    | "orig"
+                    | "original"
+                    | "prev"
+                    | "save"
+                    | "saved"
+                    | "swp"
+                    | "temp"
+                    | "tmp"
+            )
+    };
+    let first = parts.first().cloned().unwrap_or_default();
+    let rest: Vec<_> = parts
+        .drain(..)
+        .skip(1)
+        .filter(|part| !is_mark(part))
+        .collect();
+    let kept = [&[first][..], &rest].concat();
+    let numbered = |part: &String| {
+        part.trim_end_matches(|c: char| c.is_ascii_digit())
+            .to_owned()
+    };
+    let plain = kept.iter().map(numbered).collect();
+    [name.to_owned(), kept.concat(), plain]
 }
 
 /// Files from which programs read their secret settings.
 pub(crate) fn environment_file(path: &str) -> bool {
     let name = file_name(path);
-    let mut starts = [".env.", ".env-", ".env_"].iter();
-    let begins = starts.any(|start| name.starts_with(start));
-    (name == ".envrc" || begins || name.ends_with(".env")) && !template(&name)
+    let begins = name.starts_with(".env") || name.starts_with(".dev.vars");
+    let ends = || originals(&name).iter().any(|name| name.ends_with(".env"));
+    (begins || ends()) && !template(&name)
 }
 
 /// Files that hold real keys or passwords, judged by name alone.
@@ -66,9 +116,21 @@ pub(crate) fn secret(path: &str) -> bool {
     if environment_file(&name) || firebase || name.contains(".tfvars") && !template(&name) {
         return true;
     }
+    originals(&name).iter().any(|name| holds_keys(name))
+}
+
+fn holds_keys(name: &str) -> bool {
+    // `.vault_pass` and `vault-password.txt`
+    let letters = name.strip_suffix(".txt").unwrap_or(name);
+    let letters = letters.replace(['.', '-', '_', ' '], "");
+    let letters = letters.strip_prefix("ansible").unwrap_or(&letters);
+    if matches!(letters, "vaultpass" | "vaultpassword") {
+        return true;
+    }
     matches!(
-        name.as_str(),
-        ".netrc"
+        name,
+        ".htpasswd"
+            | ".netrc"
             | "netrc"
             | ".npmrc"
             | ".pypirc"
@@ -94,7 +156,9 @@ pub(crate) fn secret(path: &str) -> bool {
         ".pem",
         ".key",
         ".p12",
+        ".p8",
         ".pfx",
+        ".ppk",
         ".jks",
         ".keystore",
         ".kdbx",
@@ -124,6 +188,41 @@ fn templates_of_secret_files_stay_readable() {
         "terraform.tfstate",
         "home/.aws/credentials",
         "id_ed25519",
+        // Copies hold the same values, whatever they were made of.
+        ".env~",
+        "#.env#",
+        ".env.swp",
+        ".env1",
+        ".env.2",
+        ".env.bak",
+        ".env copy",
+        ".envrc~",
+        ".env.example~",
+        ".env.example.local",
+        ".env.sample.bak",
+        ".env.sample1",
+        "prod.env~",
+        "prod.env.old",
+        "prod.env2",
+        "example.env.local",
+        ".npmrc~",
+        ".netrc.bak",
+        "id_rsa.old",
+        "id_ed25519.1",
+        "server.pem~",
+        "server.key.bak",
+        "credentials (1).json",
+        "credentials copy.json",
+        "service-account-2.json",
+        "auth.json.orig",
+        "secrets.bak.yml",
+        "dev.tfvars.bak",
+        "example.tfvars.bak",
+        ".vault-password",
+        ".vault_pass",
+        "ansible/vault-password.txt",
+        ".dev.vars",
+        ".dev.vars.local",
     ] {
         assert!(secret(path), "{path}");
     }
@@ -132,8 +231,21 @@ fn templates_of_secret_files_stay_readable() {
         ".env.local.example",
         ".env.sample",
         ".env-example",
+        ".env_example",
+        ".env.template",
+        ".env.dist",
+        ".env.staging.example",
+        ".envrc.example",
+        ".dev.vars.example",
         "example.env",
+        "docker.example.env",
         "infra/example.tfvars",
+        "infra/dev.example.tfvars.json",
+        "infra/terraform.tfvars.example",
+        "id_ed25519.pub",
+        "server.pem.md",
+        "credentials.example.json",
+        "scripts/vault-password.sh",
         "src/password.rs",
         "tests/token.test.mjs",
         "docs/secrets.md",

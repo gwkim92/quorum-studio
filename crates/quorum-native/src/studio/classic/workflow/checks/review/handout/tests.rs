@@ -157,6 +157,34 @@ async fn what_nobody_can_read_or_needs_to_read_is_named_only() {
     assert_eq!(rows(&own).len(), 5);
 }
 
+// The reviewer is asked to read what has no diff, but never one of these.
+#[tokio::test]
+async fn a_file_with_secrets_is_marked_and_not_for_reading() {
+    let (_tmp, root, head) = shop().await;
+    let secret = [".env.example.local", ".env1", ".npmrc~", "server.key"];
+    let mut files = [&secret[..], &[".env.example", "logo.png"]].concat();
+    files.sort_unstable();
+    for path in &files {
+        fs::write(root.join(path), "PORT=3000\n").unwrap();
+    }
+    fs::write(root.join("logo.png"), b"\0").unwrap();
+    let changed = files.iter().map(|path| json!({"path":path,"status":"A"}));
+    let run = run(&head, changed.collect());
+    let text = handout(&run, &root, &Versions::new()).await;
+    let (own, _) = lists(&text);
+    for row in rows(&own) {
+        let path = row["path"].as_str().unwrap();
+        let hidden = secret.contains(&path);
+        assert_eq!(row["secret"] == true, hidden, "{row}");
+        assert_eq!(row["diff"].is_string(), path == ".env.example", "{row}");
+    }
+    assert_eq!(rows(&own).len(), files.len());
+    assert!(text.contains("secret이 true인 파일") && text.contains("열지 말고"));
+    let run = super::tests::run(&head, json!([{"path":"logo.png","status":"A"}]));
+    let text = handout(&run, &root, &Versions::new()).await;
+    assert!(!text.contains("secret이"), "{text}");
+}
+
 #[tokio::test]
 async fn no_diff_shows_a_secret_in_a_form_that_was_once_shown() {
     let folder = tempfile::tempdir().unwrap();
