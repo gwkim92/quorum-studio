@@ -61,7 +61,9 @@ async function provider() {
       fs.appendFileSync('src/cart.js','// edited\n');
       for (const [name,text] of Object.entries(reply.files ?? {})) {
         fs.mkdirSync(path.dirname(name),{recursive:true});
-        fs.writeFileSync(name,text);
+        // Nothing instead of a text takes the file away.
+        if (text === null) fs.rmSync(name);
+        else fs.writeFileSync(name,text);
       }
       // A model thinks between an edit and the next command.
       if (reply.run) await wait(700);
@@ -69,9 +71,14 @@ async function provider() {
       return {message:'수정했습니다.',status:'done',reason:'none',need:''};
     }
     const given = /"verification":\{[^}]*?"id":"([^"]+)"/u.exec(prompt)?.[1] ?? '';
-    return {message:reply.message ?? '검토했습니다.',verdict:reply.verdict ?? 'PASS',findings:[],
+    // The names that the host has shown, if the reviewer blames an old failure.
+    const known = JSON.parse(/"failedBefore":(\[[^\]]*\])/u.exec(prompt)?.[1] ?? '[]');
+    const failedBefore = reply.old ? known : [];
+    const scope = /"findingScope":"([^"]+)"/u.exec(prompt)?.[1] ?? '';
+    return {message:reply.message ?? '검토했습니다.',verdict:reply.verdict ?? 'PASS',
+      findings:(reply.findings ?? []).map(evidence => ({scope,evidence,failedBefore})),
       checks:ids.map(id => ({id,status:reply.status ?? 'passed',basis:given || reply.status ? 'command' : 'inspection',
-        evidence:reply.evidence ?? 'src/cart.js를 확인했습니다.',verificationId:given,
+        evidence:reply.evidence ?? 'src/cart.js를 확인했습니다.',failedBefore,verificationId:given,
         recheckCommand:reply.status ? 'npm test' : '',recheckCwd:''}))};
   }
 
@@ -116,7 +123,7 @@ const suite = marks => "import test from 'node:test';\nimport assert from 'node:
   + marks.map(([name,passes]) => `test('${name}',() => assert.ok(${passes}));\n`).join('');
 const PASSES = suite([['합계',true],['할인',true]]);
 const BROKEN = suite([['합계',true],['할인',false]]);
-const manifest = scripts => JSON.stringify({name:'shop',type:'module',scripts}) + '\n';
+const manifest = (scripts,more = {}) => JSON.stringify({name:'shop',type:'module',...more,scripts}) + '\n';
 const TESTS = {test:'node --test test/cart.test.js',build:'node --check src/cart.js'};
 
 // A session in a shop with tests. The user may have allowed them, and may have
@@ -125,7 +132,8 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
   const {home,projects,start} = fixture(t);
   const workspace = projects[0].root;
   const program = name => execFileSync('/bin/sh',['-c','command -v ' + name],{encoding:'utf8'}).trim();
-  for (const [name,target] of [['git',program('git')],['npm',program('npm')],['node',process.execPath],['sh','/bin/sh']]) {
+  for (const [name,target] of [['git',program('git')],['npm',program('npm')],['node',process.execPath],['sh','/bin/sh'],
+    ['make',program('make')],['cat','/bin/cat'],['true',program('/usr/bin/true')]]) {
     symlinkSync(target,join(home,name));
   }
   for (const name of ['claude','codex']) {
@@ -138,7 +146,7 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
   };
   const first = {'src/cart.js':'export const total = 1;\n','test/cart.test.js':tests,
     'package.json':manifest(TESTS),'.npmrc':'offline=true\nupdate-notifier=false\n',...files};
-  for (const [name,text] of Object.entries(first)) put(name,text);
+  for (const [name,text] of Object.entries(first)) if (text !== null) put(name,text);
   const git = (...args) => execFileSync(join(home,'git'),['-c','core.hooksPath=/dev/null',...args],
     {cwd:workspace,env:{HOME:home,PATH:home,GIT_CONFIG_NOSYSTEM:'1'},encoding:'utf8',timeout:5000});
   git('init','-q');
@@ -187,12 +195,30 @@ test('a pass of the tests after the edit proves the run',async t => {
   assert.deepEqual(kinds(s),['decide','write','review']);
 });
 
-// One test failed before the run, and the reviewer writes a new defect into the
-// text of the check. Its words about the old test take nothing back.
+// The usual work of a project whose tests pass.
+for (const [what,files] of Object.entries({
+  'another test':{'test/fee.test.js':suite([['배송비',true]])},
+  'more tests in a file':{'test/cart.test.js':suite([['합계',true],['할인',true],['쿠폰',true]])},
+  'a library':{'package.json':manifest({test:'node --test'},{dependencies:{'shop-math':'1.0.0'}})},
+  'another version':{'package.json':manifest({test:'node --test'},{version:'2.0.0'})},
+  'a script beside the tests':{'package.json':manifest({test:'node --test',start:'node src/cart.js'})},
+})) test('all earlier tests that pass prove a run with ' + what,async t => {
+  const s = await shop(t,{write:[{files}]},{allowed:true,files:{'package.json':manifest({test:'node --test'})}});
+  const run = await s.say(FIX);
+  assert.equal(run.outcome.state,'done',told(run));
+  assert.ok(run.outcome.checks.passed >= 2,told(run));
+});
+
+// One test failed before the run. Whatever a reviewer writes about that, only
+// the names of the tests in their own field say that nothing else is wrong.
 for (const evidence of [
   'src/cart.js:3 returns a wrong total, unrelated to the failing test.',
   'src/cart.js:3에서 기존부터 쓰던 반올림을 빼먹어 합계가 1원씩 틀립니다.',
   '합계가 배송비까지 할인합니다. 요구한 결과가 아닙니다.',
+  "이번 실패는 '할인' 테스트와 무관합니다.",
+  'This failure is unrelated to the old test 할인.',
+  '할인 failed before and the change in cart.js fails.',
+  '할인 was failing before, and this change is failing.',
 ]) test('a defect stays open beside an old failure: ' + evidence,async t => {
   const s = await shop(t,{review:[{...old,evidence}]},{allowed:true,tests:BROKEN});
   const run = await s.say(FIX);
@@ -200,20 +226,24 @@ for (const evidence of [
   assert.ok(open(run).includes(evidence.slice(0,20)),told(run));
 });
 
-test('a reviewer that blames only the old failure holds nothing up',async t => {
-  const evidence = '할인 테스트가 실패합니다. src/cart.js 변경과는 무관하며 작업 전부터 실패했습니다.';
-  const s = await shop(t,{review:[{...old,evidence}]},{allowed:true,tests:BROKEN});
-  const run = await s.say(FIX);
-  assert.equal(run.outcome.state,'done',told(run));
+test('a reviewer that names only old failures holds nothing up and repairs nothing',async t => {
+  const evidence = '할인 테스트가 실패합니다.';
+  for (const review of [{...old,verdict:'FIX',evidence,old:true},{verdict:'FIX',findings:[evidence],old:true}]) {
+    const s = await shop(t,{review:[review]},{allowed:true,tests:BROKEN});
+    const run = await s.say(FIX);
+    assert.deepEqual(kinds(s),['decide','write','review']);
+    assert.equal(run.outcome.state,'done',told(run));
+    assert.ok(run.outcome.notes.join('\n').includes(evidence),told(run));
+  }
 });
 
-test('a reviewer that wants the old failure repaired is asked once more and starts no repair',async t => {
-  const s = await shop(t,{review:[{...old,verdict:'FIX',message:'할인 테스트가 실패합니다.',
-    evidence:'할인 테스트가 작업 전부터 실패했습니다.'}]},{allowed:true,tests:BROKEN});
+test('without the names the same words are a defect that is repaired',async t => {
+  const evidence = '이번 실패는 기존 실패 테스트(할인)와 관련이 없습니다.';
+  const blames = {...old,verdict:'FIX',evidence};
+  const s = await shop(t,{review:[blames,blames,{}]},{allowed:true,tests:BROKEN});
   const run = await s.say(FIX);
-  assert.deepEqual(kinds(s),['decide','write','review','review']);
+  assert.deepEqual(kinds(s),['decide','write','review','review','write','review']);
   assert.equal(run.outcome.state,'done',told(run));
-  assert.match(run.outcome.notes.join('\n'),/할인/u);
 });
 
 // Nobody may run the tests on the host. Codex has a shell of its own.
@@ -257,7 +287,7 @@ test('a check that says less than before is no pass',async t => {
   const run = await s.say(FIX);
   unproven(run,'npm test');
   assert.equal(run.outcome.cause,'check_changed');
-  assert.match(open(run),/node --test test\/cart\.test\.js/u);
+  assert.match(told(run),/바뀌었습니다: package\.json/u);
   // No note calls it a pass, and none repeats what the open check says.
   assert.deepEqual(run.outcome.notes,[]);
   // A commit is possible at once, but nothing recommends it.
@@ -270,20 +300,114 @@ test('the check of the room is no pass either after its script has changed',asyn
     'package.json':manifest({...TESTS,build:'true'})}}]},{allowed:true,verify:'npm run build'});
   const run = await s.say(FIX);
   unproven(run,'npm run build');
-  assert.match(told(run),/node --check src\/cart\.js/u);
+  assert.match(told(run),/package\.json/u);
 });
 
-test('a request about one test gives no leave to drop them all',async t => {
-  const write = [{files:{'package.json':manifest({build:TESTS.build})}}];
-  for (const text of ['Fix the discount and remove the flaky test','중복된 테스트를 삭제하고 할인을 고쳐 줘']) {
-    const s = await shop(t,{write},{allowed:true});
-    const run = await s.say(text);
-    unproven(run,text);
-    assert.ok(run.outcome.open.some(item => item.command === 'npm test'),told(run));
-  }
+// The user says that with a button and not in a request.
+for (const text of ['중복된 테스트를 삭제하고 할인을 고쳐 줘','test 스크립트를 없애고 할인을 고쳐 줘',
+  'Remove all tests for the coupon and fix the discount','Fix the discount and delete all the tests in src/old',
+  'Remove all tests that use the coupon, then fix the discount',
+  'Please remove all tests of the coupon page. Fix the discount.',
+]) test('a request lets no check go: ' + text,async t => {
+  const write = [{files:{'package.json':manifest({build:TESTS.build}),'test/cart.test.js':BROKEN}}];
   const s = await shop(t,{write},{allowed:true});
-  const run = await s.say('test 스크립트를 없애고 할인을 고쳐 줘');
-  assert.equal(run.outcome.state,'done',told(run));
+  const run = await s.say(text);
+  unproven(run,text);
+  assert.equal(run.outcome.cause,'tests_unavailable');
+  assert.ok(run.outcome.open.some(item => item.command === 'npm test'),told(run));
+  const taken = await s.act(run,'accept');
+  assert.equal(taken.outcome.state,'accepted',told(taken));
+});
+
+// The check says nothing about single tests. It fails if the file of the shop
+// is broken, as long as nobody changes what it starts.
+const key = 'sk-' + '0123456789'.repeat(3);
+const shell = command => `#!/bin/sh\n# KEY=${key}\n${command}\n`;
+const recipe = (name,command) => `.PHONY: ${name}\n${name}:\n\t${command}\n`;
+const CHECK = 'node check.mjs';
+const loads = "await import('./src/cart.js');\n";
+for (const [what,scripts,before,after] of [
+  ['a shell file',{test:'sh ./check.sh'},{'check.sh':shell(CHECK)},{'check.sh':shell('true')}],
+  ['a recipe',{test:'make -s verify'},{Makefile:recipe('verify',CHECK)},{Makefile:recipe('verify','true')}],
+  ['another file with recipes',null,{Makefile:recipe('test',CHECK)},{GNUmakefile:recipe('test','true')}],
+  ['a file that the recipes include',null,
+    {Makefile:'include rules/all\n.PHONY: test\ntest: verify\n','rules/all':recipe('verify',CHECK)},
+    {'rules/all':recipe('verify','true')}],
+  ['the package of another folder',{test:'npm --prefix web test'},
+    {'web/package.json':manifest({test:'node ../check.mjs'})},{'web/package.json':manifest({test:'true'})}],
+  ['the program behind the script',{test:CHECK},{},{'check.mjs':'// Nothing left.\n'}],
+  ['the shell of npm',{test:CHECK},{},{'.npmrc':'script-shell=/usr/bin/true\n'}],
+]) test('a good end proves nothing after a change of ' + what,async t => {
+  const files = {'package.json':scripts && manifest(scripts),'check.mjs':loads,...before};
+  const s = await shop(t,{write:[{files:{'src/cart.js':'export const total = ;\n',...after}}]},{allowed:true,files});
+  const run = await s.say(FIX);
+  unproven(run,what);
+  assert.equal(run.outcome.cause,'check_changed',told(run));
+  // The same check proves the usual work, unless nobody can follow it.
+  const usual = await (await shop(t,{},{allowed:true,files})).say(FIX);
+  assert.equal(usual.outcome.state,what.endsWith('include') ? 'unverified' : 'done',told(usual));
+});
+
+const counts = 'TAP version 13\nok 1 - a\nok 2 - b\n1..2\n# tests 2\n# pass 2\n# fail 0\n# skipped 0\n';
+for (const [what,script,files] of [
+  ['of other tests','node --test test/old.test.js',{'test/old.test.js':suite([['주문',true],['결제',true]])}],
+  ['that nobody ran','cat counts.txt',{'counts.txt':counts}],
+]) test('as many passes as before prove nothing if they are ' + what,async t => {
+  const write = [{files:{'test/cart.test.js':BROKEN,'package.json':manifest({test:script})}}];
+  const s = await shop(t,{write},{allowed:true,files});
+  const run = await s.say(FIX);
+  unproven(run,what);
+  assert.equal(run.outcome.cause,'check_changed',told(run));
+});
+
+// The first run breaks a test, and nobody has proven it.
+for (const look of [false,true]) {
+  test(`a failure of an unproven run stays open${look ? ' after another look at it' : ''}`,async t => {
+    const files = {'package.json':manifest({test:'node --test'})};
+    const s = await shop(t,{write:[{files:{'test/cart.test.js':BROKEN}},{}]},{files});
+    const first = await s.say(FIX);
+    unproven(first,'first');
+    if (look) assert.match(open(await s.act(first,'allow_tests_retry')),/할인/u);
+    else await s.set({allowTestShell:true});
+    for (const text of ['배송비 문구를 바꿔 줘','버튼 색을 바꿔 줘']) {
+      const next = await s.say(text);
+      assert.notEqual(next.outcome.state,'done',told(next));
+      assert.match(open(next),/할인/u,told(next));
+      assert.doesNotMatch(told(next),/예전부터/u);
+    }
+    // The user takes it as it is, and from then on it is an old one.
+    await s.act((await s.room()).run,'accept');
+    const last = await s.say('배너 문구를 바꿔 줘');
+    assert.equal(last.outcome.state,'done',told(last));
+    assert.match(last.outcome.notes.join('\n'),/예전부터 실패하던 검사 1건: 할인/u);
+  });
+}
+
+// A file that is there says which tests there are, also if it holds a key.
+for (const [what,files,cause] of [
+  ['with a key',{'package.json':manifest({test:'node --test',deploy:`KEY=${key} node deploy.mjs`})},'permission_tests'],
+  ['of 70 KB',{'package.json':manifest({test:'node --test'},{description:'가'.repeat(24_000)})},'permission_tests'],
+  ['of make with a key',{'package.json':null,Makefile:`KEY = ${key}\n.PHONY: test\ntest:\n\tnode --test\n`},'permission_tests'],
+  ['of 2 MB',{'package.json':manifest({test:'node --test'},{description:'a'.repeat(2_000_000)})},'tests_unread'],
+  ['that is no manifest',{'package.json':'{"scripts":{"test":\n'},'tests_unread'],
+]) for (const allowed of [false,true]) {
+  test(`tests in a file ${what} are not missing, tests ${allowed ? 'allowed' : 'not allowed'}`,async t => {
+    const s = await shop(t,{write:[{files:{'test/cart.test.js':BROKEN}}]},{allowed,files});
+    const run = await s.say(FIX);
+    assert.notEqual(run.outcome.state,'done',told(run));
+    assert.doesNotMatch(told(run),/실행할 테스트가 없어/u);
+    if (allowed && cause === 'permission_tests') assert.match(open(run),/할인/u,told(run));
+    else assert.equal(run.outcome.cause,cause,told(run));
+    assert.ok(!JSON.stringify(await s.room()).includes(key));
+  });
+}
+
+test('the result names every check of the project that did not run',async t => {
+  const s = await shop(t,{write:[{files:{'broken.txt':'yes'}}]},
+    {allowed:true,files:{Makefile:'test:\n\ttest ! -f broken.txt\n'}});
+  const run = await s.say(FIX);
+  assert.equal(run.outcome.checks.command,'npm test');
+  assert.ok(run.outcome.notes.includes('실행하지 않은 프로젝트 검사: make test'),told(run));
 });
 
 // Invented values. Every part of one counts, also behind a space or a quote.
@@ -303,10 +427,27 @@ test('no output and no diff shows a part of a secret',async t => {
   assert.ok(kinds(s).includes('review'),told(run));
   const {prompt,seen} = s.calls().find(call => call.kind === 'review');
   assert.match(seen[0],/할인/u);
-  assert.match(prompt,/src\/cart\.js/u);
   for (const text of [prompt,...seen,JSON.stringify(await s.room())]) {
     const shown = Array.from({length:8},(_,i) => i + 1).filter(n => text.includes(part(n)));
     assert.deepEqual(shown,[]);
+  }
+});
+
+// A line of a secret does not say so itself, and the line that does is too far
+// away from the change to stand in the diff.
+test('no diff shows a line of a longer secret above the change',async t => {
+  const filler = ['alpha','bravo','charlie','delta'];
+  const mark = word => `-----${word} PRIVATE KEY-----`;
+  for (const [name,lines] of [
+    ['config/app.yml',['service:','  password: |',...filler.map(word => '    ' + word),'    ' + part(1),'  host: one']],
+    ['config/users.yml',['passwords:',...[2,3,4,5].map(n => '  - ' + part(n)),'host: one']],
+    ['deploy/site.txt',[mark('BEGIN'),...filler,part(6),part(7),mark('END'),'host: one']],
+  ]) {
+    const text = lines.join('\n') + '\n';
+    const s = await shop(t,{write:[{files:{[name]:text.replace('host: one','host: two')}}]},{files:{[name]:text}});
+    await s.say(FIX);
+    const {prompt} = s.calls().find(call => call.kind === 'review');
+    assert.deepEqual([1,2,3,4,5,6,7].filter(n => prompt.includes(part(n))),[],name);
   }
 });
 
