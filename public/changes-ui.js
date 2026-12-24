@@ -6,12 +6,15 @@ import { commitMax, isTestFilePath } from './diff-review-ui.js';
 import { panelWidths, splitPath } from './layout-rules.js';
 import { moveFocus } from './sidebar-ui.js';
 
-// 목록을 펼치기 전에 보이는 파일 수입니다. 이보다 많지 않으면 넓은 화면에는 목록을 두지 않습니다.
-export const shownFiles = 3;
+// 파일이 이보다 많으면 넓은 화면에도 목록을 둡니다. 목록은 foldedFiles줄만 보이다가 펼칩니다. 첫 코드가 화면 아래로 밀리지 않게 합니다.
+const fewFiles = 3;
+export const foldedFiles = 2;
 const loadsAtOnce = 3;
 // 한 화면에 이어 붙이는 파일 수입니다. 커밋 창이 한 번에 담는 수와 같아, 커밋하는 파일은 모두 여기서 볼 수 있습니다.
 export const viewMax = commitMax;
 const wrapKey = 'quorum:diff-wrap';
+// 코드 80자와 번호·기호 칸이 들어가는 폭(px)입니다. 이보다 좁으면 긴 줄을 스스로 바꿉니다.
+const codeWidth = 631;
 
 // 고친 코드를 먼저, 그것을 확인하는 테스트를 뒤에 둡니다.
 export function orderFiles(files) {
@@ -172,6 +175,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     const line = saying || model.line || '';
     if ($('changes-line').textContent !== line) $('changes-line').textContent = line;
     $('changes-line').hidden = !line;
+    $('changes-review').textContent = model.review || '';
+    $('changes-review').hidden = !model.review;
     redraw('actions', [model.key, model.actions], $('changes-actions'), () => $('changes-actions').replaceChildren(...model.actions.map(actionButton)));
     redraw('scopes', model.scopes, $('changes-scopes'), () => {
       $('changes-scopes').replaceChildren(...model.scopes.map(({ id, label, pressed }) => {
@@ -219,22 +224,30 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   });
 
   const savedWrap = () => { try { return localStorage.getItem(wrapKey); } catch { return null; } };
+  let chosenWrap = savedWrap();
   const wrapped = () => view.classList.contains('is-wrapped');
+  const beside = width => files.classList.contains('has-many') && width >= panelWidths.filesBeside;
+  function fitsCode() {
+    const width = body.offsetWidth;
+    if (!width) return !narrow?.matches;
+    return width - (beside(width) ? files.offsetWidth : 0) >= codeWidth;
+  }
   function applyWrap() {
-    const saved = savedWrap();
-    const wrap = saved === null ? Boolean(narrow?.matches) : saved === '1';
+    const wrap = chosenWrap === null ? !fitsCode() : chosenWrap === '1';
+    if (wrap === wrapped() && $('changes-wrap').hasAttribute('aria-pressed')) return;
     const place = readingPlace();
     view.classList.toggle('is-wrapped', wrap);
     $('changes-wrap').setAttribute('aria-pressed', String(wrap));
     returnTo(place);
   }
   function setWrap(wrap) {
-    try { localStorage.setItem(wrapKey, wrap ? '1' : '0'); } catch {}
+    chosenWrap = wrap ? '1' : '0';
+    try { localStorage.setItem(wrapKey, chosenWrap); } catch {}
     applyWrap();
   }
   $('changes-wrap').addEventListener('click', () => setWrap(!wrapped()));
   narrow?.addEventListener('change', applyWrap);
-  applyWrap();
+  if (typeof ResizeObserver === 'function') new ResizeObserver(applyWrap).observe(body);
 
   // -------------------------------------------------------------------------------------------
   // 파일 목록: Tab으로는 한 번에 지나가고 안에서는 화살표로 움직입니다.
@@ -258,15 +271,25 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   const rows = () => [...list.querySelectorAll('.changes-file')];
   const visibleRows = () => rows().filter(row => !row.getClientRects || row.getClientRects().length);
 
+  // 접은 목록에 보이는 줄입니다. 가장 많이 바뀐 파일이 접힌 쪽에 있으면 마지막 줄 대신 그 파일을 보입니다.
+  function firstRows() {
+    const size = file => (file.undone ? 0 : (file.added || 0) + (file.removed || 0));
+    const biggest = model.files.reduce((best, file) => (size(file) > size(best) ? file : best), model.files[0]);
+    const first = model.files.slice(0, foldedFiles);
+    return new Set(first.includes(biggest) ? first : [...first.slice(0, -1), biggest]);
+  }
+
   function drawList() {
-    const many = model.files.length > shownFiles;
+    const many = model.files.length > fewFiles;
     files.hidden = !model.files.length;
     files.classList.toggle('has-many', many);
-    listRest.textContent = `파일 ${model.files.length - shownFiles}개 더 보기`;
+    applyWrap();
+    listRest.textContent = `파일 ${model.files.length - foldedFiles}개 더 보기`;
     listRest.hidden = !many;
     redraw('list', model.files.map(file => [file, countsOf(file)]), list, () => {
+      const first = firstRows();
       list.replaceChildren(...model.files.map(file => {
-        const item = node('li');
+        const item = node('li', first.has(file) ? '' : 'is-rest');
         const row = button('changes-file', undefined, () => go(file.path, { focus: true }));
         row.dataset.action = 'file:' + file.path;
         row.tabIndex = -1;
@@ -285,7 +308,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   listToggle.addEventListener('click', () => openList(!files.classList.contains('is-open')));
   listRest.addEventListener('click', () => {
     openList(true);
-    rows()[shownFiles]?.focus();
+    list.querySelector('.is-rest .changes-file')?.focus();
   });
   list.addEventListener('keydown', event => moveFocus(event, visibleRows()));
   list.addEventListener('focusin', event => {
@@ -437,6 +460,12 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     actions.addEventListener('beforetoggle', event => {
       if (event.newState === 'open') fillMenu(actions, fileActions(part, actions), file.path);
     });
+    // 줄마다 있는 의견 버튼은 Tab 한 번에 지나가고, 그 안에서는 화살표로 움직입니다.
+    const triggers = () => [...content.querySelectorAll('.diff-comment-trigger')];
+    content.addEventListener('keydown', event => { if (triggers().includes(event.target)) moveFocus(event, triggers()); });
+    content.addEventListener('focusin', event => {
+      if (triggers().includes(event.target)) for (const item of triggers()) item.tabIndex = item === event.target ? 0 : -1;
+    });
     parts.set(file.path, part);
     if (asks()) close(part);
     else {
@@ -485,7 +514,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     loadNext();
   }
 
-  // 모델: { key, title, line, state, note, files, actions, scopes, info, undoing, revision }
+  // 모델: { key, title, line, state, review, note, files, actions, scopes, info, undoing, revision }
   // line은 제목 아래 한 줄, state는 커밋 버튼 자리에 적는 말(done이면 커밋을 마친 것), undoing은 되돌린 상태를 나타내는 값입니다.
   function render(next) {
     const moved = next.key !== model.key;

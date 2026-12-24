@@ -56,7 +56,7 @@ import {
 import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { changedCount, createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
-  attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
+  attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress, reviewCount,
 } from './uistacks-ui.js';
 
 const $ = id => document.getElementById(id);
@@ -4618,7 +4618,7 @@ function changesModel(run) {
   return {
     key: room.id + ':' + (run?.id || ''),
     title: count ? `파일 ${count}개` : run ? '실행 정보' : '변경 없음',
-    state: summary.state || '', done: Boolean(summary.done), line: summary.line || '', actions, info: Boolean(run),
+    state: summary.state || '', done: Boolean(summary.done), line: summary.line || '', review: run && files.length ? reviewCount(run.reviewProgress) : '', actions, info: Boolean(run),
     files: files.map(file => (standing.later.has(file.path) ? { ...file, label: '다시 바뀜' } : file)),
     note: [...notes, copy, macText].filter(Boolean).join(' '),
     scopes: chosen && gitInfo?.isGit && (uncommittedCount(gitInfo) || !run) ? [

@@ -171,12 +171,12 @@ test('누른 일이 Mac의 답을 기다리는 동안에는 제목 아래에 그
 });
 
 // 커밋한 뒤 되돌리기가 커밋 버튼이 있던 자리로 밀려와, 같은 곳을 두 번 누르면 방금 한 일을 되돌리게 됐습니다.
-test('제목 아래 한 줄은 할 말이 있을 때만 있고, 커밋함은 커밋 버튼이 있던 자리에 온다', t => {
+test('제목 아래 한 줄과 검토 결과는 할 말이 있을 때만 있고, 커밋함은 커밋 버튼이 있던 자리에 온다', t => {
   const { ui, $ } = mount(t);
   ui.render(modelOf([row('src/a.js')]));
-  assert.deepEqual(['changes-line', 'changes-state'].map(id => $(id).hidden), [true, true]);
-  ui.render(modelOf([row('src/a.js')], { line: '3개 중 2개 커밋 가능 · 1개 확인 필요' }));
-  assert.deepEqual([$('changes-line').textContent, $('changes-line').hidden], ['3개 중 2개 커밋 가능 · 1개 확인 필요', false]);
+  assert.deepEqual(['changes-line', 'changes-review', 'changes-state'].map(id => $(id).hidden), [true, true, true]);
+  ui.render(modelOf([row('src/a.js')], { line: '3개 중 2개 커밋 가능 · 1개 확인 필요', review: '검토 5/5 통과' }));
+  assert.deepEqual([$('changes-line').textContent, $('changes-line').hidden, $('changes-review').textContent], ['3개 중 2개 커밋 가능 · 1개 확인 필요', false, '검토 5/5 통과']);
   const undo = [{ id: 'undo', label: '파일 내용 되돌리기', danger: true }];
   ui.render(modelOf([row('src/a.js')], { state: '커밋함 a1b2c3d', done: true, actions: undo }));
   const bar = $('changes-actions').parentElement.children;
@@ -212,7 +212,7 @@ test('버튼은 처리하는 동안 초점을 잃지 않고 한 번만 일하며
   assert.equal(at(), elsewhere, '그사이 다른 곳으로 옮긴 초점은 뺏지 않는다');
 });
 
-test('파일이 셋보다 많으면 셋과 나머지 수를 보이고, 목록은 Tab 한 번에 지나가며 화살표로 움직인다', async t => {
+test('파일이 셋보다 많으면 둘과 나머지 수를 보이고, 목록은 Tab 한 번에 지나가며 화살표로 움직인다', async t => {
   const { ui, $, heads } = mount(t);
   const files = Array.from({ length: 12 }, (_, i) => row(`src/f${String(i).padStart(2, '0')}.js`));
   ui.render(modelOf(files.slice(0, 3)));
@@ -220,15 +220,56 @@ test('파일이 셋보다 많으면 셋과 나머지 수를 보이고, 목록은
   assert.equal($('changes-files-rest').hidden, true);
   ui.render(modelOf(files));
   assert.equal($('changes-files').classList.contains('has-many'), true);
-  assert.equal($('changes-files-rest').textContent, '파일 9개 더 보기');
+  assert.equal($('changes-files-rest').textContent, '파일 10개 더 보기');
   const rows = $('changes-list').querySelectorAll('.changes-file');
   assert.equal(rows.filter(item => item.tabIndex === 0).length, 1);
   await $('changes-files-rest').click();
-  assert.deepEqual([$('changes-files').classList.contains('is-open'), at()], [true, rows[3]], '펼치면 새로 보인 첫 줄로');
+  assert.deepEqual([$('changes-files').classList.contains('is-open'), at()], [true, rows[2]], '펼치면 새로 보인 첫 줄로');
   await $('changes-list').dispatch('keydown', { key: 'End', target: rows[3] });
   assert.equal(at(), rows[11]);
   await rows[11].click();
   assert.equal(at(), heads()[11].querySelector('.file-diff-name'), '고르면 그 파일의 머리로 간다');
+});
+
+test('접은 목록에는 가장 많이 바뀐 파일이 꼭 보인다', async t => {
+  const { ui, $ } = mount(t);
+  const files = ['a', 'b', 'c', 'd', 'e'].map(name => row(`src/${name}.js`));
+  const visible = () => $('changes-list').children.filter(item => !item.classList.contains('is-rest')).map(item => item.textContent.split('src')[0]);
+  ui.render(modelOf(files));
+  assert.deepEqual(visible(), ['a.js', 'b.js']);
+  ui.render(modelOf(files.map(file => (file.path === 'src/e.js' ? { ...file, added: 90 } : file))));
+  assert.deepEqual(visible(), ['a.js', 'e.js']);
+  await $('changes-files-rest').click();
+  assert.match(at().textContent, /^b\.js/u, '펼치면 새로 보인 첫 줄로');
+});
+
+test('줄마다 있는 의견 버튼은 Tab 한 번에 지나가고 화살표로 움직인다', async t => {
+  const { ui, show, heads } = mount(t, { addComment() {}, removeComment() {} });
+  ui.render(modelOf([row('src/a.js')]));
+  show('src/a.js');
+  await settled();
+  const triggers = heads()[0].querySelectorAll('.diff-comment-trigger');
+  assert.deepEqual(triggers.map(item => item.tabIndex), [0, -1, -1]);
+  triggers[0].focus();
+  const content = heads()[0].querySelector('.file-diff-body');
+  await content.dispatch('keydown', { key: 'ArrowDown', target: triggers[0] });
+  assert.equal(at(), triggers[1]);
+  await content.dispatch('focusin', { target: triggers[1] });
+  assert.deepEqual(triggers.map(item => item.tabIndex), [-1, 0, -1]);
+});
+
+// 80자가 들어가지 않는 폭에서는 줄마다 옆으로 밀어야 읽을 수 있었습니다.
+test('코드 80자가 들어가지 않으면 스스로 줄을 바꾸고, 사용자가 정한 것은 지킨다', async t => {
+  const { ui, $, view } = mount(t);
+  const files = Array.from({ length: 5 }, (_, i) => row(`src/${i}.js`));
+  const wide = (width, model) => { $('changes-body').offsetWidth = width; $('changes-files').offsetWidth = 240; ui.render(model); return view.classList.contains('is-wrapped'); };
+  assert.equal(wide(700, modelOf(files.slice(0, 2))), false);
+  assert.equal(wide(600, modelOf(files.slice(0, 2))), true);
+  assert.equal(wide(860, modelOf(files.slice(0, 2))), false);
+  assert.equal(wide(860, modelOf(files)), true, '파일 목록이 옆에 있으면 그만큼 좁다');
+  assert.equal(wide(1080, modelOf(files)), false);
+  await $('changes-wrap').click();
+  assert.equal(view.classList.contains('is-wrapped'), true);
 });
 
 // 짝지은 기기에서는 파일 하나를 읽을 때마다 Mac에 확인 창이 뜹니다. 화면을 여는 것만으로 파일 수만큼 물었습니다.

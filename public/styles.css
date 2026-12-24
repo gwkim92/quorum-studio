@@ -2121,6 +2121,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-bar h2 { flex: none; font-size: var(--font-md); font-weight: 600; white-space: nowrap; }
 .changes-bar h2:focus-visible { outline-offset: 2px; border-radius: var(--radius-sm); }
 .changes-counts { flex: none; display: inline-flex; gap: 6px; }
+.changes-review { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--font-sm); text-overflow: ellipsis; white-space: nowrap; }
 /* 커밋한 뒤에는 이 글이 커밋 버튼의 자리를 지킵니다. 버튼만큼 넓어 되돌리기가 그 자리로 오지 않습니다. */
 .changes-state { flex: none; display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 116px; min-height: var(--control-h); margin-inline-start: 8px; color: var(--ink); font-size: var(--font-sm); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .changes-line { flex: none; margin: 0; padding: 0 16px 6px; color: var(--body); font-size: var(--font-sm); line-height: 20px; font-variant-numeric: tabular-nums; word-break: keep-all; overflow-wrap: anywhere; }
@@ -2150,7 +2151,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-files:not(.has-many), #changes-files-toggle { display: none; }
 .changes-files > ul { display: grid; margin: 0; padding: 0; list-style: none; }
 .changes-files li { min-width: 0; }
-.changes-files:not(.is-open) li:nth-child(n + 4), .changes-files.is-open > #changes-files-rest { display: none; }
+.changes-files:not(.is-open) li.is-rest, .changes-files.is-open > #changes-files-rest { display: none; }
 .changes-file { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--control-h); padding: 0 16px; border: 0; background: transparent; color: var(--ink); font-size: var(--font-sm); text-align: left; }
 .changes-file:hover { background: var(--surface-hover); }
 .changes-file[aria-current] { background: var(--sidebar-current); }
@@ -2166,7 +2167,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 @container changes (min-width: 820px) {
   .changes-columns:has(> .changes-files.has-many) { display: grid; grid-template-columns: var(--files-w) minmax(0, 1fr); }
   .changes-files { position: sticky; top: 0; align-self: start; max-height: 100cqh; overflow: auto; }
-  .changes-files.has-many > ul > li:nth-child(n) { display: block; }
+  .changes-files.has-many > ul > li.is-rest { display: block; }
   .changes-files :is(#changes-files-rest, .file-label) { display: none; }
   .changes-files.has-many + .changes-diffs { min-height: 100cqh; border-top: 0; border-inline-start: 1px solid var(--line); }
 }
@@ -4679,10 +4680,11 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
 @media (max-width: 640px) {
   .changes-bar { min-height: 52px; }
   .changes-scope-row { min-height: 48px; }
-  :is(.changes-bar, .changes-scope-row) button, .changes-file, #changes-files-rest { min-height: var(--touch-h); }
-  .changes-bar .icon-button { width: var(--touch-h-sub); }
+  .changes-view :is(.changes-bar, .changes-scope-row) button, .changes-file, #changes-files-rest { min-height: var(--touch-h); }
+  .changes-bar .icon-button { width: var(--touch-h); }
   .changes-state { min-width: 0; margin-inline-start: auto; }
-  .changes-actions:empty { display: none; }
+  .changes-actions:empty, .changes-review { display: none; }
+  .changes-view button.diff-reload { min-height: var(--touch-h); }
   .changes-actions > .quiet-button, #changes-expand, #changes-wrap { display: none; }
   #changes-more { display: inline-grid; }
   .changes-actions > .primary { min-width: 0; margin-inline-start: 0; }
@@ -4691,7 +4693,7 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
   #changes-files-toggle { display: flex; width: 100%; min-height: var(--touch-h); padding: 0 16px; border: 0; background: transparent; color: var(--body); font-size: var(--font-sm); font-weight: 500; }
   #changes-files-toggle[aria-expanded="true"]::before { transform: translateY(-2px) rotate(45deg); }
   .changes-files:not(.is-open) > ul, .changes-files > #changes-files-rest { display: none; }
-  .file-diff-head { min-height: 40px; }
-  .file-diff-more { width: var(--touch-h-sub); height: var(--touch-h-sub); }
+  .file-diff-head { min-height: var(--touch-h); }
+  .file-diff-more { width: var(--touch-h); height: var(--touch-h); }
   .diff-comment-trigger.diff-comment-trigger.diff-comment-trigger { min-height: 0; }
 }

@@ -216,6 +216,7 @@ export function diffBody(result, { comments = [], onAddComment, onRemoveComment 
   const widest = Math.max(0, ...lines.map(line => line.newNo ?? line.oldNo ?? 0));
   const body = el('div', 'diff-lines digits-' + Math.min(6, Math.max(3, String(widest).length)));
   let open;
+  let adds = 0;
   for (const line of lines) {
     const { kind, newNo, oldNo } = line;
     const { sign, content, original } = lineParts(line);
@@ -230,6 +231,7 @@ export function diffBody(result, { comments = [], onAddComment, onRemoveComment 
     if (onAddComment) {
       const add = el('button', 'diff-comment-trigger', '+');
       add.type = 'button';
+      add.tabIndex = adds++ ? -1 : 0;
       add.title = `${lineNo}행에 의견 남기기`;
       add.setAttribute('aria-label', add.title);
       add.addEventListener('click', () => {
