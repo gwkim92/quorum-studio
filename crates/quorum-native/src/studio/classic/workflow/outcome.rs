@@ -733,8 +733,6 @@ fn proof(n: &Value) -> Option<Verdict> {
     })
 }
 
-// The facts count lines and know committed files. The projected changes know
-// what was taken back since, and are all there is for older records.
 /// The user took back what this run did to the file.
 pub(super) fn undone(room: &Value, n: &Value, path: &Value) -> bool {
     rows(&room["nativeCheckpoints"])
@@ -744,6 +742,8 @@ pub(super) fn undone(room: &Value, n: &Value, path: &Value) -> bool {
         .any(|f| f["path"] == *path && f["undone"] == true)
 }
 
+// The facts count lines and know committed files. The projected changes know
+// what was taken back since, and are all there is for older records.
 fn files(room: &Value, n: &Value, out: &Value) -> Value {
     let facts = &n["facts"];
     let hidden = facts["hidden"].as_u64().unwrap_or_default();
