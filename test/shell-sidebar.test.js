@@ -14,6 +14,7 @@ function sidebar(rooms, { open = '', readOnly = [], projects = [], ...more } = {
   const doc = fakeDocument();
   globalThis.document = doc;
   globalThis.CSS = { escape: value => value };
+  globalThis.requestAnimationFrame = run => run();
   for (const [tag, id] of [['nav', 'rooms'], ['button', 'needs-you-filter']]) doc.body.append(Object.assign(doc.createElement(tag), { id }));
   const state = { rooms, open, opened: [], projects, waiting: null };
   const collapsed = new Set();
@@ -268,6 +269,35 @@ test('목록을 가리키거나 키보드로 다니는 동안에는 글만 바�
   assert.deepEqual(shown(), ['b', 'a']);
   controller.updateRoomSummary(room('b', { requestedAt: at(10), status: 'done' }));
   assert.deepEqual(shown(), ['b', 'a']);
+});
+
+test('목록을 쓰는 동안 기다리기 시작한 세션도 나타나고, 가리키는 줄은 제자리에 있다', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const asks = (id, hour, more) => room(id, { requestedAt: at(hour), attention: 'reply', ...more });
+  for (const filtered of [false, true]) {
+    const { doc, shown, row, list, controller, filter } = sidebar([asks('a', 3), asks('b', 2), asks('p', 1, { workspace: '/work/pay' })]);
+    if (filtered) filter.click();
+    row('a').dispatch('pointermove');
+    controller.updateRoomSummary(asks('new', 9));
+    assert.deepEqual(shown(), ['a', 'b', 'new', 'p'], '가리키는 줄보다 아래, 그 프로젝트의 맨 끝');
+    controller.updateRoomSummary(asks('other', 8, { workspace: '/work/other' }));
+    assert.deepEqual(shown(), ['a', 'b', 'new', 'p', 'other'], '새 프로젝트는 목록의 맨 끝');
+    // 가리키는 줄보다 위에 끼워 넣으면 누르려던 줄이 밀립니다. 손이 멎으면 넣습니다.
+    row('p').dispatch('pointermove');
+    controller.updateRoomSummary(asks('above', 10));
+    assert.equal(row('above'), null);
+    t.mock.timers.tick(2999);
+    assert.equal(row('above'), null);
+    t.mock.timers.tick(1);
+    assert.deepEqual(shown(), ['above', 'new', 'a', 'b', 'p', 'other'], '멎은 포인터는 목록을 붙잡지 않는다');
+    // 키보드로 다니는 동안에는 끝이 없으므로 바로 넣습니다. 초점은 줄을 따라갑니다.
+    row('b').focus();
+    controller.updateRoomSummary(asks('last', 11));
+    assert.deepEqual(shown(), ['above', 'new', 'a', 'b', 'last', 'p', 'other']);
+    assert.equal(doc.activeElement, row('b'));
+    list.dispatch('pointerleave');
+    t.mock.timers.tick(300);
+  }
 });
 
 test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메뉴는 같은 줄 모양이다', () => {

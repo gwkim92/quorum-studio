@@ -1,7 +1,7 @@
 // Sidebar: projects and their sessions, the "needs you" filter, the new-session form helpers and the settings list (strict CSP safe).
 import { collectNeedsYouItems } from './needs-you-ui.js';
 import { isOpen, isSettled, isUnread, mostUrgent, needsLook, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
-import { reorderAfter } from './layout-rules.js';
+import { pointerRest, reorderAfter } from './layout-rules.js';
 import { createStatusIcon } from './uistacks-ui.js';
 
 function sidebarSvg(paths, className) {
@@ -329,21 +329,27 @@ export function createSidebarController({
     renderRooms({ moveNow: true });
   });
 
-  // 목록을 가리키거나 키보드로 안을 다니는 동안과 그 뒤 잠깐은 그려 둔 차례(프로젝트 → 세션 id)를 지킵니다.
+  // 목록 위에서 포인터를 움직이거나 키보드로 안을 다니는 동안과 그 뒤 잠깐은 그려 둔 차례(프로젝트 → 세션 id)를 지킵니다.
   // 줄을 누르면 초점이 그 줄에 남으므로, 마우스가 두고 간 초점까지 치면 새 세션이 다른 곳을 누를 때까지 나타나지 않습니다.
   const list = $('rooms');
-  let drawnOrder = new Map(), pointed = false, settling = 0, lastHere = '';
-  const inUse = () => pointed || Boolean(settling) || (list.contains(document.activeElement) && document.activeElement.matches(':focus-visible'));
-  function settleSoon() {
-    clearTimeout(settling);
-    settling = setTimeout(() => {
-      settling = 0;
+  let drawnOrder = new Map(), pointed = false, pointedProject = '', held = 0, lastHere = '';
+  const inUse = () => Boolean(held) || (list.contains(document.activeElement) && document.activeElement.matches(':focus-visible'));
+  function hold(time) {
+    clearTimeout(held);
+    held = setTimeout(() => {
+      held = 0;
       if (!inUse()) renderRooms();
-    }, reorderAfter);
+    }, time);
   }
-  list.addEventListener('pointerenter', () => { pointed = true; });
-  list.addEventListener('pointerleave', () => { pointed = false; settleSoon(); });
-  list.addEventListener('focusout', settleSoon);
+  for (const type of ['pointerenter', 'pointermove', 'wheel']) {
+    list.addEventListener(type, ({ target }) => {
+      pointed = true;
+      pointedProject = target.closest('.project-group')?.dataset.projectKey;
+      hold(pointerRest);
+    }, { passive: true });
+  }
+  list.addEventListener('pointerleave', () => { pointed = false; hold(reorderAfter); });
+  list.addEventListener('focusout', () => { if (!held) hold(reorderAfter); });
 
   function sessionLink(id) {
     let link = sessionLinks.get(id);
@@ -617,19 +623,24 @@ export function createSidebarController({
     onWaiting?.({ count, fresh });
   }
 
-  // 쓰는 중인 목록에서는 줄을 옮기거나 끼워 넣지 않고, 거르는 동안 해결된 줄도 바로 빼지 않습니다.
-  // 지운 세션은 사라지고, 방금 연 세션은 그 프로젝트의 맨 위에 나타납니다.
+  // 쓰는 중인 목록에서는 줄을 옮기지 않고, 거르는 동안 해결된 줄도 바로 빼지 않습니다. 지운 세션은 사라집니다.
+  // 새 줄은 그 프로젝트의 맨 아래에, 방금 연 세션만 맨 위에 넣습니다. 가리키는 줄이 밀리지 않도록 그 위의 프로젝트는 손이 멎을 때까지 기다립니다.
   function keepPlaces(wanted, all) {
     const here = getRoom?.()?.id;
-    const isHere = item => item.id === here;
     const groups = new Map(all.map(group => [group.key, group]));
-    const drawn = [...drawnOrder].flatMap(([, ids]) => ids);
-    const added = wanted.filter(group => !drawnOrder.has(group.key) && group.sessions.some(isHere)).map(group => group.key);
-    return [...drawnOrder.keys(), ...added].filter(key => groups.has(key)).map(key => {
+    const drawn = new Set([...drawnOrder.values()].flat());
+    const fresh = new Map(wanted.map(group => [group.key, group.sessions.filter(item => !drawn.has(item.id))]));
+    const keys = [...drawnOrder.keys(), ...[...fresh.keys()].filter(key => !drawnOrder.has(key))];
+    const first = held && pointed ? keys.indexOf(pointedProject) : 0;
+    return keys.filter(key => groups.has(key)).map(key => {
       const group = groups.get(key);
       const byId = new Map(group.sessions.map(item => [item.id, item]));
       const kept = (drawnOrder.get(key) || []).filter(id => byId.has(id)).map(id => byId.get(id));
-      return { ...group, sessions: [...group.sessions.filter(item => isHere(item) && !drawn.includes(here)), ...kept] };
+      const added = fresh.get(key) || [];
+      return { ...group, sessions: [
+        ...added.filter(item => item.id === here), ...kept,
+        ...added.filter(item => item.id !== here && keys.indexOf(key) >= first),
+      ] };
     });
   }
 
