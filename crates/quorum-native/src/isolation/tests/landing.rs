@@ -404,6 +404,10 @@ async fn a_result_without_a_sealed_review_is_never_published() {
     let repo = Repo::new().await;
     let (mut record, path) = repo.start().await;
     put(&path, "agent", "mine\n");
+    let shown = async |record: &Value| {
+        let shown = preview(&repo.root, &repo.data, record).await.unwrap();
+        ["canMerge", "dirtyWorktree"].map(|key| shown[key].as_bool().unwrap())
+    };
     // The way into the project never puts the seal on by itself.
     for seal in [
         Value::Null,
@@ -412,11 +416,17 @@ async fn a_result_without_a_sealed_review_is_never_published() {
         record["base"].clone(),
     ] {
         record["reviewTree"] = seal;
+        assert_eq!(shown(&record).await, [false, true]);
         assert_eq!(repo.publish(&record).await, Err(REVIEW));
     }
+    repo.review(&mut record).await;
+    assert_eq!(shown(&record).await, [true, false]);
+    put(&path, "agent", "after the review\n");
+    assert_eq!(shown(&record).await, [false, true]);
+    assert_eq!(repo.publish(&record).await, Err(REVIEW));
     assert!(!repo.root.join("agent").exists());
     repo.deliver(&mut record).await;
-    assert_eq!(repo.read("agent"), "mine\n");
+    assert_eq!(repo.read("agent"), "after the review\n");
 }
 
 #[tokio::test]

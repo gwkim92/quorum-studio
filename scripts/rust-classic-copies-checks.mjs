@@ -309,6 +309,36 @@ test('an unfinished result never stops a question, a new request or another sess
   assert.deepEqual(done.savedTrees,[]);
 });
 
+test('work that was stopped half way is finished and reviewed before it comes in', async t => {
+  const s = await studio(t);
+  const id = await s.room('문서 정리');
+  s.job('alpha',{'page.txt':'half\n'},{'page.txt':'whole\n'});
+  s.hold('alpha');
+  const runId = await s.ask(id,'alpha',{isolate:true});
+  await s.ready('alpha');
+  await s.api('rooms/' + id + '/stop',{body:{runId}});
+  assert.equal((await s.settled(id,runId)).run.status,'stopped');
+  s.release('alpha');
+  s.job('beta',{'beta.txt':'beta\n'});
+  const after = await s.settled(id,await s.ask(id,'beta'));
+  assert.equal(after.run.status,'done',after.run.error);
+  assert.deepEqual(after.savedTrees.map(row => row.runId),[runId]);
+
+  await decide(s,id,'remerge',runId);
+  const back = await s.api('rooms/' + id);
+  assert.deepEqual([back.run.id,back.run.status],[runId,'stopped']);
+  assert.match(back.messages.at(-1).text,/남은 작업을 이어서 진행할 수 있습니다/u);
+  assert.equal(existsSync(join(s.root,'page.txt')),false);
+  assert.equal(reviews(s,'alpha'),0);
+
+  const {id:taskId} = back.tasks.find(task => task.id === back.run.taskIds[0]);
+  const next = await s.api('rooms/' + id + '/retry-task',{body:{taskId},status:202});
+  const done = await s.settled(id,next.runId);
+  assert.equal(done.run.status,'done',done.run.error);
+  assert.equal(s.text('page.txt'),'whole\n');
+  assert.equal(reviews(s,'alpha'),1);
+});
+
 test('a result can be kept and thrown away later, with a patch of everything it changed', async t => {
   const s = await studio(t);
   const {id, run} = await overlapping(s);

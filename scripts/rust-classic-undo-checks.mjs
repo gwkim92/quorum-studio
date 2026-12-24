@@ -53,6 +53,24 @@ test('a run names the ignored files that its commands changed', async t => {
   assert.match(messages.at(-1).text,/이전 내용을 저장하지 못한 파일 2개는 되돌리지 못했습니다/u);
 });
 
+test('an undo of everything stops at a later commit, a chosen file goes back', async t => {
+  const s = await studio(t);
+  const id = await s.room('문구 고치기');
+  s.job('alpha',{'shared.txt':'agent\n','page.txt':'agent\n'});
+  const {run} = await s.settled(id,await s.ask(id,'alpha'));
+  assert.equal(run.status,'done',run.error);
+  assert.equal((await plan(s,id,run.id)).moved,false);
+  s.git('add','.');
+  s.git('-c','user.name=Fixture','-c','user.email=local@example.invalid','commit','-qm','mine');
+
+  assert.equal((await plan(s,id,run.id)).moved,true);
+  assert.equal((await undo(s,id,run.id,{},409)).code,'UNDO_GIT_CHANGED');
+  assert.equal(s.git('status','--porcelain'),'');
+  await undo(s,id,run.id,{files:['shared.txt']});
+  assert.equal(s.text('shared.txt'),'one\ntwo\nthree\nfour\nfive\n');
+  assert.equal(s.text('page.txt'),'agent\n');
+});
+
 test('a run without a way back says so once and names its files', async t => {
   const s = await studio(t,{repository:false});
   const id = await s.room('메모 정리');

@@ -117,6 +117,25 @@ test('without a copy an edit waits in line by name and starts with what is still
   assert.equal(s.text('beta.txt'),'beta\n');
 });
 
+test('a participant that leaves while its edit waits does not edit any more', async t => {
+  const s = await studio(t, {repository:false});
+  const [editor, second] = [await s.room('화면 정리'), await s.room('문서 정리')];
+  const run = await s.editing(editor,'alpha',{'shared.txt':'changed\n'});
+  s.job('beta',{'beta.txt':'beta\n'});
+  const next = await s.ask(second,'beta');
+  await waiting(s,second);
+  await s.api('rooms/' + second + '/settings',{
+    body:{name:'문서 정리',workspace:s.root,enabledAgents:['codex'],coordinator:'codex'},
+  });
+  s.release('alpha','start');
+  assert.equal((await s.settled(editor,run)).run.status,'done');
+  const {run:ended, messages} = await s.settled(second,next);
+  assert.deepEqual([ended.status,ended.error],['error','INVALID_AGENTS']);
+  assert.match(messages.at(-1).text,/에이전트가 이 세션에 없거나 모자랍니다/u);
+  assert.equal(existsSync(join(s.home,'beta.log')),false);
+  assert.equal(existsSync(join(s.root,'beta.txt')),false);
+});
+
 test('a stopped edit can be repeated while another session edits', async t => {
   const s = await studio(t);
   const [first, second] = [await s.room('화면 정리'), await s.room('문서 정리')];

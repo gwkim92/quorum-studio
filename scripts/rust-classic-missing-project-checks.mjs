@@ -86,6 +86,15 @@ test('a renamed project folder never stops the app and keeps its conversations',
   assert.equal((await listed(host, f.other)).status, 'ready');
 });
 
+test('a project that can be used comes first, also for requests that name none', async t => {
+  const f = await used(t);
+  renameSync(f.healthy, f.moved);
+  const host = await f.start();
+  const {projects} = await host.classic('projects/list');
+  assert.deepEqual(projects.map(row => [row.path, row.status]), [[f.other, 'ready'], [f.healthy, 'missing']]);
+  assert.deepEqual(names((await host.request('state')).rooms), ['far']);
+});
+
 test('a folder that disappears while the app runs is named in the failed run', async t => {
   const f = await used(t);
   const host = await f.start();

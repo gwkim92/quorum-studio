@@ -500,3 +500,34 @@ fn keep(tx: &Connection, known: &Entry) -> Result<()> {
     .map_err(|_| SQL)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_backup_takes_the_space_of_the_oldest_of_its_kind() {
+        const MIB: u64 = 1024 * 1024;
+        let entry = |hour: i64, mib: u64, kind| Entry {
+            name: hour.to_string(),
+            stamp: OffsetDateTime::UNIX_EPOCH + Duration::hours(hour),
+            created: String::new(),
+            sha: String::new(),
+            size: mib * MIB,
+            stored: mib * MIB,
+            kind,
+            file: false,
+        };
+        for (kind, other) in [
+            (Kind::Automatic, Kind::Manual),
+            (Kind::Manual, Kind::Automatic),
+        ] {
+            let mut held: Vec<_> = [4, 3, 2].map(|hour| entry(hour, 40, kind)).into();
+            held.push(entry(1, 100, other));
+            for (mib, gone) in [(8, &[][..]), (9, &["2"]), (60, &["2", "3"])] {
+                let next = entry(5, mib, kind);
+                assert_eq!(surplus(&held, &Vec::new(), &next), gone, "{mib}");
+            }
+        }
+    }
+}
