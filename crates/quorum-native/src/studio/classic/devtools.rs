@@ -9,6 +9,8 @@ mod diagnostics;
 mod git;
 mod github_merge;
 mod github_read;
+#[cfg(test)]
+mod lab_tests;
 mod nested;
 pub(crate) use github_merge::{
     Topic, inspect_merge, inspect_status as inspect_merge_status, merge_topic,
@@ -535,7 +537,10 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        lab_tests::{Lab, commit, write},
+        *,
+    };
     use crate::{accounts::Accounts, projects::Projects};
 
     #[tokio::test]
@@ -608,5 +613,115 @@ mod tests {
         assert_eq!(route(&c).await, Some(Err("BUSY")));
         drop(guard);
         assert!(!entry.terminal.running());
+    }
+
+    #[tokio::test]
+    async fn a_result_in_a_private_copy_shows_what_the_run_changed() {
+        let start = [
+            ("a.txt", "one\n"),
+            ("gone.txt", "one\n"),
+            (".npmrc", "x=1\n"),
+        ];
+        let lab = Lab::new(&start).await;
+        // The user's own change was there before the run.
+        lab.write(&[("a.txt", "one\nmine\n")]);
+        let id = uuid::Uuid::new_v4().to_string();
+        let data = lab.data();
+        let tree = crate::isolation::prepare(&lab.project, &data, &id);
+        let tree = tree.await.unwrap();
+        let copy = std::path::PathBuf::from(tree["path"].as_str().unwrap());
+        let made = [("a.txt", "one\nmine\nagent\n"), ("new.txt", "agent\n")];
+        write(&copy, &made);
+        write(&copy, &[(".env", "TOKEN=1\n"), (".npmrc", "x=2\n")]);
+        std::fs::remove_file(copy.join("gone.txt")).unwrap();
+        lab.run(
+            json!({"id":"run","batch":id,"isolated":true,"status":"done","worktree":tree,
+            "steps":[]}),
+        );
+        let place = copy.to_str().unwrap();
+        let look = async |path: &str, place: &str| {
+            let query = format!("path={path}&runId=run&worktree={place}");
+            lab.get("diff", &query).await
+        };
+        for committed in [false, true] {
+            if committed {
+                // An agent can commit in its copy. It is the same result.
+                commit(&copy).await;
+            }
+            let found = look("a.txt", place).await.unwrap();
+            let text = found["content"].as_str().unwrap();
+            assert_eq!(found["kind"], "diff", "{found}");
+            assert!(text.contains("\n mine\n+agent"), "{text}");
+            let found = look("new.txt", place).await.unwrap();
+            assert_eq!(found["kind"], "new", "{found}");
+            assert!(found["content"].as_str().unwrap().ends_with("+agent"));
+            let found = look("gone.txt", place).await.unwrap();
+            assert!(found["content"].as_str().unwrap().ends_with("-one\n"));
+            // The history of the project knows this one.
+            let found = look(".npmrc", place).await.unwrap();
+            assert_eq!(found["kind"], "diff", "{found}");
+            let found = look(".env", place).await.unwrap();
+            assert_eq!(
+                (&found["kind"], &found["content"]),
+                (&json!("denied"), &json!(""))
+            );
+        }
+        // Nothing here can be taken back from the project.
+        let found = look("a.txt", place).await.unwrap();
+        assert!(found["runId"].is_null());
+        for place in ["", "/elsewhere"] {
+            assert_eq!(look("a.txt", place).await, Err("UNDO_NO_RECORD"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_gone_in_a_copy_shows_none_of_its_files() {
+        let start = [
+            ("conf/.env", "TOKEN=1\n"),
+            ("conf/plain.txt", "one\n"),
+            ("a blob b/.env", "TOKEN=1\n"),
+        ];
+        let lab = Lab::new(&start).await;
+        let id = uuid::Uuid::new_v4().to_string();
+        let data = lab.data();
+        let tree = crate::isolation::prepare(&lab.project, &data, &id);
+        let tree = tree.await.unwrap();
+        let place = tree["path"].as_str().unwrap().to_owned();
+        for folder in ["conf", "a blob b"] {
+            std::fs::remove_dir_all(std::path::Path::new(&place).join(folder)).unwrap();
+        }
+        lab.run(
+            json!({"id":"run","batch":id,"isolated":true,"status":"done","worktree":tree,
+            "steps":[]}),
+        );
+        for path in [
+            "conf",
+            "conf/",
+            "./conf",
+            "conf/.",
+            ".",
+            "",
+            "conf/plain.txt/",
+            "conf//plain.txt",
+            "a blob b",
+        ] {
+            let query = format!("path={path}&runId=run&worktree={place}");
+            let found = lab.get("diff", &query).await;
+            let shown = found
+                .as_ref()
+                .map_or("", |found| found["content"].as_str().unwrap());
+            assert_eq!(shown, "", "{path}");
+        }
+        let query = format!("path=conf/plain.txt&runId=run&worktree={place}");
+        let found = lab.get("diff", &query).await.unwrap();
+        assert!(found["content"].as_str().unwrap().ends_with("-one\n"));
+        let query = format!("path=conf/.env&runId=run&worktree={place}");
+        assert_eq!(lab.get("diff", &query).await.unwrap()["kind"], "denied");
+        // A new file in the place of the folder is one like any other.
+        std::fs::write(std::path::Path::new(&place).join("conf"), "agent\n").unwrap();
+        let query = format!("path=conf&runId=run&worktree={place}");
+        let found = lab.get("diff", &query).await.unwrap();
+        assert_eq!(found["kind"], "new", "{found}");
+        assert!(found["content"].as_str().unwrap().ends_with("@@\n+agent"));
     }
 }

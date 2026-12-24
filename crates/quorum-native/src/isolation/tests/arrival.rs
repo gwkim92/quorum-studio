@@ -31,7 +31,7 @@ impl Repo {
         let mut left = Vec::new();
         for note in Exchange::leftovers(&self.data) {
             let exchange = Exchange::reopen(&note, &self.root).unwrap();
-            left.extend(if unwind(&self.root, exchange.about()).await {
+            left.extend(if unwind(&self.root, exchange.about()).await.unwrap() {
                 exchange.undo()
             } else {
                 exchange.leave()
@@ -137,6 +137,40 @@ async fn a_commit_that_was_cut_off_before_its_index_goes_back_as_well() {
     assert_eq!(repo.settle().await, [""; 0]);
     git.run(&["update-index", "-q", "--refresh"]).await.ok();
     assert_eq!(repo.state().await, before);
+}
+
+#[tokio::test]
+async fn nothing_moves_while_git_cannot_tell_where_the_project_stands() {
+    for commit in [true, false] {
+        let (repo, mut record) = busy().await;
+        record["commit"] = json!(commit);
+        repo.review(&mut record).await;
+        let before = repo.state().await;
+        drop(repo.landing(&record).await);
+        let landed = repo.state().await;
+        let head = repo.root.join(".git/HEAD");
+        let away = repo.root.join(".git/away");
+        fs::rename(&head, &away).unwrap();
+        let notes = Exchange::leftovers(&repo.data);
+        let exchange = Exchange::reopen(&notes[0], &repo.root).unwrap();
+        assert_eq!(unwind(&repo.root, exchange.about()).await, None);
+        drop(exchange);
+        fs::rename(&away, &head).unwrap();
+        // The files and the branch still belong together, and the note is
+        // there for the next look.
+        assert_eq!(repo.state().await, landed, "{commit}");
+        assert_eq!(repo.settle().await, [""; 0]);
+        assert_eq!(repo.state().await, before, "{commit}");
+    }
+}
+
+#[tokio::test]
+async fn a_project_without_git_has_nothing_to_wait_for() {
+    let folder = tempfile::tempdir().unwrap();
+    let known = json!({"head":"a".repeat(40)});
+    for about in [json!({"head":null}), json!({}), known] {
+        assert_eq!(unwind(folder.path(), &about).await, Some(true), "{about}");
+    }
 }
 
 #[tokio::test]

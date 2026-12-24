@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     file_rule, isolation, refusal,
-    studio::{Shared, classic::workflow, unfinished},
+    studio::{Shared, classic::workflow, dispatch::copies::beyond::Names, unfinished},
     tools,
     undo::{self, Applied, Lines, Restore},
 };
@@ -116,9 +116,12 @@ pub(crate) fn notable(r: &Value) -> Vec<Value> {
     let unrecorded = records
         .iter()
         .flat_map(|record| rows(&record["unrecorded"]));
+    // A step that changed nothing else has no record.
+    let lost = Names::lost(run, &[]);
     let mut seen = BTreeSet::new();
     marked
         .chain(unrecorded)
+        .chain(lost.rows())
         .filter(|row| seen.insert(row["path"].to_string()))
         .cloned()
         .collect()
@@ -143,6 +146,14 @@ fn summary(records: &[Value]) -> Value {
         "undone":count(&|_, change| !pending(change)),
         "partial":records.iter().any(|record| record["skipped"].as_u64().unwrap_or_default() > 0),
     })
+}
+
+/// What no undo of these records brings back. A step of the current run that
+/// changed nothing else left no record.
+fn lost(r: &Value, records: &[Value]) -> Names {
+    let run = &r["nativeRun"];
+    let own = records.iter().any(|record| owns_current(record, run));
+    Names::lost(if own { run } else { &Value::Null }, records)
 }
 
 /// What an undo of this run could do now. Null without any record.
@@ -253,7 +264,11 @@ fn read<T>(c: &Call<'_>, look: impl FnOnce(&Value) -> Result<T>) -> Result<T> {
 /// Every file of the run, before anything is written.
 pub(super) async fn files(c: &Call<'_>, project: &Path, store: &Path) -> Result<Value> {
     let id = c.param("runId");
-    let records = read(c, |r| Ok(records_of(r, &id)))?;
+    let (records, lost) = read(c, |r| {
+        let records = records_of(r, &id);
+        let lost = lost(r, &records);
+        Ok((records, lost))
+    })?;
     if records.is_empty() {
         return Err(NO_RECORD);
     }
@@ -280,16 +295,17 @@ pub(super) async fn files(c: &Call<'_>, project: &Path, store: &Path) -> Result<
     out["runId"] = json!(id);
     out["files"] = json!(files);
     out["moved"] = json!(moved);
-    out["commits"] = gathered(&records, "commits", "sha");
-    out["unrecorded"] = gathered(&records, "unrecorded", "path");
+    out["commits"] = gathered(&records, "commits", "sha", &[]);
+    out["unrecorded"] = gathered(&records, "unrecorded", "path", lost.rows());
     Ok(out)
 }
 
-/// The lists of all steps without repetitions.
-fn gathered(records: &[Value], key: &str, id: &str) -> Value {
+/// The lists of all steps and `more` without repetitions.
+fn gathered(records: &[Value], key: &str, id: &str, more: &[Value]) -> Value {
     let mut seen = BTreeSet::new();
     let all = records.iter().flat_map(|record| rows(&record[key]));
-    all.filter(|row| row[id].as_str().is_some_and(|id| seen.insert(id)))
+    all.chain(more)
+        .filter(|row| row[id].as_str().is_some_and(|id| seen.insert(id)))
         .cloned()
         .collect()
 }
@@ -343,12 +359,15 @@ pub(super) async fn diff(c: &Call<'_>, project: &Path, store: &Path, path: &str)
             Ok::<_, &'static str>(plan.into_iter().find(|file| file.path == path))
         }
     };
-    let (file, redo) = match undone(false).await? {
-        Some(file) => (file, false),
-        None => {
-            let file = undone(true).await?;
-            (file.ok_or_else(|| not_by_this_run(path))?, true)
-        }
+    let (file, redo) = if let Some(file) = undone(false).await? {
+        (file, false)
+    } else if let Some(file) = undone(true).await? {
+        (file, true)
+    } else {
+        // A result that waits in its private copy has no record yet.
+        let copy = private_copy(c, project, store, &c.param("worktree")).await?;
+        let (copy, base) = copy.ok_or_else(|| not_by_this_run(path))?;
+        return git::diff_since(&copy, &base, path).await;
     };
     let root = checkout(c, project, store, &records).await?;
     let mut out = match file.diff() {
@@ -389,11 +408,15 @@ pub(super) async fn rollback(
         Some(_) if step || redo => return Err("INVALID_INPUT"),
         Some(value) => Some(value.as_str().ok_or("INVALID_INPUT")?.to_owned()),
     };
-    let records = read(c, |r| {
+    let (records, lost) = read(c, |r| {
         if step {
-            return last_step(r, c.body);
+            let records = last_step(r, c.body)?;
+            let lost = Names::lost(&Value::Null, &records);
+            return Ok((records, lost));
         }
-        Ok(records_of(r, field(c.body, "runId", 64)?))
+        let records = records_of(r, field(c.body, "runId", 64)?);
+        let lost = lost(r, &records);
+        Ok((records, lost))
     })?;
     if paths(&records, |change| pending(change) != redo).is_empty() {
         let known = listed(paths(&records, |_| true));
@@ -411,6 +434,7 @@ pub(super) async fn rollback(
         root,
         store,
         records,
+        lost,
         chosen: named_paths(&c.body["files"])?,
         confirmed,
         step,
@@ -450,27 +474,36 @@ pub(super) async fn restore_file(
     let requested = requested.filter(|tree| Some(*tree) != project.to_str());
     if let Some(tree) = requested {
         if let Some((copy, base)) = private_copy(c, &project, &store, tree).await? {
-            return restore_in_copy(copy, base, store, path, guard).await;
+            let done = restore_in_copy(copy, base, store, path, guard).await;
+            if done.is_err() {
+                unfinished::settle(&c.entry.app).await;
+            }
+            return done;
         }
     }
-    let records = read(c, |r| {
+    let find = |r: &Value| -> Vec<Value> {
         let holds = |record: &Value| {
             let mut changes = rows(&record["changes"]).iter();
             changes.any(|change| pending(change) && change["path"] == path.as_str())
         };
         if let Some(id) = c.body["runId"].as_str() {
-            return Ok(records_of(r, id));
+            return records_of(r, id);
         }
         let all = rows(&r["nativeCheckpoints"]);
         let newest = all
             .iter()
             .find(|record| record["worktree"].as_str() == requested && holds(record));
-        Ok(newest.map_or_else(Vec::new, |newest| {
+        newest.map_or_else(Vec::new, |newest| {
             let same = |record: &&Value| {
                 record["batch"] == newest["batch"] && record["worktree"] == newest["worktree"]
             };
             all.iter().filter(same).cloned().collect()
-        }))
+        })
+    };
+    let (records, lost) = read(c, |r| {
+        let records = find(r);
+        let lost = lost(r, &records);
+        Ok((records, lost))
     })?;
     let found = changes(&records).any(|change| pending(change) && change["path"] == path.as_str());
     if !found {
@@ -484,6 +517,7 @@ pub(super) async fn restore_file(
         root,
         store,
         records,
+        lost,
         chosen: Some(BTreeSet::from([path.clone()])),
         confirmed: None,
         step: false,
@@ -544,6 +578,7 @@ struct Work {
     root: PathBuf,
     store: PathBuf,
     records: Vec<Value>,
+    lost: Names,
     chosen: Option<BTreeSet<String>>,
     confirmed: Option<String>,
     step: bool,
@@ -558,7 +593,11 @@ impl Work {
             Some(head) => Some(Move::prepare(&self.root, &self.store, &self.records, head).await?),
             None => None,
         };
-        self.restore(plan, movement).await
+        let done = self.restore(plan, movement).await;
+        if done.is_err() {
+            unfinished::settle(&self.app).await;
+        }
+        done
     }
 
     async fn plan(&self) -> Result<Vec<Restore>> {
@@ -572,7 +611,7 @@ impl Work {
         {
             return Err("UNDO_GIT_CHANGED");
         }
-        let mut plan = undo::plan(&self.store, &self.records, self.redo).await?;
+        let plan = undo::plan(&self.store, &self.records, self.redo).await?;
         if let Some(chosen) = &self.chosen {
             let unavailable = |path: &&String| plan.iter().all(|file| file.path != **path);
             if let Some(path) = chosen.iter().find(unavailable) {
@@ -584,7 +623,7 @@ impl Work {
                 });
             }
         }
-        plan.retain(|file| {
+        let plan = undo::pick(plan, &self.root, |file| {
             let own = || {
                 let mut cells = file.cells.iter();
                 cells.any(|&(i, j)| agents(&self.records[i]["changes"][j]))
@@ -622,11 +661,10 @@ impl Work {
             self.records[i]["changes"][j]["undone"] = json!(!self.redo);
         }
         let (out, text) = self.report(&done);
-        let restored =
-            self.step || !changes(&self.records).any(|change| pending(change) && agents(change));
         let (records, redo) = (&self.records, self.redo);
         let saved = super::save_room(&self.app, &self.room, out, Some(&text), |r| {
             done.sign(r);
+            let restored = self.step || self.taken_back(&r["nativeRun"]);
             mark(r, records, &cells, redo, restored)?;
             if let (Some(head), false) = (&self.confirmed, redo) {
                 workflow::commit::taken_back(r, head);
@@ -645,21 +683,37 @@ impl Work {
         saved
     }
 
+    /// Whether nothing of the run is left. A file that nobody claims can be the
+    /// user's own, so it does not count beside those of the agent. But a script
+    /// of the agent can have made it as well: what a review found stays open as
+    /// long as the user only picks files and one of them is left.
+    fn taken_back(&self, run: &Value) -> bool {
+        let all = || changes(&self.records);
+        if !all().any(pending) {
+            return true;
+        }
+        let before = run.get("rollback").filter(|saved| saved.is_object());
+        let open = before.unwrap_or(run)["error"] == "REVIEW_BLOCKED";
+        all().any(agents)
+            && !all().any(|change| pending(change) && agents(change))
+            && !(open && self.chosen.is_some())
+    }
+
     fn report(&self, done: &Applied) -> (Value, String) {
         let files = done.files.iter().filter(|file| !file.unchanged());
         let files: Vec<_> = files.collect();
         let remaining = paths(&self.records, pending);
-        let sum = |key: &str| -> u64 {
-            let counts = self.records.iter().map(|record| record[key].as_u64());
-            counts.flatten().sum()
-        };
-        let (skipped, commits) = (sum("skipped"), gathered(&self.records, "commits", "sha"));
+        let (skipped, commits) = (
+            self.lost.count(),
+            gathered(&self.records, "commits", "sha", &[]),
+        );
         let mut out = json!({"restored":!self.redo,"rolledBack":!self.redo,"redone":self.redo,
             "checkpointId":self.records[0]["batch"],"restoredCount":files.len(),
             "removedUntracked":files.iter().filter(|file| !self.redo && file.kind() == "add").count(),
             "files":files.iter().map(|file| &file.path).collect::<Vec<_>>(),
             "remaining":remaining,"skipped":skipped,
-            "unrecorded":gathered(&self.records, "unrecorded", "path"),"commits":commits});
+            "unrecorded":gathered(&self.records, "unrecorded", "path", self.lost.rows()),
+            "commits":commits});
         if let Some(place) = done.recovery() {
             out["recoveryCopy"] = json!(place);
         }
@@ -771,7 +825,7 @@ pub(crate) fn settle(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::lab_tests::Lab, *};
 
     fn record(id: &str, batch: &str, changes: Value) -> Value {
         json!({"id":id,"batch":batch,"index":0,"changes":changes})
@@ -847,6 +901,100 @@ mod tests {
         assert_eq!(run, before);
     }
 
+    #[tokio::test]
+    async fn one_file_taken_back_does_not_take_back_the_run() {
+        // The files that the agent's tools name. A script made the others.
+        let cases = [
+            (&[][..], "a.txt", "REVIEW_BLOCKED"),
+            (&[], "a.txt", ""),
+            (&["a.txt"], "a.txt", "REVIEW_BLOCKED"),
+        ];
+        for (named, picked, error) in cases {
+            let lab = Lab::new(&[("a.txt", "one\n"), ("b.txt", "one\n")]).await;
+            let status = if error.is_empty() { "done" } else { "failed" };
+            let error = Some(error).filter(|error| !error.is_empty());
+            let run = json!({"id":"run","batch":"b","classic":true,"write":true,"status":status,
+                "error":error,"steps":[{"role":"work","write":true,"status":"done"}]});
+            lab.run(run.clone());
+            let files = ["a.txt", "b.txt", "c.txt"];
+            lab.step(&files.map(|path| (path, "agent\n")), named).await;
+            let undo = |files: &[&str]| json!({"runId":"run","files":files});
+            lab.post("rollback", undo(&[picked])).await.unwrap();
+            let now = lab.room()["nativeRun"].take();
+            assert_eq!(
+                (&now["status"], &now["error"]),
+                (&run["status"], &run["error"]),
+                "{named:?}"
+            );
+            // Nothing of the run is left.
+            lab.post("rollback", undo(&["b.txt", "c.txt"]))
+                .await
+                .unwrap();
+            assert_eq!(lab.room()["nativeRun"]["error"], "RESTORED");
+            let redo = json!({"runId":"run","files":["c.txt"],"redo":true});
+            lab.post("rollback", redo).await.unwrap();
+            let now = lab.room()["nativeRun"].take();
+            assert_eq!(now["status"], run["status"], "{named:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn files_saved_during_an_undo_are_named_and_nothing_else_is_left_behind() {
+        let names = ["a.txt", "b.txt", "c.txt"];
+        let lab = Lab::new(&names.map(|path| (path, "one\n"))).await;
+        lab.run(
+            json!({"id":"run","batch":"b","classic":true,"write":true,"status":"done",
+            "steps":[{"role":"work","write":true,"status":"done"}]}),
+        );
+        lab.step(&names.map(|path| (path, "agent\n")), &names).await;
+        // The first two are back already.
+        let mine = lab.project.clone();
+        undo::interfere(&lab.project, "c.txt", move || {
+            crate::studio::classic::devtools::lab_tests::write(&mine, &[("b.txt", "mine\n")]);
+            crate::studio::classic::devtools::lab_tests::write(&mine, &[("c.txt", "mine\n")]);
+        });
+        let undo = |files: &[&str]| json!({"runId":"run","files":files});
+        let refused = refusal::scope(lab.post("rollback", undo(&names))).await;
+        let (code, details) = refused.unwrap_err();
+        assert_eq!(code, "UNDO_CONFLICT");
+        let named = ("paths", json!([{"path":"b.txt"},{"path":"c.txt"}]));
+        assert_eq!(details, [named]);
+        let text = |path: &str| std::fs::read_to_string(lab.project.join(path)).unwrap();
+        assert_eq!(names.map(text), ["agent\n", "mine\n", "mine\n"]);
+        // Only the files of the project are left there, and the session tells
+        // where the earlier content of the one that stays is.
+        let mut found: Vec<_> = std::fs::read_dir(&lab.project)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        found.sort();
+        assert_eq!(found, [".git", "a.txt", "b.txt", "c.txt"]);
+        assert!(undo::Exchange::leftovers(&lab.data()).is_empty());
+        let room = lab.room();
+        let said = room["messages"][0]["text"].as_str().unwrap();
+        assert!(said.contains("앱 데이터 폴더의 recovery/"), "{said}");
+        assert!(said.ends_with("해당 파일: b.txt"), "{said}");
+        lab.post("rollback", undo(&["a.txt"])).await.unwrap();
+        assert_eq!(text("a.txt"), "one\n");
+    }
+
+    #[tokio::test]
+    async fn a_run_is_taken_back_although_a_file_of_the_user_stays() {
+        // Nothing waits for an answer, so what is left may be the user's own.
+        for (status, error) in [("done", Value::Null), ("stopped", json!("STOPPED"))] {
+            let lab = Lab::new(&[("a.txt", "one\n"), ("mine.md", "one\n")]).await;
+            lab.run(
+                json!({"id":"run","batch":"b","classic":true,"write":true,"status":status,
+                "error":error,"steps":[{"role":"work","write":true,"status":"done"}]}),
+            );
+            lab.step(&[("a.txt", "agent\n"), ("mine.md", "two\n")], &["a.txt"])
+                .await;
+            let undo = json!({"runId":"run","files":["a.txt"]});
+            lab.post("rollback", undo).await.unwrap();
+            assert_eq!(lab.room()["nativeRun"]["error"], "RESTORED", "{status}");
+        }
+    }
+
     #[test]
     fn files_nobody_claims_are_marked_for_a_second_look() {
         let mut one = record(
@@ -869,6 +1017,31 @@ mod tests {
         let mut silent = old;
         silent["attributed"] = json!(false);
         assert_eq!(summary(&[silent])["maybeMine"], 1);
+    }
+
+    #[test]
+    fn a_reviewer_hears_of_a_file_that_left_no_record() {
+        let mut room = json!({"nativeRun":{"id":"run","batch":"b",
+            "lost":[{"path":".env","reason":"secret","hidden":true}],"lostCount":1}});
+        let named = |room: &Value| -> Vec<Value> {
+            notable(room)
+                .iter()
+                .map(|row| row["path"].clone())
+                .collect()
+        };
+        assert_eq!(named(&room), [".env"]);
+        // Once, if a record names it as well.
+        let mut one = record("r", "b", json!([{"path":"a.js","undone":false}]));
+        one["skipped"] = json!(2);
+        one["lost"] = json!(1);
+        one["unrecorded"] = json!([{"path":".env"},{"path":"data","unsure":true}]);
+        room["nativeCheckpoints"] = json!([one, one]);
+        assert_eq!(named(&room), [".env", "data"]);
+        let records = records_of(&room, "run");
+        assert_eq!(lost(&room, &records).count(), 1);
+        // An earlier run only has its records.
+        room["nativeRun"] = json!({"id":"next","batch":"c","lost":[{"path":"x"}],"lostCount":1});
+        assert_eq!(lost(&room, &records).rows()[0]["path"], ".env");
     }
 
     #[test]

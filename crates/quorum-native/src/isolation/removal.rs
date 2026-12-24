@@ -201,6 +201,23 @@ async fn take_down_now(project: &Path, data: &Path, record: &Value) -> Result<()
     Ok(())
 }
 
+/// Everything that stays in the folder of a copy when its result leaves.
+pub(crate) async fn staying(project: &Path, data: &Path, record: &Value) -> Result<Vec<Value>> {
+    let mut rows = sealed(project, data, record).await?.left_out;
+    rows.extend(ignored(data, record).await);
+    Ok(rows)
+}
+
+/// The part of it that Git ignores. No result waits for a list that Git cannot
+/// give. Its folder stays in that case.
+pub(super) async fn ignored(data: &Path, record: &Value) -> Vec<Value> {
+    let Ok(path) = place(data, record) else {
+        return Vec::new();
+    };
+    let listed = once_more(|| kept_by_git(Git::new(&path)));
+    listed.await.unwrap_or_default()
+}
+
 /// Ignored files that nobody can generate again. An installed package or a
 /// build result is not worth a second copy of the project.
 async fn kept_by_git(git: Git<'_>) -> Result<Vec<Value>> {
@@ -213,7 +230,7 @@ async fn kept_by_git(git: Git<'_>) -> Result<Vec<Value>> {
             let inside = format!("{name}_");
             let probe = if name.ends_with('/') { &inside } else { name };
             match file_rule::reason(probe, false) {
-                Some(Reason::Packages | Reason::Output | Reason::System) => None,
+                Some(reason) if reason.made_again() => None,
                 reason => {
                     let mut row = json!({"path":name.trim_end_matches('/'),"ignored":true});
                     if let Some(reason) = reason {

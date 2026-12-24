@@ -17,13 +17,13 @@ pub(super) type Tried<T> = std::result::Result<T, Trouble>;
 /// What to say when it did not work. Somebody else's change is a reason to
 /// look again, not a failure.
 pub(super) fn failed(trouble: Trouble) -> &'static str {
-    match trouble {
-        Trouble::Changed(paths) | Trouble::Stuck(paths) if !paths.is_empty() => {
-            let rows = paths.iter().map(|path| json!({"path":path})).collect();
-            refusal::files(FAILED, rows)
-        }
-        _ => unwritten(),
-    }
+    let (code, paths) = match trouble {
+        Trouble::Changed(paths) | Trouble::Edited(paths) => (CHANGED, paths),
+        Trouble::Stuck(paths) => (FAILED, paths),
+        Trouble::Write => return unwritten(),
+    };
+    let rows = paths.iter().map(|path| json!({"path":path})).collect();
+    refusal::files(code, rows)
 }
 
 fn unwritten() -> &'static str {
@@ -138,7 +138,7 @@ pub(super) async fn renew(git: Git<'_>, data: &Path, now: &Capture, to: &str) ->
     });
     match done.await? {
         Ok(()) => Ok(true),
-        Err(Trouble::Changed(_)) => Ok(false),
+        Err(Trouble::Changed(_) | Trouble::Edited(_)) => Ok(false),
         Err(trouble) => Err(failed(trouble)),
     }
 }
@@ -356,17 +356,21 @@ impl Advance {
 
 /// After a crash, take back the commit that came with the files. Tells whether
 /// Git stands where it stood before them. If not, the user went on since.
-pub(crate) async fn unwind(root: &Path, about: &Value) -> bool {
+/// None: Git does not answer now, and the branch may already hold the result.
+pub(crate) async fn unwind(root: &Path, about: &Value) -> Option<bool> {
     let git = Git::new(root);
     let Ok(head) = git.oid("HEAD").await else {
         // A project without a commit, or without Git, has nothing to compare.
-        return true;
+        let nothing = about["head"].is_null() && about["commit"].is_null();
+        let mut places = root.ancestors().map(|folder| folder.join(".git"));
+        return (nothing || places.all(|place| absent(&place))).then_some(true);
     };
     if let Some(commit) = Advance::of(&about["commit"])
         && head == commit.to
     {
-        let branch = once_more(|| git.branch()).await;
-        return branch == Ok(commit.branch.clone()) && commit.back(git).await;
+        let branch = once_more(|| git.branch()).await.ok()?;
+        return Some(branch == commit.branch && commit.back(git).await);
     }
-    about["head"].as_str().is_none_or(|before| before == head)
+    let before = about["head"].as_str();
+    Some(before.is_none_or(|before| before == head))
 }

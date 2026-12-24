@@ -2,7 +2,10 @@
 //! before a repeated run, and how its reviewed result reaches the project.
 use super::*;
 use crate::{file_rule, refusal, undo};
+use beyond::Names;
 use std::time::{Duration, Instant};
+
+pub(in crate::studio) mod beyond;
 
 const MAX_NAMED: usize = 50;
 const START_WAIT: Duration = Duration::from_secs(20);
@@ -131,7 +134,7 @@ fn named(mut start: Value) -> Value {
     start
 }
 
-pub(super) fn shortened(mut rows: Vec<Value>) -> Value {
+fn shortened(mut rows: Vec<Value>) -> Value {
     // Secrets and single files first: a package folder explains itself.
     rows.sort_by_key(|row| matches!(row["reason"].as_str(), Some("packages" | "output")));
     rows.truncate(MAX_NAMED);
@@ -190,13 +193,19 @@ pub(in crate::studio) async fn publish(
         let _turn = turn;
         unfinished::settle(&shared).await;
         let record = &run["worktree"];
-        let mut left_out = isolation::sealed(&main, &data, record).await?.left_out;
+        let mut left_out = Names::from(isolation::staying(&main, &data, record).await?);
         // The same for the separate copies of steps that ran side by side.
-        let steps = run["steps"].as_array().into_iter().flatten();
-        let stayed = steps.filter_map(|step| step["parallelTree"]["stayed"].as_array());
-        left_out.extend(stayed.flatten().cloned());
+        for step in run["steps"].as_array().into_iter().flatten() {
+            left_out.add(Names::of(&step["parallelTree"], "stayed"));
+        }
         let about = json!({"kind":"result","room":id});
-        let landing = isolation::merge(&main, &data, record, about).await?;
+        let landing = match isolation::merge(&main, &data, record, about).await {
+            Ok(landing) => landing,
+            Err(reason) => {
+                unfinished::settle(&shared).await;
+                return Err(reason);
+            }
+        };
         let saved = update(&shared, &id, |room| {
             if room["nativeRun"]["id"] != run["id"] {
                 return Err("STALE_RUN");
@@ -215,7 +224,10 @@ pub(in crate::studio) async fn publish(
             }
             Err(reason) => {
                 let file = landing.undo["id"].as_str().map(undo);
-                landing.take_back().await?;
+                if let Err(reason) = landing.take_back().await {
+                    unfinished::settle(&shared).await;
+                    return Err(reason);
+                }
                 if let Some(file) = file {
                     let _ = fs::remove_file(file);
                 }
@@ -231,7 +243,7 @@ fn enter(
     room: &mut Value,
     run: &Value,
     landing: &isolation::Landing,
-    left_out: Vec<Value>,
+    left_out: Names,
 ) -> Result<Vec<Uuid>> {
     let mut record = landing.undo.clone();
     note_commit(&mut record, &landing.merged["commit"]);
@@ -248,14 +260,7 @@ fn enter(
     now["merge"] = landing.merged.clone();
     now["merge"]["undo"] = state;
     now["worktree"]["landed"] = run["worktree"]["reviewTree"].clone();
-    if !left_out.is_empty() {
-        now["merge"]["leftOut"] = shortened(left_out.clone());
-        let text = "비밀 파일이나 링크처럼 옮길 수 없는 파일은 프로젝트에 반영하지 않고 작업 사본에 남겨 두었습니다.";
-        note(
-            room,
-            &refusal::sentence(text, &vec![("paths", json!(left_out))]),
-        )?;
-    }
+    beyond::left_behind(room, left_out)?;
     let undecided = &landing.merged["uncommitted"];
     if !undecided.is_null() {
         let text = "새 숨김 파일이 있어 커밋하지 않고 프로젝트 파일에만 반영했습니다. 로그인 정보나 개인 설정이 없는지 확인한 뒤, 변경 목록에서 커밋할 파일을 고르세요.";
@@ -273,6 +278,7 @@ fn enter(
         let rows = vec![("paths", rows.collect())];
         note(room, &refusal::sentence(&text, &rows))?;
     }
+    beyond::tell(room, &landing.undo, &landing.beyond)?;
     landing.sign(room);
     Ok(expired)
 }
@@ -381,6 +387,9 @@ impl Edits {
             crate::studio::blocking(|| record.save(store))?;
             Ok(record.row.clone())
         });
+        if let Ok(record) = &self.record {
+            beyond::tell(room, &record.row, &[])?;
+        }
         let (state, expired) = match saved {
             Ok(row) => checkpoint(room, row, self.index, self.agent.clone())?,
             Err(reason) => {
@@ -463,16 +472,16 @@ pub(super) fn guidance(tree: &Value, step: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
-    struct World {
+    pub(super) struct World {
         _tmp: tempfile::TempDir,
-        app: Shared,
-        project: PathBuf,
+        pub(super) app: Shared,
+        pub(super) project: PathBuf,
         data: PathBuf,
-        file: PathBuf,
+        pub(super) file: PathBuf,
     }
 
     /// A project with one committed file.
-    async fn world() -> World {
+    pub(super) async fn world() -> World {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().canonicalize().unwrap().join("project");
         fs::create_dir(&project).unwrap();
@@ -501,6 +510,11 @@ mod tests {
     impl World {
         /// A session whose reviewed result waits in a copy.
         async fn edited(&self) -> Value {
+            self.edited_with(&[]).await
+        }
+
+        /// The same, with more files that the agent wrote.
+        pub(super) async fn edited_with(&self, files: &[(&str, &str)]) -> Value {
             let batch = uuid();
             let mut tree = isolation::prepare(&self.project, &self.data, &batch)
                 .await
@@ -509,6 +523,10 @@ mod tests {
                 .await
                 .unwrap();
             fs::write(copy.join("a.txt"), "agent\n").unwrap();
+            for (path, text) in files {
+                fs::create_dir_all(copy.join(path).parent().unwrap()).unwrap();
+                fs::write(copy.join(path), text).unwrap();
+            }
             let seal = isolation::seal(&self.project, &self.data, &tree).await;
             tree["reviewTree"] = json!(seal.unwrap());
             self.app.lock().unwrap().data["rooms"] = json!([{"id":"r","name":"R",
@@ -519,11 +537,15 @@ mod tests {
             run_record(&self.app, "r").unwrap()
         }
 
-        async fn publish(&self, run: &Value) -> Result<Value> {
+        pub(super) async fn publish(&self, run: &Value) -> Result<Value> {
             publish(&self.app, "r", &self.project, &self.data, run, (), |_| {
                 Ok(())
             })
             .await
+        }
+
+        pub(super) fn room(&self) -> Value {
+            self.app.lock().unwrap().draft_room("r").unwrap()
         }
 
         fn text(&self) -> String {
@@ -562,6 +584,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn files_saved_while_a_result_arrives_are_named_and_kept() {
+        let world = world().await;
+        let run = world.edited_with(&[("b.txt", "agent\n")]).await;
+        let project = world.project.clone();
+        undo::interfere(&world.project, "b.txt", move || {
+            for path in ["a.txt", "b.txt"] {
+                fs::write(project.join(path), "mine\n").unwrap();
+            }
+        });
+        let refused = refusal::scope(world.publish(&run)).await.unwrap_err();
+        let named = ("paths", json!([{"path":"a.txt"},{"path":"b.txt"}]));
+        assert_eq!(refused, ("WORKTREE_CHANGED", vec![named]));
+        assert_eq!(world.text(), "mine\n");
+        let left = fs::read_dir(&world.project).unwrap().count();
+        assert_eq!(left, [".git", "a.txt", "b.txt"].len());
+        assert!(undo::Exchange::leftovers(&world.data).is_empty());
+        let room = world.room();
+        let said = said(&room);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].ends_with("해당 파일: a.txt"), "{said:?}");
+        // The next attempt finds an ordinary conflict.
+        let refused = world.publish(&run).await;
+        assert_eq!(refused, Err("WORKTREE_CONFLICT"));
+    }
+
+    #[tokio::test]
     async fn the_result_of_an_earlier_run_does_not_stay_in_the_project() {
         let world = world().await;
         let mut run = world.edited().await;
@@ -569,6 +617,54 @@ mod tests {
         assert_eq!(world.publish(&run).await, Err("STALE_RUN"));
         assert_eq!(world.text(), "a\n");
         assert_eq!(world.undo_files(), 0);
+    }
+
+    pub(super) fn said(room: &Value) -> Vec<&str> {
+        let rows = room["messages"].as_array().unwrap().iter();
+        rows.map(|row| row["text"].as_str().unwrap()).collect()
+    }
+
+    fn paths(rows: &Value) -> Vec<&str> {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|row| row["path"].as_str().unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn ignored_files_that_do_not_reach_the_project_are_named() {
+        let world = world().await;
+        let files = [
+            (".gitignore", "*.local.json\nnode_modules/\n"),
+            ("config.local.json", "{}\n"),
+            ("node_modules/lib/index.js", "installed\n"),
+            (".env", "TOKEN=1\n"),
+        ];
+        let run = world.edited_with(&files).await;
+        world.publish(&run).await.unwrap();
+        assert!(world.project.join(".gitignore").exists());
+        assert!(!world.project.join("config.local.json").exists());
+        let mut room = world.room();
+        assert_eq!(
+            said(&room),
+            [
+                "비밀 파일이나 링크처럼 옮길 수 없는 파일은 프로젝트에 반영하지 않고 작업 사본에 남겨 두었습니다. 해당 파일: .env",
+                "Git이 무시하는 파일은 프로젝트에 반영하지 않고 작업 사본에 남겨 두었습니다. 해당 파일: config.local.json",
+            ]
+        );
+        assert_eq!(
+            paths(&room["nativeRun"]["merge"]["leftOut"]),
+            [".env", "config.local.json"]
+        );
+
+        // The card repeats the names, and counts files that it does not list.
+        room["nativeRun"]["status"] = json!("done");
+        let result = classic::rooms::run(&room)["outcome"].take();
+        assert_eq!(
+            result["notes"],
+            json!([
+                ".env, config.local.json 파일은 프로젝트에 반영하지 않고 작업 사본에 남겨 두었습니다."
+            ])
+        );
+        assert_eq!(result["files"]["hidden"], 2);
     }
 
     #[tokio::test]

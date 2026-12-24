@@ -239,6 +239,35 @@ async fn a_real_conflict_names_each_file_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_file_and_a_folder_of_one_name_are_named_as_they_are() {
+    let repo = Repo::new().await;
+    put(&repo.root, "was", "old\n");
+    commit_all(&repo.root).await;
+    let (mut record, path) = repo.start().await;
+    // A folder in the project, a file in the result.
+    put(&path, "src/new.js", "agent\n");
+    put(&repo.root, "src/new.js/inner", "user\n");
+    put(&path, "was", "agent\n");
+    fs::remove_file(repo.root.join("was")).unwrap();
+    put(&repo.root, "was/inner", "user\n");
+    // And the other way round.
+    put(&path, "both/inner", "agent\n");
+    put(&repo.root, "both", "user\n");
+    repo.review(&mut record).await;
+    let expected = json!(["both", "src/new.js", "was"]);
+    let refused = repo.refusal(repo.publish(&record)).await;
+    assert_eq!(refused, (CONFLICT, expected.clone()));
+    let shown = preview(&repo.root, &repo.data, &record).await.unwrap();
+    assert_eq!(shown["conflicts"], expected);
+    let files = shown["files"].as_array().unwrap();
+    let kinds: Vec<_> = files.iter().map(|row| row["kind"].clone()).collect();
+    assert_eq!(kinds, ["occupied", "occupied", "deleted_here"]);
+    let part = json!([{"line":1,"current":"","result":"agent","truncated":false}]);
+    assert_eq!(files[2]["parts"], part);
+    assert_eq!(repo.read("was/inner"), "user\n");
+}
+
+#[tokio::test]
 async fn a_new_file_never_replaces_one_the_project_does_not_share() {
     for occupant in ["ignored", "secret", "folder", "linked folder", "file"] {
         let repo = Repo::new().await;
@@ -274,6 +303,38 @@ async fn a_new_file_never_replaces_one_the_project_does_not_share() {
             "file" => assert_eq!(repo.read("out"), "precious"),
             _ => assert!(repo.root.join("out").is_symlink()),
         }
+    }
+}
+
+#[tokio::test]
+async fn a_link_in_the_place_of_a_file_is_named_and_stays() {
+    for place in ["src/cart.js", "src"] {
+        let repo = Repo::new().await;
+        put(&repo.root, "src/cart.js", "old\n");
+        commit_all(&repo.root).await;
+        let (mut record, path) = repo.start().await;
+        put(&path, "src/cart.js", "agent\n");
+        put(&path, "shared", "agent\n");
+        repo.review(&mut record).await;
+        let outside = repo.data.join("outside");
+        fs::rename(repo.root.join(place), &outside).unwrap();
+        symlink(&outside, repo.root.join(place)).unwrap();
+        for commit in [false, true] {
+            record["commit"] = json!(commit);
+            let refused = repo.refusal(repo.publish(&record)).await;
+            assert_eq!(refused, (CONFLICT, json!(["src/cart.js"])), "{place}");
+        }
+        let shown = preview(&repo.root, &repo.data, &record).await.unwrap();
+        assert_eq!(shown["canMerge"], false);
+        assert_eq!(shown["conflicts"], json!(["src/cart.js"]));
+        assert!(repo.root.join(place).is_symlink());
+        assert_eq!(repo.read("src/cart.js"), "old\n");
+        assert_eq!(repo.read("shared"), "original\n");
+        // The same result arrives once the file is back.
+        fs::remove_file(repo.root.join(place)).unwrap();
+        fs::rename(&outside, repo.root.join(place)).unwrap();
+        repo.publish(&record).await.unwrap();
+        assert_eq!(repo.read("src/cart.js"), "agent\n");
     }
 }
 
@@ -317,6 +378,50 @@ async fn what_a_result_may_not_carry_stays_in_the_copy_by_name() {
     let kept = repo.refusal(cleanup(&repo.root, &repo.data, &record)).await;
     assert_eq!(kept, (UNIQUE, json!([".env", "link"])));
     assert_eq!(fs::read_to_string(path.join(".env")).unwrap(), "TOKEN=1");
+}
+
+#[tokio::test]
+async fn a_folder_that_became_a_file_leaves_nothing_behind() {
+    let repo = Repo::new().await;
+    put(&repo.root, "conf/a.txt", "a\n");
+    put(&repo.root, "conf/deep/b.txt", "b\n");
+    commit_all(&repo.root).await;
+    let (mut record, path) = repo.start().await;
+    fs::remove_dir_all(path.join("conf")).unwrap();
+    put(&path, "conf", "agent\n");
+    let sealed = sealed(&repo.root, &repo.data, &record).await.unwrap();
+    assert_eq!(json!(sealed.left_out), json!([]));
+    repo.deliver(&mut record).await;
+    assert_eq!(repo.read("conf"), "agent\n");
+    cleanup(&repo.root, &repo.data, &record).await.unwrap();
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn a_folder_that_became_a_link_is_named_and_the_rest_arrives() {
+    let repo = Repo::new().await;
+    for name in ["conf/a.txt", "conf/deep/b.txt", "conf/only-here.txt"] {
+        put(&repo.root, name, "old\n");
+    }
+    commit_all(&repo.root).await;
+    let (mut record, path) = repo.start().await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    put(elsewhere.path(), "a.txt", "elsewhere\n");
+    put(elsewhere.path(), "deep/b.txt", "old\n");
+    fs::remove_dir_all(path.join("conf")).unwrap();
+    symlink(elsewhere.path(), path.join("conf")).unwrap();
+    put(&path, "shared", "agent\n");
+    let sealed = sealed(&repo.root, &repo.data, &record).await.unwrap();
+    let row = json!([{"path":"conf","reason":"special","label":"링크·특수 파일"}]);
+    assert_eq!(json!(sealed.left_out), row);
+    repo.deliver(&mut record).await;
+    assert_eq!(repo.read("shared"), "agent\n");
+    assert_eq!(repo.read("conf/a.txt"), "old\n");
+    assert!(repo.root.join("conf/only-here.txt").is_file());
+    let kept = repo.refusal(cleanup(&repo.root, &repo.data, &record)).await;
+    assert_eq!(kept, (UNIQUE, json!(["conf"])));
+    let text = fs::read_to_string(elsewhere.path().join("a.txt")).unwrap();
+    assert_eq!(text, "elsewhere\n");
 }
 
 #[tokio::test]
@@ -476,7 +581,76 @@ async fn an_agent_that_commits_inside_its_copy_still_delivers_its_files() {
         .run(&["update-ref", "--no-deref", "HEAD", &orphan])
         .await
         .unwrap();
-    assert_eq!(resume(&repo.root, &repo.data, &record).await, Err(MISSING));
+    assert_eq!(resume(&repo.root, &repo.data, &record).await, Err(CHANGED));
+}
+
+#[tokio::test]
+async fn an_agent_that_amends_a_commit_inside_its_copy_still_delivers_its_files() {
+    for unsaved in [false, true] {
+        let repo = Repo::new().await;
+        put(&repo.root, "last", "of the user\n");
+        let head = commit_all(&repo.root).await;
+        if unsaved {
+            put(&repo.root, "last", "not committed\n");
+        }
+        let kept = repo.read("last");
+        let (mut record, path) = repo.start().await;
+        let inside = Git::new(&path);
+        put(&path, "shared", "agent\n");
+        let amend = ["commit", "-qa", "--amend", "-m", "amended"];
+        inside.run(&["switch", "-qc", "topic"]).await.unwrap();
+        inside.run(&amend).await.unwrap();
+        inside.run(&["reset", "-q"]).await.unwrap();
+        put(&path, "new", "agent\n");
+        commit_all(&path).await;
+        repo.deliver(&mut record).await;
+        assert_eq!(repo.read("shared"), "agent\n");
+        assert_eq!(repo.read("new"), "agent\n");
+        assert_eq!(repo.read("last"), kept);
+        assert_eq!(Git::new(&repo.root).oid("HEAD").await.unwrap(), head);
+        // Notes that end earlier do not tell what happened in there.
+        let notes = admin(&repo, &record).join("logs/HEAD");
+        let text = fs::read_to_string(&notes).unwrap();
+        let first = text.lines().next().unwrap();
+        fs::write(&notes, format!("{first}\n")).unwrap();
+        let refused = resume(&repo.root, &repo.data, &record).await;
+        assert_eq!(refused, Err(CHANGED));
+        fs::write(&notes, text).unwrap();
+        cleanup(&repo.root, &repo.data, &record).await.unwrap();
+        assert!(!path.exists());
+    }
+}
+
+#[tokio::test]
+async fn a_copy_without_the_last_commit_says_so_and_never_takes_it_back() {
+    let back: [&[&[&str]]; 3] = [
+        &[&["reset", "-q", "--hard", "HEAD~1"]],
+        &[&["checkout", "-q", "HEAD~1"]],
+        // A commit on top looks like an amended one.
+        &[
+            &["reset", "-q", "--hard", "HEAD~1"],
+            &["commit", "-q", "--allow-empty", "-m", "on top"],
+        ],
+    ];
+    for steps in back {
+        let repo = Repo::new().await;
+        put(&repo.root, "last", "of the user\n");
+        commit_all(&repo.root).await;
+        let (record, path) = repo.start().await;
+        for step in steps {
+            Git::new(&path).run(step).await.unwrap();
+        }
+        put(&path, "shared", "agent\n");
+        let refused = refusal::scope(sealed(&repo.root, &repo.data, &record)).await;
+        let Err((code, details)) = refused else {
+            panic!("not refused: {steps:?}");
+        };
+        assert_eq!(code, CHANGED, "{steps:?}");
+        let said = refusal::sentence("", &details);
+        assert!(said.starts_with("작업 사본의 커밋이"), "{said}");
+        assert!(path.join("shared").exists());
+        assert_eq!(repo.read("last"), "of the user\n");
+    }
 }
 
 #[tokio::test]
@@ -758,6 +932,43 @@ async fn settings_that_start_programs_and_an_unfinished_merge_refuse_a_copy() {
     };
     let (start, ()) = tokio::join!(snapshot(&repo.root), release);
     start.unwrap();
+}
+
+#[tokio::test]
+async fn a_lock_that_stays_is_named_and_not_called_a_merge() {
+    let repo = Repo::new().await;
+    let (record, path) = repo.start().await;
+    let source = Git::new(&repo.root);
+    let own = Git::new(&path);
+    let admin = own.run(&["rev-parse", "--absolute-git-dir"]).await.unwrap();
+    let admin = PathBuf::from(admin);
+    let copy = format!(".git/worktrees/{}", record["id"].as_str().unwrap());
+    for in_copy in [false, true] {
+        let (lock, name) = if in_copy {
+            (admin.join("HEAD.lock"), format!("{copy}/HEAD.lock"))
+        } else {
+            (repo.root.join(".git/index.lock"), ".git/index.lock".into())
+        };
+        fs::write(&lock, "").unwrap();
+        let refused = refusal::scope(async {
+            if in_copy {
+                resume(&repo.root, &repo.data, &record).await.map(drop)
+            } else {
+                snapshot(&repo.root).await.map(drop)
+            }
+        });
+        let (code, details) = refused.await.unwrap_err();
+        assert_eq!(code, DIRTY);
+        let text = refusal::text(code).unwrap().1;
+        let said = refusal::sentence(text, &details);
+        assert!(said.contains("다른 Git 작업"), "{said}");
+        assert!(said.ends_with(&format!("잠금 파일: {name}")), "{said}");
+        fs::remove_file(&lock).unwrap();
+    }
+    // An unfinished merge has the general sentence.
+    fs::write(repo.root.join(".git/MERGE_HEAD"), "").unwrap();
+    let refused = refusal::scope(source.idle()).await;
+    assert_eq!(refused, Err((DIRTY, Vec::new())));
 }
 
 #[tokio::test]

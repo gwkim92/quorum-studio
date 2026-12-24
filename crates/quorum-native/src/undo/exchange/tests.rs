@@ -19,6 +19,21 @@ pub(super) fn step() {
     }
 }
 
+type Act = Box<dyn FnOnce() + Send>;
+static ACTS: Mutex<BTreeMap<PathBuf, Act>> = Mutex::new(BTreeMap::new());
+
+/// Do something right before it is the turn of this file.
+pub(crate) fn interfere(root: &Path, path: &str, act: impl FnOnce() + Send + 'static) {
+    ACTS.lock().unwrap().insert(root.join(path), Box::new(act));
+}
+
+pub(super) fn turning(root: &Path, path: &str) {
+    let act = ACTS.lock().unwrap().remove(&root.join(path));
+    if let Some(act) = act {
+        act();
+    }
+}
+
 /// Run something until it has made this many steps. None: it was cut off.
 fn cut<T>(steps: usize, work: impl FnOnce() -> T) -> Option<T> {
     LEFT.set(steps);
@@ -228,6 +243,64 @@ fn wherever_the_process_ends_the_next_start_finds_the_way_back() {
     assert!(total > 20, "{total}");
 }
 
+/// The usual macOS volume has one folder for both names, others have two.
+#[test]
+fn a_folder_changes_its_spelling_together_with_its_files() {
+    let staged = |world: &World, tidy: bool| {
+        for (path, text) in [("deep/x.md", "one\n"), ("y.md", "one\n"), ("own", "mine\n")] {
+            world.write(&format!("lib/{path}"), text);
+        }
+        let mut exchange = Exchange::begin(&world.root, &world.data, true).unwrap();
+        exchange.tidy = tidy;
+        let image = Image {
+            mode: 0o644,
+            bytes: b"two\n".to_vec(),
+        };
+        for path in ["lib/deep/x.md", "lib/y.md"] {
+            exchange.add(path, true, false).unwrap();
+        }
+        for path in ["Lib/Deep/x.md", "Lib/y.md"] {
+            exchange.swap(path, None, Some(&image)).unwrap();
+        }
+        exchange.ready(json!({"kind":"test"})).unwrap();
+        exchange
+    };
+    for tidy in [false, true] {
+        let world = World::new();
+        let mut exchange = staged(&world, tidy);
+        let one = world.root.join("LIB").exists();
+        exchange.go().unwrap();
+        let mut after = World::tree(&world.root);
+        after.retain(|path, what| path.to_lowercase().starts_with("lib") && what != "folder");
+        let own = if one { "Lib/own" } else { "lib/own" };
+        let expected: Tree = [
+            ("Lib/Deep/x.md", "644 two\n"),
+            ("Lib/y.md", "644 two\n"),
+            (own, "644 mine\n"),
+        ]
+        .map(|(path, what)| (path.to_owned(), what.to_owned()))
+        .into();
+        assert_eq!(after, expected, "{tidy}");
+        drop(exchange);
+
+        let total = steps(|count| {
+            (0..12).all(|again| {
+                let world = World::new();
+                let mut exchange = staged(&world, tidy);
+                let mut before = World::tree(&world.root);
+                before.retain(|path, _| !path.starts_with('.'));
+                let done = cut(count, move || exchange.go().unwrap()).is_some();
+                cut(again, || world.settle());
+                assert_eq!(world.settle(), [""; 0], "{tidy}, {count}, {again}");
+                assert_eq!(World::tree(&world.root), before, "{tidy}, {count}, {again}");
+                world.quiet();
+                done
+            })
+        });
+        assert!(total > 5, "{total}");
+    }
+}
+
 #[test]
 fn a_change_on_record_stays_wherever_the_process_ends() {
     let total = steps(|count| {
@@ -294,6 +367,40 @@ fn a_file_saved_in_the_last_moment_stays_and_stops_everything() {
         drop(exchange);
         assert_eq!(World::tree(&world.root).get(path), before.get(path));
         assert_eq!(after.get("a.txt").unwrap(), "644 one\n");
+        world.quiet();
+    }
+}
+
+#[test]
+fn files_saved_while_others_were_exchanged_are_not_a_problem_of_the_disk() {
+    for (path, kept) in [("a.txt", "old"), ("new/deep/y.txt", "new")] {
+        let world = World::new();
+        let before = World::tree(&world.root);
+        let mut exchange = world.staged();
+        let (first, last) = (world.root.join(path), world.root.join("run.sh"));
+        // The first one has its new version already, the other is next.
+        interfere(&world.root, "run.sh", move || {
+            for path in [&first, &last] {
+                fs::write(path, "mine\n").unwrap();
+            }
+        });
+        let result = exchange.go();
+        let edited = vec![path.to_owned(), "run.sh".to_owned()];
+        assert_eq!(result, Err(Trouble::Edited(edited)), "{path}");
+        drop(exchange);
+        assert_eq!(world.settle(), [path]);
+        let mut after = World::tree(&world.root);
+        assert_eq!(after.remove("run.sh").unwrap(), "755 mine\n");
+        assert_eq!(after.remove(path).unwrap(), "644 mine\n");
+        let others = after.iter().filter(|(name, _)| before.contains_key(*name));
+        assert!(others.count() > 10);
+        assert!(
+            after
+                .iter()
+                .all(|(name, what)| before.get(name).is_none_or(|was| was == what))
+        );
+        let recovered: &[&str] = if kept == "old" { &[path] } else { &[] };
+        assert_eq!(world.recovered(), recovered);
         world.quiet();
     }
 }

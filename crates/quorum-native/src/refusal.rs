@@ -266,13 +266,18 @@ pub(crate) fn recorded(text: &str, code: &str, row: &Value) -> String {
 
 /// "a.js, b.js 외 2개" for rows with a path.
 pub(crate) fn names(rows: &[Value]) -> String {
-    const SHOWN: usize = 3;
+    names_of(rows, 3, 0)
+}
+
+/// The same with room for `shown` names. The rows can be a part of `all` files.
+pub(crate) fn names_of(rows: &[Value], shown: usize, all: usize) -> String {
     let names: Vec<_> = rows.iter().filter_map(|row| row["path"].as_str()).collect();
-    let rest = match names.len().saturating_sub(SHOWN) {
+    let named = names.len().min(shown);
+    let rest = match all.max(names.len()) - named {
         0 => String::new(),
         more => format!(" 외 {more}개"),
     };
-    names[..names.len().min(SHOWN)].join(", ") + &rest
+    names[..named].join(", ") + &rest
 }
 
 #[cfg(test)]

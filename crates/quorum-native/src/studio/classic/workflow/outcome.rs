@@ -6,6 +6,7 @@ use super::{
     Value, checks_possible, commit, enabled, failures, json, permits_tests, request_message,
     reviewer, rooms, rows, steering, verification_status, vote,
 };
+use crate::studio::dispatch::copies::beyond;
 use crate::{
     source,
     studio::{classic::integrations, dispatch::facts::MISSING},
@@ -773,6 +774,7 @@ fn files(room: &Value, n: &Value, out: &Value) -> Value {
             list.push(json!({"path":file["path"],"status":status}));
         }
     }
+    let hidden = hidden + beyond::uncounted(n);
     if list.is_empty() && hidden == 0 {
         return Value::Null;
     }
@@ -884,6 +886,7 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
     if let Some(note) = unlisted(n) {
         verdict.notes.insert(0, note);
     }
+    verdict.notes.splice(0..0, beyond::notes(n));
     if let Some(note) = commit::note(room, n, verdict.state) {
         verdict.notes.insert(0, note.into());
     }

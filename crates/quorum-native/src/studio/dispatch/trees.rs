@@ -176,7 +176,7 @@ pub(super) async fn flush(shared: &Shared, id: &str, data: &Path, run: &Value) -
     update(shared, id, |room| {
         for (index, mut record) in indices.into_iter().zip(records) {
             if let Some(stayed) = record["stayed"].as_array().cloned() {
-                record["stayed"] = copies::shortened(stayed);
+                copies::beyond::Names::from(stayed).keep(&mut record, "stayed");
             }
             let step = &mut room["nativeRun"]["steps"][index];
             step["parallelTree"] = record;

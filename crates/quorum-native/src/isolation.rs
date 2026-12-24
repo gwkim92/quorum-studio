@@ -19,7 +19,7 @@ pub(crate) use parallel::{changes, clean_fork, combine, fork, separate};
 use quorum_process::child;
 pub(crate) use registered::{available, registered, sibling_merge};
 pub use removal::cleanup;
-pub(crate) use removal::{cleanup_again, discard, forget};
+pub(crate) use removal::{cleanup_again, discard, forget, staying};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -285,13 +285,13 @@ impl<'a> Git<'a> {
     async fn idle(self) -> Result<()> {
         let question = ["rev-parse", "--absolute-git-dir"];
         let admin = PathBuf::from(once_more(|| self.run(&question)).await?);
-        let present = |names: &[&str]| -> Result<bool> {
+        let present = |names: &[&'static str]| -> Result<Option<&'static str>> {
             for name in names {
                 if admin.join(name).try_exists().map_err(|_| FAILED)? {
-                    return Ok(true);
+                    return Ok(Some(name));
                 }
             }
-            Ok(false)
+            Ok(None)
         };
         if present(&[
             "MERGE_HEAD",
@@ -301,13 +301,15 @@ impl<'a> Git<'a> {
             "rebase-merge",
             "sequencer",
             "BISECT_START",
-        ])? {
+        ])?
+        .is_some()
+        {
             return Err(DIRTY);
         }
         let started = Instant::now();
-        while present(&["index.lock", "HEAD.lock", "ORIG_HEAD.lock"])? {
+        while let Some(lock) = present(&["index.lock", "HEAD.lock", "ORIG_HEAD.lock"])? {
             if started.elapsed() > LOCK_WAIT {
-                return Err(DIRTY);
+                return Err(locked(&admin.join(lock)));
             }
             tokio::time::sleep(RETRY_PAUSE).await;
         }
@@ -350,6 +352,22 @@ impl<'a> Git<'a> {
         let tracked = self.run(&["ls-files", "-v", "-z"]).await?;
         Ok(tracked.split_terminator('\0').any(|s| !s.starts_with("H ")))
     }
+}
+
+/// A Git program that ended in the middle leaves its lock behind. Nothing but
+/// the user can tell that from one that still works.
+fn locked(lock: &Path) -> &'static str {
+    let inside: PathBuf = lock.iter().skip_while(|part| *part != ".git").collect();
+    let shown = if inside.as_os_str().is_empty() {
+        lock
+    } else {
+        &inside
+    };
+    let text = format!(
+        "다른 Git 작업이 저장소를 쓰고 있습니다. 작업이 끝나면 다시 시도하세요. 실행 중인 Git 작업이 없다면 프로젝트에 남은 잠금 파일을 지운 뒤 다시 시도하세요. 잠금 파일: {}",
+        shown.display()
+    );
+    refusal::explain(DIRTY, text)
 }
 
 struct Change {
@@ -714,10 +732,42 @@ async fn settle_base(git: Git<'_>, record: &Value, head: &str, base: &str) -> Re
         git.run(&["read-tree", "--reset", base]).await?;
         git.run(&["update-ref", "--no-deref", "HEAD", base, head])
             .await?;
-    } else if !git.ancestor(base, head).await? {
-        return Err(MISSING);
+    } else if !git.ancestor(base, head).await? && !only_commits(git, base, head).await? {
+        let text = "작업 사본의 커밋이 시작할 때와 달라졌습니다. 그대로 반영하면 프로젝트의 마지막 커밋에 있던 내용이 사라질 수 있어 결과를 가져오지 않았습니다. 변경 내용을 확인한 뒤 새로 요청하세요.";
+        return Err(refusal::explain(CHANGED, text.to_owned()));
     }
     Ok(())
+}
+
+/// Whether every step from the base to here was a commit, for example one that
+/// was amended. That leaves the files alone. After a reset or a checkout they
+/// can lack what the base had, and the result would take it back.
+async fn only_commits(git: Git<'_>, base: &str, head: &str) -> Result<bool> {
+    let past = [
+        "log",
+        "--walk-reflogs",
+        "--no-show-signature",
+        "--format=%H %gs",
+        "HEAD",
+    ];
+    let past = once_more(|| git.run(&past)).await?;
+    let steps = past
+        .lines()
+        .map(|row| row.split_once(' ').unwrap_or((row, "")));
+    // The newest one comes first, and it has to be where the copy stands.
+    let (mut now, mut moved) = (head, true);
+    for (id, how) in steps {
+        if id != now && moved {
+            return Ok(false);
+        }
+        if id == base {
+            return Ok(true);
+        }
+        now = id;
+        let commit = ["commit: ", "commit (amend): ", "commit (merge): "];
+        moved = !commit.iter().any(|kind| how.starts_with(kind));
+    }
+    Ok(false)
 }
 
 pub(crate) fn safe(path: &str) -> bool {

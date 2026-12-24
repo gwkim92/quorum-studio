@@ -55,12 +55,13 @@ impl Entry<'_> {
     /// Look at the file itself. One with a second name elsewhere may show
     /// content from outside of the project. A commit takes what is on the
     /// disk: it would bring back a file that was only taken out of the index,
-    /// and forget one that is only in there.
+    /// and forget a new text that is only in there.
     pub(super) fn inspect(mut self, root: &Path) -> Self {
         use std::os::unix::fs::MetadataExt;
         let found = root.join(self.path).symlink_metadata();
         let linked = |meta: std::fs::Metadata| meta.is_file() && meta.nlink() != 1;
-        let staged = found.is_ok() && self.deleted() || self.status == "AD";
+        let only_staged = self.status.ends_with('D') && !self.status.starts_with([' ', 'D']);
+        let staged = found.is_ok() && self.deleted() || only_staged;
         if self.plain() && staged {
             self.reason = Some(Reason::Staged);
         } else if self.plain() && found.is_ok_and(linked) {
@@ -343,6 +344,21 @@ mod tests {
         assert_eq!(selection(hidden, &repository).err(), Some("COMMIT_UNSAFE"));
         let unmerged = entries("UU a\0 M b\0", &known()).collect();
         assert_eq!(selection(unmerged, &json!({})).err(), Some("GIT_UNMERGED"));
+    }
+
+    #[test]
+    fn staged_text_of_a_file_that_is_gone_is_not_committed_as_a_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let found: Vec<_> = entries("MD a\0AD b\0TD c\0 D d\0D  e\0", &known())
+            .map(|entry| entry.inspect(root.path()))
+            .collect();
+        // Only the index has the text of the first three.
+        let (taken, left_out) = selection(found.clone(), &json!({})).unwrap();
+        assert_eq!(names(&taken), ["d", "e"]);
+        assert_eq!(paths(&json!(left_out)), ["a", "b", "c"]);
+        assert_eq!(left_out[0]["reason"], Reason::Staged.key());
+        let body = json!({"files":["a"]});
+        assert_eq!(selection(found, &body).err(), Some("COMMIT_UNSAFE"));
     }
 
     #[test]

@@ -4,8 +4,8 @@
 use super::*;
 use crate::{isolation, refusal, undo::Exchange};
 
-/// Asked before anything else changes files of this project. Usually there is
-/// nothing to do.
+/// Asked before anything else changes files of this project, and right after
+/// that did not work. Usually there is nothing to do.
 pub(crate) async fn settle(shared: &Shared) {
     let Ok((project, data)) = shared
         .lock()
@@ -39,7 +39,13 @@ async fn settle_one(shared: &Shared, exchange: Exchange) {
     }
     // A deleted session cannot tell any more whether the change was saved.
     let known = room.is_some() || about["room"].is_null();
-    let same = known && isolation::unwind(exchange.root(), &about).await;
+    let same = if known {
+        isolation::unwind(exchange.root(), &about).await
+    } else {
+        Some(false)
+    };
+    // The note stays for the next look.
+    let Some(same) = same else { return };
     let left = tokio::task::spawn_blocking(move || {
         if same {
             exchange.undo()

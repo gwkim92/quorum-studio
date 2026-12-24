@@ -14,6 +14,9 @@ mod touched;
 mod verification;
 use crate::{Result, tools::git_bytes};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use exchange::Seal;
+#[cfg(test)]
+pub(crate) use exchange::interfere;
 pub(crate) use exchange::{Exchange, Trouble};
 pub(crate) use keep::Keeper;
 pub(crate) use lines::Lines;
@@ -27,7 +30,7 @@ use nix::{
 };
 use restore::create_folders;
 pub(crate) use restore::{
-    Applied, Earlier, Restore, apply, earlier, head, moved, plan, preview, review_files,
+    Applied, Earlier, Restore, apply, earlier, head, moved, pick, plan, preview, review_files,
     verify_parent,
 };
 use serde_json::{Value, json};
@@ -185,6 +188,17 @@ fn existing_parent<'a>(project: &Path, path: &'a str) -> Result<Option<(Dir, &'a
         };
     }
     Ok(Some((dir, name)))
+}
+/// Which file a name leads to: its volume and its number there.
+fn place_of(project: &Path, path: &str) -> Option<(u64, u64)> {
+    let (dir, name) = existing_parent(project, path).ok()??;
+    let stat = fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW).ok()?;
+    Some((stat.st_dev as u64, stat.st_ino))
+}
+/// Whether two names lead to one file, or to one folder.
+fn one_file(project: &Path, one: &str, other: &str) -> bool {
+    let place = place_of(project, one);
+    place.is_some() && place == place_of(project, other)
 }
 fn image_at(project: &Path, path: &str, limit: u64) -> Result<Option<Image>> {
     match existing_parent(project, path)? {
