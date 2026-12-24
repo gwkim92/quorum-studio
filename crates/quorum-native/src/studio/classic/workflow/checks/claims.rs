@@ -8,6 +8,52 @@ use super::tally::list;
 use super::verdict::{Basis, Check, Review};
 use serde_json::Value;
 
+// Words of a reviewer that clears a file instead of blaming it.
+const OLDER: &[&str] = &[
+    "작업 전부터",
+    "작업 전에도",
+    "변경 전부터",
+    "변경 전에도",
+    "수정 전부터",
+    "수정 전에도",
+    "원래부터",
+    "이전부터",
+    "기존부터",
+    "failed before",
+    "failing before",
+    "already failed",
+    "already failing",
+    "already broken",
+    "pre-existing",
+];
+const UNRELATED: &[&str] = &[
+    "무관",
+    "상관없",
+    "상관 없",
+    "상관이 없",
+    "관련 없",
+    "관련이 없",
+    "관계없",
+    "관계 없",
+    "관계가 없",
+    "unrelated to ",
+    "not related to ",
+    "not caused by",
+];
+// "무관하지 않습니다" and a change that the request does not ask for still blame
+// it.
+const BLAMING: &[&str] = &[
+    "때문",
+    "지 않",
+    "지는 않",
+    "요청",
+    "because",
+    "request",
+    "not unrelated",
+    "but now",
+    "now fail",
+];
+
 const COUNTED: &str = "호스트가 실행한 결과에는 작업 전에도 실패하던 테스트만 남아 있습니다.";
 
 pub(super) struct Claim {
@@ -101,7 +147,12 @@ pub(super) fn about_unnamed_results(report: &Review, proofs: &ProofView) -> Vec<
 /// reviewer calls unfinished. Returns the words of the reviewer. If they are
 /// about something else, or if it still wants a change after it was asked, it
 /// has found a defect.
-pub(super) fn overrule(report: &mut Review, claims: &[Claim], run: &Value) -> Vec<String> {
+pub(super) fn overrule(
+    report: &mut Review,
+    claims: &[Claim],
+    run: &Value,
+    proofs: &ProofView,
+) -> Vec<String> {
     let mut said = Vec::new();
     let insists = report.verdict == "FIX" && report.findings.is_empty();
     for claim in claims {
@@ -109,7 +160,7 @@ pub(super) fn overrule(report: &mut Review, claims: &[Claim], run: &Value) -> Ve
         let Some(check) = report.checks.iter_mut().find(failed) else {
             continue;
         };
-        if insists || names_another_place(&check.evidence, run) {
+        if insists || names_another_place(&check.evidence, run, proofs) {
             check.basis = Some(Basis::Inspection);
             check.recheck_command.clear();
             check.verification_id.clear();
@@ -128,27 +179,58 @@ pub(super) fn overrule(report: &mut Review, claims: &[Claim], run: &Value) -> Ve
 }
 
 /// Whether a text is about a line of code or a file of the run, and not only
-/// about the tests.
-fn names_another_place(text: &str, run: &Value) -> bool {
-    let name = |path: &str| {
-        path.rsplit('/')
-            .next()
-            .is_some_and(|name| text.contains(name))
-    };
+/// about the tests. Lines of a library, as in the output of a test, do not
+/// count, and neither does a file that the text calls unrelated.
+fn names_another_place(text: &str, run: &Value, proofs: &ProofView) -> bool {
     let edited = Edits::of(run).files;
-    let mut edited = edited.keys().filter(|path| !governs_checks(path));
-    // For example src/cart.js:3
-    let mut words = text.split(|c: char| !c.is_alphanumeric() && !"_-./@:".contains(c));
-    edited.any(|path| name(path))
-        || words.any(|word| {
-            let Some((path, line)) = word.trim_end_matches(['.', ':']).rsplit_once(':') else {
-                return false;
-            };
-            let kind = path.rsplit_once('.').map_or("", |(_, kind)| kind);
-            line.starts_with(|c: char| c.is_ascii_digit())
-                && kind.starts_with(|c: char| c.is_ascii_alphabetic())
-                && !governs_checks(path)
-        })
+    let edited: Vec<_> = edited.keys().filter(|path| !governs_checks(path)).collect();
+    let named = |sentence: &str| {
+        let mut names = edited.iter().filter_map(|path| path.rsplit('/').next());
+        // For example src/cart.js:3
+        let mut words = sentence.split(|c: char| !c.is_alphanumeric() && !"_-./@:".contains(c));
+        names.any(|name| sentence.contains(name))
+            || words.any(|word| {
+                let place = place(word);
+                place.is_some_and(|path| !governs_checks(path) && proofs.has_file(path))
+            })
+    };
+    sentences(text).any(|sentence| !clears(sentence) && named(sentence))
+}
+
+// A dot inside the name of a file ends nothing.
+fn sentences(text: &str) -> impl Iterator<Item = &str> {
+    let ends = [". ", "! ", "? ", "; "];
+    text.lines().flat_map(move |mut line| {
+        let mut all = Vec::new();
+        while let Some(at) = ends.iter().filter_map(|end| line.find(end)).min() {
+            let (sentence, rest) = line.split_at(at + 2);
+            all.push(sentence);
+            line = rest;
+        }
+        all.push(line);
+        all
+    })
+}
+
+fn clears(sentence: &str) -> bool {
+    let sentence = sentence.to_lowercase();
+    let says = |list: &[&str]| list.iter().any(|word| sentence.contains(word));
+    (says(OLDER) || says(UNRELATED)) && !says(BLAMING)
+}
+
+/// The path in src/cart.js:3 or src/cart.js:3:12.
+fn place(word: &str) -> Option<&str> {
+    let mut path = word.trim_end_matches(['.', ':']);
+    let mut lines = 0;
+    while let Some((rest, line)) = path.rsplit_once(':') {
+        if line.is_empty() || !line.starts_with(|c: char| c.is_ascii_digit()) {
+            break;
+        }
+        path = rest;
+        lines += 1;
+    }
+    let (_, kind) = path.rsplit_once('.')?;
+    (lines > 0 && kind.starts_with(|c: char| c.is_ascii_alphabetic())).then_some(path)
 }
 
 #[cfg(test)]
@@ -156,8 +238,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn a_text_about_the_tests_names_no_other_place() {
+    #[tokio::test]
+    async fn a_text_about_the_tests_names_no_other_place() {
+        let project = tempfile::tempdir().unwrap();
+        for file in [
+            "src/cart.js",
+            "src/fee.js",
+            "test/cart.test.js",
+            "lib/배송비.rs",
+        ] {
+            let file = project.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        let mut proofs = ProofView::default();
+        let place = project.path().canonicalize().unwrap();
+        assert!(proofs.look_at(&place).await.is_some());
         let edits =
             json!([{"path":"src/cart.js","status":"M"},{"path":"src/cart.test.js","status":"M"}]);
         let run = json!({"write":true,"recordsEdits":true,
@@ -169,9 +265,39 @@ mod tests {
             ("12:30에 1.5초 걸렸습니다: 3", false),
             ("cart.js의 합계가 틀립니다.", true),
             ("위치: src/fee.js:3에서 할인합니다.", true),
+            ("위치: fee.js:3에서 할인합니다.", true),
             ("배송비.rs:3:12", true),
+            // Lines of a library in the output of a test
+            (
+                "npm test 1건 실패 (node:internal/assert/utils.js:281)",
+                false,
+            ),
+            ("at node_modules/chai/lib/chai.js:12:3", false),
+            ("panicked at library/core/src/option.rs:12:3", false),
+            ("src/gone.js:3", false),
+            // The reviewer says that the run has nothing to do with it.
+            (
+                "오래된 실패 테스트가 실패합니다. src/cart.js 변경과는 무관하며 작업 전부터 실패했습니다.",
+                false,
+            ),
+            (
+                "The test fails, but it failed before and is unrelated to the change in cart.js.",
+                false,
+            ),
+            ("cart.js 변경과 무관하지 않습니다.", true),
+            ("요청과 무관한 변경이 cart.js에 있습니다.", true),
+            ("작업 전부터 통과하던 합계가 cart.js 때문에 틀립니다.", true),
+            ("cart.js breaks an unrelated total.", true),
+            (
+                "The old test failed before. cart.js returns a wrong total.",
+                true,
+            ),
         ] {
-            assert_eq!(names_another_place(text, &run), other, "{text}");
+            let named = names_another_place(text, &run, &proofs);
+            assert_eq!(named, other, "{text}");
         }
+        // Without a list of files every line counts.
+        let blind = ProofView::default();
+        assert!(names_another_place("src/gone.js:3", &run, &blind));
     }
 }

@@ -23,13 +23,15 @@ pub(crate) async fn offer(
     project: &Path,
     named: Option<&str>,
 ) -> Result<Vec<String>> {
-    let configured = {
+    let (configured, run) = {
         let s = shared.lock().map_err(|_| "STATE")?;
         let room = rows(&s.data["rooms"]).iter().find(|room| room["id"] == id);
-        rooms::verification(room.ok_or("ROOM_NOT_FOUND")?).to_owned()
+        let room = room.ok_or("ROOM_NOT_FOUND")?;
+        let configured = rooms::verification(room).to_owned();
+        (configured, room["nativeRun"].clone())
     };
     let own = if configured.is_empty() {
-        project_test(project).await
+        current_test(&run, project).await
     } else {
         Some(configured)
     };

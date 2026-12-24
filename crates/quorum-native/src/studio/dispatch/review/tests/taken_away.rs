@@ -58,7 +58,7 @@ async fn another_test_that_passes_does_not_stand_in_for_the_ones_that_are_gone()
                 let gone = r.runs(TEST).await;
                 assert_eq!(gone["status"], "not_run", "{gone}");
                 let said = gone["message"].as_str().unwrap();
-                assert!(said.contains("작업 전에는 있었습니다"), "{said}");
+                assert!(said.contains("작업 전에 있던"), "{said}");
                 assert!(!said.contains("결함이 아닙니다"), "{said}");
                 r.tests().await
             })
@@ -113,7 +113,7 @@ async fn a_script_that_the_reviewer_misses_stays_open_if_the_run_took_it_away() 
             for (command, was_there) in [("npm run lint", true), ("npm run check", false)] {
                 let gone = r.runs(command).await;
                 let said = gone["message"].as_str().unwrap();
-                assert_eq!(said.contains("작업 전에는 있었습니다"), was_there);
+                assert_eq!(said.contains("작업 전에 있던"), was_there);
                 assert_eq!(said.contains("결함이 아닙니다"), !was_there);
             }
             r.receipt()
@@ -225,12 +225,19 @@ async fn tests_that_came_back_or_were_never_there_stay_as_they_are() {
 
 #[tokio::test]
 async fn only_the_words_of_the_user_let_the_tests_go() {
-    for (text, status) in [
-        ("테스트 스크립트를 삭제해 줘", "verified"),
-        ("Remove the test script from package.json", "verified"),
-        ("할인 버튼을 삭제해 줘", "unverified"),
-        ("할인을 고쳐 줘. 테스트는 지우지 마", "unverified"),
-        ("Fix the discount and do not remove any tests", "unverified"),
+    for (text, asked) in [
+        ("테스트 스크립트를 삭제해 줘", true),
+        ("Remove the test script from package.json", true),
+        ("할인 버튼을 삭제해 줘", false),
+        ("할인을 고쳐 줘. 테스트는 지우지 마", false),
+        ("배너를 제거하되 테스트는 지우지 마", false),
+        ("package.json의 lint 스크립트를 제거해 주세요", false),
+        ("Fix the discount and do not remove any tests", false),
+        ("Fix the drag and drop of the cart and run the tests", false),
+        (
+            "Remove the banner and make sure that all tests still pass",
+            false,
+        ),
     ] {
         let Some(scene) = Scene::before_the_first_edit(PASSES) else {
             return;
@@ -238,9 +245,57 @@ async fn only_the_words_of_the_user_let_the_tests_go() {
         scene.asks(text);
         scene.measure().await.unwrap();
         scene.changes("package.json", NO_SCRIPTS);
-        let round = scene.review(async |r| r.tests().await).await;
+        let round = scene
+            .review(async |r| {
+                let told = r.prompt.contains("요청에 따라 없앤");
+                assert_eq!(told, asked, "{text}: {}", r.prompt);
+                r.tests().await
+            })
+            .await;
         assert!(round.passed(), "{}", round.step);
-        assert_eq!(scene.proof()["status"], status, "{text}");
+        let proof = scene.proof();
+        let status = if asked { "verified" } else { "unverified" };
+        assert_eq!(proof["status"], status, "{text}");
+        // It is said anyway.
+        let known = notes(&proof).contains("요청에 따라 없앤 프로젝트 검사: npm test");
+        assert_eq!(known, asked, "{text}: {proof}");
+    }
+}
+
+#[tokio::test]
+async fn a_test_script_with_another_name_is_run_as_the_same_check() {
+    let moved = "npm run test:unit";
+    for (allowed, state) in [
+        (true, ("verified", "none")),
+        (false, ("unverified", "permission_tests")),
+    ] {
+        let Some(scene) = Scene::before_the_first_edit(PASSES) else {
+            return;
+        };
+        scene.may_run_tests(allowed);
+        scene.measure().await.unwrap();
+        let scripts = json!({"scripts":{"test:unit":CHECK}});
+        scene.changes("package.json", &scripts.to_string());
+        let round = scene
+            .review(async |r| {
+                assert!(r.prompt.contains("npm test에서 npm run test:unit"));
+                assert_eq!(r.given().is_some(), allowed, "{}", r.prompt);
+                r.receipt()
+            })
+            .await;
+        assert!(round.passed(), "{}", round.step);
+        let proof = scene.proof();
+        assert_eq!(result(&proof), state, "{proof}");
+        match allowed {
+            true => {
+                assert_eq!(proof["checks"]["command"], moved, "{proof}");
+                assert!(notes(&proof).contains("npm test에서 npm run test:unit"));
+            }
+            false => {
+                assert_eq!(proof["open"][0]["command"], moved, "{proof}");
+                assert!(scene.told().contains(moved), "{proof}");
+            }
+        }
     }
 }
 

@@ -116,6 +116,42 @@ const REPORTS: &[&str] = &[
     "coverage-summary.json",
 ];
 
+// Folders that a build or the running product reads.
+const PRODUCT: &[&str] = &[
+    "app",
+    "assets",
+    "content",
+    "data",
+    "i18n",
+    "icons",
+    "images",
+    "img",
+    "lib",
+    "locales",
+    "media",
+    "pages",
+    "posts",
+    "prompts",
+    "public",
+    "res",
+    "resources",
+    "src",
+    "static",
+    "templates",
+    "www",
+];
+
+// Texts without an extension.
+const TEXTS: &[&str] = &[
+    "authors",
+    "changelog",
+    "contributing",
+    "copying",
+    "license",
+    "notice",
+    "readme",
+];
+
 const BUILDS: &[&str] = &[
     "dist",
     "build",
@@ -194,6 +230,21 @@ pub(in super::super) fn holds_tests(path: &str) -> bool {
     let name = Name::of(&path);
     let data = ["snap", "json", "csv", "txt", "xml", "md"];
     name.tests() && !data.contains(&name.kind)
+}
+
+/// A text or a picture that no program is made of. In a folder that a build or
+/// the running product reads, it can be a part of the product.
+pub(super) fn document(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let name = Name::of(&path);
+    let text = matches!(name.kind, "md" | "markdown" | "txt" | "rst" | "adoc")
+        && name.file != "robots.txt"
+        || TEXTS.contains(&name.file);
+    let picture = matches!(
+        name.kind,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "svg"
+    );
+    (text || picture) && !governs_checks(&path) && !name.inside(PRODUCT) && !name.inside(BUILDS)
 }
 
 /// What programs leave behind while they run. Nobody edits it, and the product
@@ -298,6 +349,42 @@ mod tests {
             "data.json",
         ] {
             assert!(!incidental(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn documents_are_texts_and_pictures_outside_of_the_product() {
+        for path in [
+            "README.md",
+            "AGENTS.md",
+            "LICENSE",
+            "notes.txt",
+            "docs/guide/start.md",
+            "docs/screen.png",
+            "logo.svg",
+            "packages/api/CHANGELOG.md",
+        ] {
+            assert!(document(path), "{path}");
+        }
+        for path in [
+            "src/content/post.md",
+            "src/logo.png",
+            "public/robots.txt",
+            "robots.txt",
+            "images/logo.png",
+            "prompts/review.md",
+            "dist/readme.txt",
+            "tests/README.md",
+            "test/fixtures/order.txt",
+            "requirements.txt",
+            "CMakeLists.txt",
+            "docs/page.mdx",
+            "docs/conf.py",
+            "package.json",
+            "deploy",
+            "src/cart.js",
+        ] {
+            assert!(!document(path), "{path}");
         }
     }
 

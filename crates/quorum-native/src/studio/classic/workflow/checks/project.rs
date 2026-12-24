@@ -149,11 +149,19 @@ fn duration(seconds: u64) -> String {
 }
 
 /// The check that judges a run: the one that the user chose for the room, or
-/// else the one of the project.
-pub(crate) async fn known_check(chosen: Option<&str>, project: &Path) -> Option<String> {
-    match chosen {
-        Some(command) => Some(command.to_owned()),
-        None => project_test(project).await,
+/// else the one of the project. The run can have given it another name.
+pub(crate) async fn known_check(run: &Value, project: &Path) -> Option<String> {
+    if let Some(command) = run["verifyCommand"].as_str() {
+        return Some(command.to_owned());
+    }
+    current_test(run, project).await
+}
+
+/// The tests of the project, also if this run gave their command another name.
+pub(crate) async fn current_test(run: &Value, project: &Path) -> Option<String> {
+    match project_test(project).await {
+        Some(command) => Some(command),
+        None => declared::moved_check(run, project).await,
     }
 }
 
@@ -213,20 +221,26 @@ fn is_script(script: &Value) -> bool {
 
 /// The command that runs the tests of a project, if its own files declare one.
 /// It still takes the permission of the user to run it.
-pub(crate) async fn project_test(project: &Path) -> Option<String> {
+pub(super) async fn project_test(project: &Path) -> Option<String> {
     let root = project.to_owned();
     let read = move || Ok(declared_tests(&root).into_iter().next());
     let command = super::super::super::project_read(read);
     command.await.ok().flatten().map(str::to_owned)
 }
 
-/// The names of the scripts in package.json that do something.
-pub(super) fn runnable_scripts(root: &Path) -> impl Iterator<Item = String> {
+/// The names of the scripts in package.json that do something, each with a
+/// digest of what it does.
+pub(super) fn runnable_scripts(root: &Path) -> impl Iterator<Item = (String, String)> {
     let manifest = rooms::read_entry(root, "package.json");
     let manifest = manifest.and_then(|text| serde_json::from_str::<Value>(&text).ok());
     let scripts = manifest.and_then(|manifest| manifest["scripts"].as_object().cloned());
     let scripts = scripts.into_iter().flatten();
-    scripts.filter_map(|(name, script)| is_script(&script).then_some(name))
+    let scripts = scripts.filter(|(_, script)| is_script(script));
+    scripts.map(|(name, script)| {
+        let text = script.as_str().unwrap_or_default().trim();
+        let digest = format!("{:x}", Sha256::digest(text));
+        (name, digest[..16].to_owned())
+    })
 }
 
 /// The commands for the tests that the files of a project declare, one for each

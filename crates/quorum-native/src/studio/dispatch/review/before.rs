@@ -34,10 +34,14 @@ pub(in super::super) async fn measure(
     if !due(run, starting) {
         return Ok(());
     }
-    let declared = match run["declaredBefore"].is_null() {
-        true => Declared::read(project).await,
-        false => None,
-    };
+    let mut declared = None;
+    if run["declaredBefore"].is_null() {
+        declared = Declared::read(project).await;
+        // The project was busy. Without this record nobody misses its tests.
+        if declared.is_none() {
+            declared = Declared::read(project).await;
+        }
+    }
     if let Some(declared) = declared {
         update(shared, id, |room| {
             workflow::declare(room, declared);

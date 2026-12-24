@@ -191,33 +191,40 @@ impl ReviewProofs {
         }
     }
 
-    /// Look for the checks that the project had before the run. Returns those
-    /// that are gone.
-    pub(crate) async fn miss(&self, run: &Value, project: &Path) -> BTreeSet<String> {
-        let Some(before) = &self.declared else {
-            return BTreeSet::new();
-        };
-        let Some(now) = Declared::read(project).await else {
-            return BTreeSet::new();
-        };
-        let missing = before.missing(&now, run["verifyCommand"].as_str());
-        if let Ok(mut view) = self.state.lock() {
-            // What this review missed in an earlier turn can be back.
-            view.gone.retain(|command| !now.starts(command));
-            view.gone.extend(missing.iter().cloned());
+    /// Look for the checks that the project had before the run.
+    pub(crate) async fn miss(&self, project: &Path) -> Lost {
+        match self.expected.is_some() {
+            true => self.compare_declared(Declared::read(project).await.as_ref()),
+            false => Lost::default(),
         }
-        missing
     }
 
-    /// The reviewer asked for a script that is not there. Returns whether it was
-    /// there before the run, so that its result stays open.
-    pub(crate) fn misses(&self, target: &Target, command: &str) -> bool {
-        let before = self.declared.as_ref().filter(|_| target.cwd.is_empty());
-        let there = before.is_some_and(|before| before.starts(command));
+    /// None if nobody could read what the project names now.
+    pub(in super::super) fn compare_declared(&self, now: Option<&Declared>) -> Lost {
+        let expected = self.expected.as_ref();
+        let found = expected.map_or_else(Lost::default, |before| before.lost(now));
         if let Ok(mut view) = self.state.lock() {
-            view.gone.extend(there.then(|| command.to_owned()));
+            view.lost.update(now, &found);
         }
-        there
+        found
+    }
+
+    /// The reviewer asked for a script that is not there. None if it was not
+    /// there before the run either. Otherwise its result stays open, unless the
+    /// user wanted it to go.
+    pub(crate) fn misses(&self, target: &Target, command: &str) -> Option<Lost> {
+        let before = self.expected.as_ref().filter(|_| target.cwd.is_empty());
+        let mut lost = before?.missed(command)?;
+        if let Ok(mut view) = self.state.lock() {
+            let next = view.lost.replaced.get(command).cloned();
+            if let Some(next) = next {
+                lost = Lost::default();
+                lost.replaced.insert(command.to_owned(), next);
+            } else {
+                view.lost.add(&lost);
+            }
+        }
+        Some(lost)
     }
 
     /// The reviewer has a tool that runs commands.

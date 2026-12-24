@@ -154,16 +154,16 @@ mod claims;
 pub(crate) use before::{Before, Compared, Recalled, Standing, begin, recall, remember, rules};
 mod changes;
 pub(crate) use changes::{
-    Ground, Moved, SourceWatch, always_written, data, governs_checks, note_writes, output,
-    record_edits,
+    Ground, Moved, SourceWatch, always_written, data, governs_checks, note_writes, only_documents,
+    output, record_edits,
 };
 mod declared;
-pub(crate) use declared::{Declared, declare, gone_for_reviewers};
+pub(crate) use declared::{Declared, declare};
 mod limit;
 pub(crate) use limit::{check_minutes, check_seconds, choose_limit};
 mod project;
 pub(crate) use project::{
-    Hindrance, NO_SCRIPT, check_result, known_check, lacks_script, project_test,
+    Hindrance, NO_SCRIPT, check_result, current_test, known_check, lacks_script,
 };
 mod proof;
 pub(crate) use proof::{outdate_proof, prove_project_check, prove_review};

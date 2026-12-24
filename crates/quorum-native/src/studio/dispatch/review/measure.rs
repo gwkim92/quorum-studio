@@ -118,7 +118,7 @@ impl<'a> OwnCheck<'a> {
         if allowed != Ok(true) {
             return None;
         }
-        let command = workflow::project_test(project).await?;
+        let command = workflow::current_test(run, project).await?;
         Self::new(shared, id, run, project, rx, &command).ok()
     }
 

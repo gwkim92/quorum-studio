@@ -64,6 +64,37 @@ async fn the_reviewer_cites_the_check_that_the_host_ran() {
 }
 
 #[tokio::test]
+async fn a_run_that_changed_only_documents_needs_no_test() {
+    for (path, state) in [
+        ("README.md", ("verified", "none")),
+        ("cart.js", ("unverified", "permission_tests")),
+    ] {
+        let Some(scene) = allowed(MARKS) else {
+            return;
+        };
+        scene.change(|room| {
+            room["nativeClassicAccess"]["allowTestShell"] = json!(false);
+            let run = &mut room["nativeRun"];
+            run["nativeAccess"]["allowTestShell"] = json!(false);
+            run["steps"][0]["editedFiles"] = json!([{"path":path,"status":"M"}]);
+        });
+        scene.save(path, "two");
+        let documents = path == "README.md";
+        let round = scene
+            .review(async |r| {
+                let told = r.prompt.contains("문서만 바뀐 작업");
+                assert_eq!(told, documents, "{}", r.prompt);
+                None
+            })
+            .await;
+        assert!(round.passed(), "{}", round.step);
+        let proof = scene.proof();
+        assert_eq!(result(&proof), state, "{proof}");
+        assert_eq!(notes(&proof).contains("문서만 바뀌어"), documents);
+    }
+}
+
+#[tokio::test]
 async fn a_file_saved_during_the_review_repeats_the_check_under_its_id() {
     let Some(scene) = allowed(MARKS) else {
         return;

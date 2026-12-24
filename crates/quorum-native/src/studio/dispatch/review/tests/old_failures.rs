@@ -203,10 +203,14 @@ async fn a_reviewer_is_asked_once_about_a_failure_from_before_the_run() {
     scene.measure().await.unwrap();
     scene.write("two");
     let old = "오래된 실패 테스트가 cart.test.mjs:2에서 실패합니다.";
-    let defect = "src/fee.js:3에서 배송비에도 할인이 적용됩니다.";
+    let defect = "api.js:3에서 배송비에도 할인이 적용됩니다.";
     let edited = "cart.js의 합계가 틀립니다.";
+    let cleared = "오래된 실패는 cart.js 변경과 무관하며 작업 전부터 실패했습니다.";
+    let library = "오래된 실패 (node:internal/assert/utils.js:281)";
     for (verdict, evidence, stays) in [
         ("BLOCKED", old, false),
+        ("BLOCKED", cleared, false),
+        ("BLOCKED", library, false),
         ("BLOCKED", defect, true),
         ("BLOCKED", edited, true),
         // It was asked, and it still wants a change.
@@ -234,7 +238,7 @@ async fn a_reviewer_is_asked_once_about_a_failure_from_before_the_run() {
             // The measurement counts, and the user reads what the reviewer said.
             assert!(second.passed(), "{}", second.step);
             assert_eq!(proof["status"], "verified");
-            assert!(notes(&proof).contains(old), "{proof}");
+            assert!(notes(&proof).contains(evidence), "{proof}");
         }
         scene.change(|room| {
             let step = room["nativeRun"]["steps"][1].as_object_mut().unwrap();

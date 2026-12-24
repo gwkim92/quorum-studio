@@ -7,7 +7,7 @@ mod coverage;
 mod handover;
 mod progress;
 use super::before::{self, Before, Compared, Standing};
-use super::declared::Declared;
+use super::declared::{Declared, Expected, Lost};
 use super::tally::Tally;
 use super::*;
 use crate::{
@@ -34,7 +34,7 @@ pub(crate) struct ReviewProofs {
     pub(crate) linked_roots: Vec<PathBuf>,
     ground: Ground,
     before: Option<Before>,
-    declared: Option<Declared>,
+    expected: Option<Expected>,
 }
 
 /// What a result is bound to. All files that count decide whether it still
@@ -265,6 +265,8 @@ pub(crate) struct ProofView {
     invalid: bool,
     // How the report calls the folders of this review, and their own names.
     folders: BTreeMap<String, String>,
+    // The project as the review left it.
+    checkout: Option<(PathBuf, Arc<SourceState>)>,
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
     executions: BTreeMap<[String; 3], Execution>,
@@ -285,7 +287,7 @@ pub(crate) struct ProofView {
     targeted: bool,
     unrun: Option<Unrun>,
     // Checks that the project had before the run and does not have any more.
-    gone: BTreeSet<String>,
+    lost: Lost,
     // The command that the reviewer may run in its own shell, and the ID that
     // its result will have.
     reserved: Option<[String; 2]>,
@@ -430,7 +432,7 @@ impl ProofView {
     fn take_over(&mut self, earlier: Self) {
         self.noise = earlier.noise;
         self.unrun = earlier.unrun;
-        self.gone = earlier.gone;
+        self.lost = earlier.lost;
         let idle = |last: &Execution| last.tally.compared.standing == Standing::Idle;
         let known = earlier.executions.into_iter();
         self.executions.extend(known.filter(|(_, last)| idle(last)));
@@ -441,8 +443,27 @@ impl ProofView {
         self.unrun.as_ref()
     }
 
-    pub(super) fn gone(&self) -> &BTreeSet<String> {
-        &self.gone
+    pub(super) async fn look_at(&mut self, project: &Path) -> Option<Arc<SourceState>> {
+        let now = SourceState::read(project).await.ok().map(Arc::new)?;
+        self.checkout = Some((project.to_owned(), now.clone()));
+        Some(now)
+    }
+
+    /// Whether this is a file of the project, by its path or by its name alone.
+    /// Nobody can tell without a list of its files, or for a linked folder.
+    pub(super) fn has_file(&self, named: &str) -> bool {
+        let Some((root, now)) = &self.checkout else {
+            return true;
+        };
+        let named = Path::new(named.trim_start_matches("file://"));
+        let named = named.strip_prefix(root).unwrap_or(named);
+        let named = named.strip_prefix(".").unwrap_or(named);
+        let mut files = now.paths().map(Path::new);
+        !self.linked.is_empty() || files.any(|file| file.ends_with(named))
+    }
+
+    pub(super) fn lost(&self) -> &Lost {
+        &self.lost
     }
 
     pub(super) fn corrected_progress(&self, correction: &Value) -> Value {
@@ -938,7 +959,7 @@ impl ReviewProofs {
             linked_roots: Vec::new(),
             ground: Ground::of(run),
             before,
-            declared: Declared::of(run),
+            expected: Expected::of(run),
         }
     }
 
@@ -1654,7 +1675,7 @@ impl ReviewProofs {
                 || !view.still_allowed(&self.linked_roots)
                 || !view.still_allowed(live);
             if !view.invalid {
-                let now = SourceState::read(project).await.ok();
+                let now = view.look_at(project).await;
                 let now = now.map(|state| self.ground.revision(&state));
                 view.invalid |= !view.primary.refresh(project, now).await?;
                 for (cwd, workspace) in &mut view.linked {

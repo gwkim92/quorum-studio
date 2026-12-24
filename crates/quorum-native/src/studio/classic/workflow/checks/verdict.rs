@@ -647,7 +647,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
             problems.extend(questions);
         }
     } else {
-        overruled = claims::overrule(&mut report, &claims, run);
+        overruled = claims::overrule(&mut report, &claims, run, proofs);
     }
     report.discount(proofs);
     let claimed = report.checks.iter();

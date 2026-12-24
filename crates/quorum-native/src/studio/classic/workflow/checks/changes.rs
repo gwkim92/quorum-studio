@@ -104,6 +104,11 @@ fn edited(run: &Value) -> Option<BTreeSet<String>> {
     (!edits.partial).then(|| edits.files.into_keys().collect())
 }
 
+/// Nothing but texts and pictures that no test looks at.
+pub(crate) fn only_documents(run: &Value) -> bool {
+    edited(run).is_some_and(|own| !own.is_empty() && own.iter().all(|path| kinds::document(path)))
+}
+
 /// Remember which files moved while the project's own check ran, and in how many
 /// runs in a row.
 pub(crate) fn note_writes(run: &mut Value, moved: &BTreeSet<String>) {

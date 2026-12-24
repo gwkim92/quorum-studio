@@ -487,3 +487,33 @@ fn the_worst_result_counts_until_a_step_starts_again() {
     outdate_proof(&mut run, &[0]);
     assert!(run["proof"].is_null() && run["steps"][2]["proof"].is_null());
 }
+
+#[test]
+fn checks_that_nobody_could_look_for_stay_open_until_they_ran() {
+    let declared = |tests: Value| json!({"tests":tests,"scripts":{"test":"a"}});
+    let mut room = room();
+    room["nativeRun"]["declaredBefore"] = declared(json!([TEST]));
+    let report = report("PASS", [passed("a"), passed("b")]);
+    let proofs = with_tool(&room);
+    // The project was too slow or closed when the review began.
+    let lost = proofs.compare_declared(None);
+    assert!(lost.told_to_reviewers().unwrap().contains(TEST));
+    let proof = prove(&mut room, &report, &proofs.view_at("rev"));
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert_eq!(proof["open"][0]["command"], TEST);
+    assert!(proof["detail"].as_str().unwrap().contains("읽지 못해"));
+
+    // Somebody could read it in the next turn.
+    let now = serde_json::from_value(declared(json!([TEST]))).unwrap();
+    let lost = proofs.compare_declared(Some(&now));
+    assert_eq!(lost.told_to_reviewers(), None);
+    let proof = prove(&mut room, &report, &proofs.view_at("rev"));
+    assert_eq!(result(&proof), ("verified", "none"));
+
+    // A result says that it is there.
+    let proofs = with_tool(&room);
+    proofs.compare_declared(None);
+    ran(&proofs, tap(&["합계"], &[], &[]));
+    let proof = prove(&mut room, &report, &proofs.view_at("rev"));
+    assert_eq!(result(&proof), ("verified", "none"));
+}

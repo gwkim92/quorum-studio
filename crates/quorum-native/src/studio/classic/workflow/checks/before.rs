@@ -9,10 +9,12 @@ use crate::undo::SourceState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+mod removal;
 mod room;
 #[cfg(test)]
 mod tests;
 mod wish;
+pub(super) use removal::Removal;
 pub(super) use room::unfinished;
 pub(crate) use room::{Recalled, begin, recall, remember};
 pub(super) use wish::Wish;

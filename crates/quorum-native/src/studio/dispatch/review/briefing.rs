@@ -127,12 +127,12 @@ impl Attempt<'_> {
         if step["browserRequired"] == true && browser.is_none() {
             prompt.push_str(&format!("\n{NO_PAGE}"));
         }
-        let gone = match unfinished(run, index) {
+        let lost = match unfinished(run, index) {
             true => Default::default(),
-            false => reports.proofs.miss(run, self.project).await,
+            false => reports.proofs.miss(self.project).await,
         };
-        if !gone.is_empty() {
-            prompt.push_str(&format!("\n{}", workflow::gone_for_reviewers(&gone)));
+        if let Some(told) = lost.told_to_reviewers() {
+            prompt.push_str(&format!("\n{told}"));
         }
         if !takes_results(&cache, run, index) {
             return Ok(());
@@ -155,8 +155,7 @@ impl Attempt<'_> {
             }
             Some(Offer::Unrun(unrun)) => unrun,
             None => {
-                let chosen = run["verifyCommand"].as_str();
-                let command = workflow::known_check(chosen, self.project).await;
+                let command = workflow::known_check(run, self.project).await;
                 if command.is_some() && !reads_only {
                     return Ok(());
                 }
@@ -166,7 +165,7 @@ impl Attempt<'_> {
         reports.proofs.note_unrun(unrun.clone());
         let Unrun { command, hindrance } = &unrun;
         if command.is_empty() {
-            if !gone.is_empty() {
+            if lost.explains() {
                 return Ok(());
             }
             let reason = hindrance.as_ref().map_or("", |known| &known.reason);
@@ -186,7 +185,9 @@ impl Attempt<'_> {
                 format!("\n호스트에는 프로젝트 검사({command})의 결과가 없습니다. {reason}")
             }
         });
-        if !reads_only {
+        if workflow::only_documents(run) {
+            prompt.push_str(" 문서만 바뀐 작업이라 테스트 결과가 필요하지 않습니다. 바뀐 문서를 직접 읽고 inspection으로 판정하세요.");
+        } else if !reads_only {
             prompt.push_str(" 이번 변경과 관련된 테스트만 골라 직접 실행하세요.");
         } else if self.agent == "codex" {
             let id = reports.proofs.reserve(command)?;
@@ -224,8 +225,7 @@ impl Attempt<'_> {
             return None;
         }
         let own = OwnCheck::allowed(self.shared, self.id, run, self.project, rx).await;
-        let chosen = run["verifyCommand"].as_str();
-        let known = workflow::known_check(chosen, self.project).await;
+        let known = workflow::known_check(run, self.project).await;
         known.filter(|_| own.is_none())
     }
 

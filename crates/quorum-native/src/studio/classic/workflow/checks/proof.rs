@@ -2,7 +2,7 @@
 //! user reads. It explains the stored verdict. It never grants anything, and
 //! texts of agents in it are data.
 use super::before::{self, Standing};
-use super::declared::gone;
+use super::changes::only_documents;
 use super::tally::{HIDDEN, Tally, list};
 use super::verdict::UNRECORDED;
 use super::*;
@@ -267,17 +267,51 @@ impl Review<'_> {
         }
     }
 
+    fn passed(&self, command: &str) -> bool {
+        let mut results = self.proofs.results();
+        results.any(|(ran, tally)| ran == command && tally.executed && !tally.broken())
+    }
+
+    /// A check that the project had before the run and that has no result any
+    /// more. Other tests say nothing about it.
+    fn lost(&self) -> Option<Untested> {
+        let lost = self.proofs.lost();
+        let unavailable = |command: &str, told: String| Untested {
+            cause: Some("tests_unavailable"),
+            command: command.to_owned(),
+            reason: String::new(),
+            told,
+        };
+        let first = lost.missing.first().or(lost.unread.first());
+        if let Some((command, told)) = first.zip(lost.told()) {
+            // A result proves that it is still there.
+            if !lost.missing.is_empty() || !self.passed(command) {
+                return Some(unavailable(command, told));
+            }
+        }
+        let mut replaced = lost.replaced.iter();
+        let (old, new) = replaced.find(|(_, new)| !self.passed(new))?;
+        let told = format!(
+            "프로젝트 검사 명령이 {old}에서 {new}로 바뀌었지만 새 명령의 결과를 확인하지 못했습니다."
+        );
+        let mut open = unavailable(new, told);
+        if let Some(Unrun { command, hindrance }) = self.proofs.unrun() {
+            if command == new {
+                open.cause = Some(self.no_command(&[]));
+                open.reason = hindrance
+                    .as_ref()
+                    .map(|known| known.reason.clone())
+                    .unwrap_or_default();
+            }
+        }
+        Some(open)
+    }
+
     // The project's tests have no result, although the review has one. An agent
     // may still have run them on other files or together with other commands.
     fn untested(&self) -> Option<Untested> {
-        // Other tests say nothing about the ones that a run takes away.
-        if let Some(command) = self.proofs.gone().first() {
-            return Some(Untested {
-                cause: Some("tests_unavailable"),
-                command: command.clone(),
-                reason: String::new(),
-                told: gone(self.proofs.gone()),
-            });
+        if let Some(lost) = self.lost() {
+            return Some(lost);
         }
         let Unrun { command, hindrance } = self.proofs.unrun()?;
         let mut results = self.proofs.results();
@@ -304,6 +338,15 @@ impl Review<'_> {
             told.push_str(&format!(" {reason}"));
         }
         let cause = self.no_command(&[]);
+        // Nothing changed that tests could look at.
+        if only_read && only_documents(self.run) {
+            return Some(Untested {
+                cause: None,
+                command: command.to_owned(),
+                reason: String::new(),
+                told: "문서만 바뀌어 테스트 결과 없이 확인했습니다.".into(),
+            });
+        }
         if cause == "permission_tests" {
             told.push_str(" 테스트·빌드 실행을 허용하면 확인할 수 있습니다.");
         }
@@ -351,8 +394,8 @@ impl Review<'_> {
             && self.step["browserProof"]["status"] != "observed"
         {
             ("unverified", "browser_check")
-        } else if !self.proofs.gone().is_empty() {
-            ("unverified", "tests_unavailable")
+        } else if let Some(cause) = self.lost().and_then(|lost| lost.cause) {
+            ("unverified", cause)
         } else if !missing.is_empty() && self.untested().is_some() {
             ("unverified", self.no_command(missing))
         } else {
@@ -362,6 +405,7 @@ impl Review<'_> {
 
     fn detail(&self, cause: &str, open: &[Value]) -> Option<String> {
         let stats = &self.step["reviewStats"];
+        let lost = self.lost().filter(|lost| lost.cause == Some(cause));
         let text = match cause {
             "source_changed" => {
                 let files = words(rows(&stats["changedFiles"]));
@@ -374,7 +418,7 @@ impl Review<'_> {
                 "읽을 수 없는 항목이 있어 검사 결과를 확인하지 못했습니다: {}",
                 stats["unreadable"].as_str()?
             ),
-            "tests_unavailable" if !self.proofs.gone().is_empty() => gone(self.proofs.gone()),
+            "tests_unavailable" | "timeout" if lost.is_some() => lost?.told,
             "tests_unavailable" | "timeout" => {
                 let Unrun { command, hindrance } = self.proofs.unrun()?;
                 let reason = &hindrance.as_ref()?.reason;
@@ -429,9 +473,16 @@ impl Review<'_> {
             "프로젝트 밖으로 연결된 항목은 비교하지 않았습니다",
             &words(rows(&self.step["reviewStats"]["outside"])),
         );
+        let lost = self.proofs.lost();
+        note("요청에 따라 없앤 프로젝트 검사", &lost.removed);
         if self.step["reviewStats"]["editsNotFound"] == true {
             let text = "검토자가 파일 수정 도구를 썼지만 바뀐 파일을 찾지 못했습니다. Git이 무시하는 파일과 프로젝트 밖은 비교하지 않습니다";
             notes.push(text.into());
+        }
+        for (old, new) in lost.replaced.iter().filter(|(_, new)| self.passed(new)) {
+            notes.push(format!(
+                "프로젝트 검사 명령이 {old}에서 {new}로 바뀌었습니다"
+            ));
         }
         let results = self.proofs.results().map(|(_, tally)| &tally.compared);
         notes.extend(before::notes(
@@ -493,9 +544,8 @@ impl Review<'_> {
         let wrong = |c: &Value| c["basis"] != "command";
         let defects = !findings.is_empty() || failed.iter().any(wrong);
         let (status, cause) = self.cause(defects, !failed.is_empty(), &missing);
-        if cause != "tests_unavailable" && !self.proofs.gone().is_empty() {
-            notes.push(gone(self.proofs.gone()));
-        }
+        let lost = self.lost().filter(|lost| lost.cause != Some(cause));
+        notes.extend(lost.map(|lost| lost.told));
         let mut open: Vec<_> = findings
             .iter()
             .enumerate()

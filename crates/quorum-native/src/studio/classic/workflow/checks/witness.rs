@@ -35,7 +35,7 @@ pub(crate) struct Witness {
 struct Scene {
     project: PathBuf,
     // The check that the user chose for the room, if there is one.
-    chosen: Option<String>,
+    run: Value,
     // The checkout when the attempt began, if somebody looked.
     began: Option<Arc<SourceState>>,
 }
@@ -68,7 +68,7 @@ impl Witness {
         Self {
             scene: Arc::new(Scene {
                 project: project.to_owned(),
-                chosen: run["verifyCommand"].as_str().map(str::to_owned),
+                run: run.clone(),
                 began: began.cloned(),
             }),
             commands: Default::default(),
@@ -132,7 +132,7 @@ impl Scene {
     /// The name of the check if this line runs it and nothing else.
     async fn project_check(&self, line: &str, cwd: PathBuf) -> Option<String> {
         let script = script_of(line)?;
-        let known = known_check(self.chosen.as_deref(), &self.project).await?;
+        let known = known_check(&self.run, &self.project).await?;
         let project = self.project.clone();
         let here = project_read(move || Ok(cwd.canonicalize().is_ok_and(|cwd| cwd == project)));
         (script.trim() == known && here.await == Ok(true)).then_some(known)
