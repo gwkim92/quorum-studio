@@ -178,7 +178,7 @@ test('목록이 닫혀 있으면 여는 단추가 해결하지 않은 세션의 
   assert.match(rule('.menu-count'), /position: absolute;/, '수가 나타나도 옆의 것을 밀지 않는다');
 });
 
-test('끝난 뒤 열어 보지 않은 세션은 굵은 이름과 점으로 알리고, 점의 뜻을 글로도 읽어 준다', () => {
+test('끝난 뒤 열어 보지 않은 세션은 점으로만 알리고, 점의 뜻을 글로도 읽어 준다', () => {
   const since = at(5);
   const { row, controller, state } = sidebar([
     room('fresh', { status: 'done', seen: false, updatedAt: at(9) }), room('read', { status: 'done', seen: true, updatedAt: at(9) }),
@@ -189,7 +189,11 @@ test('끝난 뒤 열어 보지 않은 세션은 굵은 이름과 점으로 알�
   assert.ok(row('fresh').querySelector('.unread-dot'));
   assert.match(row('fresh').querySelector('.sr-only').textContent, /새 결과/);
   assert.equal(row('read').classList.contains('is-read'), true);
-  assert.match(rule('.room-link:is(.is-open, .is-unread) .room-name'), /font-weight: 600;/);
+  // 다 굵으면 할 일이 있는 줄을 가려낼 수 없습니다. 굵은 이름은 '확인 필요'에 있는 줄뿐입니다.
+  assert.match(rule('.room-link.is-open .room-name'), /font-weight: 600;/);
+  assert.doesNotMatch(css, /is-unread[^{]*\{[^}]*font-weight/);
+  // 까닭의 길이가 달라도 점은 한 세로줄에 서고, 까닭보다 조용합니다.
+  assert.match(rule('.unread-dot'), /position: absolute;[^}]*left: 1px;[^}]*background: var\(--sidebar-muted\);/);
   controller.updateRoomSummary({ ...state.rooms.find(item => item.id === 'fresh'), seen: true });
   assert.deepEqual(marked(), []);
   assert.equal(row('fresh').querySelector('.unread-dot'), null);
@@ -345,7 +349,7 @@ test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메�
   assert.match(sidebarHtml.slice(sidebarHtml.indexOf('class="rooms-header"')), /^class="rooms-header">[\s\S]*?id="needs-you-filter"[^>]*aria-pressed="false"[^>]*hidden/);
   assert.match(rule('.sidebar-row, .room-link, .project-toggle'), /min-height: var\(--row-h\);/);
   assert.doesNotMatch(rule('.room-link[aria-current="page"]'), /accent/, '고른 줄은 초록이 아니라 무채색이다');
-  // 옅은 바탕만으로는(1.09:1) 고른 줄을 찾기 어려워 왼쪽 막대를 되살렸습니다. 굵기는 읽지 않음과 해결하지 않음의 것입니다.
+  // 옅은 바탕만으로는(1.09:1) 고른 줄을 찾기 어려워 왼쪽 막대를 되살렸습니다. 굵기는 '확인 필요'의 것입니다.
   assert.match(rule('.room-link[aria-current="page"]::before'), /width: 3px;[^}]*background: var\(--sidebar-ink\);/);
   assert.doesNotMatch(rule('.room-link[aria-current="page"]'), /font-weight/);
 });
