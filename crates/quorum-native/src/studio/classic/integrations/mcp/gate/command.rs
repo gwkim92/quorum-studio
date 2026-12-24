@@ -517,7 +517,7 @@ mod tests {
             ("rm -rf /tmp/x", Once::Outside),
             ("curl localhost", Once::Local),
             ("open index.html", Once::Local),
-            ("grep -rn password src", Once::Local),
+            ("gh issue create --title password", Once::Local),
         ] {
             assert_eq!(once(command), Some(reason), "{command}");
         }
@@ -736,8 +736,8 @@ mod tests {
             (long.as_str(), Refusal::TooLong),
             ("npm run bui\u{202e}ld", Refusal::Invisible),
             ("npm run build\u{200b}", Refusal::Invisible),
-            ("cat .env\u{200b}", Refusal::Forbidden),
-            ("git push origin main", Refusal::Forbidden),
+            ("sudo ls\u{200b}", Refusal::Forbidden),
+            ("npm publish", Refusal::Forbidden),
         ] {
             assert!(is_forbidden(command), "{command:?}");
             assert_eq!(why_forbidden(command), why, "{command:?}");
@@ -748,7 +748,7 @@ mod tests {
     fn a_word_does_not_hide_a_forbidden_command() {
         assert!(!is_forbidden("grep -rn password src"));
         assert!(!is_forbidden("npm test"));
-        for command in ["git push origin password", "cat .env", "sudo ls"] {
+        for command in ["npm publish password", "cat .env", "sudo ls"] {
             assert!(is_forbidden(command), "{command}");
         }
     }

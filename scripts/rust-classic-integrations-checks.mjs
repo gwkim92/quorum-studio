@@ -874,7 +874,7 @@ test('refused Codex requests end neither the turn nor the report and stay with t
   const f=fixture(t);
   fakeCodex(f.home,async({ask})=>{
     const network={networkApprovalContext:{host:'example.test',protocol:'https'}};
-    for(const [command,extra] of [['npm install lodash'],['npm view lodash',network],['git push origin main']]){
+    for(const [command,extra] of [['npm install lodash'],['npm view lodash',network],['npm publish']]){
       assert.deepEqual(await ask(command,extra),{decision:'decline'});
     }
     return {message:'설치하지 못한 항목을 보고합니다'};
@@ -892,7 +892,7 @@ test('refused Codex requests end neither the turn nor the report and stay with t
   assert.deepEqual(cards,['npm install lodash']);
   assert.ok(state.messages.some(m=>m.text?.includes('설치하지 못한 항목을 보고합니다')));
   assert.deepEqual(state.run.refusedRequests.map(r=>[r.request,r.reason]),
-    [['npm install lodash','user'],['npm view lodash','network'],['git push origin main','forbidden']]);
+    [['npm install lodash','user'],['npm view lodash','network'],['npm publish','forbidden']]);
   assert.ok(state.run.refusedRequests.every(r=>/[가-힣]/u.test(r.text)));
 });
 

@@ -280,14 +280,14 @@ check('text for a program that an allowed command has left running is asked abou
   const {ask, model, root} = await setup(t);
   const into = chars => ({name: 'write_stdin', arguments: ([started]) => ({session_id: Number(/session ID (\d+)/u.exec(started)?.[1]), chars, yield_time_ms: 500})});
   const calls = [command('/bin/sh', {tty: true, yield_time_ms: 500, sandbox_permissions: 'require_escalated', justification: '파일을 준비합니다.'}),
-    ...['no', 'yes', 'yes'].map(answer => into(`echo x >> ../${answer}.txt\n`)), into('git push\n'), into('\u0004')];
+    ...['no', 'yes', 'yes'].map(answer => into(`echo x >> ../${answer}.txt\n`)), into('npm publish\n'), into('\u0004')];
   const state = await ask({calls}, {mode: 'work', allow: card => !card.tool.includes('no.txt')});
   const typed = text => '실행 중인 프로그램에 입력: /bin/sh\n' + text;
   assert.deepEqual(state.cards.map(card => card.tool), ['/bin/sh',
     ...['no', 'yes', 'yes'].map(answer => typed(`echo x >> ../${answer}.txt[Enter]`)), typed('[Ctrl+D]')]);
   assert.ok(state.cards.every(card => card.rememberable === false));
   assert.deepEqual(state.run.refusedRequests.map(row => [row.reason, row.request]),
-    [['user', typed('echo x >> ../no.txt[Enter]')], ['forbidden', typed('git push[Enter]')]]);
+    [['user', typed('echo x >> ../no.txt[Enter]')], ['forbidden', typed('npm publish[Enter]')]]);
   assert.deepEqual(['no', 'yes'].map(answer => existsSync(join(root, `../${answer}.txt`))), [false, true]);
   assert.equal(readFileSync(join(root, '../yes.txt'), 'utf8'), 'x\nx\n');
   assert.match(model.first.outputs.at(-1), /exited with code 0/u);

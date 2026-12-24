@@ -125,14 +125,14 @@ mod tests {
     fn a_text_that_nobody_can_check_gets_no_card() {
         for (text, why) in [
             // Keys among the letters: the program reads something else.
-            ("git pusx\u{7f}h\n", Refusal::Invisible),
+            ("npm publisx\u{7f}h\n", Refusal::Invisible),
             ("npm i\u{1b}[D\u{1b}[Dx\n", Refusal::Invisible),
             ("cat no\t\n", Refusal::Invisible),
             ("echo \u{200b}\n", Refusal::Invisible),
-            ("git push\n", Refusal::Forbidden),
-            ("ls\rgit push\r", Refusal::Forbidden),
-            ("git\tpush\n", Refusal::Forbidden),
-            ("git push\u{7f}\n", Refusal::Forbidden),
+            ("npm publish\n", Refusal::Forbidden),
+            ("ls\rnpm publish\r", Refusal::Forbidden),
+            ("npm\tpublish\n", Refusal::Forbidden),
+            ("sudo ls\u{7f}\n", Refusal::Forbidden),
             ("", Refusal::Unreadable),
         ] {
             assert_eq!(refusal(&asked(text)), Some(why), "{text:?}");
@@ -141,8 +141,8 @@ mod tests {
         assert_eq!(refusal("npm test"), Some(Refusal::Unreadable));
         // The record still says what it was.
         for (text, shown) in [
-            ("git pusx\u{7f}h\n", "git pusx\\u{7f}h[Enter]"),
-            ("git\tpush\n", "git[Tab]push[Enter]"),
+            ("npm publisx\u{7f}h\n", "npm publisx\\u{7f}h[Enter]"),
+            ("npm\tpublish\n", "npm[Tab]publish[Enter]"),
         ] {
             let request = typed_request(&asked(text), None);
             assert_eq!(request, format!("{INPUT}\n{shown}"));

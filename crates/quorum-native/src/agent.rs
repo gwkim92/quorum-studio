@@ -3162,7 +3162,8 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
     #[tokio::test]
     async fn anti_reports_after_a_refusal_before_a_plan_with_later_stages_stops() {
         let fetch = json!({"kind":"fetch","title":"Fetch https://example.test"});
-        let push = json!({"kind":"execute","title":"Push","rawInput":{"CommandLine":"git push"}});
+        let publish =
+            json!({"kind":"execute","title":"Publish","rawInput":{"CommandLine":"npm publish"}});
         for (call, later, expected, reason, request) in [
             (
                 &fetch,
@@ -3178,7 +3179,7 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
                 "network",
                 "Fetch https://example.test",
             ),
-            (&push, true, Ok("report"), "forbidden", "git push"),
+            (&publish, true, Ok("report"), "forbidden", "npm publish"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();

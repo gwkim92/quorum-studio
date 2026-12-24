@@ -342,10 +342,12 @@ async fn a_command_that_only_names_a_secret_is_shown_even_with_full_access() {
     let root = dir.path().canonicalize().unwrap();
     let gate = Gate::test_related_workspace(&root, &root.join("related"), true);
     assert_eq!(gate.test_silent(INSTALL).await, Ok(true));
-    let (allowed, card) = gate.test_ask("grep -rn password src", true, false).await;
+    let (allowed, card) = gate
+        .test_ask("gh issue create --title password", true, false)
+        .await;
     assert_eq!(allowed, Ok(true));
     assert_eq!(card["onceReason"], "local-command");
-    for command in ["cat .env", "git push origin main", "sudo grep password x"] {
+    for command in ["cat .env", "npm publish", "sudo grep password x"] {
         let raw = json!({"command":command});
         assert_eq!(
             gate.test_command(&raw, command, &Value::Null).await,
@@ -368,7 +370,7 @@ async fn full_access_reads_a_typed_text_like_a_command() {
         for (text, card, stays) in [
             ("y", false, true),
             ("npm install", false, true),
-            ("grep -rn password src", true, false),
+            ("gh issue create --title password", true, false),
             ("open https://example.com", true, false),
             ("curl https://example.com", false, false),
         ] {

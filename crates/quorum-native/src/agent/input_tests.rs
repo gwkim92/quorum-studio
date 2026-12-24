@@ -136,7 +136,7 @@ async fn a_card_names_the_program_that_gets_the_text() {
         of("t1", "one", desk.types("y\n")),
         of("child", "one", desk.types("n\n")),
         of("t1", "two", desk.types("\u{4}")),
-        of("t1", "one", desk.types("git push\n")),
+        of("t1", "one", desk.types("npm publish\n")),
     ];
     let ((_, heard), shown) = tokio::join!(desk.turn(rows), async {
         let mut shown = Vec::new();
@@ -158,7 +158,7 @@ async fn a_card_names_the_program_that_gets_the_text() {
     let refused = desk.last_refusal();
     assert_eq!(
         refused["request"],
-        format!("{TITLE}: npm init\ngit push[Enter]")
+        format!("{TITLE}: npm init\nnpm publish[Enter]")
     );
 }
 
@@ -166,16 +166,16 @@ async fn a_card_names_the_program_that_gets_the_text() {
 async fn a_text_that_would_be_a_forbidden_command_gets_no_card() {
     let desk = Desk::new();
     for text in [
-        "git push origin main\n",
-        "git\tpush origin main\n",
+        "npm publish --tag next\n",
+        "npm\tpublish --tag next\n",
         "ls\nsudo ls\n",
-        "ls\rgit push\r",
+        "ls\rnpm publish\r",
         "cat .env\n",
     ] {
         assert_eq!(desk.refused(&desk.types(text)).await, "forbidden", "{text}");
     }
     // Keys that change a line hide what the program reads.
-    for text in ["git pusx\u{7f}h\n", "ls\u{1b}[D\u{1b}[Dx\n"] {
+    for text in ["npm publisx\u{7f}h\n", "ls\u{1b}[D\u{1b}[Dx\n"] {
         assert_eq!(desk.refused(&desk.types(text)).await, "invisible", "{text}");
     }
 }
