@@ -181,25 +181,30 @@ pub(crate) fn denied_agent_command(s: &str) -> bool {
     judge::refusal(s, false).is_some()
 }
 
+/// A shell takes every line for a command of its own, so the words of several
+/// lines are never one known command.
+fn is_one_line(command: &str) -> bool {
+    !command.contains(char::is_control)
+}
+
 /// Development servers that start without a question.
 fn known_server(command: &str) -> bool {
-    matches!(
-        command
-            .split_ascii_whitespace()
-            .collect::<Vec<_>>()
-            .as_slice(),
-        [
-            "npm" | "pnpm" | "yarn" | "bun",
-            "run",
-            "dev" | "preview" | "start"
-        ] | ["pnpm" | "yarn" | "bun", "dev" | "preview" | "start"]
-    )
+    let words: Vec<&str> = command.split_ascii_whitespace().collect();
+    is_one_line(command)
+        && matches!(
+            words.as_slice(),
+            [
+                "npm" | "pnpm" | "yarn" | "bun",
+                "run",
+                "dev" | "preview" | "start"
+            ] | ["pnpm" | "yarn" | "bun", "dev" | "preview" | "start"]
+        )
 }
 
 /// A known check that only names files of the project. A file of the project
 /// can be a link, so its target counts.
 pub(crate) fn is_automatic_check(command: &str, project: &Path) -> bool {
-    options::known_check(command) && options::stays_in(project, command)
+    is_one_line(command) && options::known_check(command) && options::stays_in(project, command)
 }
 
 fn safe_head_ref(s: &str) -> bool {
@@ -1709,6 +1714,25 @@ mod tests {
                 name
             ]
         );
+    }
+
+    #[test]
+    fn a_check_is_one_command_of_one_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let check = |command| is_automatic_check(command, tmp.path());
+        assert!(check("npm test") && known_server("npm run dev"));
+        for command in [
+            "npm test\nnode other.js",
+            "npm test\n\nother.js",
+            "npm test --\nother.sh",
+            "npm\ntest",
+            "npm test\tother.js",
+        ] {
+            assert!(!check(command), "{command:?}");
+        }
+        for command in ["npm run\ndev", "npm run dev\nnode other.js"] {
+            assert!(!known_server(command), "{command:?}");
+        }
     }
 
     #[test]
