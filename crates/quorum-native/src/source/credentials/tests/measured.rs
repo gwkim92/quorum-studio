@@ -119,6 +119,9 @@ pub(crate) fn measured() -> Vec<Measured> {
             "in a diff",
             format!("+  api_key = '''\n+    {token}\n+  '''"),
         ),
+        ("in a pair", format!("['x-api-key', '{token}']")),
+        ("in a pair of bytes", format!("(b'x-api-key', b'{token}')")),
+        ("in a cookie", format!("['Cookie', 'sid={token}; a=b']")),
         ("harmless setting", format!("API_KEY=\nBUILD_ID={token}")),
         (
             "harmless setting in a diff",

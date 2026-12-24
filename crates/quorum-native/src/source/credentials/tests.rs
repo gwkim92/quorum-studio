@@ -143,6 +143,14 @@ const FORMS: &[(&str, &str)] = &[
         "[\"password\",\n \"address1\"]",
     ),
     (
+        "(b'x-api-key', b'9f86d081884c7d65')",
+        "(b'x-api-key', b'required')",
+    ),
+    (
+        "['Cookie', 'theme=dark; sid=9f86d081884c7d65']",
+        "['Cookie', 'theme=dark; lang=ko']",
+    ),
+    (
         r#"{"name": "X-Api-Key", "value": "9f86d081884c7d65"}"#,
         r#"{"name": "X-Api-Key", "value": ""}"#,
     ),

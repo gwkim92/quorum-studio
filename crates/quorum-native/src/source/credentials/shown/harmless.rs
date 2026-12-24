@@ -246,6 +246,18 @@ pub(super) fn told(value: &str, next: &str) -> bool {
     small && plain(next) && (plain(value) || value.bytes().all(|c| c.is_ascii_digit()))
 }
 
+/// Whether the signs behind this text are the end of it: `Zm9vYmFyMTIzNA==`
+pub(super) fn filled_up(front: &str, behind: &str) -> bool {
+    let signs = !front.is_empty() && !behind.is_empty() && behind.bytes().all(|c| c == b'=');
+    signs || behind.is_empty() && front.len() >= 16 && made(front)
+}
+
+/// A digit or a sign, unlike the names of most things
+pub(super) fn marked(value: &str) -> bool {
+    let sign = |c: char| c.is_ascii_graphic() && !c.is_ascii_alphabetic();
+    value.contains(|c| sign(c) && !"-_.".contains(c))
+}
+
 /// Letters and digits in one word, unlike `sha256sum`
 pub(super) fn made(value: &str) -> bool {
     let has = |part: fn(&u8) -> bool| value.bytes().any(|c| part(&c));

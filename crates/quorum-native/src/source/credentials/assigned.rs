@@ -95,6 +95,11 @@ pub(super) fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
         let _ = rest.take("is ") || rest.take("was ");
     }
     let cookie = name.to_ascii_lowercase().ends_with("cookie");
+    if sign == Sign::Listed {
+        rest.unwrap();
+        // Each value of a cookie has a name of its own.
+        sign = if cookie { Sign::Assigned } else { sign };
+    }
     let places = || {
         let place = (!cookie).then_some(rest).into_iter();
         place.chain(rest.behind_equals(cookie))
@@ -194,6 +199,15 @@ impl<'a> Rest<'a> {
         let setting = name.is_ascii() && !name.contains(|c: char| c.is_ascii_lowercase());
         let given = setting || name.starts_with("--");
         apart.then_some(if given { Sign::Assigned } else { Sign::Told })
+    }
+
+    /// Goes to the quote in `Some("x")` or `b'x'`.
+    fn unwrap(&mut self) {
+        let end = reach(self.0).find(QUOTES).unwrap_or_default();
+        let front = self.0[..end].trim_end_matches('\\');
+        if below::wraps(front) {
+            self.0 = &self.0[front.len()..];
+        }
     }
 
     /// `"value": …` behind `"name": "TOKEN"`

@@ -105,6 +105,7 @@ pub(super) fn places(text: &str) -> Vec<Range<usize>> {
     let mut places: Vec<_> = login::in_addresses(text).collect();
     places.extend(login::in_options(text));
     places.extend(login::real_in_options(text));
+    let mut in_lists = Vec::new();
     let mut done = 0;
     for word in words(text) {
         if word.start < done {
@@ -117,7 +118,10 @@ pub(super) fn places(text: &str) -> Vec<Range<usize>> {
         }
         let found = values(text, &word);
         done = found.last().map_or(done, |at| at.end);
-        places.extend(found);
+        match is_listed(text, &word) {
+            true => in_lists.extend(found),
+            false => places.extend(found),
+        }
     }
     // And what looks like a secret in any other place
     for word in words(text) {
@@ -125,6 +129,8 @@ pub(super) fn places(text: &str) -> Vec<Range<usize>> {
         places.extend(found.map(|at| whole(text, at)));
     }
     places.extend(again(text, &places));
+    // Such a value can be a common word. Nobody looks for it in the rest.
+    places.extend(in_lists);
     places.extend(private_key::places(text));
     places
 }
@@ -205,6 +211,8 @@ enum Sign {
     Option,
     /// `NAME value`
     Setting,
+    /// `["name", "value"]`
+    Listed,
     /// "The name is value"
     Told,
 }
@@ -220,10 +228,17 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
     let mut at = At { text, at: end };
     at.skip(&['\\']);
     let quoted = at.skip(QUOTES) > 0;
+    let line = below::start_of_line(front);
+    let listed = is_listed(text, word);
     at.skip(&[']', '*', '?']);
     // `<password>x</password>`
     let tag = front.ends_with('<') && at.near().contains("</") && at.take(">");
-    let Some(sign) = tag.then_some(Sign::Equals).or_else(|| at.sign(&name)) else {
+    let sign = match () {
+        _ if tag => Some(Sign::Equals),
+        _ if listed => at.take(",").then_some(Sign::Listed),
+        _ => at.sign(&name),
+    };
+    let Some(sign) = sign else {
         return Vec::new();
     };
     // `"$TOKEN" next`
@@ -231,11 +246,11 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
         return Vec::new();
     }
     at.skip(BLANKS);
-    if name.to_ascii_lowercase().ends_with("cookie") && at.near().contains('=') {
-        return at.cookies();
+    let cookie = name.to_ascii_lowercase().ends_with("cookie");
+    if cookie && !listed && at.near().contains('=') {
+        return at.cookies(at.line());
     }
-    let line = below::start_of_line(front);
-    let assigned = matches!(sign, Sign::Equals | Sign::Colon | Sign::Arrow);
+    let assigned = listed || matches!(sign, Sign::Equals | Sign::Colon | Sign::Arrow);
     if let Some(lines) = at.block(line).filter(|_| assigned) {
         return lines;
     }
@@ -278,6 +293,12 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
     if slashes == 0 && quote.is_some_and(open) {
         return Vec::new();
     }
+    let inside = &at.rest()[..at.length(quote, slashes)];
+    // `Zm9vYmFyMTIzNA==` has no name.
+    let named = inside.trim_end_matches('=').contains('=');
+    if cookie && listed && quote.is_some() && named {
+        return at.cookies(inside);
+    }
     let start = at;
     if assigned && at.skip_scheme() {
         let list = at.line().trim_end();
@@ -292,9 +313,11 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
     if at.near().is_empty() {
         at = start;
     }
+    let schemed = listed && at.at > start.at;
     let value = Value {
         at,
         length: at.length(quote, slashes),
+        sign: if schemed { Sign::Equals } else { sign },
         bare: quote.is_none(),
         below,
         ..value
@@ -344,6 +367,8 @@ impl Value<'_> {
                 Sign::Compared => !self.bare,
                 Sign::Arrow => self.quoted || !self.bare,
                 Sign::Option => !value.starts_with('-'),
+                // It can be a list of names as well.
+                Sign::Listed => !self.bare && harmless::marked(value),
                 Sign::Told => harmless::made(value),
             }
     }
@@ -387,6 +412,17 @@ fn parsed(front: &str) -> bool {
     let front = front.trim_end_matches([' ', '"', '\'', '`']);
     let word = front.rsplit(|c: char| !c.is_ascii_alphabetic()).next();
     word.is_some_and(|word| PARSED.contains(&word.to_ascii_lowercase().as_str()))
+}
+
+/// Whether this word is the end of a name in quotes with a comma behind it.
+fn is_listed(text: &str, word: &Range<usize>) -> bool {
+    let rest = text[word.end..].trim_start_matches('\\');
+    let next = rest.trim_start_matches(QUOTES);
+    next.len() < rest.len() && next.starts_with(',') && {
+        let line = below::start_of_line(&text[..word.start]).unwrap_or_default();
+        let quote = line.rfind(QUOTES);
+        quote.is_some_and(|at| !line[at..].contains(char::is_whitespace))
+    }
 }
 
 /// Nothing but closing signs or a comment follows in this line.
@@ -466,20 +502,23 @@ impl<'a> At<'a> {
         (apart && !self.near().is_empty()).then_some(sign)
     }
 
-    /// `name=value; name=value`
-    fn cookies(self) -> Vec<Range<usize>> {
-        let line = self.line();
+    /// `name=value; name=value` in this text, which begins here
+    fn cookies(self, line: &str) -> Vec<Range<usize>> {
         let part = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
         let end = |c: char| c.is_whitespace() || c == ';' || c == ',' || QUOTES.contains(&c);
         let (mut places, mut next) = (Vec::new(), 0);
         while let Some(sign) = line[next..].find('=') {
-            let name = line[next..next + sign].rsplit(|c| !part(c)).next();
+            let front = &line[next..next + sign];
+            let name = front.rsplit(|c| !part(c)).next();
             let name = name.unwrap_or_default().to_ascii_lowercase();
-            let start = next + sign + 1;
-            let start = start + usize::from(line[start..].starts_with(QUOTES));
+            let sign = next + sign;
+            let start = sign + 1 + usize::from(line[sign + 1..].starts_with(QUOTES));
             next = start + line[start..].find(end).unwrap_or(line.len() - start);
             let value = &line[start..next];
-            if !ATTRIBUTES.contains(&name.as_str()) && !harmless::refers(value) {
+            let whole = front.rsplit(end).next().unwrap_or_default();
+            if harmless::filled_up(whole, value) {
+                places.push(self.at + sign - whole.len()..self.at + next);
+            } else if !ATTRIBUTES.contains(&name.as_str()) && !harmless::refers(value) {
                 places.push(self.at + start..self.at + next);
             }
         }
