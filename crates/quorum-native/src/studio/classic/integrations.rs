@@ -47,10 +47,17 @@ fn unseen(c: char) -> bool {
         || c.is_whitespace() && c != ' '
         || matches!(
             c,
+            // Default_Ignorable_Code_Point and the separators.
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
                 | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
-                | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}'
+                | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
+                // The other format characters.
+                | '\u{600}'..='\u{605}' | '\u{6dd}' | '\u{70f}' | '\u{890}' | '\u{891}'
+                | '\u{8e2}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
+                // An empty picture.
+                | '\u{2800}' | '\u{16fe4}' | '\u{1d159}'
         )
 }
 
@@ -117,3 +124,56 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
 }
 
 pub(crate) use sharing::{remote_request, restore_sharing};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unicode 17: every character with the property
+    /// Default_Ignorable_Code_Point and of the category Cf, the separators of
+    /// lines and paragraphs, and three with an empty picture.
+    const UNSEEN: [(u32, u32); 30] = [
+        (0xad, 0xad),
+        (0x34f, 0x34f),
+        (0x600, 0x605),
+        (0x61c, 0x61c),
+        (0x6dd, 0x6dd),
+        (0x70f, 0x70f),
+        (0x890, 0x891),
+        (0x8e2, 0x8e2),
+        (0x115f, 0x1160),
+        (0x17b4, 0x17b5),
+        (0x180b, 0x180f),
+        (0x200b, 0x200f),
+        (0x2028, 0x202e),
+        (0x2060, 0x206f),
+        (0x2800, 0x2800),
+        (0x3164, 0x3164),
+        (0xfe00, 0xfe0f),
+        (0xfeff, 0xfeff),
+        (0xffa0, 0xffa0),
+        (0xfff0, 0xfffb),
+        (0x110bd, 0x110bd),
+        (0x110cd, 0x110cd),
+        (0x13430, 0x1343f),
+        (0x16fe4, 0x16fe4),
+        (0x1bca0, 0x1bca3),
+        (0x1d159, 0x1d159),
+        (0x1d173, 0x1d17a),
+        (0xe0000, 0xe0fff),
+        (0x7f, 0xa0),
+        (0x3000, 0x3000),
+    ];
+
+    #[test]
+    fn a_card_spells_out_every_character_that_nobody_sees() {
+        for (first, last) in UNSEEN {
+            for code in first..=last {
+                let text = format!("a{}b", char::from_u32(code).unwrap());
+                assert_eq!(spelled_out(&text), format!("a\\u{{{code:x}}}b"));
+            }
+        }
+        let seen = "npm run build\n\tgrep 한글 \u{1112}\u{1161} é e\u{301} 日本 ٠ ⠁ ✓ 🙂 𝄞";
+        assert_eq!(spelled_out(seen), seen);
+    }
+}
