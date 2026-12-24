@@ -1,5 +1,6 @@
 // 변경 보기: 실행 하나가 바꾼 파일이나 커밋하지 않은 파일을 모두 이어서 보입니다.
 // 무엇을 보일지(모델)와 누르면 무엇을 할지는 app.js가 정하고, 여기서는 그리고 차례대로 불러옵니다.
+// 짝지은 기기에서는 파일 하나를 읽을 때마다 Mac이 묻습니다. 그때(on.asks)는 스스로 읽지 않고 '내용 보기'를 누른 파일만 하나씩 읽습니다.
 import { changeLabel, copyDiff, countNodes, diffBody, diffDisplayLines, hasDiff } from './diff.js';
 import { commitMax, isTestFilePath } from './diff-review-ui.js';
 import { panelWidths, splitPath } from './layout-rules.js';
@@ -39,7 +40,7 @@ export function runFiles(run, record = []) {
 
 // 커밋하지 않은 파일입니다. 호스트는 줄 수를 알려 주지 않으므로 내용을 불러온 뒤에 셉니다. 내용을 보일 수 없는 파일(.env 등)은 까닭과 함께 끝에 둡니다.
 export function openFiles({ files = [], leftOut = [] }) {
-  return [files, leftOut].flatMap(list => orderFiles(list.map(file => ({ path: file.path, label: file.label || plainLabel(changeLabel(file)), uncounted: true }))));
+  return [files, leftOut].flatMap(list => orderFiles(list.map(file => ({ path: file.path, label: file.label || plainLabel(changeLabel(file)), uncounted: true, ...(file.stamp && { stamp: file.stamp }) }))));
 }
 
 const fileName = path => String(path).split('/').at(-1);
@@ -168,8 +169,9 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     title.textContent = model.title;
     redraw('state', [model.state, model.done], $('changes-state'), () => $('changes-state').replaceChildren(...(model.done ? [icon('check')] : []), ...(model.state ? [node('span', '', model.state)] : [])));
     $('changes-state').hidden = !model.state;
-    $('changes-line').textContent = model.line || '';
-    $('changes-line').hidden = !model.line;
+    const line = saying || model.line || '';
+    if ($('changes-line').textContent !== line) $('changes-line').textContent = line;
+    $('changes-line').hidden = !line;
     redraw('actions', [model.key, model.actions], $('changes-actions'), () => $('changes-actions').replaceChildren(...model.actions.map(actionButton)));
     redraw('scopes', model.scopes, $('changes-scopes'), () => {
       $('changes-scopes').replaceChildren(...model.scopes.map(({ id, label, pressed }) => {
@@ -184,6 +186,13 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     $('changes-note').textContent = model.note || '';
     $('changes-note').hidden = !model.note;
     for (const element of [$('changes-wrap'), $('changes-more'), expandButton]) element.hidden = !model.files.length;
+  }
+
+  // 누른 일이 무엇을 기다리는지 제목 아래에 잠시 적습니다. 빈 글이면 제자리의 한 줄로 돌아갑니다.
+  let saying = '';
+  function say(text) {
+    saying = text;
+    drawBar();
   }
 
   // 휴대폰에서는 되돌리기가 커밋 옆이 아니라 이 목록 안에 있습니다. 줄바꿈도 여기서 켜고 끕니다.
@@ -307,8 +316,9 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   // -------------------------------------------------------------------------------------------
   // 파일마다의 변경 내용: 보이는 곳에서 600px 안으로 들어오면 불러오고, 한꺼번에 셋까지만 부릅니다.
 
+  const asks = () => Boolean(on.asks?.());
   const near = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
-    for (const { isIntersecting, target } of entries) if (isIntersecting) want(target.dataset.path);
+    for (const { isIntersecting, target } of entries) if (isIntersecting && !asks()) want(target.dataset.path);
   }, { root: body, rootMargin: '600px 0px' }) : null;
 
   function want(path) {
@@ -319,7 +329,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   }
 
   function loadNext() {
-    while (loading < loadsAtOnce) {
+    while (loading < (asks() ? 1 : loadsAtOnce)) {
       const next = model.files.map(file => parts.get(file.path)).find(part => part?.wanted && part.state !== 'loading');
       if (!next) return;
       load(next);
@@ -330,14 +340,16 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     const { key } = model;
     part.wanted = false;
     part.state = 'loading';
+    part.stamp = part.file.stamp;
     loading += 1;
-    if (!part.result) showText(part, '변경 내용을 불러오는 중입니다.', true);
-    const result = await on.load(part.file.path).catch(() => null);
+    if (!part.result) showText(part, asks() ? 'Mac에서 허용을 기다리는 중입니다.' : '변경 내용을 불러오는 중입니다.', true);
+    let refused = '';
+    const result = await on.load(part.file.path).catch(error => { refused = error.message; });
     loading -= 1;
     if (parts.get(part.file.path) === part && model.key === key) {
       part.state = 'shown';
       if (result) show(part, result);
-      else if (!part.result) showFailure(part);
+      else if (!part.result) showFailure(part, refused);
       if (aim) align(aim);
     }
     loadNext();
@@ -348,13 +360,22 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     part.content.replaceChildren(node('p', 'diff-empty field-hint', text));
   }
 
-  function showFailure(part) {
-    showText(part, '이 파일의 변경 내용을 불러오지 못했습니다.');
-    part.content.append(button('quiet-button diff-reload', '다시 불러오기', () => {
+  // 누르면 그 파일을 읽습니다. 앞에 누른 파일이 Mac의 답을 기다리는 동안에는 차례를 기다립니다.
+  function offer(part, text, label) {
+    part.section.classList.remove('is-loading');
+    part.content.replaceChildren(...(text ? [node('p', 'diff-empty field-hint', text)] : []), button('quiet-button diff-reload', label, () => {
       part.head.focus({ preventScroll: true });
       part.state = '';
+      if (asks() && loading) showText(part, '앞 파일을 연 뒤 이어서 Mac에 묻습니다.', true);
       want(part.file.path);
     }));
+  }
+  const showFailure = (part, reason) => (asks() ? offer(part, reason || 'Mac에서 허용하지 않아 내용을 열지 못했습니다.', '다시 묻기')
+    : offer(part, '이 파일의 변경 내용을 불러오지 못했습니다.', '다시 불러오기'));
+  function close(part, text = '') {
+    Object.assign(part, { state: '', wanted: false, result: null, signature: '' });
+    offer(part, text, '내용 보기');
+    drawHead(part);
   }
 
   // 새로 읽은 내용이 같거나 의견을 쓰는 중이면 화면을 그대로 둡니다.
@@ -417,8 +438,11 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       if (event.newState === 'open') fillMenu(actions, fileActions(part, actions), file.path);
     });
     parts.set(file.path, part);
-    showText(part, '변경 내용을 불러오는 중입니다.', true);
-    near?.observe(section);
+    if (asks()) close(part);
+    else {
+      showText(part, '변경 내용을 불러오는 중입니다.', true);
+      near?.observe(section);
+    }
     return part;
   }
 
@@ -442,30 +466,36 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       part.file = file;
       drawHead(part);
       if (diffs.children[at] !== part.section) diffs.insertBefore(part.section, diffs.children[at] || null);
-      if (!near) want(file.path);
+      if (!near && !asks()) want(file.path);
     });
   }
 
   // 되돌리거나 커밋해서 달라졌을 수 있는 내용만 조용히 다시 읽습니다.
-  function refresh() {
+  // 물어야 읽을 수 있는 기기에서는 다시 읽지 않습니다. 그사이 바뀐 파일은 지난 내용을 치우고 다시 열게 합니다.
+  function refresh(before) {
     for (const part of parts.values()) {
       if (part.state !== 'shown' && part.state !== 'loading') continue;
+      if (asks()) {
+        if (part.state === 'shown' && (part.stamp !== part.file.stamp || before.undoing !== model.undoing)) close(part, '내용을 연 뒤에 파일이 바뀌었습니다.');
+        continue;
+      }
       part.wanted = true;
       if (part.state === 'shown') part.state = 'stale';
     }
     loadNext();
   }
 
-  // 모델: { key, title, line, state, note, files, actions, scopes, info, revision }
-  // line은 제목 아래 한 줄, state는 커밋 버튼 자리에 적는 말(done이면 커밋을 마친 것)입니다.
+  // 모델: { key, title, line, state, note, files, actions, scopes, info, undoing, revision }
+  // line은 제목 아래 한 줄, state는 커밋 버튼 자리에 적는 말(done이면 커밋을 마친 것), undoing은 되돌린 상태를 나타내는 값입니다.
   function render(next) {
     const moved = next.key !== model.key;
+    const before = model;
     const changed = !moved && next.revision !== model.revision;
     model = next;
     if (moved) {
       drawn = {};
       aim = '';
-      alert.textContent = '';
+      alert.textContent = saying = '';
       for (const part of parts.values()) part.section.remove();
       parts.clear();
       near?.disconnect();
@@ -478,7 +508,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     drawFiles();
     drawList();
     drawTotals();
-    if (changed) refresh();
+    if (changed) refresh(before);
   }
 
   // -------------------------------------------------------------------------------------------
@@ -513,5 +543,5 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   dialog.addEventListener('close', collapse);
   expandButton.addEventListener('click', () => (view.parentElement === home ? expand() : collapse()));
 
-  return { render, go, focusTitle, collapse, keepFocus, showInfo: () => setInfo(true), shows: key => model.key === key, hasFiles: () => model.files.length > 0 };
+  return { render, say, go, focusTitle, collapse, keepFocus, showInfo: () => setInfo(true), shows: key => model.key === key, hasFiles: () => model.files.length > 0 };
 }

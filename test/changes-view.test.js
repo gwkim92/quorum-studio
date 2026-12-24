@@ -156,6 +156,20 @@ test('머리 줄은 파일 수와 줄 수, 커밋할 수를 말하고, 휴대폰
   assert.equal($('changes-counts').textContent, '−4', '0줄은 적지 않는다');
 });
 
+test('누른 일이 Mac의 답을 기다리는 동안에는 제목 아래에 그렇게 적고, 끝나면 원래 글로 돌아간다', t => {
+  const { ui, $ } = mount(t);
+  const model = modelOf([row('src/a.js')], { line: '3개 중 2개 커밋 가능 · 1개 확인 필요' });
+  ui.render(model);
+  ui.say('Mac에서 허용을 기다리는 중입니다.');
+  ui.render(model);
+  assert.equal($('changes-line').textContent, 'Mac에서 허용을 기다리는 중입니다.');
+  ui.say('');
+  assert.equal($('changes-line').textContent, model.line);
+  ui.say('Mac에서 허용을 기다리는 중입니다.');
+  ui.render({ ...model, key: 'r:b', line: '' });
+  assert.equal($('changes-line').hidden, true, '다른 실행의 화면에 남지 않는다');
+});
+
 // 커밋한 뒤 되돌리기가 커밋 버튼이 있던 자리로 밀려와, 같은 곳을 두 번 누르면 방금 한 일을 되돌리게 됐습니다.
 test('제목 아래 한 줄은 할 말이 있을 때만 있고, 커밋함은 커밋 버튼이 있던 자리에 온다', t => {
   const { ui, $ } = mount(t);
@@ -215,6 +229,40 @@ test('파일이 셋보다 많으면 셋과 나머지 수를 보이고, 목록은
   assert.equal(at(), rows[11]);
   await rows[11].click();
   assert.equal(at(), heads()[11].querySelector('.file-diff-name'), '고르면 그 파일의 머리로 간다');
+});
+
+// 짝지은 기기에서는 파일 하나를 읽을 때마다 Mac에 확인 창이 뜹니다. 화면을 여는 것만으로 파일 수만큼 물었습니다.
+test('짝지은 기기에서는 내용 보기를 누른 파일만, 하나씩 불러온다', async t => {
+  const answers = [];
+  const { ui, calls, near, heads } = mount(t, { asks: () => true, load: path => new Promise((resolve, reject) => { answers.push({ done: () => resolve(patch(path)), refuse: () => reject(Error('Mac에서 허용하지 않았습니다.')) }); }) });
+  const files = ['a', 'b', 'c'].map(name => row(`src/${name}.js`, { stamp: '1' }));
+  ui.render(modelOf(files));
+  await settled();
+  assert.deepEqual([calls, near.length], [[], 0], '여는 것만으로는 아무것도 묻지 않는다');
+  const ask = index => heads()[index].querySelector('.diff-reload');
+  assert.deepEqual([ask(0).textContent, heads()[0].querySelectorAll('.diff-stat').length], ['내용 보기', 2]);
+  await ask(0).click();
+  await ask(1).click();
+  assert.deepEqual(calls, [['load', 'src/a.js']], '답을 기다리는 동안 다음 것을 묻지 않는다');
+  assert.match(heads()[0].textContent, /Mac에서 허용을 기다리는 중입니다/u);
+  assert.match(heads()[1].textContent, /앞 파일을 연 뒤 이어서 Mac에 묻습니다/u);
+  answers[0].done();
+  await settled();
+  assert.match(heads()[0].textContent, /new/u);
+  assert.deepEqual(calls.at(-1), ['load', 'src/b.js']);
+  answers[1].refuse();
+  await settled();
+  assert.match(heads()[1].textContent, /Mac에서 허용하지 않았습니다\./u);
+  assert.equal(ask(1).textContent, '다시 묻기');
+  assert.equal(ask(2).textContent, '내용 보기');
+  ui.render(modelOf(files, { revision: '2' }));
+  await settled();
+  assert.equal(calls.length, 2, '커밋하거나 새로 고쳐도 다시 묻지 않는다');
+  assert.match(heads()[0].textContent, /new/u);
+  ui.render(modelOf(files.map(file => ({ ...file, stamp: '2' })), { revision: '3' }));
+  assert.equal(calls.length, 2);
+  assert.match(heads()[0].textContent, /내용을 연 뒤에 파일이 바뀌었습니다/u, '지난 내용을 지금 것처럼 두지 않는다');
+  assert.equal(ask(0).textContent, '내용 보기');
 });
 
 test('크게 보기는 같은 화면을 창으로 옮기고, 닫으면 그대로 돌아와 누른 버튼에 초점을 둔다', async t => {

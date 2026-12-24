@@ -39,7 +39,7 @@ function appWith(t, room, extra = {}) {
     sendRequest: async (path, body) => { calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path, body) ?? { ok: true, runId: 'next' }; }, stream: undefined,
     saveRoomSettings: async patch => { calls.push(['settings', patch]); Object.assign(context.room, patch); return { ok: true }; },
     openModal: dialog => { dialog.open = true; }, fetchGitInfo: async id => calls.push(['git', id]),
-    render() {}, renderComposer() {}, showAppToast: toast => calls.push(['toast', toast]),
+    render() {}, renderComposer() {}, showAppToast: toast => calls.push(['toast', toast]), hideAppToast: () => calls.push(['toast', null]),
     draw(part, paint) { try { paint(); } catch { calls.push(['fault', part]); } },
     ...extra.context,
   };
@@ -291,14 +291,16 @@ test('따로 보관한 결과는 카드와 실행 기록에서 다시 부르거�
 test('원격 접속의 변경 보기에도 Mac에서만 되는 버튼을 두지 않고, 버튼이 없어도 안내는 보인다', t => {
   const { context } = appWith(t, roomOf({ run: null }), { context: { studioPage: true, gitInfo: { isGit: true, changedCount: 0, files: [] } } });
   withChanges(context);
+  const asks = '파일 내용은 하나씩 열 수 있습니다. 열 때마다 Mac에서 허용해야 합니다.';
   const panel = (run, savedTrees = []) => {
     context.room = roomOf({ run: null, history: [run], savedTrees });
     const model = context.changesModel(run);
-    return [labels(model), model.note];
+    if (context.studioPage) assert.ok(model.note.startsWith(asks), '무엇을 누르면 Mac이 묻는지 먼저 말한다');
+    return [labels(model), model.note.replace(asks, '').trim()];
   };
   const run = { id: 'a', lineageId: 'a', status: 'done', mode: 'work', checkpoint: { id: 'c' }, changes: changed };
   assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 0 } }), [['되돌리기'], '']);
-  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 1 } }), [['되돌리기', '되돌리기 취소'], '']);
+  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 1 } }), [['되돌리기', '되돌리기 취소'], '되돌린 파일 1개는 목록에 없습니다.'], '기록을 읽으려면 Mac이 물어야 하므로 수만 말한다');
   assert.deepEqual(panel(run), [[], '되돌리기는 Mac에서 할 수 있습니다.'], '실행 전체를 되돌리는 호스트');
   const saved = [{ id: 'w', runId: 'a', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy' }] }];
   assert.deepEqual(panel({ id: 'a', status: 'error', copy: 'kept', worktree: '/data/a', changes: changed }, saved), [[], '작업 사본 · /data/a 반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
@@ -838,6 +840,25 @@ test('커밋을 기다리는 사이 다른 세션으로 가면 결과는 처음 
   done.reject(Error('커밋 훅이 거절했습니다.'));
   await failing;
   assert.deepEqual(plain(calls.at(-1)), ['toast', { kind: 'error', title: '커밋하지 못했습니다', body: '커밋 훅이 거절했습니다.' }]);
+});
+
+// 짝지은 기기에서는 내용이나 기록을 읽을 때마다 Mac에 확인 창이 뜹니다. 화면을 여는 것만으로 여러 번 물었습니다.
+test('짝지은 기기는 누르기 전에는 Mac이 물어야 하는 것을 읽지 않는다', async t => {
+  const files = ['src/cart.js', 'docs/memo.md'].map(path => ({ path, before: '', after: ' M' }));
+  const run = work({ changes: { kind: 'git', files }, undo: { files: 2, maybeMine: 1, undone: 0 } });
+  const { context, calls, on, model } = changesApp(t, run, { context: { studioPage: true }, reply: path => (path.endsWith('/git-workflow') ? { files } : { files: [{ path: 'src/cart.js' }, { path: 'docs/memo.md', maybeMine: true }] }) });
+  context.gitInfo = { isGit: true, changedCount: 2, files };
+  assert.equal(on.asks(), true);
+  assert.deepEqual([labels(model()), model().line], [['되돌리기', '파일 1개 커밋*'], '2개 중 1개 커밋 가능 · 1개 확인 필요'], '어느 파일인지는 몰라도 몇 개인지는 안다');
+  await settled();
+  assert.deepEqual(calls, []);
+  await context.openCommit(run);
+  assert.deepEqual(plain(calls.map(([path, body]) => (path === 'toast' ? body?.title ?? null : path))),
+    ['/api/rooms/r/git-workflow', '/api/rooms/r/rollback?runId=a', 'Mac에서 허용을 기다리는 중입니다', null], '커밋을 눌러야 묻고, 기다리는 동안 무엇을 기다리는지 말한다');
+  run.undo.maybeMine = 0;
+  calls.length = 0;
+  await context.openCommit(run);
+  assert.deepEqual(plain(calls.map(([path]) => path)), ['/api/rooms/r/git-workflow'], '물을 까닭이 없으면 묻지 않는다');
 });
 
 // 새 이름만 되돌리면 새 파일은 지워지고 옛 파일은 돌아오지 않아, 프로젝트에서 내용이 사라졌습니다.

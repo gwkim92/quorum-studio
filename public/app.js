@@ -1450,7 +1450,18 @@ function showRunChanges(run, path) {
 
 const stampsOf = ({ files = [], leftOut = [] }) => new Map([...files, ...leftOut].map(file => [file.path, file.stamp ?? null]));
 const pickFiles = createFilePicker({ node, button, openModal, commandKey, canType: () => !touchScreen.matches });
-const undoRecord = (run, roomId = room.id) => api(route(roomId) + '/rollback?' + new URLSearchParams({ runId: run.id }));
+const macWait = 'Mac에서 허용을 기다리는 중입니다';
+// 짝지은 기기에서는 이 기록도 Mac이 허용해야 옵니다. 창이 열리기까지 무엇을 기다리는지 말합니다.
+async function undoRecord(run, roomId = room.id) {
+  const record = api(route(roomId) + '/rollback?' + new URLSearchParams({ runId: run.id }));
+  if (!studioPage) return record;
+  const about = '이 실행이 바꾼 파일의 목록을 보내도 되는지 Mac이 묻고 있습니다.';
+  // 휴대폰에서는 변경 보기가 대화의 알림을 가립니다.
+  const covered = Boolean(readingChanges);
+  if (covered) changesUi.say(macWait + '. ' + about);
+  else showAppToast({ state: 'idle', title: macWait, body: about, stay: true });
+  return record.finally(() => (covered ? changesUi.say('') : hideAppToast()));
+}
 const stillIn = roomId => room?.id === roomId;
 // 답을 기다리는 사이 다른 세션을 눌렀으면(아직 읽는 중이어도) 창을 띄우지 않습니다. 그 창에서 한 일은 지금 보이는 세션의 일로 읽힙니다.
 function stayed() {
@@ -1475,7 +1486,7 @@ async function openUndo(run, opener) {
   if (!here()) return;
   const choice = undoChoices(record, { committed: committedAs(run) });
   if (!choice.groups.some(group => group.files.length)) throw Error('되돌릴 파일이 남아 있지 않습니다.');
-  pickFiles({ ...choice, act: ({ files }) => restoreRunFiles(run, files, { roomId }), closed, lost: lostIn('되돌리지 못했습니다') });
+  pickFiles({ ...choice, ...(studioPage && { busy: macWait + '…' }), act: ({ files }) => restoreRunFiles(run, files, { roomId }), closed, lost: lostIn('되돌리지 못했습니다') });
 }
 
 async function redoRun(run) {
@@ -1536,7 +1547,7 @@ async function openCommit(run, opener) {
   let stamps = stampsOf(found);
   // 보던 목록이 낡았으면 창 뒤의 화면도 새로 읽습니다.
   if (shown && (shown.size !== stamps.size || [...stamps].some(([path, stamp]) => shown.get(path) !== stamp))) fetchGitInfo(roomId);
-  pickFiles({ ...commitChoices(found, about || { shown }), closed, lost: lostIn('커밋하지 못했습니다'), async act({ files, message }) {
+  pickFiles({ ...commitChoices(found, about || { shown }), ...(studioPage && { busy: macWait + '…' }), closed, lost: lostIn('커밋하지 못했습니다'), async act({ files, message }) {
     let reply;
     try {
       reply = await api(route(roomId) + '/git-commit', { message, files, ...(found.stamped && { stamps: files.map(path => stamps.get(path) ?? null) }) });
@@ -4456,6 +4467,7 @@ const changesUi = createChangesView({
   $, node, button, icon: svgIcon, openModal,
   on: {
     load: path => fileDiff(changesRun(), path),
+    asks: () => studioPage,
     note: result => diffNote(changesRun(), result),
     fileActions: (file, result) => fileActions(changesRun(), file, result),
     act: (id, opener) => changeActs(id, changesRun(), opener),
@@ -4594,11 +4606,14 @@ function changesModel(run) {
   const { actions, macText } = changeActions(run, standing);
   const chosen = shownRun();
   const copy = run && isElsewhere(run) ? '작업 사본 · ' + run.worktree : '';
+  const { undone = 0 } = run?.undo || {};
   const summary = files.length ? changesSummary(run, standing, { ...found, total: count }) : {};
   const notes = files.length ? [
     secret && !/비밀 파일/u.test(summary.line) && `비밀 정보가 들어 있을 수 있는 파일 ${secret}개는 목록에 없습니다.`,
     missing > secret && `그 밖의 파일 ${missing - secret}개는 목록에 없습니다.`,
     standing.earlier && !standing.later.size && !running() && `파일 ${standing.earlier}개에는 이 실행 전부터 커밋하지 않은 변경이 있어 커밋하면 함께 들어갑니다. 합친 내용은 ‘커밋 안 한 파일’에서 볼 수 있습니다.`,
+    studioPage && '파일 내용은 하나씩 열 수 있습니다. 열 때마다 Mac에서 허용해야 합니다.',
+    studioPage && undone && `되돌린 파일 ${undone}개는 목록에 없습니다.`,
   ] : [run ? noChangesText(run) : '커밋하지 않은 변경이 없습니다.'];
   return {
     key: room.id + ':' + (run?.id || ''),
@@ -4610,6 +4625,7 @@ function changesModel(run) {
       { id: 'run', label: `이 실행 ${run ? count : filesOf(chosen, recordOf(chosen)).count}`, pressed: Boolean(run) },
       { id: 'all', label: `커밋 안 한 파일 ${uncommittedCount(gitInfo)}`, pressed: !run },
     ] : [],
+    undoing: undone,
     revision: JSON.stringify([run?.undo, gitMark(), diffReviewUi.getComments(room.id).length]),
   };
 }
