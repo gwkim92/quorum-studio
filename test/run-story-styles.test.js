@@ -56,6 +56,17 @@ test('일하는 동안 잠긴 버튼의 글자도 두 테마에서 4.5:1을 넘�
   }
 });
 
+// 기본 동작은 34px, 옆의 다른 버튼은 28px이었습니다(휴대폰에서는 44px과 40px).
+test('카드 안에 나란히 선 버튼은 높이가 같다', () => {
+  const wide = [...css.matchAll(/@media \(min-width: 621px\) \{\n([\s\S]*?)\n\}\n/gu)].map(([, body]) => body).join('\n');
+  const row = style(wide, ':is(.run-card-actions, .inline-plan-actions, .task-recovery-actions):has(> :is(.primary, .secondary)) > button');
+  assert.equal(row['min-height'], 'var(--field-h)', '눈금의 버튼 높이를 쓴다');
+  const size = name => parseFloat(tokens(':root {')(/^var\(--([a-z\d-]+)\)$/u.exec(name)[1]));
+  const text = parseFloat(style(story, '.run-card')['line-height']);
+  assert.ok(text + 2 * size(row['padding-block']) + 2 <= size(row['min-height']), '글과 여백이 그 높이를 넘지 않아야 버튼마다 달라지지 않는다');
+  assert.equal(style(phone, '.run-card-actions:has(> .primary) > button')['min-height'], 'var(--touch-h)');
+});
+
 test('결과 카드의 파일 줄에서 바뀐 줄 수는 긴 경로 옆에서도 꺾이지 않는다', () => {
   const { flex, 'white-space': wrap } = style(story, '.run-card .diff-stat');
   assert.deepEqual([flex, wrap], ['none', 'nowrap']);
