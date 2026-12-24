@@ -237,3 +237,7 @@ test('폭과 접는 기준은 스크립트와 styles.css가 같은 값을 쓴다
   assert.ok(css.includes(`@container changes (min-width: ${filesBeside}px) {`));
   assert.match(css.slice(css.indexOf(`@media (max-width: ${changesNarrow}px) {\n  .changes-bar`)), /#changes-files-toggle \{ display: flex;/);
 });
+
+test('패널이 대화를 덮으면 대화의 변경 표시가 그 위로 비치지 않는다', () => {
+  assert.ok(css.includes(':is(.show-inspector, .show-rooms) .chat-diff-rail { z-index: auto; }'));
+});

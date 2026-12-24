@@ -400,6 +400,8 @@ body.panel-over .inspector { display: none; position: fixed; inset: 0 0 0 auto; 
 body.panel-over.show-inspector .inspector { display: flex; }
 body.panel-over .inspector-resizer { display: none; }
 :is(.show-inspector, .show-rooms) .scrim { display: block; position: fixed; inset: 0; z-index: 1; background: rgba(7, 10, 15, 0.52); }
+/* 대화 왼쪽의 변경 표시가 덮인 화면과 패널 위로 비치지 않게 합니다. */
+:is(.show-inspector, .show-rooms) .chat-diff-rail { z-index: auto; }
 body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; align-items: center; justify-content: center; }
 
 /* Left Navigation Rail */
