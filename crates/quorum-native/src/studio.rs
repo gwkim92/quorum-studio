@@ -824,14 +824,16 @@ impl Studio {
                 }
                 input["nativeMedia"] = json!(attachments);
                 r["messages"].as_array_mut().unwrap().push(input);
-                let mut run = json!({"batch":uuid(),"steps":plan,"isolated":isolated,"automatic":automatic,"discover":discover,"pool":pool,"profiles":profiles,"remote":device.is_some(),"text":text,"requiresEdit":write,"attachments":attachments,
+                let mut run = json!({"batch":uuid(),"steps":plan,"isolated":isolated,"automatic":automatic,"discover":discover,"pool":pool,"profiles":profiles,"remote":device.is_some(),"text":text,"write":write,"requiresEdit":write,"attachments":attachments,
                     "routeByHistory":discover && r["nativeSmartRouting"] != false});
+                let earlier = r["nativeRun"].clone();
                 kept::make_way(r, &mut run, write)?;
                 r["nativeRun"] = run;
                 if let Origin::Schedule(job) = origin {
                     r["nativeRun"]["automationId"] = json!(job);
                     automation::configure_run(r, job)?;
                 }
+                classic::workflow::leave_open(r, earlier);
             }
             "retry" => {
                 let run = &r["nativeRun"];

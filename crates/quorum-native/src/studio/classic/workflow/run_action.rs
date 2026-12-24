@@ -38,6 +38,13 @@ pub(super) fn keep_open(room: &mut Value, next: &Value) {
     }
 }
 
+/// The same for a turn that is in the place of the earlier run already.
+pub(crate) fn leave_open(room: &mut Value, earlier: Value) {
+    let next = std::mem::replace(&mut room["nativeRun"], earlier);
+    keep_open(room, &next);
+    room["nativeRun"] = next;
+}
+
 pub(super) fn replace_open(room: &mut Value) {
     if let Some(fields) = room.as_object_mut() {
         fields.shift_remove("nativeOpenRun");

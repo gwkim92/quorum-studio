@@ -214,7 +214,7 @@ impl Lab {
         result
     }
 
-    fn halt(&self) {
+    pub(super) fn halt(&self) {
         self.with(|s| {
             if let Some(live) = s.active.remove("r") {
                 live.stop.send_replace(true);

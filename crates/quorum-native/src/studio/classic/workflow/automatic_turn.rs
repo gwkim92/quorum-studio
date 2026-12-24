@@ -1477,7 +1477,6 @@ pub(crate) fn commit_decision(
         if n["action"] == "direct" && !delivery::available_during(s, id, room) {
             return Err("RETRY_GRANT");
         }
-        run_action::replace_open(room);
         // Direct work also delivers it. That waits for the project instead.
         if n["action"] != "direct" && (n["isolateOnWrite"] == true || s.editor(id).is_some()) {
             n["isolated"] = json!(true);
@@ -1527,6 +1526,9 @@ pub(crate) fn commit_decision(
         }
     }
     if n["deciding"] != true {
+        if n["write"] == true {
+            run_action::replace_open(room);
+        }
         let pool_agents: Vec<String> = rows(&n["pool"])
             .iter()
             .filter_map(Value::as_str)

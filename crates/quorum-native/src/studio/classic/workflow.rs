@@ -58,6 +58,7 @@ mod reviewer;
 mod run_action;
 mod shown_run;
 mod steering;
+pub(crate) use run_action::leave_open;
 pub(super) use run_action::{needs_user, offer, open_run, settle_archived};
 pub(crate) use shown_run::shown_run;
 pub(super) use steering::steering_state;

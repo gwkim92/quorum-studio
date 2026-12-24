@@ -450,6 +450,63 @@ async fn a_later_answer_neither_closes_the_open_run_nor_turns_the_room_green() {
     assert!(rows(&room["history"]).iter().any(|h| h["id"] == "question"));
 }
 
+/// A job of this room starts now. The failure before it does not hold it up.
+fn scheduled(lab: &Lab, mode: &str) {
+    lab.edit(|room, _| room["acknowledgedFailureRunId"] = json!("first"));
+    let shared = lab.shared();
+    lab.with(|s| {
+        let mut next = s.data.clone();
+        let job = json!({"name":"보고","prompt":"무엇이 바뀌었는지 알려 줘","schedule":"daily:09:00",
+            "offsetMinutes":0,"provider":"claude","confirmed":true});
+        let id = s
+            .stage_classic_job(&mut next["rooms"][0], &job, mode, true, &["claude"], None)
+            .unwrap();
+        let by_hand = crate::studio::automation::Trigger::ClassicManual;
+        s.launch_job(&shared, next, "r", id.as_str().unwrap(), by_hand)
+            .unwrap();
+    });
+    lab.halt();
+}
+
+#[tokio::test]
+async fn a_scheduled_report_leaves_the_open_run_in_sight() {
+    let answer = json!({"action":"answer","message":"바뀐 파일이 없습니다.","write":false});
+    let work = json!({"action":"work","message":"고칩니다.","write":true,
+        "tasks":[{"agent":"claude","stepId":"fix","title":"할인","instruction":"할인 수정",
+            "phase":"implement","scope":"workspace","dependsOn":[],"computerUse":false}],
+        "requirements":[{"id":"R1","source":"S1","criterion":"할인이 맞다","stepIds":["fix"],
+            "browser":false}]});
+    // A job that may edit replaces the work only if it really edits.
+    for (mode, decision) in [("discuss", None), ("auto-edit", Some(&answer))] {
+        let lab = Lab::new();
+        scheduled(&lab, mode);
+        assert_eq!(lab.room()["nativeOpenRun"]["id"], "first", "{mode}");
+        if let Some(decision) = decision {
+            lab.decide(decision.clone()).unwrap();
+        }
+        lab.finish();
+        let view = lab.view();
+        assert_ne!(view["run"]["id"], "first");
+        assert_eq!(view["state"], "unverified", "{mode}");
+        assert_eq!(
+            ids(&view["openRun"]["outcome"]["actions"])[0],
+            "allow_tests_retry"
+        );
+        lab.act(action("allow_tests_retry")).unwrap();
+        assert_eq!(lab.run()["batch"], "batch");
+    }
+    for (mode, decision) in [("work", None), ("auto-edit", Some(&work))] {
+        let lab = Lab::new();
+        scheduled(&lab, mode);
+        if let Some(decision) = decision {
+            assert_eq!(lab.room()["nativeOpenRun"]["id"], "first");
+            lab.decide(decision.clone()).unwrap();
+        }
+        assert_eq!(lab.run()["write"], true);
+        assert!(lab.room()["nativeOpenRun"].is_null(), "{mode}");
+    }
+}
+
 #[tokio::test]
 async fn new_work_or_a_later_edit_of_the_same_files_ends_the_open_run() {
     let lab = Lab::new();
