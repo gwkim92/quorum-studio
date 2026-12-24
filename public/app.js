@@ -52,8 +52,8 @@ import {
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
-import { createRunCards, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, replyTrouble, runCard, savedActions } from './run-card.js';
+import { RUN_ACTIONS, discardWarning, macWorkText, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
+import { createRunCards, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
 } from './uistacks-ui.js';
@@ -4084,14 +4084,16 @@ async function fileDiff(run, path) {
 }
 
 // 파일 하나를 되돌리는 버튼입니다. 무엇으로 돌아가는지 이름에 적고, 보이는 내용과 같은 기록이 있을 때만 냅니다.
+// 되돌리기 취소는 원격 접속에서 할 수 없으므로 거기서는 버튼 대신 안내(diffNote)를 둡니다.
 function fileRestore(run, result) {
-  if (!result.runId || result.changedSince || running() || sending) return undefined;
+  if (!result.runId || result.changedSince || running() || sending || (studioPage && result.undone)) return undefined;
   return result.undone ? { label: '되돌리기 취소', title: '이 파일을 이 실행의 결과로 다시 바꿉니다.' }
     : { label: '이 실행 전으로 되돌리기', title: '이 파일만 이 실행이 바꾸기 전 내용으로 되돌립니다.', undo: true };
 }
 
 function diffNote(run, result) {
   if (result.runId && result.changedSince) return `${result.undone ? '되돌린' : '실행이 끝난'} 뒤 다시 바뀐 파일이라 여기서 되돌릴 수 없습니다.`;
+  if (result.runId && result.undone && studioPage) return macWorkText(['redo']);
   if (run && !result.runId && result.kind !== 'missing') return '마지막 커밋과 비교한 내용입니다. 이 실행 전에 바꾼 내용도 함께 보일 수 있습니다.';
   return '';
 }
@@ -4335,10 +4337,11 @@ async function actOnSavedCopy(action, run) {
 
 function runChangeActions(run, status) {
   if (room.demo || !room.workspace) return [];
+  const { list, macText } = reachable([run.checkpoint && { id: 'undo' }, run.undo?.undone && { id: 'redo' }, ...savedActions(savedCopy(run))].filter(Boolean), run, studioPage);
+  statusText(status, macText);
+  const acts = { undo: item => openUndo(run, item), redo: () => redoRun(run) };
   return [
-    run.checkpoint && changeButton(RUN_ACTIONS.undo.label, item => openUndo(run, item), status),
-    run.undo?.undone && changeButton(RUN_ACTIONS.redo.label, () => redoRun(run), status),
-    ...savedActions(savedCopy(run)).map(action => changeButton(RUN_ACTIONS[action.id].label, () => actOnSavedCopy(action, run), status)),
+    ...list.map(action => changeButton(RUN_ACTIONS[action.id].label, acts[action.id] || (() => actOnSavedCopy(action, run)), status)),
     !run.copy && run.worktree && run.worktree !== room.workspace && changeButton('작업 사본 병합', () => mergeRunCopy(run), status),
   ].filter(Boolean);
 }
@@ -4396,7 +4399,7 @@ function renderChangeList(els, { run, files, detail, actions }) {
       actionsBar.querySelector('.tests-toggle')?.focus();
     }));
   }
-  actionsBar.hidden = !buttons.length;
+  actionsBar.hidden = !buttons.length && !status.textContent;
   actionsBar.replaceChildren(...buttons, status);
   listEl.replaceChildren(...files.filter(file => !(hideTests && isTestFilePath(file.path))).map(file => changeRow(run, file, viewerEl, listEl)));
   if (viewerEl.dataset.path) refreshDiff(run, viewerEl, listEl);

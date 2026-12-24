@@ -218,6 +218,32 @@ test('따로 보관한 결과는 카드와 실행 기록에서 다시 부르거�
   assert.equal(asked[0], states.discardWarning);
 });
 
+// 짝지은 기기에서 늘 거절되는 요청입니다. 작업 패널의 변경 목록에도 같은 버튼이 있습니다.
+test('원격 접속의 변경 목록에도 Mac에서만 되는 버튼을 두지 않고, 버튼이 없어도 안내는 보인다', t => {
+  const files = [{ path: 'src/cart.js', before: '', after: ' M' }];
+  const { context } = appWith(t, roomOf({ run: null }), { context: { ...diff, studioPage: true, diffReviewUi: undefined, runTasksOpen: new Set(), pathCode: path => node('code', '', path), isTestFilePath: () => false, refreshDiff() {}, statusText: (element, text) => { element.textContent = text; element.hidden = !text; } } });
+  runInNewContext(part('// 누르면 비동기로 일하고, 실패하면 status에', 'function renderRunChanges('), context);
+  const panel = (run, savedTrees = []) => {
+    context.room = roomOf({ run: null, history: [run], savedTrees });
+    const changesSection = node('section', 'changes-section');
+    const els = { changesSection, detailEl: node('p'), listEl: node('ul'), viewerEl: node('div') };
+    changesSection.append(els.detailEl, els.listEl, els.viewerEl);
+    context.renderChangeList(els, { run, files, detail: '', actions: status => context.runChangeActions(run, status) });
+    const bar = changesSection.querySelector('.checkpoint-actions');
+    return [bar.hidden, bar.querySelectorAll('button').map(item => item.textContent), bar.querySelector('.merge-status-note').textContent];
+  };
+  const run = { id: 'a', lineageId: 'a', status: 'done', checkpoint: { id: 'c' } };
+  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 0 } }), [false, ['되돌리기'], '']);
+  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 1 } }), [false, ['되돌리기'], '되돌리기 취소는 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(panel(run), [false, [], '되돌리기는 Mac에서 할 수 있습니다.'], '실행 전체를 되돌리는 호스트');
+  const saved = [{ id: 'w', runId: 'a', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy' }] }];
+  assert.deepEqual(panel({ id: 'a', status: 'error', copy: 'kept', worktree: '/data/a' }, saved), [false, [], '반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(panel({ id: 'a', status: 'done', worktree: '/data/a' }), [false, ['작업 사본 병합'], ''], '병합은 Mac의 확인을 받아 할 수 있다');
+  assert.deepEqual(panel({ id: 'a', status: 'done' }), [true, [], '']);
+  context.studioPage = false;
+  assert.deepEqual(panel(run), [false, ['되돌리기'], ''], 'Mac에서는 그대로 둔다');
+});
+
 test('상단 바와 상태 줄은 목록과 같은 기준으로 상태를 정하고, 끝나지 않은 일은 뒤에 질문해도 남는다', t => {
   installDom(t);
   const context = { ...states, room: null, rooms: [], byId: (list, id) => list.find(item => item.id === id) };
@@ -554,7 +580,7 @@ function diffApp(t, room, reply) {
     ...choices, ...states, node, button, room, URLSearchParams, sending: false, diffReviewUi: undefined,
     statusText: (element, text) => { element.textContent = text; }, running: () => context.room.run?.status === 'running',
     route: () => '/api/rooms/r', api: async (path, body) => { calls.push(body === undefined ? path : [path, body]); return reply(path, body); },
-    changeLabel: () => '변경', pathCode: path => node('code', 'path-code', path), revealDiff() {}, showRun() {}, savedCopy() {}, savedActions: cards.savedActions, openUndo() {}, redoRun() {}, mergeRunCopy() {},
+    changeLabel: () => '변경', pathCode: path => node('code', 'path-code', path), revealDiff() {}, showRun() {}, savedCopy() {}, savedActions: cards.savedActions, reachable: cards.reachable, studioPage: false, openUndo() {}, redoRun() {}, mergeRunCopy() {},
     restoreRunFiles: async (run, files, options) => { calls.push(['restore', files, options.redo]); },
     renderDiff(viewer, result, options = {}) { drawn = { result, ...options }; viewer.replaceChildren(node('pre', '', result.content || result.kind)); },
   };
@@ -577,6 +603,18 @@ test('실행의 변경 내용은 그 실행의 기록에서 읽고, 되돌리기
   context.room.run = { id: 'b', status: 'running' };
   await context.loadFileDiff(work(), 'src/cart.js', els.viewerEl, els.listEl);
   assert.equal(drawn().restore, undefined, '실행하는 동안에는 파일을 건드리지 않는다');
+});
+
+test('원격 접속에서 되돌린 파일을 열면 되돌리기 취소 대신 Mac에서 할 수 있다고 적는다', async t => {
+  let undone = false;
+  const { context, els, drawn } = diffApp(t, roomOf({ run: work() }), () => ({ path: 'src/cart.js', kind: 'diff', content: '+1', runId: 'a', undone, changedSince: false }));
+  context.studioPage = true;
+  const open = () => context.loadFileDiff(work({ undo: { files: 1, undone: 0 } }), 'src/cart.js', els.viewerEl, els.listEl);
+  await open();
+  assert.deepEqual([drawn().restore?.label, drawn().note], ['이 실행 전으로 되돌리기', '']);
+  undone = true;
+  await open();
+  assert.deepEqual([drawn().restore, drawn().note], [undefined, '되돌리기 취소는 Mac에서 할 수 있습니다.']);
 });
 
 test('기록과 다른 내용을 보일 때는 되돌리기 버튼 없이 무엇과 비교했는지 적는다', async t => {

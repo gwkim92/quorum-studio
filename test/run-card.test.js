@@ -160,6 +160,42 @@ test('따로 보관한 결과는 지난 실행의 카드에서 다시 반영하�
   assert.equal(runStateKey(discarded), 'reverted', '실행 기록에도 반영 대기로 남지 않는다');
 });
 
+// 짝지은 기기의 요청 가운데 작업 사본을 정하는 것과 실행 전체를 되돌리는 것은 Mac에 묻지도 않고 거절됩니다. 눌러도 안 되는 버튼만 있고 어디서 하는지는 알 수 없었습니다.
+test('원격 접속에서는 Mac에서만 되는 동작을 빼고, 무엇을 Mac에서 하는지 한 번만 적는다', () => {
+  const says = (extra, options) => { const model = runCard(run(extra), { current: true, remote: true, ...options }); return [labels(model), model.next]; };
+  const waiting = outcome({ state: 'merge_pending', cause: 'merge_conflict', files, actions: [{ id: 'merge_retry', primary: true }, { id: 'view_changes' }, { id: 'keep_copy' }, { id: 'discard_copy' }] });
+  assert.deepEqual(says({ status: 'blocked', worktree: '/data/a', outcome: waiting }), [['변경 보기'], '작업 결과는 따로 보관되어 있습니다. 반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
+  const unsure = outcome({ state: 'unverified', cause: 'report_incomplete', files, actions: [{ id: 'retry_review', primary: true }, { id: 'accept' }, { id: 'view_changes' }, { id: 'keep_copy' }, { id: 'discard_copy' }] });
+  assert.deepEqual(says({ worktree: '/data/a', outcome: unsure }), [['검토만 다시', '이대로 완료', '변경 보기'], '작업 결과를 따로 보관하거나 버리는 일은 Mac에서 할 수 있습니다.'], '기본 동작이 있어도 빠진 것은 알린다');
+  // 따로 보관한 결과는 지난 실행의 카드에 남는다.
+  const kept = { status: 'error', copy: 'kept', worktree: '/data/a', outcome: waiting };
+  const saved = ids => ({ runId: 'run-1', actions: ids.map(id => ({ id })) });
+  assert.deepEqual(says(kept, { current: false, saved: saved(['merge_retry', 'discard_copy']) }), [['변경 보기'], '반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(says(kept, { current: false, saved: saved(['resume', 'discard_copy']) }), [['변경 보기'], '작업을 다시 불러오거나 버리는 일은 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(says(kept, { current: false }), [['변경 보기'], ''], '빠진 것이 없으면 말도 없다');
+});
+
+test('원격 접속에서도 커밋과 파일을 골라 되돌리기는 두고, 실행 전체 되돌리기와 되돌리기 취소는 Mac에서 하게 한다', () => {
+  const done = outcome({ files, actions: [{ id: 'view_changes' }, { id: 'commit' }, { id: 'undo' }] });
+  const says = extra => { const model = runCard(run({ outcome: done, ...extra }), { current: true, remote: true }); return [labels(model), model.next]; };
+  assert.deepEqual(says({ undo: { files: 2, undone: 0 } }), [['변경 보기', '커밋', '되돌리기'], '']);
+  assert.deepEqual(says({ undo: { files: 1, undone: 1 } }), [['변경 보기', '커밋', '되돌리기'], '되돌리기 취소는 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(says({}), [['변경 보기', '커밋'], '되돌리기는 Mac에서 할 수 있습니다.'], '파일별 기록이 없으면 실행 전체를 되돌린다');
+  const old = runCard({ id: 'old', status: 'done', checkpoint: { id: 'c' }, changes: { kind: 'git', files: [{ path: 'a.js', after: ' M' }] } }, { current: true, remote: true, actions: [{ id: 'view_changes' }, { id: 'undo' }] });
+  assert.deepEqual([labels(old), old.next], [['변경 보기'], '되돌리기는 Mac에서 할 수 있습니다.'], '결과를 보내지 않는 호스트');
+});
+
+// 결과를 정리하는 요청(ack-failure)도 짝지은 기기에서는 늘 거절됩니다. 권한 안내와 겹치면 Mac 이야기는 한 번만 합니다.
+test('원격 접속에는 정리 버튼을 두지 않고, 권한 안내가 있으면 Mac 안내를 되풀이하지 않는다', () => {
+  const failed = runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'timeout', actions: [{ id: 'resume', primary: true }] }) }), { current: true, remote: true, canSettle: true, heldJobs: true });
+  assert.deepEqual(labels(failed), ['이어서 진행']);
+  assert.ok(failed.notes.includes('끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.'));
+  const locked = outcome({ state: 'unverified', cause: 'permission_tests', files, actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }, { id: 'view_changes' }, { id: 'keep_copy' }, { id: 'discard_copy' }] });
+  const model = runCard(run({ worktree: '/data/a', outcome: locked }), { current: true, remote: true });
+  assert.deepEqual(labels(model), ['이대로 완료', '변경 보기']);
+  assert.equal(model.next.match(/Mac/gu).length, 1, model.next);
+});
+
 test('모두 되돌린 실행은 되돌리기 취소만 권하고, 사라진 결과의 검사와 파일을 내세우지 않는다', () => {
   const reverted = outcome({ state: 'reverted', checks: unverified.checks, files: { ...files, count: 1 } });
   const model = runCard(run({ status: 'stopped', outcome: reverted, undo: { files: 1, maybeMine: 1, undone: 2 } }), { current: true });

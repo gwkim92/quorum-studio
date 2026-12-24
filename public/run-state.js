@@ -97,6 +97,17 @@ export const RUN_ACTIONS = {
 };
 export const discardWarning = '변경 내용을 파일로 저장한 뒤 작업 결과를 버립니다.';
 
+// 원격 접속에서 뺀 동작을 Mac에서 할 수 있다고 알리는 문장입니다. 여럿이면 위에 적은 것 하나로 말합니다.
+const macWork = [
+  ['merge_retry', '반영하거나 버리는 일은'], ['restore_copy', '작업을 다시 불러오거나 버리는 일은'],
+  ['keep_copy', '작업 결과를 따로 보관하거나 버리는 일은'], ['discard_copy', '작업 결과를 버리는 일은'],
+  ['undo', '되돌리기는'], ['redo', '되돌리기 취소는'],
+];
+export function macWorkText(ids) {
+  const work = macWork.find(([id]) => ids.includes(id))?.[1];
+  return work ? work + ' Mac에서 할 수 있습니다.' : '';
+}
+
 const outcomeOf = run => (run?.outcome && typeof run.outcome === 'object' ? run.outcome : null);
 
 // outcome 없이 완료로 적힌 기록에서도, 스스로 돌린 검사가 통과하지 못했으면 완료로 읽히지 않게 합니다.
