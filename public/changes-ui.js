@@ -63,6 +63,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   let model = { key: '', files: [], actions: [], scopes: [] };
   let drawn = {};
   let loading = 0;
+  let lastPlace = null;
   let aim = '';
   let menus = 0;
 
@@ -296,7 +297,11 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   body.addEventListener('scroll', () => {
     if (marking) return;
     marking = true;
-    requestAnimationFrame(() => { marking = false; markCurrent(); });
+    requestAnimationFrame(() => {
+      marking = false;
+      if (dialog.open) lastPlace = readingPlace();
+      markCurrent();
+    });
   }, { passive: true });
 
   // -------------------------------------------------------------------------------------------
@@ -485,24 +490,26 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     expandButton.title = label;
     expandButton.setAttribute('aria-expanded', String(open));
   }
-  function move(host, after) {
-    const place = readingPlace();
-    host.append(view);
-    after?.();
-    returnTo(place);
-  }
   function expand() {
-    move(dialog, () => openModal(dialog));
+    const place = readingPlace();
+    dialog.append(view);
+    openModal(dialog);
+    returnTo(place);
     sayExpanded(true);
     expandButton.focus();
   }
+  // 창이 닫히면 그 안의 자리는 모두 0으로 읽힙니다. 닫기 전에 읽어 두고, Esc로 닫혀도 마지막에 본 자리로 돌아갑니다.
   function collapse() {
     if (view.parentElement === home) return;
+    const place = dialog.open ? readingPlace() : lastPlace || readingPlace();
+    home.append(view);
     if (dialog.open) dialog.close();
-    move(home);
+    returnTo(place);
+    lastPlace = null;
     sayExpanded(false);
     if (!document.activeElement || document.activeElement === document.body) expandButton.focus({ preventScroll: true });
   }
+  dialog.addEventListener('cancel', () => { lastPlace = readingPlace(); });
   dialog.addEventListener('close', collapse);
   expandButton.addEventListener('click', () => (view.parentElement === home ? expand() : collapse()));
 

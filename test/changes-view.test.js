@@ -228,6 +228,28 @@ test('크게 보기는 같은 화면을 창으로 옮기고, 닫으면 그대로
   assert.deepEqual([view.parentElement, expand.getAttribute('aria-label'), at()], [pane, '크게 보기', expand]);
 });
 
+// 닫힌 창 안의 자리는 모두 0으로 읽힙니다. 닫힌 뒤에 자리를 물어, 크게 보기를 나오면 맨 위로 돌아갔습니다.
+for (const [name, leave] of [
+  ['Escape', async ({ dialog }) => { await dialog.dispatch('cancel'); await dialog.close(); }],
+  ['버튼', async ({ $ }) => { await $('changes-expand').click(); }],
+]) test(`크게 보기를 ${name}로 나와도 보던 자리로 돌아온다`, async t => {
+  const page = mount(t);
+  const { ui, $, dialog } = page;
+  ui.render(modelOf(['a', 'b', 'c'].map(name => row(`src/${name}.js`))));
+  await $('changes-expand').click();
+  // 셋째 파일이 40px 지나간 자리를 흉내 냅니다. 창이 닫히면 브라우저는 모든 자리를 0으로 답하고, 옮긴 화면의 스크롤은 0으로 돌아갑니다.
+  const body = $('changes-body');
+  const tops = page.heads().map((_, at) => at * 500);
+  let scroll = 1040;
+  Object.defineProperty(body, 'scrollTop', { configurable: true, get: () => scroll, set: value => { scroll = value; } });
+  page.heads().forEach((head, at) => { head.getBoundingClientRect = () => ({ top: page.view.parentElement === dialog && !dialog.open ? 0 : tops[at] - scroll, height: 0 }); });
+  const move = page.pane.append.bind(page.pane);
+  page.pane.append = (...items) => { move(...items); scroll = 0; };
+  await leave(page);
+  assert.equal(page.view.parentElement, page.pane);
+  assert.equal(scroll, 1040);
+});
+
 test('바뀐 파일이 없으면 버튼 없이 실행 정보를 펼쳐 보인다', t => {
   const { ui, $ } = mount(t);
   ui.render(modelOf([], { title: '실행 정보', actions: [], note: '이 실행은 파일을 바꾸지 않았습니다.' }));
