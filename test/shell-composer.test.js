@@ -24,12 +24,12 @@ test('보내기는 실행 중에도 같은 자리에 남아 추가 지시를 전
   assert.doesNotMatch(/\n\.composer-toolbar \{([^}]*)\}/u.exec(css)[1], /justify-content/u, '좁아서 줄이 나뉘어도 도구는 왼쪽에 모여 있다');
 
   const idle = sendControls({ hasRoom: true, text: '' });
-  assert.deepEqual(idle, { sendLabel: '메시지 보내기', sendDisabled: false, stopHidden: true, stopDisabled: false });
+  assert.deepEqual(idle, { sendLabel: '메시지 보내기', sendDisabled: false, stopHidden: true, stopDisabled: false, stopLabel: '중단' });
   const empty = sendControls({ hasRoom: true, running: true, text: '' });
   assert.equal(empty.stopHidden, false);
   assert.equal(empty.sendDisabled, true, '보낼 글이 없으면 전할 것도 없다');
   const note = sendControls({ hasRoom: true, running: true, text: '배송비는 빼 주세요' });
-  assert.deepEqual(note, { sendLabel: '실행 중인 작업에 전달', sendDisabled: false, stopHidden: false, stopDisabled: false });
+  assert.deepEqual(note, { sendLabel: '실행 중인 작업에 전달', sendDisabled: false, stopHidden: false, stopDisabled: false, stopLabel: '중단' });
 });
 
 // 실행이 시작되면 상태 줄이 사라지고 끝나면 다시 나온다. 그 줄이 입력창 아래에 있으면 누르려던 보내기가 움직인다.
@@ -44,7 +44,53 @@ test('보내는 중이거나 멈추는 중에는 보내기를 받지 않는다',
   for (const state of [{ sending: true }, { waiting: true }, { uploading: true }, { saving: true }, { running: true, stopping: true }, { running: true, demo: true }]) {
     assert.equal(sendControls({ hasRoom: true, text: '글', ...state }).sendDisabled, true, JSON.stringify(state));
   }
-  assert.equal(sendControls({ hasRoom: true, running: true, stopping: true, text: '글' }).stopDisabled, true);
+  const stopping = sendControls({ hasRoom: true, running: true, stopping: true, text: '글' });
+  assert.deepEqual([stopping.stopDisabled, stopping.stopLabel], [true, '멈추는 중']);
+});
+
+test('중단은 글자와 테두리가 있는 단추이고, 멈추는 동안에도 너비와 보내기까지의 간격이 그대로다', () => {
+  const rule = selector => css.slice(css.indexOf('\n' + selector + ' {'), css.indexOf('}', css.indexOf('\n' + selector + ' {')));
+  // 테두리 없는 네모 그림은 배경과 1.11:1이라 급할 때 찾기 어려웠습니다.
+  assert.match(html, /<button id="stop" class="stop-run" type="button" title="실행 중단" hidden><svg [^>]*width="14"[\s\S]*?<\/svg><span id="stop-label">중단<\/span><\/button>/);
+  assert.match(rule('.stop-run'), /min-width: 66px; height: 32px; margin-right: var\(--stop-gap\);/);
+  assert.match(rule('.stop-run'), /border: 1px solid var\(--control-line\);/);
+  assert.match(css, /\.stop-run:disabled svg \{ display: none; \}/);
+  assert.match(app, /statusText\(\$\('stop-label'\), state\.stopLabel\);/);
+});
+
+test('보낼 것이 없으면 보내기가 쉬는 모양이고, 첨부나 인용만 있어도 보낼 수 있는 모양이다', () => {
+  const quiet = css.split('\n').find(line => line.includes('#draft:placeholder-shown'));
+  assert.match(quiet, /^body:not\(\.no-session, \.native-ready\) \.composer:has\(#draft:placeholder-shown\):not\(:has\(:is\(#composer-attachments, #composer-citations\):not\(\[hidden\]\)\)\) \.primary\.send \{/);
+  assert.match(quiet, /background: var\(--quiet-fill\); color: var\(--muted\);/);
+  for (const id of ['composer-attachments', 'composer-citations']) assert.match(html, new RegExp('id="' + id + '"[^>]* hidden>'));
+});
+
+test('받는 곳을 고르면 좁은 창의 줄과 + 목록에도 같은 작업이 있고, 줄의 단추로 세션에 돌아간다', t => {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.document; });
+  const make = (tag, id) => Object.assign(doc.createElement(tag), { id });
+  doc.body.append(...['target-task', 'target-task-menu'].map(id => make('select', id)), ...['composer-target', 'target-task-row', 'composer-target-line', 'composer-target-name', 'mentions'].map(id => make('div', id)),
+    ...['open-target-task', 'clear-target-task', 'clear-target-line', 'draft'].map(id => make('button', id)));
+  const task = { id: 't', agent: 'codex', title: '할인 계산 순서 수정' }, chosen = [];
+  const scope = {
+    $: doc.getElementById, node: doc.node, room: { id: 'a', tasks: [task] }, people: { codex: { name: '코덱' } }, running: () => false, renderTaskReadOnly() {}, draftPlaceholder: () => '', assignedName: () => '코덱', narrowScreen: { matches: true },
+    statusText: (element, text) => { element.textContent = text; }, closeComposerTools() {}, selectTarget: (...args) => chosen.push(args),
+  };
+  const render = runPart(part('function renderTargets(', '\n}\n'), scope);
+  const el = doc.getElementById;
+  render(undefined);
+  assert.deepEqual([el('composer-target').hidden, el('target-task-row').hidden, el('composer-target-line').hidden], [false, false, true]);
+  render(task);
+  assert.equal(el('composer-target-line').hidden, false);
+  assert.equal(el('composer-target-name').textContent, '받는 곳 · 할인 계산 순서 수정');
+  for (const id of ['target-task', 'target-task-menu']) assert.deepEqual([el(id).querySelectorAll('option').map(option => option.textContent), el(id).value], [['이 세션', '코덱 · 할인 계산 순서 수정'], 't'], id);
+  runPart(part("$('clear-target-task').onclick =", ';'), scope);
+  el('clear-target-line').onclick();
+  assert.deepEqual(chosen, [['', true]]);
+  scope.room.tasks = [];
+  render(undefined);
+  assert.deepEqual([el('composer-target').hidden, el('target-task-row').hidden], [true, true]);
 });
 
 test('중단은 나타난 뒤 0.6초 동안 누르지 않은 것으로 본다', () => {
@@ -57,7 +103,7 @@ test('보내기를 겨냥한 두 번째 누름은 막 나타난 중단을 누르
   const doc = fakeDocument();
   globalThis.document = doc;
   t.after(() => { delete globalThis.document; });
-  doc.body.append(...['draft', 'send', 'stop'].map(id => doc.element('button', { id, value: '', hidden: id === 'stop' })));
+  doc.body.append(...['draft', 'send', 'stop', 'stop-label'].map(id => doc.element('button', { id, value: '', hidden: id === 'stop' })));
   let now = 5000, stopped = 0;
   const scope = {
     $: doc.getElementById, document: doc, room: { id: 'a' }, performance: { now: () => now }, stopShownAt: 0, stopAccepts, sendControls,
@@ -92,7 +138,7 @@ test('보내기나 중단을 누른 뒤 그 단추가 꺼지면 이어서 쓸 �
   const doc = fakeDocument();
   globalThis.document = doc;
   t.after(() => { delete globalThis.document; });
-  doc.body.append(...['draft', 'send', 'stop'].map(id => doc.element('button', { id, value: '' })));
+  doc.body.append(...['draft', 'send', 'stop', 'stop-label'].map(id => doc.element('button', { id, value: '' })));
   const [draft, send, stop] = ['draft', 'send', 'stop'].map(doc.getElementById);
   draft.setSelectionRange = () => {};
   const touchScreen = { matches: false };

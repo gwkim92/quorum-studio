@@ -60,7 +60,8 @@ test('중단과 보내기는 한 묶음이고 보내기가 늘 오른쪽 끝이�
   assert.match(html, /<button type="button" id="composer-tools-trigger"[^>]*popovertarget="composer-tools"[^>]*aria-label="[^"]+"/);
   assert.match(rule(css, '.composer-toolbar .composer-tools-trigger'), /display: inline-grid;/, '넓은 화면에서도 + 버튼이 보인다');
   assert.match(css, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/, '목록은 + 버튼으로 열 때만 보인다');
-  assert.match(narrowCss, /\.composer-toolbar \.composer-tools-trigger \{ width: var\(--touch-h-sub\); height: var\(--touch-h-sub\);/);
+  // 같은 줄의 중단·보내기와 높이를 맞춰 + 버튼도 44px로 올렸습니다.
+  assert.match(narrowCss, /\.composer-toolbar \.composer-tools-trigger \{ width: var\(--touch-h\); height: var\(--touch-h\);/);
   assert.match(narrowCss, /\.primary\.send \{ width: var\(--touch-h\); height: var\(--touch-h\); \}/);
 });
 

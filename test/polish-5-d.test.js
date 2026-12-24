@@ -52,18 +52,13 @@ test('5D2: 켜진 상태(복사됨)만 강조 테두리를 보인다', () => {
   assert.match(rule(css, '.diff-header-actions .quiet-button.copied'), /border-color: var\(--accent-border\);/);
 });
 
-test('5D: 작업을 대상으로 고르면 좁은 화면에서 세션 이름을 읽을 수 있게 대상 칸을 넓힌다', () => {
-  const targeted = '.composer-toolbar:has(#clear-target-task:not([hidden]))';
-  assert.match(rule(narrowCss, targeted + ' .composer-target select'), /width: 100%; max-width: none;/);
-  assert.match(rule(narrowCss, targeted + ' .composer-target .select-chevron'), /flex: 1 1 auto;/);
-});
-
-test('5D: 작업을 대상으로 고른 입력 영역은 음수 여백 없이 구분선과 여백으로 두 줄을 나눈다', () => {
-  // 풀 리뉴얼: 음수 여백(-2px/-1px)으로 두 줄이 몰리던 문제를 없애고 대상 줄 아래 구분선으로 분리했다.
-  assert.match(narrowCss, /\.composer:has\(#clear-target-task:not\(\[hidden\]\)\) \{ padding-block: 6px; \}/);
-  assert.match(narrowCss, /\.composer \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \{ flex-wrap: wrap; gap: 6px 4px; padding-top: 4px; \}/);
-  assert.match(narrowCss, /\.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \.composer-target \{ flex: 1 1 100%; padding-bottom: 6px; border-bottom: 1px solid var\(--line\); \}/);
-  assert.match(narrowCss, /\.composer-target button \{ min-height: var\(--touch-h-sub\); \}/, '스플릿 보기·공용으로는 40px 조용한 버튼');
+// 좁은 화면의 받는 곳은 도구 줄에서 빠지고 입력란 위의 줄이 되었습니다. 도구 줄에 남은 규칙은 그 자리에서 에이전트를 고르는 호스트 화면만 씁니다.
+test('5D: 작업을 고르면 좁은 창에서 그 이름을 입력란 위의 한 줄에 읽을 수 있게 적는다', () => {
+  assert.match(css, /\.composer-target-line:not\(\[hidden\]\) \{ display: flex;[^}]*border-bottom: 1px solid var\(--line\);/);
+  assert.match(rule(css, '#composer-target-name'), /flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;/);
+  assert.doesNotMatch(css, /\.composer-toolbar:has\(#clear-target-task/);
+  const own = readFileSync(new URL('../crates/quorum-native/src/composer.css', import.meta.url), 'utf8');
+  assert.match(own, /\.native-ready \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \.composer-target \{ order:-1; flex:1 1 100%;/);
 });
 
 test('5D: 좁은 화면 세 목록의 가림막은 다크 테마에서 창 가림막과 같은 값이고 라이트는 그대로다', () => {

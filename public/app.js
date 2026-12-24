@@ -3535,25 +3535,31 @@ function renderTaskReadOnly(prefix, task) {
 
 function renderTargets(task) {
   const select = $('target-task');
+  // 좁은 화면의 + 목록에도 같은 선택이 있습니다.
+  const inMenu = $('target-task-menu');
   const tasks = room?.tasks || [];
   const signature = JSON.stringify(tasks.map(({ id, title }) => [id, title]));
   if (select.dataset.signature !== signature) {
     select.dataset.signature = signature;
-    const shared = node('option', '', '이 세션');
-    shared.value = '';
-    const existing = node('optgroup');
-    existing.label = '기존 작업';
-    existing.append(...tasks.toReversed().map(item => {
-      const option = node('option', '', people[item.agent].name + ' · ' + item.title);
-      option.value = item.id;
-      return option;
-    }));
-    select.replaceChildren(shared, existing);
+    for (const list of [select, inMenu]) {
+      const shared = node('option', '', '이 세션');
+      shared.value = '';
+      const existing = node('optgroup');
+      existing.label = '기존 작업';
+      existing.append(...tasks.toReversed().map(item => {
+        const option = node('option', '', people[item.agent].name + ' · ' + item.title);
+        option.value = item.id;
+        return option;
+      }));
+      list.replaceChildren(shared, existing);
+    }
   }
-  select.value = task?.id || '';
-  $('composer-target').hidden = !tasks.length;
+  select.value = inMenu.value = task?.id || '';
+  $('composer-target').hidden = $('target-task-row').hidden = !tasks.length;
   $('open-target-task').hidden = !task;
   $('clear-target-task').hidden = !task;
+  $('composer-target-line').hidden = !task;
+  statusText($('composer-target-name'), task ? '받는 곳 · ' + task.title : '');
   $('mentions').hidden = Boolean(task);
   renderTaskReadOnly('target', task);
   $('draft').placeholder = !room ? '첫 요청을 먼저 적어도 됩니다' : running() && !room.demo
@@ -3692,6 +3698,7 @@ function renderSendControls(uploading) {
   if (stop.hidden && !state.stopHidden) stopShownAt = performance.now();
   stop.hidden = state.stopHidden;
   stop.disabled = state.stopDisabled;
+  statusText($('stop-label'), state.stopLabel);
   if (leaving) startWriting();
 }
 
@@ -7364,8 +7371,12 @@ for (const prefix of ['target', 'task', 'split-task']) {
   };
 }
 $('target-task').onchange = event => selectTarget(event.currentTarget.value);
+$('target-task-menu').onchange = event => {
+  closeComposerTools();
+  selectTarget(event.currentTarget.value, true);
+};
 $('open-target-task').onclick = () => openTaskSplit(composerTaskId);
-$('clear-target-task').onclick = () => selectTarget('', true);
+$('clear-target-task').onclick = $('clear-target-line').onclick = () => selectTarget('', true);
 $('stop').onclick = () => { if (stopAccepts(stopShownAt, performance.now())) stopMessage(); };
 $('task-stop').onclick = stopMessage;
 $('split-task-stop').onclick = stopMessage;

@@ -278,17 +278,14 @@
           <div id="mention-popover" class="mention-popover" role="listbox" aria-label="에이전트, 파일, 명령 추천" hidden></div>
           <input id="attach-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.xlsx,.pptx,.hwp,.hwpx,.txt,.md,.csv,.tsv,.json,.doc,.xls,.ppt" multiple hidden>
 
+          <div id="composer-target-line" class="composer-target-line" hidden>
+            <span id="composer-target-name"></span>
+            <button type="button" id="clear-target-line" class="quiet-button">이 세션으로</button>
+          </div>
           <label for="draft" class="sr-only">메시지</label>
           <textarea id="draft" aria-describedby="composer-hint" aria-controls="mention-popover" aria-autocomplete="list" rows="1" maxlength="9000" placeholder="메시지를 입력하거나 @이름으로 부르세요" required></textarea>
 
           <div class="composer-toolbar">
-            <!-- 보낼 대상(C1): 도구 줄 맨 앞의 작은 선택입니다. 작업을 고르면 작업 대화 열기·이 세션으로 버튼이 바로 옆에 붙습니다. -->
-            <div id="composer-target" class="composer-target" hidden>
-              <label for="target-task" class="sr-only">보낼 대상</label>
-              <span class="select-chevron"><select id="target-task" title="보낼 대상" aria-describedby="composer-hint"></select></span>
-              <button type="button" id="open-target-task" class="quiet-button" hidden>작업 대화 열기</button>
-              <button type="button" id="clear-target-task" class="quiet-button" hidden>이 세션으로</button>
-            </div>
             <div class="composer-left-tools">
               <!-- 모든 폭에서 멘션·이미지·컴퓨터 사용을 이 + 버튼 뒤의 목록(popover)에 둡니다(4차 D). 컴퓨터 사용을 켜면 + 버튼이 강조색이 됩니다. -->
               <button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="에이전트 부르기, 첨부, 명령, 컴퓨터 사용 열기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg></button>
@@ -297,6 +294,7 @@
                 <button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="입력란에 붙여넣거나 끌어다 놓아도 됩니다. 파일당 최대 6MB, 총 4개까지 첨부할 수 있습니다.">이미지·문서 첨부</button>
                 <button type="button" id="voice-input-btn" class="mention-chip voice-btn" hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="6" y="1.75" width="4" height="7.5" rx="2"/><path d="M3.75 7.5a4.25 4.25 0 0 0 8.5 0M8 11.75v2.5"/></svg><span>음성으로 입력</span></button>
                 <button type="button" id="show-commands" class="mention-chip" aria-controls="mention-popover" data-i18n="composer.commands">명령 목록</button>
+                <label class="computer-option target-option" id="target-task-row" hidden><span>받는 곳</span><span class="select-chevron"><select id="target-task-menu"></select></span></label>
                 <label class="computer-option" id="target-readonly-label" hidden><span data-i18n="composer.readOnly">읽기 전용</span><input id="target-readonly" type="checkbox" role="switch"></label>
                 <label class="computer-option" id="computer-use-label" hidden><span id="computer-use-text">컴퓨터 사용</span><input id="computer-use" type="checkbox" role="switch" aria-describedby="composer-hint"></label>
               </div>
@@ -326,8 +324,15 @@
               <svg class="full-access-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25 8 9.75l3.5-3.5"/></svg>
             </button>
             <div id="gh-account-menu" class="gh-account-menu" popover role="menu" aria-label="GitHub 계정"></div>
+            <!-- 받는 곳: 첫 작업이 생길 때 나타나므로 +와 권한의 뒤에 두어 그 자리를 밀지 않습니다. 좁은 화면에서는 입력란 위의 줄과 + 목록이 대신합니다. -->
+            <div id="composer-target" class="composer-target" hidden>
+              <label for="target-task" class="sr-only">받는 곳</label>
+              <span class="select-chevron"><select id="target-task" title="받는 곳" aria-describedby="composer-hint"></select></span>
+              <button type="button" id="open-target-task" class="quiet-button" hidden>작업 대화 열기</button>
+              <button type="button" id="clear-target-task" class="quiet-button" hidden>이 세션으로</button>
+            </div>
             <div class="send-controls">
-              <button id="stop" class="stop-run" type="button" aria-label="중단" title="실행 중단" hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg></button>
+              <button id="stop" class="stop-run" type="button" title="실행 중단" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg><span id="stop-label">중단</span></button>
               <button id="send" class="primary send" type="submit" aria-label="메시지 보내기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.75V3.5M4 7.5 8 3.5l4 4"/></svg></button>
             </div>
           </div>
