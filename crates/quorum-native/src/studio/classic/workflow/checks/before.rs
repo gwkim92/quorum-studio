@@ -216,6 +216,10 @@ impl Before {
         self.command == command
     }
 
+    pub(crate) fn passed(&self, command: &str) -> bool {
+        self.measures(command) && self.results.green()
+    }
+
     /// The record of this run. What the user asks for is never excused, also
     /// if it was only said after the measurement.
     pub(crate) fn of(run: &Value) -> Option<Self> {

@@ -157,8 +157,8 @@ pub(crate) async fn known_check(chosen: Option<&str>, project: &Path) -> Option<
     }
 }
 
-/// The error of a command whose script is not there. It has not been started,
-/// so nothing has failed.
+/// The error of a command whose script is not there, so that nothing of the
+/// project has failed.
 pub(crate) const NO_SCRIPT: &str = "NO_SCRIPT";
 
 /// Whether the command only starts a script of package.json that is not there,
@@ -173,8 +173,10 @@ pub(crate) async fn lacks_script(project: &Path, command: &str) -> bool {
     }
     let (root, name) = (project.to_owned(), name.to_owned());
     let lacks = super::super::super::project_read(move || {
-        if root.join("package.json").symlink_metadata().is_err() {
-            return Ok(true);
+        let has = |dir: &Path| dir.join("package.json").symlink_metadata().is_ok();
+        if !has(&root) {
+            // They go on with the folders above.
+            return Ok(!root.ancestors().any(has));
         }
         let manifest = rooms::read_entry(&root, "package.json");
         let manifest = manifest.and_then(|text| serde_json::from_str::<Value>(&text).ok());
@@ -354,6 +356,9 @@ mod tests {
         }
         fs::write(root.join("package.json"), "half of a manife").unwrap();
         assert!(!lacks_script(&root, "npm test").await);
+        let inside = root.join("web");
+        fs::create_dir(&inside).unwrap();
+        assert!(!lacks_script(&inside, "npm test").await);
     }
 
     #[test]

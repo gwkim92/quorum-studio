@@ -145,12 +145,9 @@ impl<'a> OwnCheck<'a> {
 
     /// One execution. The screen shows how long it has been running.
     pub(super) async fn execute(&self) -> Result<Checked> {
-        if workflow::lacks_script(self.project, &self.command).await {
-            return Err(workflow::NO_SCRIPT);
-        }
         let stop = self.rx.clone();
         let check = Terminal::project_check(self.project, &self.command, true, self.seconds, stop);
-        with_clock(check, Duration::from_secs(60), |minutes| {
+        let checked = with_clock(check, Duration::from_secs(60), |minutes| {
             let limit = self.seconds.div_ceil(60);
             if minutes >= limit {
                 return;
@@ -161,7 +158,16 @@ impl<'a> OwnCheck<'a> {
             );
             let _ = stage(self.shared, self.id, &text);
         })
-        .await
+        .await?;
+        // A script that never was there has not failed.
+        let earlier = Before::of(self.run);
+        if checked.exit != Some(0)
+            && !earlier.is_some_and(|earlier| earlier.passed(&self.command))
+            && workflow::lacks_script(self.project, &self.command).await
+        {
+            return Err(workflow::NO_SCRIPT);
+        }
+        Ok(checked)
     }
 
     /// Nobody can say which version of a file the check has seen that was saved
