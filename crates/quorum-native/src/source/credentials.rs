@@ -6,6 +6,8 @@ use std::ops::Range;
 use value::{Form, plausible};
 
 mod assigned;
+mod below;
+mod escaped;
 mod login;
 mod private_key;
 mod service_key;
@@ -24,6 +26,10 @@ const QUOTES: &[char] = &['"', '\'', '`'];
 const BLANKS: &[char] = &[' ', '\t'];
 
 pub(crate) fn contains_credential(text: &str) -> bool {
+    holds_real_one(text) || escaped::layers(text).any(|layer| holds_real_one(&layer.text))
+}
+
+fn holds_real_one(text: &str) -> bool {
     let real = |word: Range<usize>| {
         service_key::is_key(text, &word) || !real_values(text, &word).is_empty()
     };
@@ -97,10 +103,13 @@ fn in_header(text: &str, scheme: &Range<usize>) -> Option<Range<usize>> {
     if !bearer && !name.eq_ignore_ascii_case("basic") {
         return None;
     }
-    let rest = text[scheme.end..].trim_start_matches(BLANKS);
-    let begin = text.len() - rest.len();
+    let blanks = text[scheme.end..].trim_start_matches(BLANKS);
+    let begin = text.len() - blanks.len();
+    let below = below::find(text, scheme.start, begin, false, false);
+    let below = below.filter(|below| bearer || below.sure);
+    let begin = below.map_or(begin, |below| below.at);
     let end = |c: char| c.is_whitespace() || QUOTES.contains(&c) || c == '\\';
-    let value = reach(rest).split(end).next()?;
+    let value = reach(&text[begin..]).split(end).next()?;
     // "Basic" is a word as well.
     let real = match bearer {
         true => begin > scheme.end && !shown::harmless::behind_bearer(value),

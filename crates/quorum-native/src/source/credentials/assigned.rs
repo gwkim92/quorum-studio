@@ -1,5 +1,6 @@
 //! The value that a text gives to the name of a secret: in code, JSON, YAML,
 //! settings, headers, options of a command, and sentences.
+use super::below::{self, Below, LONG};
 use super::{BLANKS, QUOTES, Range, login, reach, value};
 use value::{Form, plausible};
 
@@ -40,8 +41,6 @@ const ABOUT: &[&str] = &[
     "name", "path", "policy", "ref", "ttl", "type", "uri", "url", "version",
 ];
 
-// A word with a number is shorter.
-const LONG: usize = 12;
 // Words in front of the value of a header.
 const SCHEMES: &[&str] = &["apikey", "digest", "jwt", "key", "token"];
 const PARTICLES: &[char] = &['은', '는', '이', '가', '을', '를', '의', '도'];
@@ -87,15 +86,14 @@ pub(super) fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
         return Vec::new();
     }
     rest.skip(BLANKS);
-    let line = || {
-        text[..word.start]
-            .rsplit(['\n', '\r'])
-            .next()
-            .unwrap_or_default()
-    };
     // `NAME=` can be an empty setting with the next one below.
-    let below = rest.next_line(|| (sign == Sign::Joined).then(line));
-    if matches!(sign, Sign::Listed | Sign::Told) && rest.key_of_value() {
+    let from = text.len() - rest.0.len();
+    let below = below::find(text, word.start, from, quoted, sign != Sign::Joined);
+    if let Some(below) = below {
+        rest = Rest(&text[below.at..]);
+    }
+    let keyed = below.is_some_and(|below| below.keyed);
+    if keyed || matches!(sign, Sign::Listed | Sign::Told) && rest.key_of_value() {
         sign = Sign::Assigned;
     } else if sign == Sign::Told {
         let _ = rest.take("is ") || rest.take("was ");
@@ -104,34 +102,11 @@ pub(super) fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
     let places = (!cookie).then_some(rest).into_iter();
     let places = places.chain(rest.behind_equals(cookie));
     let real = |place: Rest| {
-        let (value, length) = place.value(sign, password, below)?;
+        let (value, length) = place.value(sign, password, below.as_ref())?;
         let start = text.len() - value.0.len();
         Some(start..start + length)
     };
     places.filter_map(real).collect()
-}
-
-/// A line belongs to the one above if it stands further to the right, begins
-/// with a quote or is nothing but a value.
-pub(super) fn belongs(above: &str, front: &str, line: &str) -> bool {
-    let column = |line: &str| {
-        let blanks = line.chars().take_while(|c| BLANKS.contains(c));
-        blanks.map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>()
-    };
-    column(front) > column(above) || line.starts_with(QUOTES) || only_value(line)
-}
-
-/// `9f86d081884c7d65`, but not `BUILD_ID=9f86d081884c7d65` or `version2:`
-fn only_value(text: &str) -> bool {
-    let line = reach(text).lines().next().unwrap_or_default().trim_end();
-    let name = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
-    let behind = line.trim_start_matches(name);
-    let setting = behind.starts_with(':')
-        || behind.starts_with('=') && !behind.trim_start_matches('=').is_empty();
-    line.len() >= LONG
-        && line.contains(|c: char| c.is_ascii_digit())
-        && !line.contains(char::is_whitespace)
-        && !setting
 }
 
 /// How a name and its value stand together.
@@ -196,23 +171,6 @@ impl<'a> Rest<'a> {
         apart.then_some(if given { Sign::Assigned } else { Sign::Told })
     }
 
-    /// Goes on in the next line if this one ends here. If there is a line to
-    /// `compare` with, the next one has to belong to it.
-    fn next_line<'b>(&mut self, compare: impl Fn() -> Option<&'b str>) -> bool {
-        // YAML and code write these in front of a text in the lines below.
-        let rest = self.0.trim_start_matches(['|', '>', '-', '+', '(', '[']);
-        let next = rest.trim_start();
-        let gap = &rest[..rest.len() - next.len()];
-        let Some((_, front)) = gap.rsplit_once(['\n', '\r']) else {
-            return false;
-        };
-        let belongs = compare().is_none_or(|line| belongs(line, front, next));
-        if belongs {
-            self.0 = next;
-        }
-        belongs
-    }
-
     /// `"value": …` behind `"name": "TOKEN"`
     fn key_of_value(&mut self) -> bool {
         let mut rest = *self;
@@ -244,9 +202,13 @@ impl<'a> Rest<'a> {
 
     /// The place of the real-looking value here and how long it is. In the line
     /// below its name it has to stand alone, or be too long for a word.
-    fn value(mut self, sign: Sign, password: bool, below: bool) -> Option<(Self, usize)> {
+    fn value(mut self, sign: Sign, password: bool, below: Option<&Below>) -> Option<(Self, usize)> {
         let escaped = self.skip(&['\\']);
         let quote = self.0.chars().next().filter(|c| QUOTES.contains(c));
+        // The end of the line in a text in a text
+        if escaped && self.0.starts_with(['n', 'r']) {
+            return None;
+        }
         self.0 = &self.0[quote.map_or(0, char::len_utf8)..];
         self.skip_scheme();
         let end = |c: char| match quote {
@@ -258,11 +220,12 @@ impl<'a> Rest<'a> {
             (Sign::Arrow | Sign::Listed, None) => return None,
             (Sign::Told | Sign::Listed, _) => Form::Told,
             (_, Some(_)) => Form::Quoted,
+            _ if below.is_some_and(|below| below.quote.is_some()) => Form::Quoted,
             (Sign::Joined, _) => Form::Joined,
             _ => Form::Bare,
         };
         let rest = Self(&self.0[value.len()..]);
-        let alone = !below || value.len() >= LONG || rest.ends_line();
+        let alone = below.is_none() || value.len() >= LONG || rest.ends_line();
         let real = alone && plausible(value, form, password);
         real.then_some((self, value.len()))
     }

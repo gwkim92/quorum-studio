@@ -2,10 +2,11 @@
 //! output of a failed check. Every line stays. Here the name of a secret
 //! decides and not how its value looks: a word too much that is hidden does
 //! less harm than a password that is shown.
-use super::assigned::{belongs, names_secret};
+use super::assigned::names_secret;
+use super::below::{self, Below, is_open, start_of_line};
 use super::value::{Form, plausible};
 use super::{
-    BLANKS, HIDDEN, QUOTES, REACH, Range, login, private_key, reach, real_values, service_key,
+    BLANKS, HIDDEN, QUOTES, Range, escaped, login, private_key, reach, real_values, service_key,
     words,
 };
 
@@ -77,6 +78,8 @@ const AGAIN: usize = 64;
 const NEAR: usize = 200;
 // No word is as long as this.
 const LONG: usize = 20;
+// A text in quotes with more lines is no secret.
+const LINES: usize = 64;
 // A text is refused if one of these has a value that could be real.
 const KNOWN: &[&str] = &[
     "password",
@@ -102,7 +105,17 @@ pub(crate) fn hide_values(text: &str) -> String {
 /// Everything that could be a secret. An empty line in a private key has an
 /// empty place.
 pub(super) fn places(text: &str) -> Vec<Range<usize>> {
+    let mut places = places_in(text);
+    for layer in escaped::layers(text) {
+        let found = places_in(&layer.text).into_iter();
+        places.extend(found.map(|at| layer.place(&at)));
+    }
+    places
+}
+
+fn places_in(text: &str) -> Vec<Range<usize>> {
     let mut places: Vec<_> = login::in_addresses(text).collect();
+    places.extend(login::in_short_addresses(text));
     places.extend(login::in_options(text));
     places.extend(login::real_in_options(text));
     let mut done = 0;
@@ -239,7 +252,16 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
     if let Some(lines) = at.block(line).filter(|_| assigned) {
         return lines;
     }
-    let below = assigned && at.next_line(line);
+    let sure = sign == Sign::Option;
+    let below = (assigned || sure)
+        .then(|| below::find(text, word.start, at.at, quoted, sure))
+        .flatten();
+    if let Some(below) = below {
+        if let Some(lines) = at.up_to_quote(line, &below) {
+            return lines;
+        }
+        at.at = below.at;
+    }
     if sign == Sign::Colon {
         at.skip_type();
     } else if sign == Sign::Told {
@@ -260,6 +282,7 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
             .into_iter()
             .collect();
     }
+    let quote = quote.or(below.and_then(|below| below.quote));
     let length = at.length(quote, slashes);
     let value = Value {
         at,
@@ -267,7 +290,7 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
         sign,
         quoted,
         bare: quote.is_none(),
-        below,
+        below: below.is_some(),
         counted: counts(&name),
     };
     let place = value.is_secret().then_some(at.at..at.at + length);
@@ -356,28 +379,6 @@ fn parsed(front: &str) -> bool {
     word.is_some_and(|word| PARSED.contains(&word.to_ascii_lowercase().as_str()))
 }
 
-/// The line up to here, unless that is a long way.
-fn start_of_line(front: &str) -> Option<&str> {
-    let mut start = front.len().saturating_sub(REACH);
-    while !front.is_char_boundary(start) {
-        start += 1;
-    }
-    match front[start..].rfind('\n') {
-        Some(at) => Some(&front[start + at + 1..]),
-        None => (start == 0).then_some(front),
-    }
-}
-
-/// Whether this quote stands open at the end of the line. An apostrophe is none.
-fn is_open(line: &str, quote: char) -> bool {
-    let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let quotes = line.match_indices(quote).filter(|(at, sign)| {
-        let inside = letter(line[..*at].chars().next_back());
-        !(inside && letter(line[at + sign.len()..].chars().next()))
-    });
-    quotes.count() % 2 == 1
-}
-
 /// Nothing but closing signs or a comment follows in this line.
 fn ends(line: &str) -> bool {
     let signs = |c: char| c.is_whitespace() || "\"'`,;)]}".contains(c);
@@ -445,6 +446,10 @@ impl<'a> At<'a> {
         if self.take(":") {
             return Some(Sign::Colon);
         }
+        // `| password | hunter2x |`
+        if apart && self.take("|") {
+            return Some(Sign::Told);
+        }
         let error = || name.split(['_', '-']).any(|part| ERRORS.contains(&part));
         let setting = name.is_ascii() && !name.contains(|c: char| c.is_ascii_lowercase());
         let sign = match () {
@@ -481,44 +486,33 @@ impl<'a> At<'a> {
         if !mark.bytes().all(|c| b"+-0123456789".contains(&c)) {
             return None;
         }
-        let front = front.unwrap_or_default();
-        let column = front.find(|c| c != ' ' && c != '-').unwrap_or(front.len());
-        let mut end = self.at;
-        let mut places = Vec::new();
-        for line in self.rest().split_inclusive('\n') {
-            let start = end;
-            end += line.len();
-            let right = line.len() - line.trim_start().len();
-            // The first one is the rest of the line with the name.
-            if start == self.at || line.trim().is_empty() {
-                continue;
-            }
-            if right <= column {
-                break;
-            }
-            if !harmless::word(line.trim(), true) {
-                places.push(start + right..start + line.trim_end().len());
-            }
-        }
-        Some(places)
+        let lines = below::lines(self.text, front.unwrap_or_default(), self.at);
+        let lines = lines.filter(|line| !line.text.is_empty());
+        let lines = lines.take_while(|line| line.deeper);
+        let lines = lines.filter(|line| !harmless::word(line.text, true));
+        Some(
+            lines
+                .map(|line| line.at..line.at + line.text.len())
+                .collect(),
+        )
     }
 
-    /// Goes on in the next line if this one ends here and that one belongs to it.
-    fn next_line(&mut self, front: Option<&str>) -> bool {
-        let line = self.near();
-        if !matches!(line.trim_end(), "" | "[" | "(") {
-            return false;
+    /// The lines of a text whose first quote ends the line with the name. None
+    /// if it has no last one.
+    fn up_to_quote(self, front: Option<&str>, below: &Below) -> Option<Vec<Range<usize>>> {
+        let quote = below.quote?;
+        let mut places = Vec::new();
+        for line in below::lines(self.text, front.unwrap_or_default(), self.at).take(LINES) {
+            let end = line.text.find(quote);
+            let part = line.text[..end.unwrap_or(line.text.len())].trim_end();
+            if !harmless::word(part, true) && !harmless::sentence(part) {
+                places.push(line.at..line.at + part.len());
+            }
+            if end.is_some() {
+                return Some(places);
+            }
         }
-        let rest = &self.rest()[line.len()..];
-        let next = rest.trim_start();
-        let gap = &rest[..rest.len() - next.len()];
-        let below = gap
-            .rsplit_once('\n')
-            .is_some_and(|(_, blank)| front.is_none_or(|front| belongs(front, blank, next)));
-        if below {
-            self.at = self.text.len() - next.len();
-        }
-        below
+        None
     }
 
     /// `name: Type = value`
