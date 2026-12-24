@@ -191,6 +191,35 @@ fn a_check_that_nobody_could_run_names_the_missing_permission() {
 }
 
 #[test]
+fn a_requirement_that_was_only_claimed_stays_open() {
+    let mut room = room();
+    let criterion = "할인이 상품 금액에만 적용된다";
+    let run = &mut room["nativeRun"];
+    run["requirements"] = json!([{"id":"R1","criterion":criterion}]);
+    run["steps"][2] = json!({"stepId":"review","role":"review","write":false,"dependsOn":["a"],
+        "requirementIds":["R1"]});
+    let claims = report("PASS", ["a", "R1"].map(|id| command(id, "passed", "통과")));
+    // The host had a result for one of them. The reviewer named it neither when
+    // it was asked nor in the correction, and ran nothing.
+    let pending = json!([{"check":"a","command":TEST,"revision":"rev","names":"cases:1"}]);
+    room["nativeRun"]["steps"][2]["reviewCorrection"] = json!({"runId":"run","revision":"rev",
+        "issue":"insufficient_evidence","checkIds":["a","R1"],"report":claims,"pending":pending});
+    let view = with_tool(&room).view_at("rev");
+    let proof = prove(&mut room, &claims, &view);
+    assert_eq!(result(&proof), ("unverified", "report_incomplete"));
+    assert_eq!(proof["open"][0]["label"], criterion);
+    assert_eq!(proof["open"][0]["evidence"], UNRECORDED);
+
+    let run = &room["nativeRun"];
+    let judged = judge(&claims.to_string(), run, 2, &view);
+    let stats = view.statistics(run, &run["steps"][2], &judged);
+    assert_eq!(
+        (&stats["passed"], &stats["pending"]),
+        (&json!(0), &json!(2))
+    );
+}
+
+#[test]
 fn skipped_and_unfinished_tests_are_named() {
     for (tests, cause, evidence) in [
         (

@@ -106,6 +106,7 @@ fn stop(shared: &Shared, id: &str, index: usize, files: Files) -> Result<()> {
         let nothing = workflow::Judgement {
             outcome: workflow::ReviewOutcome::Blocked,
             report: Value::Null,
+            unproven: Vec::new(),
             withdrawn: Vec::new(),
             overruled: Vec::new(),
         };

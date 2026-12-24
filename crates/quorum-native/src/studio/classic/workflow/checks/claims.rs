@@ -5,6 +5,7 @@
 use super::receipts::ProofView;
 use super::tally::list;
 use super::verdict::{Basis, Check, Review};
+use serde_json::Value;
 
 const COUNTED: &str = "호스트가 실행한 결과에는 작업 전에도 실패하던 테스트만 남아 있습니다.";
 
@@ -55,6 +56,29 @@ pub(super) fn about_open_results(report: &Review, proofs: &ProofView) -> Vec<Str
         Some(format!(
             "검사 {id}: 실행한 결과가 통과가 아닙니다({reason}). 이번 변경 때문이라면 원인과 위치를 findings에 적고 FIX로 보고하세요. 아니면 status를 not_run으로 두고 그렇게 판단한 이유를 evidence에 적으세요."
         ))
+    })
+    .collect()
+}
+
+/// The checks that a result is said to have proven, without its ID or with a
+/// wrong one, each with a question. The host names the results that count, so
+/// that nobody has to run the same command again.
+pub(super) fn about_unnamed_results(report: &Review, proofs: &ProofView) -> Vec<(String, String)> {
+    let claimed = report.checks.iter();
+    let claimed = claimed.filter(|check| check.only_claimed(proofs, &Value::Null));
+    claimed.filter_map(|Check { id, .. }| {
+        let known: Vec<_> = proofs
+            .passes(id)
+            .into_iter()
+            .map(|(command, receipt)| format!("{command} → {receipt}"))
+            .collect();
+        (!known.is_empty()).then(|| {
+            let known = known.join(", ");
+            let question = format!(
+                "검사 {id}: 명령으로 통과를 확인했다고 했지만 verificationId가 없거나 맞지 않습니다. 호스트에 있는 통과 결과로 확인했다면 그 ID를 넣으세요({known}). 확인하지 못했다면 status를 not_run으로 바꾸세요. basis만 바꾸면 확인한 것으로 보지 않습니다."
+            );
+            (id.clone(), question)
+        })
     })
     .collect()
 }

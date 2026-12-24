@@ -232,6 +232,64 @@ async fn a_reviewer_without_a_tool_cites_the_check_of_the_user() {
 }
 
 #[tokio::test]
+async fn a_pass_that_names_no_result_is_asked_about_the_one_of_the_host() {
+    // A reviewer that may run tests, and one that only reads.
+    for (scene, reads_only) in [
+        (allowed(MARKS), false),
+        (Scene::with_project_check(PASSES), true),
+    ] {
+        let Some(scene) = scene else {
+            return;
+        };
+        if reads_only {
+            scene.check().await.unwrap();
+        }
+        for wrong in [String::new(), uuid()] {
+            let mut id = String::new();
+            let forgets = scene
+                .reported(async |r| {
+                    id = r.receipt().unwrap();
+                    report("PASS", "passed", "command", &wrong)
+                })
+                .await;
+            assert!(!forgets.passed() && forgets.goes_on, "{}", forgets.step);
+            let question = forgets.step["reportQuestion"]["problems"].to_string();
+            assert!(question.contains(TEST), "{question}");
+            assert!(question.contains(&id), "{question}");
+            let names = scene.review(async |_| Some(id)).await;
+            assert!(names.passed(), "{}", names.step);
+            assert_eq!(result(&scene.proof()), ("verified", "none"));
+            scene.change(|room| room["nativeRun"]["steps"][1]["reportQuestion"] = Value::Null);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_claimed_result_does_not_become_an_inspection() {
+    let forgets = async |_: &Reviewer<'_>| report("PASS", "passed", "command", "");
+    let Some(scene) = allowed(MARKS) else {
+        return;
+    };
+    assert!(scene.reported(forgets).await.goes_on);
+    let relabels = scene.review(async |_| None).await;
+    // Now it has to run the command itself.
+    assert!(!relabels.passed(), "{}", relabels.step);
+    let correction = &relabels.step["reviewCorrection"];
+    assert_eq!(correction["checkIds"], json!(["work"]), "{correction}");
+    assert_eq!(correction["pending"][0]["command"], TEST);
+
+    // Who cannot run anything leaves the check open.
+    let scene = Scene::with_project_check(PASSES).unwrap();
+    scene.check().await.unwrap();
+    assert!(scene.reported(forgets).await.goes_on);
+    let relabels = scene.review(async |_| None).await;
+    assert!(!relabels.passed() && !relabels.goes_on, "{}", relabels.step);
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "permission_tests"));
+    assert_eq!(proof["open"][0]["kind"], "check");
+}
+
+#[tokio::test]
 async fn a_missing_permission_is_named_with_the_command_it_is_for() {
     let scene = Scene::new();
     declare_tests(&scene);

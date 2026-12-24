@@ -185,10 +185,7 @@ impl Review<'_> {
 
     // Failures, and checks that nobody has confirmed.
     fn checks(&self) -> (Vec<Value>, Vec<Value>) {
-        let unproven = match &self.judgement.outcome {
-            ReviewOutcome::Correct(detail) => rows(&detail["checkIds"]),
-            _ => &[],
-        };
+        let unproven = &self.judgement.unproven;
         let mut failed = Vec::new();
         let mut missing = Vec::new();
         for check in rows(&self.judgement.report["checks"]) {
@@ -198,7 +195,7 @@ impl Review<'_> {
             if check["status"] == "passed" {
                 let evidence = if broken {
                     "통과했다는 보고와 달리 호스트가 실행한 검사는 실패했습니다."
-                } else if unproven.contains(&check["id"]) || self.proofs.missing(id) {
+                } else if unproven.iter().any(|claimed| claimed == id) || self.proofs.missing(id) {
                     UNRECORDED
                 } else {
                     continue;

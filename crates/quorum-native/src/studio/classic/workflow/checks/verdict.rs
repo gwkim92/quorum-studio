@@ -102,6 +102,16 @@ impl Review {
         withdrawn
     }
 
+    /// A pass for which the host asked the ID of a result stays one of a command.
+    /// Calling it an inspection now would prove nothing.
+    fn keep_claims(&mut self, asked: &[Value]) {
+        for check in &mut self.checks {
+            if asked.contains(&json!(check.id)) {
+                check.basis = Some(Basis::Command);
+            }
+        }
+    }
+
     /// Only the named checks were asked for again. The others keep their row,
     /// unless the reviewer now reports a failure.
     fn keep_settled(&mut self, earlier: &Review, asked: &[Value]) {
@@ -211,6 +221,23 @@ impl Check {
     /// Whether it takes a command to prove this check.
     fn needs_command(&self) -> bool {
         self.basis == Some(Basis::Command) || !self.recheck_command.is_empty()
+    }
+
+    /// Whether only the word of the reviewer stands for this pass. Checks that a
+    /// correction is not about keep their earlier result.
+    pub(super) fn only_claimed(&self, proofs: &ProofView, correction: &Value) -> bool {
+        let must_prove = rows(&correction["checkIds"])
+            .iter()
+            .any(|id| *id == self.id);
+        let settled = rows(&correction["report"]["checks"])
+            .iter()
+            .any(|check| check["id"] == self.id);
+        // Never infer whether a command ran from a sentence.
+        // Host failures are tracked even when no ID is cited.
+        let claims_command = self.needs_command() && !settled;
+        self.status == "passed"
+            && (!self.verification_id.is_empty() || must_prove || claims_command)
+            && !proofs.confirms(&self.id, &self.verification_id, false)
     }
 }
 
@@ -458,12 +485,12 @@ impl ReviewSpec {
                     let must_prove = rows(&correction["checkIds"])
                         .iter()
                         .any(|id| id == &check.id);
-                    let old = rows(&correction["report"]["checks"])
+                    let settled = rows(&correction["report"]["checks"])
                         .iter()
-                        .find(|c| c["id"] == check.id);
+                        .any(|c| c["id"] == check.id);
                     let covered = proofs.confirms(&check.id, receipt, true)
                         || !must_prove
-                            && old.is_some()
+                            && settled
                             && rows(&correction["recovered"])
                                 .iter()
                                 .any(|id| id == &check.id);
@@ -473,12 +500,7 @@ impl ReviewSpec {
                     if proofs.missing(&check.id) {
                         recheck.push(&check.id);
                     }
-                    // Never infer whether a command ran from a sentence.
-                    // Host failures are tracked even when no ID is cited.
-                    let command_claim = check.needs_command() && old.is_none();
-                    if (!receipt.is_empty() || must_prove || command_claim)
-                        && !proofs.confirms(&check.id, receipt, false)
-                    {
+                    if check.only_claimed(proofs, correction) {
                         bad_evidence.push(&check.id);
                     }
                 }
@@ -557,6 +579,8 @@ pub(crate) struct Judgement {
     pub(crate) outcome: ReviewOutcome,
     /// Null when nothing could be read.
     pub(crate) report: Value,
+    /// Checks that it calls passed although no result counts for them.
+    pub(crate) unproven: Vec<String>,
     /// Defects that the reviewer took back when it was asked about them.
     pub(crate) withdrawn: Vec<String>,
     /// Failures from before the run that the reviewer still blamed on it.
@@ -581,6 +605,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         return Judgement {
             outcome,
             report: Value::Null,
+            unproven: Vec::new(),
             withdrawn: Vec::new(),
             overruled: Vec::new(),
         };
@@ -603,18 +628,30 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
             && report.verdict == "PASS"
             && !confirmed;
     }
-    if let Some(prior) = asked.and_then(earlier) {
+    if let Some((question, prior)) = asked.and_then(|q| Some((q, earlier(q)?))) {
         withdrawn.extend(report.keep_defects(&prior, confirmed));
+        report.keep_claims(rows(&question["unnamed"]));
     }
     let claims = claims::about_old_failures(&report, proofs);
     let mut overruled = Vec::new();
+    let mut unnamed = Vec::new();
     if question::possible(run, step) {
         problems.extend(claims.iter().map(claims::Claim::question));
         problems.extend(claims::about_open_results(&report, proofs));
+        // A correction already asks for new results.
+        if correction.is_none() {
+            let questions = claims::about_unnamed_results(&report, proofs);
+            let (checks, questions): (Vec<_>, Vec<_>) = questions.into_iter().unzip();
+            unnamed = checks;
+            problems.extend(questions);
+        }
     } else {
         overruled = claims::overrule(&mut report, &claims);
     }
     report.discount(proofs);
+    let claimed = report.checks.iter();
+    let claimed = claimed.filter(|check| check.only_claimed(proofs, debt(run, step)));
+    let unproven = claimed.map(|check| check.id.clone()).collect();
     let stored = json!(report);
     let conflict = if report.contradicts_itself() {
         Some(CONFLICT)
@@ -626,9 +663,8 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let outcome = if project_check_open(run, index) {
         ReviewOutcome::Blocked
     } else if !problems.is_empty() && !actionable && question::possible(run, step) {
-        ReviewOutcome::Ask(
-            json!({"problems":problems,"confirm":conflict.is_some(),"report":report}),
-        )
+        ReviewOutcome::Ask(json!({"problems":problems,"confirm":conflict.is_some(),
+            "report":report,"unnamed":unnamed}))
     } else if conflict.is_some() {
         ReviewOutcome::Blocked
     } else {
@@ -637,6 +673,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     Judgement {
         outcome,
         report: stored,
+        unproven,
         withdrawn,
         overruled,
     }
@@ -645,13 +682,15 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
 #[cfg(test)]
 impl From<ReviewOutcome> for Judgement {
     fn from(outcome: ReviewOutcome) -> Self {
-        let report = match &outcome {
-            ReviewOutcome::Correct(detail) => detail["report"].clone(),
+        let detail = match &outcome {
+            ReviewOutcome::Correct(detail) => detail.clone(),
             _ => Value::Null,
         };
+        let ids = rows(&detail["checkIds"]).iter().filter_map(Value::as_str);
         Self {
             outcome,
-            report,
+            report: detail["report"].clone(),
+            unproven: ids.map(str::to_owned).collect(),
             withdrawn: Vec::new(),
             overruled: Vec::new(),
         }
@@ -691,6 +730,18 @@ fn project_check_open(run: &Value, index: usize) -> bool {
         && index + 1 == rows(&run["steps"]).len()
         && (run["quality"]["ok"] == false
             || run["verifyCommand"].is_string() && !project_check_passed(run, &run["steps"][index]))
+}
+
+/// The correction in this run that has to bring results of its own.
+fn debt<'a>(run: &Value, step: &'a Value) -> &'a Value {
+    let correction = &step["reviewCorrection"];
+    let results = ["recheck", "insufficient_evidence"];
+    let due = results.iter().any(|issue| correction["issue"] == *issue);
+    if due && correction["runId"] == run["id"] {
+        correction
+    } else {
+        &Value::Null
+    }
 }
 
 fn decide(
@@ -758,22 +809,19 @@ fn decide(
     }
     // A fresh receipt is still required after an invalid one. Dropping the
     // ID or relabelling the check as an inspection cannot clear that debt.
-    let retry = correction["runId"] == run["id"] && correction["issue"] == "insufficient_evidence";
+    let debt = debt(run, step);
+    let retry = debt.is_object();
     if retry && proofs.active {
-        let Ok(prior) = serde_json::from_value::<Review>(correction["report"].clone()) else {
+        let Ok(prior) = serde_json::from_value::<Review>(debt["report"].clone()) else {
             return ReviewOutcome::Blocked;
         };
-        let key = proofs.recheck_key(&prior.checks, &correction["pending"]);
-        if key.is_none() || key != correction["revision"].as_str() {
+        let key = proofs.recheck_key(&prior.checks, &debt["pending"]);
+        if key.is_none() || key != debt["revision"].as_str() {
             return ReviewOutcome::Blocked;
         }
         report.retain_failed_commands(prior, proofs);
     }
-    let mut outcome = spec.evaluate(
-        report,
-        proofs,
-        if retry { correction } else { &Value::Null },
-    );
+    let mut outcome = spec.evaluate(report, proofs, debt);
     if let ReviewOutcome::Correct(detail) = &mut outcome {
         proofs.save_bindings(detail);
     }

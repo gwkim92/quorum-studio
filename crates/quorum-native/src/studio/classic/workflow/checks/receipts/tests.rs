@@ -1652,6 +1652,8 @@ fn wrong_receipt_cannot_be_replaced_by_running_an_unrelated_green_command() {
     );
     pass(&mut reply, &json!({"id":"not-the-live-id"}));
     reply["checks"][1]["basis"] = json!("command");
+    // It was told the right ID and still names another one.
+    run["steps"][2]["reportQuestion"] = json!({"runId":run["id"],"answered":true});
     let ReviewOutcome::Correct(mut detail) = evaluate(&run, &proofs, "rev1", &reply) else {
         panic!()
     };

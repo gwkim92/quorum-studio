@@ -352,8 +352,8 @@ impl ProofView {
             };
             let outcome = match &judgement.outcome {
                 ReviewOutcome::Pass => Some(true),
+                _ if judgement.unproven.iter().any(|claimed| claimed == id) => None,
                 ReviewOutcome::Fix(d) | ReviewOutcome::Partial(d) => find(&d["checks"]),
-                ReviewOutcome::Correct(d) if rows(&d["checkIds"]).iter().any(|v| v == id) => None,
                 _ => find(&judgement.report["checks"]),
             };
             if self.failed(id) || outcome == Some(false) {
@@ -690,6 +690,16 @@ impl ProofView {
                     && self.current(&r.suite)
                     && (!recovered || r.recovered)
             })
+    }
+
+    /// The complete results on the current files that count for this check: the
+    /// last ID of each command.
+    pub(super) fn passes(&self, check: &str) -> BTreeMap<&str, &str> {
+        let counting = self.receipts.iter();
+        let counting = counting.filter(|r| self.confirms(check, &r.id, false));
+        counting
+            .map(|r| (r.suite.command.as_str(), r.id.as_str()))
+            .collect()
     }
 
     /// A complete result on the current files exists for this check.
