@@ -11,6 +11,7 @@ mod helpers;
 mod place_tests;
 mod rows;
 mod sandbox;
+mod steer;
 mod usage;
 use crate::{Result, studio::classic::integrations::Refusal};
 pub(crate) use codex_scope::{SHOWS_SECRETS, TOO_LARGE, hiding_was_refused};
@@ -429,7 +430,7 @@ impl Link {
     async fn read(&mut self, edits: Option<&anti_edit::Scope>, read_only: bool) -> Result<Value> {
         loop {
             let row = self.read_message().await?;
-            if !self.acp && row["id"] == codex::TOLD && row["method"].is_null() {
+            if !self.acp && row["id"] == steer::TOLD && row["method"].is_null() {
                 continue;
             }
             self.note_helpers(&row);
