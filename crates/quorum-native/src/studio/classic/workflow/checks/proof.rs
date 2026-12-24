@@ -389,7 +389,12 @@ impl Review<'_> {
         }
         let cause = self.no_command(&[]);
         if cause == "permission_tests" {
-            told.push_str(" 테스트·빌드 실행을 허용하면 확인할 수 있습니다.");
+            // A private copy is gone when its card appears.
+            told.push_str(if self.run["isolated"] == true {
+                " 테스트·빌드 실행을 허용하면 다음 작업부터 확인합니다."
+            } else {
+                " 테스트·빌드 실행을 허용하면 확인할 수 있습니다."
+            });
         }
         // An answer changes nothing that tests could look at, but a script that
         // the run has changed needs a result of its own.

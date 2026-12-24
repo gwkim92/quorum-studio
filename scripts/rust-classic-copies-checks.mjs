@@ -155,6 +155,10 @@ test('a copy that nobody could test comes into the project and says so', async t
   assert.equal(row.id,run);
   assert.deepEqual([row.status,row.outcome.state,row.outcome.cause],['done','unverified','permission_tests']);
   assert.equal(row.outcome.open[0].command,'npm test');
+  // The copy is gone. The user can commit the result as it is, and the next
+  // work in the project is tested as soon as that is allowed.
+  assert.match(row.outcome.detail,/다음 작업부터/u);
+  assert.deepEqual(row.outcome.actions.map(action => action.id),['commit','accept','view_changes','undo']);
 
   // Only texts changed, and there is nothing that a test could look at.
   const notes = await s.room('문서');
