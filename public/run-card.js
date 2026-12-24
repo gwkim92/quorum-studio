@@ -228,6 +228,17 @@ export function openList({ outcome, request } = {}) {
   });
 }
 
+// 테스트를 하지 못했다는 말뿐인 문장입니다. 카드의 첫 줄이 이미 그 까닭을 말하므로 항목마다 되풀이하지 않습니다. 다른 말이 섞여 있으면 그대로 둡니다.
+const notDone = /^(?:못|않|없)[가-힣]*$/u;
+const testWord = /^(?:(?:테스트|빌드|검사|명령|실행|허용|권한|결과|확인|검증)(?:[이가은는을를의도]|하지|되지)?|[이가은는을를])$/u;
+function onlyUntested(text, command) {
+  const words = (text || '').replace(command || '', ' ').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return words.some(word => notDone.test(word)) && words.every(word => notDone.test(word) || testWord.test(word));
+}
+const withoutUntested = items => items.map(item => ({
+  ...item, label: onlyUntested(item.label, item.command) ? '' : item.label, evidence: onlyUntested(item.evidence, item.command) ? '' : item.evidence,
+})).filter(({ label, command }) => label || command);
+
 // 이어갈 버튼이 없는데 이어서 진행하라고 하거나, 바뀐 파일이 없는데 바뀐 내용을 확인하라고 하면 할 수 없는 일을 시키게 됩니다.
 const goingOn = new Set(['resume', 'retry_review', 'fix_findings', 'switch_agent', 'allow_tests_retry', 'enable_retry', 'merge_retry', 'restore_copy']);
 const macPermission = '권한은 Quorum을 실행 중인 Mac에서 허용하세요.';
@@ -279,9 +290,14 @@ export function runCard(run, { current = false, actions, committable = true, age
   const list = actionList(allowed, agents, over);
   if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
   const refused = run.refusedRequests || [];
+  // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
+  const { label: testsLabel, effect } = RUN_ACTIONS.allow_tests_retry;
+  const allows = list.some(({ label }) => label === testsLabel);
   // 켜야 할 권한(enable)이 따로 있으면 그 권한이 까닭입니다.
-  const cause = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? PAGE_CAUSES.question : over ? PAGE_CAUSES.limit_over
+  const reason = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? PAGE_CAUSES.question : over ? PAGE_CAUSES.limit_over
     : causeInfo({ cause: outcome.cause, state }, enable ? { status: run.status } : run);
+  const untested = state === 'unverified' && [RUN_CAUSES.permission_tests, RUN_CAUSES.tests_unavailable].includes(reason);
+  const cause = untested && allows ? PAGE_CAUSES.tests_off : reason;
   // 답을 받거나 커밋해야 끝나는 실행의 안내입니다. 사용자가 할 일이므로 다른 안내보다 크게 보입니다.
   const waits = current && [RUN_CAUSES.user_action, PAGE_CAUSES.commit_left].includes(cause);
   const ask = cause === PAGE_CAUSES.question ? asked : waits && outcome.detail ? [outcome.detail] : [];
@@ -290,15 +306,14 @@ export function runCard(run, { current = false, actions, committable = true, age
   // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
   // 언제 풀리는지 아는 한도에서는 카드가 다 말하므로 제공사의 글(영어)은 자세히로 갑니다.
   const provider = outcome.cause === 'quota' && dayTime(outcome.resetAt) ? outcome.detail || '' : '';
-  const reasons = [provider ? '' : outcome.detail, outcome.cause === 'unknown' ? reported : ''];
-  const open = [...(stuck ? refusedItems : []), ...openList(run)];
+  const reasons = [provider || untested && onlyUntested(outcome.detail, outcome.checks?.command) ? '' : outcome.detail, outcome.cause === 'unknown' ? reported : ''];
+  const items = openList(run);
+  const open = [...(stuck ? refusedItems : []), ...(untested ? withoutUntested(items) : items)];
   // 누구의 한도인지 알아야 다른 에이전트에게 넘기는 버튼이 말이 됩니다.
   const whose = limited && [RUN_CAUSES.quota, PAGE_CAUSES.limit_over].includes(cause) ? agentName(limited) + '의 ' : '';
   const title = titles[state] || (cause?.title ? whose + cause.title : '');
   const kept = state === 'stopped' && files && !list.some(({ primary }) => primary) ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '';
-  // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
-  const { label: testsLabel, effect } = RUN_ACTIONS.allow_tests_retry;
-  const lasting = list.some(({ label }) => label === testsLabel) ? effect : '';
+  const lasting = allows ? effect : '';
   const connect = current && cause === PAGE_CAUSES.tool_missing ? (remote ? macTools : toolsHelp) : '';
   const shared = told.some(text => text.includes(sharedNote));
   const advice = current ? nextText(cause, state, list, files, { autoResume, remote, shared }) || kept : '';

@@ -34,12 +34,30 @@ test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파
   installDom(t);
   const { card } = mount(runCard(run({ outcome: unverified }), { current: true }));
   const text = card().textContent;
-  for (const part of ['완료 · 검증 안 됨', RUN_CAUSES.permission_tests.title, '할인이 상품 금액에만 적용된다', '확인하지 못했습니다', '파일 2개', '+6', '−1', '12개 통과 · 1개 건너뜀', '예전부터 실패하던 검사 2건']) {
+  for (const part of ['완료 · 검증 안 됨', '테스트를 허용하면 확인할 수 있습니다', '할인이 상품 금액에만 적용된다', 'npm test', '파일 2개', '+6', '−1', '12개 통과 · 1개 건너뜀', '예전부터 실패하던 검사 2건']) {
     assert.ok(text.includes(part), part);
   }
   assert.equal(card().querySelectorAll('.run-card-actions .primary').length, 1, '기본 버튼은 하나');
   assert.equal(card().querySelector('.primary').textContent, RUN_ACTIONS.allow_tests_retry.label);
   assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['테스트 허용하고 이어서', '이대로 완료', '변경 보기']);
+});
+
+test('검증 안 됨 카드는 테스트를 하지 못했다는 말을 되풀이하지 않는다', () => {
+  const card = (open, extra, options = { current: true }) => runCard(run({ outcome: { ...unverified, ...extra, open: open.map(item => ({ kind: 'requirement', command: '', ...item })) } }), options);
+  const items = (open, extra) => card(open, extra).open.map(item => [item.label, item.evidence, item.command]);
+  const label = '10MB보다 큰 이미지는 올릴 수 없다';
+  for (const evidence of ['테스트를 실행하지 못했습니다.', '테스트 실행 권한이 없어 확인하지 못했습니다.', '`npm test` 실행이 허용되지 않아 확인하지 못했습니다.', '테스트·빌드 실행이 허용되지 않았습니다.']) {
+    assert.deepEqual(items([{ label, evidence, command: 'npm test' }]), [[label, '', 'npm test']], evidence);
+  }
+  const told = '테스트를 실행하지 못했고, 코드에서는 20MB로 계산합니다.';
+  assert.deepEqual(items([{ label, evidence: told }]), [[label, told, '']], '다른 말이 있으면 그대로 둔다');
+  assert.deepEqual(items([{ label: '빌드 확인', evidence: '' }]), [['빌드 확인', '', '']], '확인할 일의 이름은 빼지 않는다');
+  assert.deepEqual(items([{ label: '요청한 작업', evidence: '테스트를 실행하지 못했습니다.', command: 'npm test' }]), [['', '', 'npm test']], '이름이 없으면 명령만 남긴다');
+  const bare = card([{ label: '요청한 작업', evidence: '테스트를 실행하지 못했습니다.' }]);
+  assert.deepEqual([bare.open, bare.detail], [[], ''], '남은 말이 없으면 항목도 두지 않는다');
+  assert.deepEqual(items([{ label, evidence: '테스트를 실행하지 못했습니다.' }], { cause: 'report_incomplete' }), [[label, '테스트를 실행하지 못했습니다.', '']], '첫 줄이 말하지 않은 까닭은 남긴다');
+  // 허용하는 버튼이 없으면 왜 확인하지 못했는지 말합니다.
+  for (const none of [card([], { actions: [{ id: 'accept' }] }), card([], {}, {}), card([], {}, { current: true, remote: true })]) assert.equal(none.title, RUN_CAUSES.permission_tests.title);
 });
 
 // 호스트는 고칠 점의 첫 문장을 제목(label)으로, 전체를 근거(evidence)로 보냅니다.

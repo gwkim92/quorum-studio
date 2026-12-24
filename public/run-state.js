@@ -90,6 +90,8 @@ export const PAGE_CAUSES = {
   tool_missing: { title: '연결하지 않은 도구가 필요해 멈췄습니다', next: '이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '이 요청 없이 진행해 달라고 보내세요.', always: true },
   // 서버는 한도가 풀린 뒤에도 quota로 보냅니다.
   limit_over: { title: '사용 한도가 풀렸습니다', next: '이어서 진행하세요.', again: resend },
+  // 서버는 permission_tests로 보냅니다. 허용하는 버튼이 있으면 못 한 까닭보다 할 수 있는 일을 말합니다. 까닭은 그 말에 들어 있습니다.
+  tests_off: { title: '테스트를 허용하면 확인할 수 있습니다', next: '' },
   // 보류된 실행의 마지막 답변에 질문이 남아 있을 때입니다.
   question: { title: '답변이 필요합니다', next: '답은 입력창에 적어 보내세요.', always: true },
   // 요청한 커밋만 남은 실행입니다. 서버는 답을 받아야 하는 실행과 같은 user_action으로 보내지만 실행은 완료(done)로 적습니다.
