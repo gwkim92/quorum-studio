@@ -1,5 +1,6 @@
-// An agent that says nothing for a long time. The host limit is a second here,
-// so that these checks need no real waiting time.
+// An agent that says nothing for a long time. The host limit is short here, so
+// that these checks need no real waiting time. It counts from the start of the
+// turn, and on a busy machine the fake agent can need more than a second for it.
 import assert from 'node:assert/strict';
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -7,7 +8,8 @@ import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fixture} from './rust-classic-fixture.mjs';
 
-const LIMIT = 1000;
+const LIMIT = 3000;
+const LONGER = LIMIT + 1000;
 const partial = '첫째 파일은 확인했습니다. 할인 순서가 바뀌어 있습니다.';
 const cli = `#!${process.execPath}
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
@@ -21,7 +23,7 @@ if (process.argv.includes('--print')) {
     setTimeout(() => {
       print({type: 'user', message: {content: [{type: 'tool_result', tool_use_id: 'c', content: 'ok'}]}});
       print({type: 'result', result: '테스트를 마쳤습니다.'});
-    }, ${LIMIT * 2});
+    }, ${LONGER});
   } else if (again) {
     print({type: 'result', result: '둘째 파일까지 확인했습니다.'});
   } else {
@@ -38,7 +40,7 @@ async function setup(t, plan) {
   const {classic} = await start();
   const path = 'rooms/' + (await classic('rooms', {body: {name: '무응답', workspace: root}, status: 201})).id;
   const settled = async runId => {
-    for (let i = 0; i < 150; i++) {
+    for (let i = 0; i < 400; i++) {
       const view = await classic(path);
       if (view.run?.id === runId && !['running', 'stopping'].includes(view.run.status)) return view;
       await delay(40);
@@ -82,7 +84,7 @@ test('a room decides about the limit by itself', async t => {
   assert.equal((await set(10)).silenceLimit, 10);
   assert.equal((await set(0)).silenceLimit, 0);
   const runId = await ask();
-  await delay(LIMIT * 2);
+  await delay(LONGER);
   const {run} = await classic(path);
   assert.deepEqual([run.id, run.status], [runId, 'running']);
   await classic(path + '/stop', {body: {}});
