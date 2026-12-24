@@ -357,11 +357,11 @@ impl Judge {
             }
             Role::Choice if leaves_out(text) => (true, output),
             Role::Choice => {
-                self.file(text, Use::Found)?;
+                self.content(text, Use::Found)?;
                 (false, Output::Named)
             }
             Role::File => {
-                self.file(text, Use::Content)?;
+                self.content(text, Use::Content)?;
                 (false, Output::Named)
             }
             Role::Script => {
@@ -407,6 +407,13 @@ impl Judge {
         if doubt {
             self.care = Care::Ask;
         }
+    }
+
+    /// A file, or a folder with everything in it.
+    fn content(&mut self, text: &str, used: Use) -> Checked {
+        self.file(text, used)?;
+        self.ask_if(places::holds_closed_places(&self.scene.path(text), used));
+        Ok(())
     }
 
     pub(super) fn file(&mut self, text: &str, used: Use) -> Checked {

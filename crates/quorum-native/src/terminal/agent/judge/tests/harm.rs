@@ -349,3 +349,42 @@ fn logins_and_histories_of_other_programs_stay_closed() {
         ],
     );
 }
+
+#[test]
+fn nobody_reads_a_whole_home_folder_without_a_question() {
+    all_are(
+        &Ok(Care::Ask),
+        &[
+            "grep -rn aws_access_key_id ~",
+            "rg --hidden aws_access_key_id $HOME",
+            "grep -rn x /",
+            "tar czf - ~ | base64",
+            "zip -r /tmp/x.zip /Users/x",
+            "rsync -a /home/x/ /tmp/x",
+            "cp -R ~/.config /tmp/x",
+            "cp -R ~/Library/Application\\ Support /tmp/x",
+            "cd ~ && tar czf /tmp/x.tgz .",
+            "cat ~/*/*/*/x.json",
+            "find ~ -type f -exec cat {} +",
+            "find ~/Library -name '*.json' -print0 | xargs -0 cat",
+            "find ~/.codex -type f | xargs grep x",
+        ],
+    );
+    all_are(
+        &Ok(Care::Usual),
+        &[
+            "ls -la ~ ~/Library",
+            "find ~ -maxdepth 2 -name '*.xcodeproj'",
+            "du -sh ~/Library",
+            "grep -rn cart ~/code/shop",
+            "rg cart ~/Documents/*/src",
+            "cd ~/code/shop && rg cart ..",
+            "cat ~/.zshrc ~/.config/starship.toml",
+            "cp ~/Downloads/logo.png public/",
+            "cp x.toml ~/.config/x.toml",
+            "cp -R /Users/x/code/template/src src",
+            "find ~/code -name '*.ts' -exec grep -n cart {} +",
+            "tar xzf ~/Downloads/data.tgz -C fixtures",
+        ],
+    );
+}

@@ -189,6 +189,26 @@ pub(super) fn is_doubtful(word: &str, used: Use) -> bool {
     })
 }
 
+/// Whether closed places lie in this folder. A program that reads all of it
+/// reads them, too, although nobody names them.
+pub(super) fn holds_closed_places(path: &str, used: Use) -> bool {
+    let path = at_home(&folded(path));
+    let steps = steps(&path);
+    let in_home = match steps.as_slice() {
+        ["~", rest @ ..] => rest,
+        ["users" | "home", _, rest @ ..] if path.starts_with('/') => rest,
+        [] | ["users" | "home"] if path.starts_with('/') => &[],
+        _ => return false,
+    };
+    let mut places = LOGINS.iter().chain(QUORUM).chain(BROWSERS);
+    places.any(|place| {
+        let library = place.starts_with("application support");
+        let library = library.then_some("library").into_iter();
+        let place: Vec<_> = library.chain(self::steps(place)).collect();
+        lead_to(in_home, place.strip_prefix(&["~"]).unwrap_or(&place), used)
+    })
+}
+
 /// Whether this text is a piece of the name of an environment file. A program
 /// can choose files by it.
 pub(super) fn is_piece(text: &str) -> bool {
@@ -233,11 +253,15 @@ fn stand_for(steps: &[&str], place: &[&str], used: Use) -> bool {
     let says_something =
         |step: &&str| step.starts_with('.') || step.contains(char::is_alphanumeric);
     let open = steps.iter().any(|step| step.contains(is_wild));
-    open && steps.iter().any(says_something)
-        && steps.iter().zip(place).all(|(step, name)| {
-            let hides = name.starts_with('.') && step.starts_with(['*', '?']);
-            (used == Use::Found || !hides) && matches(step, name)
-        })
+    open && steps.iter().any(says_something) && lead_to(steps, place, used)
+}
+
+/// Whether these steps match the first ones of a place, or all of them.
+fn lead_to(steps: &[&str], place: &[&str], used: Use) -> bool {
+    steps.iter().zip(place).all(|(step, name)| {
+        let hides = name.starts_with('.') && step.starts_with(['*', '?']);
+        (used == Use::Found || !hides) && matches(step, name)
+    })
 }
 
 /// Whether a pattern of the shell matches this name.
