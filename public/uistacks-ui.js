@@ -198,7 +198,7 @@ function reviewParts(p) {
   const more = [];
   if (checks) result.push(`${p.passed}/${p.total} 통과`);
   if (positive(p.failed)) result.push(`실패 ${p.failed}건`);
-  if (positive(p.pending)) result.push(`미확인 ${p.pending}건`);
+  if (positive(p.pending)) result.push(`${RUN_STATES.unverified.short} ${p.pending}건`);
   const req = p.requirements;
   if (ratio(req?.done, req?.total)) result.push(`요구사항 ${req.done}/${req.total} 확인`);
   if (positive(req?.partial)) more.push(`승인된 범위만 확인한 요구사항 ${req.partial}건`);

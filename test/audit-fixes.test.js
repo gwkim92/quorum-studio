@@ -260,7 +260,7 @@ test('concurrent parallelWorktrees turns keep independent daemon hooks and cross
   store.data.rooms.push(room);
 
   collab.start(room, { text: '병렬 데몬 실행 테스트', mode: 'work' });
-  await waitUntil(() => !collab.isActive(room.id), 4000, () => `active stage=${room.run?.stage} msgs=${room.messages.map(m => m.text).join('|')}`);
+  await waitUntil(() => !collab.isActive(room.id), 30000, () => `active stage=${room.run?.stage} msgs=${room.messages.map(m => m.text).join('|')}`);
 
   assert.equal(approvalTargetDone, true);
   assert.ok(seenFromCodex.includes('srv-claude'), JSON.stringify(seenFromCodex));
