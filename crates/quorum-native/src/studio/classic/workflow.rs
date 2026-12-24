@@ -2583,6 +2583,7 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 .unwrap_or("STEP_FAILED");
             let (kind, cause, text) = explain(r, &n, st, error);
             let text = outcome::standing(&n)
+                .filter(|_| n["error"] == error)
                 .unwrap_or_else(|| crate::refusal::recorded(text, error, &n["refused"]));
             let mut row = message(author, &text);
             row["error"] = json!(kind != "stopped");
