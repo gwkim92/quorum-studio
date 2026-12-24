@@ -29,7 +29,7 @@ function appWith(t, room, extra = {}) {
   const calls = [];
   const context = {
     ...cards, ...changesView, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, calls, studioPage: false, document: globalThis.document,
-    agentIds: ['codex', 'claude', 'anti'], sending: false, taskRetrying: false, acceptedRun: undefined, readingChanges: '', commandKey: '⌘', touchScreen: { matches: false }, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
+    agentIds: ['codex', 'claude', 'anti'], sending: false, studioTab: 'team', taskRetrying: false, acceptedRun: undefined, readingChanges: '', commandKey: '⌘', touchScreen: { matches: false }, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
     retryable: new Set(['error', 'blocked', 'unverified', 'stopped']),
     inlinePlanSelection, inlinePlanId: '', inlinePlanDrafts: new Map(),
     running: () => ['running', 'stopping'].includes(context.room.run?.status), awaitingRun: () => false,

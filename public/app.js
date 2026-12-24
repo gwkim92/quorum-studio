@@ -1537,8 +1537,12 @@ async function openCommit(run, opener) {
     }
     takeRoom(reply.room);
     await fetchGitInfo(roomId);
+    if (studioTab === 'code') codeUi.refreshGitWorkflow();
   } });
 }
+
+// 실행과 상관없이 여는 커밋 창입니다(상단 바의 Git 메뉴, 코드 탭). 어디에서 열어도 같은 파일을 골라 둡니다.
+const commitAll = () => openCommit(null).catch(error => showAppToast({ kind: 'error', title: '커밋 창을 열지 못했습니다', body: error.message }));
 
 // 답변에 붙는 한 줄입니다. 실행 카드가 같은 까닭을 말하면 두지 않고, 그러고 남는 글도 없으면 답변 자리를 비웁니다.
 function renderReplyNote(item, entry, { trouble, covered, retryOpen }) {
@@ -6493,18 +6497,18 @@ const diffReviewUi = createDiffReviewController({
     draft.focus();
   },
 });
-function openGitForm(fieldId) {
+function openPullRequestForm() {
   setInspectorOpen(true);
   setStudioTab('code');
-  codeUi.openGit(fieldId);
+  codeUi.openGit();
 }
 const gitQuickbarUi = createGitQuickbarController({
   $, node, button, svgIcon, api, route,
   getRoom: () => room,
   getGitInfo: () => gitInfo,
-  onCommit: () => openGitForm('code-git-msg'),
+  onCommit: commitAll,
   onOpenChanges: () => showUncommitted(),
-  onPullRequest: () => openGitForm('code-git-pr-title'),
+  onPullRequest: openPullRequestForm,
   onStartReview: () => prefillCommand('review'),
   onRefresh: () => fetchGitInfo(room.id),
 });
@@ -6568,7 +6572,6 @@ const voiceUi = createVoiceInput({
 });
 const codeUi = createCodeController({
   $, node, button, statusText, api, route,
-  canType: () => !touchScreen.matches,
   agentName: agent => people[agent]?.name || agent,
   getRoom: () => room,
   isRunning: running,
@@ -6584,6 +6587,7 @@ const codeUi = createCodeController({
     if (running()) renderComposer();
   },
   onGitChanged: () => { if (room) fetchGitInfo(room.id); },
+  onCommit: commitAll,
 });
 codeUi.bind();
 const previewUi = createPreviewController({
