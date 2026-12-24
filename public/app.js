@@ -4082,13 +4082,35 @@ function briefLead(brief) {
   return brief.next.length ? ['다음 할 일', brief.next[0]] : ['끝난 것', brief.done.at(-1)];
 }
 
+// 요약이 말하는 요청의 메시지입니다. 호스트는 요청의 앞부분에서 @이름만 빼고 시킨 일(goal)로 적습니다. 찾지 못하면 마지막 요청입니다.
+function briefRequest(goal) {
+  const asked = room.messages.filter(entry => entry.author === 'user');
+  const said = ({ text }) => unquoted(String(text || '').split(/\s+/u).filter(word => word && !word.startsWith('@')).join(' '));
+  return ((goal && asked.findLast(entry => said(entry).startsWith(goal))) || asked.at(-1))?.id;
+}
+
+// 요청이 화면에 보이면 되풀이하지 않습니다. 대화를 굴릴 때마다 다시 봅니다. 띠를 키보드로 쓰거나 펼쳐 읽는 동안에는 치우지 않습니다.
+let briefAsked = null;
+function syncBriefPlace() {
+  if (!room || briefAsked?.room !== room.id) return;
+  const section = $('room-brief'), open = briefOpen(room.id), at = document.activeElement;
+  const asked = briefAsked.id && $('messages').querySelector('[data-id="' + CSS.escape(briefAsked.id) + '"]');
+  const inUse = section.contains(at) && (open || at.matches(':focus-visible'));
+  section.hidden = !inUse && onScreen(asked, 24);
+  // 펼친 채 사라진 보드가 대화를 굴리는 중에 다시 펼쳐져 나오지 않게 합니다.
+  if (section.hidden && open) setBriefOpen(false);
+}
+
 function renderBrief() {
   const brief = room && briefOf(currentBrief());
   const [label, text] = brief ? briefLead(brief) : [];
   const section = $('room-brief');
   // 실행 중에는 진행 띠 하나만 둡니다.
-  section.hidden = !text || running();
-  if (section.hidden) return;
+  briefAsked = text && !running() ? { room: room.id, id: briefRequest(brief.goal) } : null;
+  if (!briefAsked) {
+    section.hidden = true;
+    return;
+  }
   const open = briefOpen(room.id);
   const toggle = $('room-brief-toggle');
   toggle.setAttribute('aria-expanded', String(open));
@@ -4103,6 +4125,7 @@ function renderBrief() {
   statusText(status, open ? '세션 요약' + updatedAt : '');
   const body = $('room-brief-body');
   body.hidden = !open;
+  syncBriefPlace();
   if (!open) return body.replaceChildren();
   // 펼친 보드는 접힌 줄과 같은 높이를 유지하고, 시킨 일 전체 문장은 겹쳐 열리는 목록의 첫 묶음에 둡니다.
   const goalGroup = brief.goal ? [node('section', 'room-brief-group is-goal')] : [];
@@ -4851,6 +4874,7 @@ function render(force = false) {
   if ($('run-dialog').open) draw('실행 기록', renderRunTaskStates);
   draw('작업 대화', renderTask);
   syncStateJump();
+  syncBriefPlace();
   updateJumpLatest();
 }
 
@@ -6733,11 +6757,15 @@ $('scroll')?.addEventListener('scroll', () => {
   railScrollRaf = requestAnimationFrame(() => {
     railScrollRaf = 0;
     syncStateJump();
+    syncBriefPlace();
     syncActiveDiffRailDot($('chat-diff-rail'), $('scroll'), $('messages'));
   });
 }, { passive: true });
 // 창의 크기나 입력창의 높이가 바뀌면 굴리지 않아도 카드가 가려지거나 드러납니다.
-new ResizeObserver(() => requestAnimationFrame(() => syncStateJump())).observe($('scroll'));
+new ResizeObserver(() => requestAnimationFrame(() => {
+  syncStateJump();
+  syncBriefPlace();
+})).observe($('scroll'));
 $('show-result').onclick = showStatePlace;
 $('skip-to-draft').onclick = () => {
   drawers.close();

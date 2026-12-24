@@ -160,7 +160,18 @@
         </div>
         <button class="primary" type="button" id="open-plan">계획으로 이동</button>
       </section>
-      <!-- 상태 보드: 대화 스크롤 영역 밖에서 한 줄(약 40px)을 차지합니다. 펼친 내용은 대화 위에 겹쳐 열려 대화 위치를 바꾸지 않습니다. -->
+      <p id="announcer" class="sr-only" role="status"></p>
+      <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden>
+        <div class="app-toast-body">
+          <strong id="app-toast-title"></strong>
+          <span id="app-toast-text"></span>
+        </div>
+        <div class="app-toast-actions">
+          <button type="button" id="app-toast-view" class="quiet-button" hidden>보기</button>
+          <button type="button" id="app-toast-close" class="quiet-button" aria-label="알림 닫기">닫기</button>
+        </div>
+      </div>
+      <!-- 상태 보드: 시킨 요청이 화면 밖에 있을 때만 대화의 맨 위에 한 줄(약 40px)로 겹쳐 나옵니다. 나타나거나 펼쳐도 대화 위치를 바꾸지 않습니다. -->
       <section id="room-brief" class="room-brief" aria-label="세션 요약" hidden>
         <div class="room-brief-bar">
           <button type="button" id="room-brief-toggle" class="room-brief-toggle" aria-expanded="false" aria-controls="room-brief-body">
@@ -173,18 +184,6 @@
           <div id="room-brief-body" class="room-brief-body" hidden></div>
         </div>
       </section>
-
-      <p id="announcer" class="sr-only" role="status"></p>
-      <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden>
-        <div class="app-toast-body">
-          <strong id="app-toast-title"></strong>
-          <span id="app-toast-text"></span>
-        </div>
-        <div class="app-toast-actions">
-          <button type="button" id="app-toast-view" class="quiet-button" hidden>보기</button>
-          <button type="button" id="app-toast-close" class="quiet-button" aria-label="알림 닫기">닫기</button>
-        </div>
-      </div>
       <div class="conversation-stage">
         <nav id="chat-diff-rail" class="chat-diff-rail" aria-label="변경 위치" hidden></nav>
         <div class="conversation-scroll" id="scroll">
