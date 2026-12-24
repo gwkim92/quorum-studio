@@ -4,7 +4,7 @@
 //! agent can pass for one of its own.
 use super::INPUT;
 use crate::studio::classic::{
-    integrations::{spelled_out, unseen},
+    integrations::{listed, spelled_out, unseen},
     rooms::contains_credential,
 };
 use serde_json::{Value, json};
@@ -110,24 +110,6 @@ impl Request {
         lines.push(words.chars().take(limit).collect());
         lines.join("\n")
     }
-}
-
-/// As many names as fit, and how many there are besides.
-fn listed(names: &[String], limit: usize) -> String {
-    let mut line = String::new();
-    let mut left = limit;
-    for (at, name) in names.iter().enumerate() {
-        let length = name.chars().count() + 2;
-        if at > 0 && length > left {
-            return format!("{line} 외 {}개", names.len() - at);
-        }
-        if at > 0 {
-            line.push_str(", ");
-        }
-        line.extend(name.chars().take(limit));
-        left = left.saturating_sub(length);
-    }
-    line
 }
 
 /// The text of an agent, with a mark before each line that a reader could take

@@ -19,11 +19,11 @@ pub(crate) fn studio_available() -> bool {
     INSTALLED.get().and_then(Weak::upgrade).is_some()
 }
 fn reject() -> Reply {
-    reply(
-        403,
-        "application/json",
-        r#"{"code":"LOCAL_REQUIRED","error":"이 기기에서 사용할 수 없거나 Mac의 승인이 필요합니다."}"#,
-    )
+    refuse("이 기기에서 사용할 수 없거나 Mac의 승인이 필요합니다.")
+}
+fn refuse(text: &str) -> Reply {
+    let body = json!({"code":"LOCAL_REQUIRED","error":text});
+    reply(403, "application/json", body.to_string())
 }
 fn asset(path: &str, id: &str) -> Option<Reply> {
     let js = "text/javascript; charset=utf-8";
@@ -181,7 +181,7 @@ where
             48000
         };
         let Ok(buf) = Limited::new(req.into_body(), limit).collect().await else {
-            return reject();
+            return classic::fail("SIZE");
         };
         match serde_json::from_slice::<Value>(&buf.to_bytes()) {
             Ok(v) if v.is_object() => v,
@@ -193,7 +193,8 @@ where
     if !(get && ticketed(&path, &query)
         || remote_policy::authorize(method, &path, &query, &body, &said, &name).await)
     {
-        return reject();
+        let text = remote_policy::only_on_the_mac(&path, &body);
+        return text.map_or_else(reject, |text| refuse(&text));
     }
     if !active() {
         return reject();
@@ -301,6 +302,76 @@ mod tests {
         granted.store(false, Ordering::SeqCst);
         assert_eq!(send("/api/rooms", true).await.status(), 403);
         assert_eq!(send("/studio", false).await.status(), 403);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_names_the_files_that_only_the_mac_may_touch() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Archive {
+            host: String::new(),
+            key: "private-host-key".into(),
+            rooms: Bytes::new(),
+            projects: Some(Arc::new(Projects::installed())),
+            accounts: Default::default(),
+            installed: Some(crate::installed::Host {
+                events: Default::default(),
+                port: 0,
+                browsers: dir.path().join("local-auth.json"),
+                started: "test".into(),
+                version: "asset".into(),
+                binary_version: "runtime".into(),
+            }),
+        };
+        let id = "0123456789abcdef0123456789abcdef";
+        let send = async |action: &str, body: Value| {
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/api/rooms/r/{action}"))
+                .header("x-quorum-auth", format!("studio.{id}"))
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(body.to_string())))
+                .unwrap();
+            let active: Active = Arc::new(|| true);
+            let answer = dispatch(&app, request, id.into(), "Phone".into(), active).await;
+            let status = answer.status().as_u16();
+            let bytes = answer.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        };
+        // Nobody answers a question in a test, so this is what a no looks like.
+        let (status, plain) =
+            send("git-commit", json!({"message":"test","files":["src/a.rs"]})).await;
+        assert_eq!((status, &plain["code"]), (403, &json!("LOCAL_REQUIRED")));
+
+        let hidden = json!(["src/a.rs", ".gitignore", ".github/workflows/ci.yml"]);
+        for (action, body) in [
+            ("git-commit", json!({"message":"test","files":hidden})),
+            ("rollback", json!({"runId":"run-1","files":hidden})),
+            (
+                "worktree-merge",
+                json!({"worktree":"/copy","commitFiles":hidden}),
+            ),
+        ] {
+            let (status, told) = send(action, body).await;
+            assert_eq!((status, &told["code"]), (403, &json!("LOCAL_REQUIRED")));
+            let text = told["error"].as_str().unwrap();
+            assert!(
+                text.contains(".gitignore, .github/workflows/ci.yml"),
+                "{text}"
+            );
+            assert!(
+                text.contains("Mac에서") && !text.contains("src/a.rs"),
+                "{text}"
+            );
+        }
+        // Any other request is refused without more words than before.
+        let (_, other) = send("settings", json!({"files":[".env"]})).await;
+        assert_eq!(other["error"], plain["error"]);
+
+        let many: Vec<_> = (0..1_000)
+            .map(|i| format!("src/{}/{i}.rs", "part-".repeat(10)))
+            .collect();
+        let (status, told) = send("rollback", json!({"runId":"run-1","files":many})).await;
+        assert_eq!((status, &told["code"]), (413, &json!("SIZE")));
     }
 
     #[test]

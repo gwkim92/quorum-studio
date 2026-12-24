@@ -63,7 +63,7 @@ fn unseen(c: char) -> bool {
 
 /// Text that somebody decides about. What nobody could see in it stands there
 /// as a code.
-fn spelled_out(text: &str) -> String {
+pub(crate) fn spelled_out(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         if unseen(c) && !matches!(c, '\n' | '\t') {
@@ -73,6 +73,24 @@ fn spelled_out(text: &str) -> String {
         }
     }
     shown
+}
+
+/// As many names as fit, and how many there are besides.
+pub(crate) fn listed(names: &[String], limit: usize) -> String {
+    let mut line = String::new();
+    let mut left = limit;
+    for (at, name) in names.iter().enumerate() {
+        let length = name.chars().count() + 2;
+        if at > 0 && length > left {
+            return format!("{line} 외 {}개", names.len() - at);
+        }
+        if at > 0 {
+            line.push_str(", ");
+        }
+        line.extend(name.chars().take(limit));
+        left = left.saturating_sub(length);
+    }
+    line
 }
 
 /// The same for every text of a card.

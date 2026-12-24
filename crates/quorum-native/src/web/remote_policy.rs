@@ -1,8 +1,18 @@
 //! An already authenticated, locally approved app session is required upstream.
 //! A positive dialog result applies only to this immutable request. The caller
 //! rechecks the device and session after the wait, before entering classic.
-use crate::studio::classic;
-use serde_json::Value;
+use crate::{
+    refusal, source,
+    studio::classic::{
+        self,
+        integrations::{listed, spelled_out},
+    },
+};
+use serde_json::{Value, json};
+
+/// As much of a list of files as the question shows, and of one path in it.
+const NAMES: usize = 320;
+const NAME: usize = 100;
 
 #[derive(Debug, PartialEq)]
 enum Access {
@@ -44,9 +54,45 @@ fn parameters(query: &str, allowed: &[&str]) -> Option<Value> {
     Some(Value::Object(fields))
 }
 
-fn review(name: &str, action: &str, path: &str, data: &Value) -> Option<Access> {
+/// A path in quotes. The end of a long one says more than its start.
+fn quoted(path: &str) -> String {
+    let long = path.chars().count().saturating_sub(NAME);
+    let more = if long > 0 { "…" } else { "" };
+    let end: String = path.chars().skip(long).collect();
+    spelled_out(&json!(format!("{more}{end}")).to_string())
+}
+
+/// The files that the user has picked on the device. None if there is one that
+/// no request from elsewhere may touch.
+fn picked(files: &Value) -> Option<Vec<&str>> {
+    let files: Option<Vec<_>> = files.as_array()?.iter().map(Value::as_str).collect();
+    files.filter(|files| !files.is_empty() && files.iter().all(|path| source::allowed(path)))
+}
+
+/// Why nobody was asked about such files, for the person at the device.
+pub(super) fn only_on_the_mac(path: &str, body: &Value) -> Option<String> {
+    let (_, action) = path.strip_prefix("/api/rooms/")?.split_once('/')?;
+    let (files, verb, next) = match action {
+        "git-commit" => (&body["files"], "커밋할", "선택에서 빼거나 Mac에서"),
+        "rollback" => (&body["files"], "바꿀", "선택에서 빼거나 Mac에서"),
+        "worktree-merge" => (&body["commitFiles"], "커밋할", "Mac에서"),
+        _ => return None,
+    };
+    let denied = |path: &&Value| path.as_str().is_some_and(|path| !source::allowed(path));
+    let denied = files.as_array()?.iter().filter(denied);
+    let rows: Vec<_> = denied.map(|path| json!({"path":path})).collect();
+    (!rows.is_empty()).then(|| {
+        format!(
+            "숨김 파일이나 비밀 정보가 들어 있을 수 있는 파일은 이 기기에서 {verb} 수 없습니다. {next} 진행하세요. 해당 파일: {}",
+            refusal::names(&rows)
+        )
+    })
+}
+
+fn review(name: &str, action: &str, path: &str, data: &Value, files: &[&str]) -> Option<Access> {
     // Never approve a preview with a hidden suffix. Bound the entire rendered
-    // payload, including option values, and escape newlines as JSON text.
+    // payload, including option values, and escape newlines as JSON text. Only
+    // the list of files can be longer, and then the question says so.
     let details = data.to_string();
     if name.trim().is_empty()
         || name.chars().count() > 60
@@ -57,8 +103,14 @@ fn review(name: &str, action: &str, path: &str, data: &Value) -> Option<Access> 
         return None;
     }
     let device = Value::String(name.to_owned());
+    let files = if files.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<_> = files.iter().map(|path| quoted(path)).collect();
+        format!("\n파일  {}개: {}", names.len(), listed(&names, NAMES))
+    };
     Some(Access::Once(format!(
-        "원격 기기 요청을 한 번만 허용할까요?\n{action}\n\n기기  {device}\n대상  {path}\n요청  {details}\n\n직접 요청한 내용과 다르면 거부하세요."
+        "원격 기기 요청을 한 번만 허용할까요?\n{action}\n\n기기  {device}\n대상  {path}\n요청  {details}{files}\n\n직접 요청한 내용과 다르면 거부하세요."
     )))
 }
 
@@ -110,7 +162,7 @@ fn click(name: &str, path: &str, body: &Value, said: &Value) -> Option<Access> {
     if fields.next().is_some() || !said.is_object() {
         return None;
     }
-    review(name, label, path, said)
+    review(name, label, path, said, &[])
 }
 
 fn classify(
@@ -166,13 +218,20 @@ fn classify(
             ),
             "memory" | "markdown-memory" => ("프로젝트 지침과 메모를 원격 기기로 보냅니다.", &[]),
             "worktree-merge" => ("작업 사본의 병합 가능 여부를 확인합니다.", &["worktree"]),
+            "rollback" => (
+                "이 실행이 바꾼 파일의 목록을 원격 기기로 보냅니다.",
+                &["runId"],
+            ),
             _ => return None,
         };
         let args = parameters(query, keys)?;
-        if matches!(action, "file" | "diff") && !crate::source::allowed(args["path"].as_str()?) {
+        if matches!(action, "file" | "diff") && !source::allowed(args["path"].as_str()?) {
             return None;
         }
-        return review(name, label, path, &args);
+        if action == "rollback" && args.get("runId").is_none() {
+            return None;
+        }
+        return review(name, label, path, &args, &[]);
     }
 
     // Explicit field lists prevent a client from smuggling another operation
@@ -229,15 +288,29 @@ fn classify(
                 &["command", "confirmed"],
             )
         }
+        "git-commit" if body.get("files").is_some() => (
+            "고른 파일의 변경 사항만 현재 프로젝트의 Git에 커밋합니다.",
+            &["message", "files"],
+        ),
         "git-commit" => (
             "현재 프로젝트의 커밋 가능한 모든 변경 사항을 Git에 커밋합니다.",
             &["message"],
+        ),
+        // The undo of a whole run stays on the Mac.
+        "rollback" if body.get("files").is_none() => return None,
+        "rollback" if body["redo"] == true => (
+            "되돌렸던 파일을 에이전트가 바꾼 내용으로 다시 바꿉니다. 지금 내용은 이 Mac에 따로 보관합니다.",
+            &["runId", "files", "redo"],
+        ),
+        "rollback" => (
+            "고른 파일을 에이전트가 바꾸기 전 내용으로 되돌립니다. 지금 내용은 이 Mac에 따로 보관합니다.",
+            &["runId", "files"],
         ),
         "git-pr" => (
             "현재 브랜치를 원격 저장소에 푸시하고 GitHub에 검토 가능한 일반 풀 리퀘스트를 만듭니다.",
             &["title", "body"],
         ),
-        "restore-file" if crate::source::allowed(body["path"].as_str()?) => (
+        "restore-file" if source::allowed(body["path"].as_str()?) => (
             "파일 하나를 에이전트가 바꾸기 전 내용으로 되돌립니다. 지금 내용은 이 Mac에 따로 보관합니다.",
             &["path", "worktree", "runId"],
         ),
@@ -256,12 +329,20 @@ fn classify(
         "diagnostics" => ("이 Mac에서 프로젝트 구문 진단을 실행합니다.", &[]),
         _ => return None,
     };
-    if body.as_object()?.iter().any(|(k, v)| {
+    // Only these may come with a list, and only with one of files.
+    let mut fields = body.as_object()?.clone();
+    let files = if keys.contains(&"files") {
+        fields.shift_remove("files");
+        picked(&body["files"])?
+    } else {
+        Vec::new()
+    };
+    if fields.iter().any(|(k, v)| {
         !keys.contains(&k.as_str()) || !(v.is_string() || v.is_boolean() || v.is_null())
     }) {
         return None;
     }
-    review(name, label, path, body)
+    review(name, label, path, &Value::Object(fields), &files)
 }
 
 pub(super) async fn authorize(
@@ -343,7 +424,6 @@ async fn confirm(prompt: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn get(path: &str, query: &str) -> Option<Access> {
         classify("GET", path, query, &Value::Null, &Value::Null, "Phone")
@@ -491,6 +571,147 @@ mod tests {
                     && prompt.contains("Phone")
                     && prompt.contains(action)
             );
+        }
+    }
+
+    fn question(access: Option<Access>) -> String {
+        match access {
+            Some(Access::Once(prompt)) => prompt,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // The bodies are those of the page.
+    #[test]
+    fn a_device_commits_and_takes_back_the_files_that_the_user_picks_on_it() {
+        let files = json!(["src/main.rs", "docs/사용 안내.md"]);
+        for (action, body, effect) in [
+            (
+                "git-commit",
+                json!({"message":"Fix the login","files":files}),
+                "고른 파일의 변경 사항만",
+            ),
+            (
+                "rollback",
+                json!({"runId":"run-1","files":files}),
+                "바꾸기 전 내용으로 되돌립니다",
+            ),
+            (
+                "rollback",
+                json!({"runId":"run-1","files":files,"redo":true}),
+                "바꾼 내용으로 다시 바꿉니다",
+            ),
+        ] {
+            let prompt = question(post(action, body.clone()));
+            let names = r#"2개: "src/main.rs", "docs/사용 안내.md""#;
+            for shown in [effect, names, "Phone", action] {
+                assert!(prompt.contains(shown), "{prompt}");
+            }
+            let mut rest = body;
+            rest.as_object_mut().unwrap().shift_remove("files");
+            assert!(prompt.contains(&rest.to_string()), "{prompt}");
+        }
+        let list = question(get("/api/rooms/r/rollback", "runId=run-1"));
+        assert!(list.contains("파일의 목록") && list.contains("run-1"));
+        // Without a choice it still says that everything goes into the commit.
+        let all = question(post("git-commit", json!({"message":"test"})));
+        assert!(all.contains("모든 변경 사항") && !all.contains("고른 파일"));
+    }
+
+    #[test]
+    fn a_list_that_does_not_fit_is_shown_by_its_number_and_first_names() {
+        let files: Vec<_> = (0..512).map(|i| format!("src/part-{i}/index.rs")).collect();
+        let body = json!({"message":"x".repeat(290),"files":files});
+        let prompt = question(post("git-commit", body));
+        assert!(prompt.contains(r#"512개: "src/part-0/index.rs", "src/part-1/"#));
+        let shown = prompt.matches("/index.rs").count();
+        assert!((4..40).contains(&shown), "{prompt}");
+        let rest = format!(" 외 {}개\n", 512 - shown);
+        assert!(prompt.contains(&rest), "{prompt}");
+        assert!(prompt.encode_utf16().count() < 1_000, "{prompt}");
+        // One name is longer than the whole line. Its end tells the most.
+        let long = format!("src/{}/end.rs", "deep/".repeat(200).trim_end_matches('/'));
+        let body = json!({"runId":"run-1","files":[long, "src/main.rs"]});
+        let prompt = question(post("rollback", body));
+        assert!(
+            prompt.contains("2개: \"…") && prompt.contains("/end.rs\""),
+            "{prompt}"
+        );
+        assert!(prompt.contains("\"src/main.rs\""), "{prompt}");
+        assert!(prompt.encode_utf16().count() < 1_000, "{prompt}");
+        // Nobody would see the difference between these two names.
+        let body = json!({"runId":"run-1","files":["a\u{200b}.rs", "a.rs"]});
+        let prompt = question(post("rollback", body));
+        assert!(prompt.contains(r#""a\u{200b}.rs", "a.rs""#), "{prompt}");
+    }
+
+    #[test]
+    fn a_list_from_a_device_names_only_files_and_comes_with_nothing_else() {
+        for files in [
+            Value::Null,
+            json!([]),
+            json!("src/main.rs"),
+            json!({"0":"src/main.rs"}),
+            json!([["src/main.rs"]]),
+            json!([1]),
+            json!([""]),
+            json!(["src/main.rs", ".env"]),
+            json!([".github/workflows/ci.yml"]),
+            json!(["config/credentials.json"]),
+            json!(["../other/main.rs"]),
+            json!(["/etc/hosts"]),
+            json!(["a\nb"]),
+        ] {
+            for body in [
+                json!({"message":"test","files":files}),
+                json!({"runId":"run-1","files":files}),
+            ] {
+                let action = if body["runId"].is_null() {
+                    "git-commit"
+                } else {
+                    "rollback"
+                };
+                assert_eq!(post(action, body.clone()), None, "{body}");
+            }
+        }
+        let one = json!(["src/main.rs"]);
+        for (action, body) in [
+            // The undo of a whole run stays on the Mac.
+            ("rollback", json!({"runId":"run-1"})),
+            (
+                "rollback",
+                json!({"runId":"run-1","confirmedHead":"1234567"}),
+            ),
+            (
+                "rollback",
+                json!({"runId":"run-1","files":one,"confirmedHead":"1234567"}),
+            ),
+            (
+                "rollback",
+                json!({"runId":"run-1","files":one,"redo":"true"}),
+            ),
+            (
+                "rollback",
+                json!({"runId":"run-1","files":one,"redo":false}),
+            ),
+            ("restore-step", json!({"runId":"run-1","files":one})),
+            (
+                "git-commit",
+                json!({"message":"test","files":one,"confirmSecret":true}),
+            ),
+            ("message", json!({"text":"hello","files":one})),
+            ("restore-file", json!({"path":"src/main.rs","files":one})),
+            (
+                "worktree-merge",
+                json!({"worktree":"/copy","commitFiles":one}),
+            ),
+            ("worktree-merge", json!({"worktree":"/copy","files":one})),
+        ] {
+            assert_eq!(post(action, body.clone()), None, "{action} {body}");
+        }
+        let list = "/api/rooms/r/rollback";
+        for query in ["", "runId=run-1&files=a", "runId=run-1&redo=true", "run=1"] {
+            assert_eq!(get(list, query), None, "{query}");
         }
     }
 
