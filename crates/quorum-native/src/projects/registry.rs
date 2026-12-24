@@ -18,6 +18,9 @@ use std::{
     sync::Arc,
 };
 
+/// How the page calls the sessions that have no project.
+const GENERAL: &str = "일반 세션";
+
 /// A registered project whose records cannot be opened. They stay untouched.
 pub(super) struct Closed {
     root: PathBuf,
@@ -38,6 +41,8 @@ struct Row {
     root: PathBuf,
     edits: bool,
     rooms: usize,
+    /// The app's own folder. Nobody chose it, so its name tells nothing.
+    general: bool,
     /// The last usable project and the app's own folder have to stay.
     removable: bool,
     mark: Option<String>,
@@ -67,6 +72,10 @@ impl Row {
         let mut row = json!({"id":self.id,"name":self.name,"path":self.root,"edits":self.edits,
             "rooms":self.rooms,"actions":actions,
             "status":if self.problem.is_some() { "missing" } else { "ready" }});
+        if self.general {
+            row["name"] = json!(GENERAL);
+            row["general"] = json!(true);
+        }
         if let Some(problem) = self.problem {
             row["reason"] = json!(problem.key());
             row["text"] = json!(problem.text());
@@ -269,6 +278,7 @@ impl Projects {
                 root: entry.root.clone(),
                 edits: s.edits_enabled(),
                 rooms: known["rooms"].as_array().map_or(0, Vec::len),
+                general: entry.root == own,
                 removable: open.len() > 1 && entry.root != own,
                 mark: s.folder_mark(),
                 problem: None,
@@ -284,6 +294,7 @@ impl Projects {
                 root: project.root.clone(),
                 edits: project.edits,
                 rooms: storage::known_rooms(dir, &project.root),
+                general: project.root == own,
                 removable: open.len() + closed.len() > 1 && project.root != own,
                 mark: None,
                 problem: Some(project.problem),

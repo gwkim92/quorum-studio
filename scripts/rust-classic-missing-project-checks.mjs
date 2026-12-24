@@ -280,6 +280,7 @@ test('the app starts even when none of its projects can be used', async t => {
   assert.deepEqual(await host.classic('rooms'), []);
   const {projects} = await host.classic('projects/list');
   assert.deepEqual(projects.map(project => project.status).sort(), ['missing', 'missing', 'ready']);
+  assert.deepEqual(projects.map(project => project.general === true).sort(), [false, false, true]);
   assert.deepEqual(json(f.config).projects.slice(0, 2), config.projects);
   for (const {root} of f.projects) assert.equal(existsSync(store(f, root)), false);
 });
@@ -310,6 +311,8 @@ test('the app starts with its list even when only unreadable general records exi
     const {projects: [row, ...others]} = await host.classic('projects/list');
     assert.deepEqual(others, []);
     assert.deepEqual([row.status, row.reason, row.rooms, row.actions], ['missing', reason, 1, ['reopen']]);
+    // The folder is one that nobody chose, so the list does not go by its name.
+    assert.deepEqual([row.name, row.general], ['일반 세션', true]);
     // A new conversation is refused with the reason, not with a lost one.
     const refused = await host.classic('rooms', {body: {name: 'new', workspace: ''}, status: 409});
     assert.equal(refused.code, 'PROJECT_CLOSED');
@@ -325,7 +328,7 @@ test('the app starts with its list even when only unreadable general records exi
 
     if (left) writeFileSync(file, original);
     const {projects} = await host.classic('projects/reopen', {body: {id: row.id}});
-    assert.deepEqual(projects.map(project => project.status), ['ready']);
+    assert.deepEqual(projects.map(project => [project.status, project.name]), [['ready', '일반 세션']]);
     await host.classic('rooms', {body: {name: 'later', workspace: ''}, status: 201});
     assert.deepEqual(names(await host.classic('rooms')), ['later', 'talk']);
     assert.deepEqual(combined(f), ['later', 'talk']);
