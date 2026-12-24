@@ -736,8 +736,9 @@ async fn linked_only_recheck_preserves_no_other_pass_when_primary_is_unavailable
     let related = home.join("linked");
     std::fs::create_dir(&root).unwrap();
     std::fs::create_dir(&related).unwrap();
-    // Not a repository, although it says so.
-    std::fs::create_dir(root.join(".git")).unwrap();
+    // Nobody knows which folder this will be a moment later.
+    std::fs::remove_dir(&root).unwrap();
+    std::os::unix::fs::symlink(&related, &root).unwrap();
     let run = run();
     let mut proofs = ReviewProofs::new(&run, &run["steps"][2]);
     proofs.linked_roots.push(related.clone());
