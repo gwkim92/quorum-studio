@@ -2983,8 +2983,10 @@ const onceHints = {
   outside: '프로젝트 폴더 밖을 가리키는 경로가 있어 이번만 허용할 수 있습니다.',
 };
 
-function requestTitle({ kind, capability }, agent) {
+function requestTitle(request, agent) {
+  const { kind, capability } = request;
   if (capability === 'userAction') return '직접 하실 일이 있습니다';
+  if (accessOf(request)?.some(takesInput)) return `${withGa(agent)} 실행 중인 프로그램에 입력하려고 합니다`;
   const asked = capability ? permissionLabel(capability) || '추가 권한' : kind === 'computer' ? '앱 사용' : commandKinds[kind] || '도구 실행';
   return `${withGa(agent)} ${asked}을 요청했습니다`;
 }
@@ -3008,6 +3010,37 @@ function requestChecks({ checks }, line) {
   return [line(once + (length ? `아래 검사${length > 1 ? ` ${length}개` : ''}만 실행합니다.` : '테스트를 실행하지 않습니다.')), ...checks.map(command => node('code', 'mcp-tool-name mcp-command', command))];
 }
 
+// 명령에만 여는 접근과 입력을 받는 프로그램입니다. 명령을 쓴 에이전트가 흉내 낼 수 없게, 서버가 따로 보낸 값을 명령 밖에 적습니다.
+// 모르는 종류나 읽지 못한 항목도 빼지 않고 알립니다. 빼면 무엇을 여는지 모른 채 허용하게 됩니다.
+// tool은 접근과 명령을 한 글로 적은 것입니다. 나누어 보내지 않는 호스트와 예전 요청에서는(null) 그대로 보입니다.
+function accessOf({ access, command }) {
+  if (typeof command !== 'string' || !command || access == null) return null;
+  const entries = Array.isArray(access) ? access : [null];
+  return entries.length ? entries : null;
+}
+const placeWords = { read: '읽기', write: '쓰기' };
+const hasText = entry => typeof entry?.text === 'string' && entry.text.trim() !== '';
+const takesInput = entry => entry?.kind === 'input' && hasText(entry);
+function accessItem(entry) {
+  const place = hasText(entry) ? [node('code', '', entry.text)] : [];
+  const item = node('dd');
+  if (takesInput(entry)) item.append(...place);
+  else if (entry?.kind === 'network') item.append('네트워크 사용', ...place);
+  else if (place.length && Object.hasOwn(placeWords, entry.kind)) item.append(node('span', '', placeWords[entry.kind]), ...place);
+  else item.append(createStateMark('approval', { text: '표시할 수 없는 접근이 있습니다. 확실하지 않으면 거절하세요.' }), ...place);
+  return item;
+}
+function accessList(entries) {
+  const list = node('dl', 'mcp-access');
+  for (const [label, items] of [['이 명령에만 허용', entries.filter(entry => !takesInput(entry))], ['입력을 받는 프로그램', entries.filter(takesInput)]]) {
+    if (!items.length) continue;
+    const title = node('dt', '', label);
+    if (items.length > 1) title.append(node('span', 'mcp-access-count', ` · ${items.length}개`));
+    list.append(title, ...items.map(accessItem));
+  }
+  return list;
+}
+
 function requestScope(request, line) {
   if (request.capability) {
     const why = line(request.why || '', 'mcp-permission-why');
@@ -3015,7 +3048,8 @@ function requestScope(request, line) {
   }
   if (request.kind === 'computer') return [node('code', 'mcp-tool-name', request.tool)];
   if (!commandKinds[request.kind]) return [node('code', 'mcp-tool-name', request.server + ' / ' + request.tool)];
-  const parts = [node('code', 'mcp-tool-name mcp-command', request.tool)];
+  const opens = accessOf(request);
+  const parts = [...(opens ? [accessList(opens)] : []), node('code', 'mcp-tool-name mcp-command', opens ? request.command : request.tool)];
   if (request.onceReason === 'cwd-other') parts.push(line('실행 폴더(프로젝트 폴더 아님): ' + (request.runDir || ''), 'mcp-permission-why'));
   if (request.onceReason === 'cwd-unknown') parts.push(line('실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.'), 'mcp-permission-why'));
   return [...parts, line(request.rememberable === true ? '‘계속 허용’은 똑같은 명령에만 적용됩니다.'
@@ -3096,7 +3130,7 @@ function renderMcpPermissions(container, taskId) {
   const area = $(container);
   const requests = running() ? (room.run.mcpPermissions || []).filter(request => !taskId || request.taskId === taskId) : [];
   area.hidden = requests.length === 0;
-  const signature = JSON.stringify(requests.map(request => [request.id, request.checks, approvalTraceHistory(request, taskById(request.taskId)).length]));
+  const signature = JSON.stringify(requests.map(request => [request.id, request.checks, request.access, request.command, approvalTraceHistory(request, taskById(request.taskId)).length]));
   if (area.dataset.signature === signature) return;
   area.dataset.signature = signature;
   area.replaceChildren(...requests.map(request => requestCard(request, !taskId && requests.length > 1)));

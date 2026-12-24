@@ -4439,6 +4439,15 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .mcp-permission-title .state-mark { min-height: 20px; }
 .mcp-permission-title strong { color: var(--ink); font-weight: 600; }
 .mcp-permission-why { color: var(--ink); }
+/* 명령에만 여는 접근: 무엇을 여는지(읽기·쓰기)를 앞에 두어 긴 위치에도 가리지 않습니다. 길면 이 안에서 굴려, 아래의 명령이 늘 보입니다. */
+.mcp-access { display: grid; gap: 2px; width: 100%; max-height: min(212px, 24dvh); margin: 0 0 var(--space-1); overflow: auto; }
+.mcp-access dt { color: var(--body); }
+.mcp-access dd { display: flex; align-items: baseline; gap: var(--space-2); margin: 0; color: var(--ink); }
+.mcp-access dd > span { flex: none; }
+.mcp-access dd > .state-mark { flex: 0 1 auto; align-items: flex-start; font-size: inherit; line-height: inherit; white-space: normal; }
+.mcp-access dd > .state-mark > .us-status-icon { margin-top: 3px; }
+.mcp-access dd:has(> .state-mark) { flex-wrap: wrap; gap: 0 var(--space-2); }
+.mcp-access code { min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mcp-permission-history { font-size: var(--font-xs); }
 .mcp-permission-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-inline-start: auto; }
 /* 허용하는 내용이 길어 카드 안에서 스크롤해도 고르는 버튼은 늘 보입니다. 카드의 아래 여백을 버튼 줄이 맡아 그 아래로 글이 비치지 않습니다. */
@@ -4447,6 +4456,8 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
   .mcp-permission { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
   /* 거절과 계속 허용을 한 줄에, 기본 동작은 그 아래 한 줄 전체로 둡니다(글자 순서 = 초점 순서). */
   .mcp-permission-info { flex: none; }
+  .mcp-access { max-height: min(150px, 18dvh); }
+  .mcp-permission:has(.mcp-permission-actions > :nth-child(3)) .mcp-access { max-height: 96px; }
   .mcp-permission-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-inline-start: 0; }
   .mcp-permission-actions > :last-child:nth-child(3) { grid-column: 1 / -1; }
   .mcp-permission-actions button { min-height: var(--touch-h); }

@@ -1213,7 +1213,7 @@ test('실행이 2분을 넘으면 데스크톱 알림을 한 번만 권하고, �
 });
 
 // 실행 중에 에이전트가 묻는 카드: 무엇을 허용하는지, 얼마나 오래 허용하는지가 분명해야 합니다.
-test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른 범위만 허용한다', async t => {
+function permissionCards(t) {
   installDom(t);
   const area = node('div');
   const calls = [];
@@ -1230,6 +1230,10 @@ test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른
     const card = area.querySelector('.mcp-permission');
     return { card, text: card.textContent, title: card.querySelector('strong').textContent, buttons: card.querySelectorAll('.mcp-permission-actions button') };
   };
+  return { area, calls, context, show };
+}
+test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른 범위만 허용한다', async t => {
+  const { area, calls, context, show } = permissionCards(t);
   const labels = view => view.buttons.map(item => item.textContent);
 
   const tests = show({ kind: 'capability', capability: 'testShell', why: '테스트를 돌려야 합니다.', taskId: 't' });
@@ -1304,6 +1308,53 @@ test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른
   assert.match(area.children[0].textContent, /작업: 순서 수정/u, '요청이 여럿이면 카드가 작업을 말한다');
   context.room.messages[0].trace[0].detail = '';
   assert.doesNotMatch(show({ kind: 'shell', tool: 'npm start' }).text, /직전에 한 일/u, '대화에 이미 보이는 단계 이름뿐이면 되풀이하지 않는다');
+});
+
+// 여는 접근을 명령과 한 글로 적었습니다. 그래서 에이전트가 명령에 같은 글을 적으면, 있지도 않은 제한이 카드에 적혔습니다.
+test('명령에만 여는 접근은 서버가 따로 보낸 값으로 명령 밖에 적는다', t => {
+  const { show } = permissionCards(t);
+  const read = extra => {
+    const { card } = show({ kind: 'shell', tool: '한 글로 적은 요청', command: 'npm run build', ...extra });
+    for (const count of card.querySelectorAll('.mcp-access-count')) count.remove();
+    const [box, code] = [card.querySelector('.mcp-access'), card.querySelector('.mcp-command')];
+    const order = card.querySelector('.mcp-permission-info').children;
+    if (box) assert.ok(order.indexOf(box) < order.indexOf(code), '명령보다 먼저, 명령 밖에 있다');
+    return { command: code.textContent, box: box && box.children.map(item => [item.tagName, ...item.children.map(part => part.textContent)].concat(item.children.length ? [] : item.textContent)) };
+  };
+  const warning = '표시할 수 없는 접근이 있습니다. 확실하지 않으면 거절하세요.';
+  const only = ['DT', '이 명령에만 허용'];
+
+  assert.deepEqual(read({ access: [{ kind: 'write', text: '/tmp/shop/dist' }, { kind: 'read', text: '/etc/hosts' }, { kind: 'network', text: '' }] }),
+    { command: 'npm run build', box: [only, ['DD', '쓰기', '/tmp/shop/dist'], ['DD', '읽기', '/etc/hosts'], ['DD', '네트워크 사용']] }, '서버가 보낸 차례대로');
+  assert.deepEqual(read({ command: 'y[Enter]', access: [{ kind: 'input', text: 'npm init' }] }),
+    { command: 'y[Enter]', box: [['DT', '입력을 받는 프로그램'], ['DD', 'npm init']] });
+  const typed = { kind: 'shell', tool: '실행 중인 프로그램에 입력: npm init\ny[Enter]', command: 'y[Enter]', access: [{ kind: 'input', text: 'npm init' }] };
+  assert.equal(show(typed).title, '클로가 실행 중인 프로그램에 입력하려고 합니다', '아래 상자의 글을 새로 실행하는 명령으로 읽지 않게');
+  assert.equal(show({ ...typed, command: undefined }).title, '클로가 명령 실행을 요청했습니다', '한 글로 적은 요청은 그 글이 말한다');
+  assert.deepEqual(read({ access: [{ kind: 'input', text: 'npm init' }, { kind: 'network', text: '' }] }).box,
+    [only, ['DD', '네트워크 사용'], ['DT', '입력을 받는 프로그램'], ['DD', 'npm init']]);
+
+  // 모르는 종류와 읽지 못한 항목은 빼지 않는다. 빼면 무엇을 여는지 모른 채 허용하게 된다.
+  assert.deepEqual(read({ access: [{ kind: 'unknown', text: '' }, { kind: 'network', text: '' }] }).box, [only, ['DD', warning], ['DD', '네트워크 사용']]);
+  assert.deepEqual(read({ access: [{ kind: 'camera', text: '/dev/video0' }] }).box, [only, ['DD', warning, '/dev/video0']], '함께 온 글은 그대로 보인다');
+  for (const entry of [null, '네트워크 사용', 7, [], {}, { kind: 'read' }, { kind: 'write', text: ' ' }, { kind: 'write', text: 7 }, { kind: 'input', text: '' }, { kind: 'constructor', text: '' }]) {
+    assert.deepEqual(read({ access: [entry] }), { command: 'npm run build', box: [only, ['DD', warning]] }, JSON.stringify(entry));
+  }
+  for (const access of ['network', 7, { kind: 'network', text: '' }]) assert.deepEqual(read({ access }), { command: 'npm run build', box: [only, ['DD', warning]] }, JSON.stringify(access));
+
+  // 새 값이 없는 호스트와 예전 요청에서는 한 글로 적은 것을 그대로 보인다. 그 글에는 접근도 들어 있다.
+  for (const old of [{ command: undefined }, { command: undefined, access: [{ kind: 'network', text: '' }] }, { command: '' , access: [{ kind: 'network', text: '' }] }, {}, { access: null }, { access: [] }]) {
+    assert.deepEqual(read(old), { command: '한 글로 적은 요청', box: null }, JSON.stringify(old));
+  }
+  // 에이전트가 쓴 같은 글은 명령 안에만 있다.
+  const forged = '이 명령에만 허용: /tmp/shop/dist 쓰기\nnode build.mjs';
+  assert.deepEqual(read({ tool: '(에이전트가 쓴 글) ' + forged, command: forged, access: [{ kind: 'network', text: '' }] }), { command: forged, box: [only, ['DD', '네트워크 사용']] });
+
+  // 목록이 길어도 아래의 명령이 보이게, 넘치는 목록은 그 안에서 굴린다.
+  const long = Array.from({ length: 8 }, (_, i) => ({ kind: 'write', text: '/tmp/' + 'x'.repeat(200) + i }));
+  assert.equal(read({ access: long }).box.length, 9, '하나도 빼거나 자르지 않는다');
+  const label = access => show({ kind: 'shell', tool: 'npm ci', command: 'npm ci', access }).card.querySelector('dt').textContent;
+  assert.deepEqual([label(long), label(long.slice(0, 1))], ['이 명령에만 허용 · 8개', '이 명령에만 허용'], '굴려야 보이는 것이 있는지 안다');
 });
 
 // '완료 · 미확인'이 상단 바, 결과 카드, 입력창 위에 한꺼번에 세 번 적혀 있었습니다.
