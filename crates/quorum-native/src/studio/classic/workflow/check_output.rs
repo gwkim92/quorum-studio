@@ -180,15 +180,36 @@ mod tests {
     }
 
     #[test]
+    fn no_secret_leaves_in_a_form_that_was_once_shown() {
+        for case in source::measured() {
+            let out = format!("ok 1 - first\n{}\nnot ok 2 - last\n", case.text);
+            let end = ending(Some(out.as_bytes()), None).unwrap();
+            let mut secrets = case.secrets.iter();
+            let left = secrets.any(|secret| end.contains(secret.as_str()));
+            assert_eq!(left, case.harmless, "{}: {end}", case.name);
+            assert!(end.starts_with("ok 1 - first\n"), "{end}");
+            assert!(end.ends_with("\nnot ok 2 - last"), "{end}");
+        }
+    }
+
+    #[test]
     fn nothing_of_a_secret_is_left_where_the_output_was_cut() {
         const SECRET: &str = "Kx7Pq2Lm9Rt4Vw8Zs3Nd6Fg1Hj5Bc0Ty";
         let part = |at: usize| &SECRET[at..at + 6];
-        let base64 = format!("{SECRET}{SECRET}\n").repeat(24);
+        let key = |front: &str, lines: usize| {
+            let line = format!("{front}{SECRET}{SECRET}\n");
+            let [begin, end] = ["BEGIN", "END"].map(|end| format!("-----{end} PRIVATE KEY-----"));
+            format!("{front}{begin}\n{}{front}{end}\n", line.repeat(lines))
+        };
         let forms = [
             format!("not ok 1 - login password={SECRET} user=app\n"),
             format!("{{\n  \"password\":\n    \"{SECRET}\"\n}}\n"),
             format!("token: |\n  {SECRET}\n  {SECRET}\nuser: app\n"),
-            format!("-----BEGIN PRIVATE KEY-----\n{base64}-----END PRIVATE KEY-----\n"),
+            key("", 24),
+            key("-", 24),
+            key("E       ", 24),
+            // Its first line is further away than anybody looks.
+            key("> ", 2 * ABOVE / SECRET.len()),
         ];
         // Colors take room in the output and none in what is shown of it.
         let colors = "\u{1b}[0m".repeat(200) + "\n";
@@ -196,7 +217,9 @@ mod tests {
             for form in &forms {
                 // It begins in each part of the text and behind it.
                 for from in (0..=form.len()).step_by(form.len() / 25 + 1) {
-                    let behind = border - (form.len() - from);
+                    let Some(behind) = border.checked_sub(form.len() - from) else {
+                        continue;
+                    };
                     let after = line.repeat(behind / line.len() + 1);
                     let after = &after[after.len() - behind..];
                     let before = "ok 1\n".repeat(300);

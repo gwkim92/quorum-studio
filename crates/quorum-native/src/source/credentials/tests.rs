@@ -1,4 +1,8 @@
 use super::*;
+pub(crate) use measured::measured;
+use measured::{FRONTS, LETTERS, Made, Measured, front};
+
+mod measured;
 
 /// Each way to write down a secret, next to a harmless text in the same form.
 const FORMS: &[(&str, &str)] = &[
@@ -248,6 +252,289 @@ fn a_private_key_ends_where_its_lines_end() {
         (format!("  key: |\n{}", hidden(3)), 3)
     );
     let mention = format!("A key begins with {begin}.\nPut it into the settings.");
-    let rest = format!("{HIDDEN}\nPut it into the settings.");
-    assert_eq!(hide_credentials(&mention), (rest, 1));
+    assert_eq!(hide_credentials(&mention), (mention.clone(), 0));
+}
+
+#[test]
+fn no_measured_text_shows_its_secret() {
+    for Measured {
+        name,
+        text,
+        secrets,
+        harmless,
+    } in measured()
+    {
+        for shown in [hide_values(&text), hide_credentials(&text).0] {
+            let left = secrets.iter().any(|secret| shown.contains(secret.as_str()));
+            assert_eq!(left, harmless, "{name}: {shown}");
+        }
+        assert_eq!(contains_credential(&text), !harmless, "{name}: {text}");
+    }
+}
+
+#[test]
+fn a_private_key_is_hidden_behind_every_front_and_where_it_was_cut() {
+    let mut made = Made(1);
+    let letters = format!("{LETTERS}+/");
+    for (kind, length) in [
+        ("RSA PRIVATE KEY", 64),
+        ("OPENSSH PRIVATE KEY", 70),
+        ("PGP PRIVATE KEY BLOCK", 64),
+    ] {
+        for (before, count) in FRONTS.iter().flat_map(|front| [(front, 1), (front, 6)]) {
+            let mut lines = vec![format!("-----BEGIN {kind}-----")];
+            let full = (0..count).map(|_| made.text(&letters, length));
+            lines.extend(full);
+            lines.push(made.text(&letters, 22) + "==");
+            lines.push(format!("-----END {kind}-----"));
+            let secrets = lines[1..=count + 1].to_vec();
+            let line = |(at, text)| format!("{}{text}\n", front(before, at));
+            let lines: Vec<String> = lines.iter().enumerate().map(line).collect();
+            let half = |line: &str| line[line.len() / 2..].to_owned();
+            let mut texts = vec![
+                format!("text before it\n{}text after it\n", lines.concat()),
+                format!("{}and this is text\n", lines[..count + 2].concat()),
+                format!("{}and this is text\n", lines[1..].concat()),
+                half(&lines[1]) + &lines[2..].concat(),
+                lines.concat().replace('\n', "\n\n"),
+                lines.concat().replace('\n', "\r\n"),
+            ];
+            // Nothing but lines of one length says what this is.
+            if count > 1 {
+                texts.push(lines[1..count + 2].concat());
+                texts.push(half(&lines[1]) + &lines[2..count + 2].concat());
+            }
+            for text in texts {
+                let lines = hide_credentials(&text).0 + "\n";
+                for shown in [hide_values(&text), lines] {
+                    let parts = secrets.iter().flat_map(|line| line.as_bytes().windows(8));
+                    let mut parts = parts.map(|part| std::str::from_utf8(part).unwrap());
+                    let left = parts.find(|part| shown.contains(part));
+                    assert_eq!(left, None, "{text}\n{shown}");
+                    assert_eq!(shown.lines().count(), text.lines().count(), "{shown}");
+                    assert_eq!(shown.contains(" text"), text.contains(" text"), "{shown}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_private_key_in_one_line_is_hidden() {
+    let mut made = Made(2);
+    for (open, gap, close) in [
+        ("{\"private_key\": \"", "\\n", "\\n\", \"n\": 1}"),
+        ("KEY='", " ", "' next"),
+        ("x: \\\"", "\\\\n", "\\\\n\\\" y"),
+    ] {
+        let lines = [(); 3].map(|()| made.text(LETTERS, 64));
+        let key = lines.join(gap);
+        let (begin, end) = ("-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----");
+        for text in [
+            format!("a text\n{open}{begin}{gap}{key}{gap}{end}{close}\nand more"),
+            format!("a text\n{open}{begin}{gap}{key}\nand more"),
+            format!("{key}{gap}{end}{close}\nand more"),
+        ] {
+            let shown = hide_values(&text);
+            assert!(lines.iter().all(|line| !shown.contains(line)), "{shown}");
+            assert!(shown.ends_with("\nand more"), "{shown}");
+        }
+    }
+}
+
+#[test]
+fn a_text_that_only_tells_about_keys_stays_readable() {
+    for text in [
+        "A key begins with -----BEGIN RSA PRIVATE KEY-----.\nPut it into the settings.",
+        "키 파일은 `-----BEGIN PRIVATE KEY-----`로 시작합니다.\n\n전체를 붙여 넣으세요.",
+        "It starts with `-----BEGIN PRIVATE KEY-----`\nand ends with `-----END PRIVATE KEY-----`.\nOK",
+        "It is between -----BEGIN PRIVATE KEY----- and -----END PRIVATE KEY-----.",
+        "const START = '-----BEGIN PRIVATE KEY-----';\nconst END = '-----END PRIVATE KEY-----';",
+        "key = `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----`;",
+        "if (text.includes('-----BEGIN PRIVATE KEY-----'))\n  return\n",
+        "It stops at -----END PRIVATE KEY----- and goes on.",
+    ] {
+        assert_eq!(hide_values(text), text);
+        assert_eq!(hide_credentials(text), (text.trim_end().into(), 0));
+        // Whoever refuses a whole text does so as before.
+        assert!(contains_credential(text));
+    }
+    for text in [
+        "expected token ')'",
+        "not ok 3 - password is required",
+        "<div class=\"sk-fading-circle sk-container-id-12\">",
+        "sk-ssh-ed25519 and sk-ecdsa-sha2-nistp256 are methods.",
+        "npm_lifecycle_script_of_the_whole_project ASIA_PACIFIC_REGION_NAMES",
+        "https://user@host/path",
+        "ssh://git@github.com/owner/repo@v1.2",
+        "file:///srv/node_modules/@scope/pkg/index.js",
+        "postgres:postgres@localhost",
+        "postgres://postgres:postgres@localhost:5432/app",
+        "docker run -u 1000:1000 app",
+        "The bearer token is missing.",
+        "WWW-Authenticate: Bearer realm=\"api\", error=\"invalid_token\"",
+        "password:\n  min_length: 8\n",
+        // Two hashes of files
+        "expected: n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=\nactual:   LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=",
+    ] {
+        assert_eq!(hide_values(text), text);
+        assert_eq!(hide_credentials(text), (text.trim_end().into(), 0));
+        assert!(!contains_credential(text), "{text}");
+    }
+}
+
+#[test]
+fn a_login_keeps_only_a_plain_name() {
+    for (text, shown) in [
+        ("https://app:hunter@db/a", "https://app:[redacted]@db/a"),
+        (
+            "https://db_user2:x@db/a",
+            "https://db_user2:[redacted]@db/a",
+        ),
+        (
+            "https://x-access-token:9f86@h/a",
+            "https://x-access-token:[redacted]@h/a",
+        ),
+        ("https://9f86d081884c7d65:x@h/a", "https://[redacted]@h/a"),
+        ("https://9f86d081884c7d65@h/a", "https://[redacted]@h/a"),
+        (
+            "postgres://db:5432/app?by=a@b",
+            "postgres://db:5432/app?by=a@b",
+        ),
+        (
+            "curl -u app:hunter https://h",
+            "curl -u app:[redacted] https://h",
+        ),
+        (
+            "curl -u 9f86d081884c7d65: https://h",
+            "curl -u [redacted] https://h",
+        ),
+    ] {
+        assert_eq!(hide_values(text), shown);
+    }
+}
+
+/// The rule for refusing a text before the value counted
+fn refused_before(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let compact: String = lower.split_whitespace().collect();
+    let mut keys = words(text).map(|word| &text[word]);
+    text.contains("PRIVATE KEY-----")
+        || keys.any(|word| {
+            let mut known = ["ghp_", "ghs_", "gho_", "ghr_", "ghu_", "sk-"].iter();
+            word.len() >= 14 && known.any(|start| word.starts_with(start))
+                || word.len() >= 20 && word.starts_with("AKIA")
+        })
+        || lower.contains("github_pat_")
+        || lower.contains("bearer ")
+        || lower.split_whitespace().any(|word| {
+            let host = word
+                .split_once("://")
+                .map(|(_, rest)| rest.split('/').next());
+            host.flatten().is_some_and(|host| host.contains('@'))
+        })
+        || NAMES.iter().any(|name| {
+            let name = name.to_lowercase();
+            compact.contains(&format!("{name}=")) || compact.contains(&format!("{name}:"))
+        })
+}
+
+const NAMES: &[&str] = &[
+    "password",
+    "api_key",
+    "apiKey",
+    "api-key",
+    "TOKEN",
+    "secret",
+    "Authorization",
+    "비밀번호",
+    "인증코드",
+];
+
+#[test]
+fn a_real_value_that_was_refused_before_is_still_refused() {
+    let mut made = Made(3);
+    let mut texts = 0;
+    for _ in 0..12 {
+        let hex = |made: &mut Made, length| made.text("0123456789abcdef", length);
+        let values = [
+            made.text(LETTERS, 12) + "7a",
+            made.text(LETTERS, 40) + "a7",
+            hex(&mut made, 30) + "7a",
+            hex(&mut made, 64) + "a7",
+            made.text(&format!("{LETTERS}+/"), 41) + "7a=",
+            made.text(&format!("{LETTERS}-_"), 41) + "a7",
+            format!("Sup3r{}Pass!", made.text(LETTERS, 3)),
+            format!("{}.{}7a", made.text(LETTERS, 16), made.text(LETTERS, 24)),
+            format!("hunter{}hunter2", made.number(100)),
+            format!("{}7a-4c1d-9e2f", hex(&mut made, 8)),
+        ];
+        for value in &values {
+            let mut check = |text: String| {
+                assert!(refused_before(&text), "{text}");
+                assert!(contains_credential(&text), "{text}");
+                assert!(!hide_values(&text).contains(value.as_str()), "{text}");
+                texts += 1;
+            };
+            for name in NAMES {
+                for (sign, close) in [
+                    ("=", ""),
+                    (": ", ""),
+                    (" = ", " and go on"),
+                    ("=\n    ", ""),
+                    (":\n\n  ", " # note"),
+                    ("=\"", "\""),
+                    (": '", "',"),
+                    ("=(\n  \"", "\")"),
+                    ("=[", "]"),
+                    ("=<", ">"),
+                    (" => '", "'"),
+                    ("=\\\"", "\\\""),
+                ] {
+                    check(format!("- {name}{sign}{value}{close}\nnext: 1"));
+                    check(format!("DB_{name}{sign}{value}{close}"));
+                }
+            }
+            check(format!("Authorization: Bearer {value}"));
+            check(format!("the bearer {value} is old"));
+            if !value.contains('/') {
+                check(format!("https://{value}@github.com/a"));
+                check(format!("https://{value}:pass@example.com/a"));
+                check(format!("postgres://app:{value}@localhost:5432/app"));
+            }
+        }
+        for start in [
+            "ghp_",
+            "ghs_",
+            "gho_",
+            "ghr_",
+            "ghu_",
+            "sk-",
+            "sk-proj-",
+            "github_pat_",
+        ] {
+            let text = format!("sent {start}{} on", &values[1]);
+            assert!(
+                refused_before(&text) && contains_credential(&text),
+                "{text}"
+            );
+        }
+    }
+    assert!(texts > 20_000);
+}
+
+#[test]
+fn a_long_text_is_no_problem() {
+    for part in [
+        "-----BEGIN PRIVATE KEY-----",
+        "a -----BEGIN PRIVATE KEY----- b\ntext goes on\n",
+        "abc1 -----END PRIVATE KEY----- ",
+        "https://a:b@c ",
+        "-u a:b ",
+        "password = \n",
+        "eyJab.x.",
+    ] {
+        let text = part.repeat(10_000);
+        assert!(hide_values(&text).len() >= hide_credentials(&text).0.len());
+    }
 }

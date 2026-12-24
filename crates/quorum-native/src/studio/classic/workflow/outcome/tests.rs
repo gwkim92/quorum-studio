@@ -427,6 +427,17 @@ fn a_secret_is_masked_and_the_rest_of_its_line_stays() {
 }
 
 #[test]
+fn no_secret_is_on_the_card_in_a_form_that_was_once_shown() {
+    for case in source::measured() {
+        let shown = line(&format!("실패: {}", case.text), 9999).unwrap();
+        let mut secrets = case.secrets.iter();
+        let left = secrets.any(|secret| shown.contains(secret.as_str()));
+        assert_eq!(left, case.harmless, "{}: {shown}", case.name);
+        assert!(shown.starts_with("실패: "), "{shown}");
+    }
+}
+
+#[test]
 fn files_and_commits_come_from_the_host() {
     let mut room = json!({"id":"r","messages":[],"nativeRun":{"id":"run","batch":"batch","status":"done",
         "write":true,"steps":[{"role":"work","write":true,"status":"done"}],
