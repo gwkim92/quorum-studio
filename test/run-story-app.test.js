@@ -31,7 +31,6 @@ function appWith(t, room, extra = {}) {
     retryable: new Set(['error', 'blocked', 'unverified', 'stopped']),
     running: () => ['running', 'stopping'].includes(context.room.run?.status), awaitingRun: () => false,
     taskById: id => context.room.tasks?.find(task => task.id === id),
-    preflight: { available: () => true, open: id => calls.push(['preflight', id]) },
     enabledAgentIds: () => ['codex', 'claude', 'anti'], isAgentUnavailable: () => false, isAgentQuotaLimited: () => false,
     route: (id = context.room.id) => '/api/rooms/' + id,
     sendRequest: async (path, body) => { calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path, body) ?? { ok: true, runId: 'next' }; }, stream: undefined,
@@ -42,7 +41,7 @@ function appWith(t, room, extra = {}) {
     ...extra.context,
   };
   runInNewContext(part('const askedWith =', '// 답으로 받은 내용 끝') + part('// 실행을 받았지만 아직 화면에 오지 않은 동안', 'const byId =') + part('const capabilitySettings =', '// 답변 대기 중인 가장 최근 질문 메시지에서만') + part('let entryRetrying', '// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다')
-    + '\nObject.assign(globalThis, { needsHost, runCards });', context);
+    + '\nObject.assign(globalThis, { runCards });', context);
   return { context, calls };
 }
 
@@ -94,18 +93,30 @@ test('질문만 오간 뒤에도 끝나지 않은 실행(openRun)의 카드와 �
 });
 
 // VIS-19: 권한이 없어 멈춘 작업에서 '다시 시도'는 늘 거절됐습니다.
-test('권한이 없어 멈춘 실행은 그 권한을 허용하고 이어가며, 이미 켰는데도 막히면 직접 실행을 권한다', async t => {
-  const task = { id: 't', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell', canRetryHost: true };
+test('권한이 없어 멈춘 실행은 그 권한을 허용하고 이어간다', async t => {
+  const task = { id: 't', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' };
   const held = { id: 'c', author: 'claude', runId: 'a', taskId: 't', taskStatus: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell', text: '빌드를 실행해야 합니다.' };
-  const { context, calls } = appWith(t, roomOf({ tasks: [task], messages: [held], run: { id: 'a', status: 'blocked', error: 'TASK_BLOCKED', blockedReason: 'permission', blockedNeed: 'testShell', taskIds: ['t'] } }));
+  const { context, calls } = appWith(t, roomOf({ tasks: [task], messages: [held], run: { id: 'a', status: 'blocked', error: 'TASK_BLOCKED', blockedReason: 'permission', blockedNeed: 'testShell', taskIds: ['t'] } }), { context: { window: {} } });
   const model = context.runCardModels().get('a');
   assert.deepEqual(ids(model), ['allow_tests_retry*']);
   await context.runCardAct(model.actions[0], 'a', {});
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['settings', { allowTestShell: true }], ['/api/rooms/r/retry-task', { taskId: 't' }]]);
-  const again = context.runCardModels().get('a');
-  assert.deepEqual(ids(again), ['host_retry*']);
-  await context.runCardAct(again.actions[0], 'a', {});
-  assert.deepEqual(calls.at(-1), ['preflight', 't']);
+});
+
+// Node 호스트에서 가져온 세션의 마지막 실행입니다. 앱의 호스트는 자기가 시작한 실행만 이어가므로, 눌러도 늘 거절되는 버튼만 있었습니다.
+test('앱의 호스트에서는 결과가 없는 실행을 이어갈 수 없으므로, 이어가는 버튼 대신 요청을 다시 보내라고 안내한다', t => {
+  const card = (room, native) => {
+    const { context } = appWith(t, room, { context: { window: native ? { quorumNativeClassic: true } : {} } });
+    const model = context.runCardModels().get('a');
+    return [ids(model), model.next, room.messages.filter((entry, index) => context.canRetryEntry(entry, index, 0)).length];
+  };
+  const failed = roomOf({ run: ended({ checkpoint: { id: 'c' } }) });
+  assert.deepEqual(card(failed, true), [['undo'], '요청을 다시 보내세요.', 0]);
+  assert.deepEqual(card(failed, false), [['retry_review*', 'undo'], '', 1]);
+  const task = { id: 't', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' };
+  const held = roomOf({ tasks: [task], run: { id: 'a', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell', taskIds: ['t'] } });
+  assert.deepEqual(card(held, true), [[], '테스트 실행을 허용한 뒤 요청을 다시 보내세요.', 0]);
+  assert.deepEqual(card(held, false)[0], ['allow_tests_retry*']);
 });
 
 // 결과를 보내는 호스트는 이어가기만 알려 주는데, 전체 권한이 꺼져 있으면 이어가도 같은 자리에서 다시 멈춥니다.
@@ -147,7 +158,7 @@ test('켤 권한이 없거나 켤 수 없는 화면에서는 허용 버튼을 �
 test('까닭을 알 수 없는 실패는 답변이 말한 까닭을 카드에 남기고, 지난 실행에서도 지우지 않는다', t => {
   const lost = { id: 'c', author: 'codex', runId: 'a', error: true, text: '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요. (SESSION_LOST)', failure: { kind: 'provider', retryable: true } };
   const messages = [{ id: 'u', author: 'user', runId: 'a', text: '고쳐줘' }, lost];
-  const { context } = appWith(t, roomOf({ messages, run: { id: 'a', status: 'error', error: 'SESSION_LOST' } }));
+  const { context } = appWith(t, roomOf({ messages, run: { id: 'a', status: 'error', error: 'SESSION_LOST' } }), { context: { window: {} } });
   const card = () => context.runCardModels().get('a');
   assert.deepEqual([card().title, card().detail, card().next], ['작업을 마치지 못했습니다', '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요.', '']);
   assert.deepEqual(ids(card()), ['resume*']);

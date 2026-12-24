@@ -73,11 +73,10 @@ export const heldReply = entry => Boolean(!entry.pending && !entry.failure && en
 
 // 결과가 없는 실행에서 지금 누를 수 있는 동작입니다. 무엇이 가능한지는 화면(app.js)이 권한과 기록을 보고 알려 줍니다.
 // enable은 켜야 할 권한의 이름이고, 나머지는 가능한지 여부입니다. 좁은 권한으로 이어갈 수 있으면 그쪽을 먼저 권합니다.
-export function legacyActions(run, { enable = '', retry = false, hostRetry = false, undo = false, commit = false } = {}) {
+export function legacyActions(run, { enable = '', retry = false, undo = false, commit = false } = {}) {
   const list = [];
   const state = runStateKey(run);
   if (enable) list.push({ id: 'allow_tests_retry', label: permissionAction(enable), primary: true });
-  else if (hostRetry) list.push({ id: 'host_retry', label: 'Mac에서 직접 실행', primary: true });
   else if (retry) {
     const defect = legacyCause(run) === 'defect';
     if (defect) list.push({ id: 'fix_findings', primary: true });
@@ -222,7 +221,7 @@ export function openList({ outcome, request } = {}) {
 }
 
 // 이어갈 버튼이 없는데 이어서 진행하라고 하거나, 바뀐 파일이 없는데 바뀐 내용을 확인하라고 하면 할 수 없는 일을 시키게 됩니다.
-const goingOn = new Set(['resume', 'retry_review', 'fix_findings', 'switch_agent', 'allow_tests_retry', 'enable_retry', 'host_retry', 'merge_retry', 'restore_copy']);
+const goingOn = new Set(['resume', 'retry_review', 'fix_findings', 'switch_agent', 'allow_tests_retry', 'enable_retry', 'merge_retry', 'restore_copy']);
 const macPermission = '권한은 Quorum을 실행 중인 Mac에서 허용하세요.';
 function nextText(cause, { state, resetAt }, list, files, { autoResume, remote }) {
   if (!cause || !cause.always && list.some(({ primary }) => primary)) return '';

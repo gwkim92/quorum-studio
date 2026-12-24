@@ -1126,7 +1126,7 @@ function blockedReasonLine(item, need = item.blockedNeed) {
   const permission = item.blockedReason === 'permission' && permissionLabel(need);
   return '보류 · ' + (permission ? permission + ' 필요' : blockedReasonText[item.blockedReason] || '추가 확인 필요');
 }
-// 필요한 권한이 이미 켜져 있는데도 막혔으면 이 Mac에서 직접 실행하는 길(needsHost)만 남습니다.
+// 필요한 권한이 이미 켜져 있는데도 막혔으면 이 Mac에서 직접 실행하는 길(project-recovery.js)만 남습니다.
 function needsPermission(task) {
   if (window.quorumNativeClassic && (task?.blockedNeed === 'computerUse' || (task?.canRetryHost && settingOn(task)))) return false;
   return Boolean(task?.status === 'blocked' && (task.blockedReason === 'permission' || task.blockedReason === 'tool') && capabilitySettings[task.blockedNeed] && room && !room.demo && room.workspace);
@@ -1165,9 +1165,11 @@ function showComposerError(error) {
   renderComposer();
 }
 
+// 앱의 호스트는 자기가 시작한 실행만 이어가고, 그 실행이 끝나면 늘 결과(outcome)를 보냅니다. 결과가 없으면 다른 호스트나 파일에서 가져온 기록입니다.
+const broughtIn = run => Boolean(window.quorumNativeClassic && !run?.outcome && !['running', 'stopping'].includes(run?.status));
 function canRetryEntry(entry, index, lastUserIndex, feedTaskId) {
   if (entry.pending || entry.failure?.retryable !== true || !agentIds.includes(entry.author) || index < lastUserIndex) return false;
-  if (window.quorumNativeClassic && entry.runId && entry.runId !== room.run?.id) return false;
+  if (broughtIn(room.run) || window.quorumNativeClassic && entry.runId && entry.runId !== room.run.id) return false;
   const taskId = feedTaskId || entry.taskId;
   if (!taskId) return true;
   const task = taskById(taskId);
@@ -1188,8 +1190,6 @@ function endedRuns() {
 const endedRun = id => endedRuns().find(run => run.id === id);
 const latestRunId = () => (room?.run || room?.history?.at(-1))?.id;
 const tasksOf = run => (run.taskIds || []).map(taskById).filter(Boolean);
-// 거절된 명령이나 화면·장치 권한 때문에 멈춘 작업만 이 Mac에서 직접 실행하는 길을 보입니다.
-const needsHost = task => task.canRetryHost === true && task.status === 'blocked' && ['permission', 'tool'].includes(task.blockedReason);
 
 function retryableEntry(run) {
   const entries = room.messages;
@@ -1197,12 +1197,12 @@ function retryableEntry(run) {
   return entries.findLast((entry, index) => entry.runId === run.id && canRetryEntry(entry, index, lastUserIndex));
 }
 
-// 결과(outcome)를 보내지 않는 호스트에서만 씁니다. 화면이 가진 기록으로 지금 할 수 있는 일을 봅니다.
+// 결과(outcome)가 없는 실행에만 씁니다. 화면이 가진 기록으로 지금 할 수 있는 일을 봅니다.
 function legacyAbilities(run) {
-  const held = tasksOf(run);
+  const held = broughtIn(run) ? [] : tasksOf(run);
   const local = !room.demo && Boolean(room.workspace);
   return {
-    enable: held.find(canEnableRetry)?.blockedNeed, hostRetry: preflight.available() && held.some(needsHost),
+    enable: held.find(canEnableRetry)?.blockedNeed,
     retry: Boolean(retryableEntry(run)), undo: local && Boolean(run.checkpoint), commit: local && Boolean(gitInfo?.isGit),
   };
 }
@@ -1302,7 +1302,6 @@ const cardViews = {
 // 결과를 보내지 않는 호스트에서는 예전 요청으로 같은 일을 합니다.
 const legacyCardActions = {
   allow_tests_retry: cardViews.enable_retry,
-  host_retry: run => preflight.open(tasksOf(run).find(needsHost)?.id),
   fix_findings: () => draftRequest('검토에서 찾은 문제를 고친 뒤 다시 검토해 주세요.'),
   retry_review: run => retryRun(run), resume: run => retryRun(run),
 };
