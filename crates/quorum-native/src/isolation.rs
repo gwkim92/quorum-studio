@@ -285,13 +285,13 @@ impl<'a> Git<'a> {
     async fn idle(self) -> Result<()> {
         let question = ["rev-parse", "--absolute-git-dir"];
         let admin = PathBuf::from(once_more(|| self.run(&question)).await?);
-        let present = |names: &[&str]| -> Result<bool> {
+        let present = |names: &[&'static str]| -> Result<Option<&'static str>> {
             for name in names {
                 if admin.join(name).try_exists().map_err(|_| FAILED)? {
-                    return Ok(true);
+                    return Ok(Some(name));
                 }
             }
-            Ok(false)
+            Ok(None)
         };
         if present(&[
             "MERGE_HEAD",
@@ -301,13 +301,15 @@ impl<'a> Git<'a> {
             "rebase-merge",
             "sequencer",
             "BISECT_START",
-        ])? {
+        ])?
+        .is_some()
+        {
             return Err(DIRTY);
         }
         let started = Instant::now();
-        while present(&["index.lock", "HEAD.lock", "ORIG_HEAD.lock"])? {
+        while let Some(lock) = present(&["index.lock", "HEAD.lock", "ORIG_HEAD.lock"])? {
             if started.elapsed() > LOCK_WAIT {
-                return Err(DIRTY);
+                return Err(locked(&admin.join(lock)));
             }
             tokio::time::sleep(RETRY_PAUSE).await;
         }
@@ -350,6 +352,22 @@ impl<'a> Git<'a> {
         let tracked = self.run(&["ls-files", "-v", "-z"]).await?;
         Ok(tracked.split_terminator('\0').any(|s| !s.starts_with("H ")))
     }
+}
+
+/// A Git program that ended in the middle leaves its lock behind. Nothing but
+/// the user can tell that from one that still works.
+fn locked(lock: &Path) -> &'static str {
+    let inside: PathBuf = lock.iter().skip_while(|part| *part != ".git").collect();
+    let shown = if inside.as_os_str().is_empty() {
+        lock
+    } else {
+        &inside
+    };
+    let text = format!(
+        "다른 Git 작업이 저장소를 쓰고 있습니다. 작업이 끝나면 다시 시도하세요. 실행 중인 Git 작업이 없다면 프로젝트에 남은 잠금 파일을 지운 뒤 다시 시도하세요. 잠금 파일: {}",
+        shown.display()
+    );
+    refusal::explain(DIRTY, text)
 }
 
 struct Change {

@@ -866,6 +866,43 @@ async fn settings_that_start_programs_and_an_unfinished_merge_refuse_a_copy() {
 }
 
 #[tokio::test]
+async fn a_lock_that_stays_is_named_and_not_called_a_merge() {
+    let repo = Repo::new().await;
+    let (record, path) = repo.start().await;
+    let source = Git::new(&repo.root);
+    let own = Git::new(&path);
+    let admin = own.run(&["rev-parse", "--absolute-git-dir"]).await.unwrap();
+    let admin = PathBuf::from(admin);
+    let copy = format!(".git/worktrees/{}", record["id"].as_str().unwrap());
+    for in_copy in [false, true] {
+        let (lock, name) = if in_copy {
+            (admin.join("HEAD.lock"), format!("{copy}/HEAD.lock"))
+        } else {
+            (repo.root.join(".git/index.lock"), ".git/index.lock".into())
+        };
+        fs::write(&lock, "").unwrap();
+        let refused = refusal::scope(async {
+            if in_copy {
+                resume(&repo.root, &repo.data, &record).await.map(drop)
+            } else {
+                snapshot(&repo.root).await.map(drop)
+            }
+        });
+        let (code, details) = refused.await.unwrap_err();
+        assert_eq!(code, DIRTY);
+        let text = refusal::text(code).unwrap().1;
+        let said = refusal::sentence(text, &details);
+        assert!(said.contains("다른 Git 작업"), "{said}");
+        assert!(said.ends_with(&format!("잠금 파일: {name}")), "{said}");
+        fs::remove_file(&lock).unwrap();
+    }
+    // An unfinished merge has the general sentence.
+    fs::write(repo.root.join(".git/MERGE_HEAD"), "").unwrap();
+    let refused = refusal::scope(source.idle()).await;
+    assert_eq!(refused, Err((DIRTY, Vec::new())));
+}
+
+#[tokio::test]
 async fn line_endings_of_the_checkout_survive_the_way_back() {
     for autocrlf in [false, true] {
         let repo = Repo::new().await;
