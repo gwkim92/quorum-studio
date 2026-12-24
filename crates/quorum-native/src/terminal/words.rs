@@ -98,18 +98,29 @@ fn shell_script(words: Vec<String>) -> Option<String> {
     (!script.trim().is_empty()).then(|| script.clone())
 }
 
-/// The text that Codex wants to type into a program which already runs. It
-/// asks with `write_stdin --session-id 5 y`, and quotes for a shell what is
-/// more than one word. None for every other form.
+/// The text that Codex wants to type into a program which already runs.
 pub(crate) fn typed_text(command: &str) -> Option<String> {
+    typed(command).map(|(_, text)| text)
+}
+
+/// The same with the number of the program. Codex asks with
+/// `write_stdin --session-id 5 y`, and quotes for a shell what is more than
+/// one word. None for every other form.
+pub(crate) fn typed(command: &str) -> Option<(u64, String)> {
     let mut words = words(command)?;
     let text = words.pop().filter(|text| !text.is_empty())?;
     match words.as_slice() {
         [program, option, session] if program == "write_stdin" && option == "--session-id" => {
-            session.parse::<u64>().is_ok().then_some(text)
+            Some((session.parse().ok()?, text))
         }
         _ => None,
     }
+}
+
+/// Such a request for another text.
+pub(crate) fn types(program: u64, text: &str) -> String {
+    let text = text.replace('\'', r"'\''");
+    format!("write_stdin --session-id {program} '{text}'")
 }
 
 /// The characters of a command that can be remembered. A chain, a redirect,

@@ -167,15 +167,6 @@ impl Scope {
         self.policy = Some(self.plain_policy());
     }
 
-    /// Keep every command in the folders of the turn, whatever it asks for.
-    pub(super) fn limit(&mut self) {
-        self.sandbox = "workspace-write";
-        let mut policy = self.plain_policy();
-        policy["networkAccess"] = json!(true);
-        self.policy = Some(policy);
-        self.must_not_ask = true;
-    }
-
     fn hides_with(&self, reply: &Value) -> bool {
         self.profile
             .as_deref()
@@ -373,7 +364,7 @@ impl Link {
         if reviewer.is_some_and(|who| who != "user") {
             scope.must_not_ask = true;
             scope.note = None;
-            if params["approvalPolicy"] != "never" {
+            if params["approvalPolicy"] != "never" && !self.watches {
                 self.tell("승인 카드를 표시할 수 없음", NO_CARDS);
             }
         }

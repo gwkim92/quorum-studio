@@ -865,6 +865,11 @@ impl Gate {
         let noted = self.note(&ask, allowed);
         Ok(noted.is_err().then_some(Refusal::Unavailable))
     }
+    /// Whether the user would have been asked about this command.
+    pub(crate) fn would_ask(&self, raw: &Value, command: &str) -> bool {
+        let command = crate::terminal::unwrap_shell(command);
+        matches!(self.watch(raw, &command).once, Some(Once::Removes(_)))
+    }
     fn watch<'a>(&self, raw: &Value, command: &'a str) -> Ask<'a> {
         let dir = match self.named_dirs(raw).as_deref() {
             Some([dir]) if *dir == self.cwd => RunDir::Root,

@@ -787,3 +787,15 @@ test('답변 하나의 문제는 받은 내용과 까닭으로 나누고, 코드
   assert.equal(cut('고쳤'), '고쳤');
   assert.equal(replyTrouble({ author: 'claude', text: '', pending: true, failure: { kind: 'timeout' } }), null);
 });
+
+// 다시 누르기만 하면 같은 까닭으로 또 멈춥니다. 버튼이 있어도 먼저 할 일을 적습니다.
+test('에이전트가 명령을 묻지 못해 멈추면 버튼이 있어도 먼저 할 일을 적는다', () => {
+  for (const [code, cause, words] of [['CLAUDE_CANNOT_ASK', 'claude_unasked', /업데이트/u], ['CODEX_CANNOT_ASK', 'codex_unasked', /전체 권한을 끄고/u]]) {
+    const actions = [{ id: 'resume', primary: true }, { id: 'switch_agent' }];
+    const shown = runCard(run({ status: 'error', error: code, outcome: outcome({ state: 'failed', cause, code, actions }) }), { current: true });
+    assert.equal(shown.title, RUN_CAUSES[cause].title);
+    assert.equal(shown.next, RUN_CAUSES[cause].next);
+    assert.match(shown.next, words);
+    assert.equal(legacyCause({ error: code }), cause);
+  }
+});

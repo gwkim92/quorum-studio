@@ -18,7 +18,7 @@ const needCauses = { testShell: 'permission_tests', fullAccess: 'permission_full
 const codeCauses = {
   STOPPED: 'stopped_user', INTERRUPTED: 'interrupted', RESTORED: 'stopped_user', TIMEOUT: 'timeout', QUOTA_LIMIT: 'quota',
   LOGIN_REQUIRED: 'login', OVERLOADED: 'overloaded', OFFLINE: 'offline', CONTEXT_FULL: 'context_full', MODEL_UNAVAILABLE: 'model_missing',
-  CLI_MISSING: 'cli', CLI_START: 'cli', DISCONNECTED: 'cli', PERMISSION_REQUIRED: 'permission_full', PROJECT_ACCESS: 'permission_full',
+  CLAUDE_CANNOT_ASK: 'claude_unasked', CODEX_CANNOT_ASK: 'codex_unasked', CLI_MISSING: 'cli', CLI_START: 'cli', DISCONNECTED: 'cli', PERMISSION_REQUIRED: 'permission_full', PROJECT_ACCESS: 'permission_full',
   PROJECT_PREREQUISITES: 'project', VERIFY_FAILED: 'check_failed', VERIFY_INCOMPLETE: 'report_incomplete', TASK_UNVERIFIED: 'report_incomplete',
   WORKTREE_APPROVED_CHANGED: 'merge_changed',
 };

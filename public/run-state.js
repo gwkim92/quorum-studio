@@ -69,6 +69,8 @@ export const RUN_CAUSES = {
   offline: { title: '인터넷에 연결하지 못했습니다', next: '연결을 확인한 뒤 이어서 진행하세요.', again: '연결을 확인한 뒤 요청을 다시 보내세요.' },
   context_full: { title: '대화가 너무 길어 이어갈 수 없습니다', next: '새 대화로 이어서 진행하세요.', again: '새 세션에서 요청을 다시 보내세요.' },
   model_missing: { title: '선택한 모델을 쓸 수 없습니다', next: '다른 모델을 고르세요.' },
+  claude_unasked: { title: 'Claude가 실행할 명령을 미리 확인할 수 없어 멈췄습니다', next: 'Claude Code를 업데이트하고 앱을 다시 시작한 뒤 이어서 진행하세요. 그래도 같으면 다른 에이전트로 바꾸세요.', again: 'Claude Code를 업데이트하고 앱을 다시 시작한 뒤 요청을 다시 보내세요.', always: true },
+  codex_unasked: { title: 'Codex가 실행할 명령을 미리 확인할 수 없어 멈췄습니다', next: '이 컴퓨터의 Codex 설정이 확인을 막습니다. 전체 권한을 끄고 요청을 다시 보내거나 다른 에이전트로 바꾸세요.', always: true },
   cli: { title: '에이전트를 실행하지 못했습니다', next: '설치와 로그인 상태를 확인하세요.' },
   timeout: { title: '제한 시간을 넘겼습니다', next: '멈춘 작업부터 이어서 진행하세요.', again: resend },
   merge_conflict: { title: '다른 변경과 겹쳐 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },

@@ -14,6 +14,7 @@ mod place_tests;
 mod rows;
 mod sandbox;
 mod steer;
+mod typed;
 mod undone;
 #[cfg(test)]
 mod undone_tests;
@@ -278,11 +279,14 @@ struct Link {
     // Commands that Codex was allowed to start, by thread and item. A request
     // to type into one of them names the same item.
     started: HashMap<(String, String), String>,
+    typed: typed::Lines,
     // The reasons that Codex threads have heard in this turn.
     told: Vec<(String, String)>,
     notices: failure::Notices,
     // Codex has full access and asks the host about each command.
     watches: bool,
+    // Claude has a shell and asks the host as well.
+    asks: Option<watched::Asks>,
     options: Options,
 }
 enum CommandReply {
@@ -445,9 +449,13 @@ impl Link {
         let Some(accept) = accept else {
             return Ok(CommandReply::Refused(Refusal::Unavailable, None));
         };
-        let Some(command) = activity::command(raw) else {
+        let Some(asked) = activity::command(raw) else {
             return Ok(CommandReply::Refused(Refusal::Unreadable, None));
         };
+        let thread = self.asked_in(p);
+        // The program reads one line, however many requests bring it.
+        let line = self.typed.whole(thread, asked).filter(|_| input);
+        let command = line.as_deref().unwrap_or(asked);
         let Verdict { refusal, request } = match &self.options.gate {
             _ if self.watches && !input => Verdict {
                 refusal: self.watched(raw, command).await?,
@@ -463,6 +471,9 @@ impl Link {
         if let (None, false, Some(item)) = (refusal, input, item(p)) {
             let command = crate::terminal::unwrap_shell(command);
             self.started.insert(item, command.into_owned());
+        }
+        if refusal.is_none() && input {
+            self.typed.note(thread, asked);
         }
         if let (None | Some(Refusal::User), Some(request)) = (refusal, &request) {
             self.undone.settle(self.asked_in(p), request);
@@ -691,10 +702,10 @@ impl Link {
         };
         let reply = json!({"id":row["id"],"result":result});
         let params = &row["params"];
-        if !self.is_own_thread(&params["threadId"]) {
-            self.send(reply).await?;
-            return Err("PERMISSION_REQUIRED");
-        }
+        // Nothing is carried out for a conversation that no known one has
+        // started. The turn itself goes on.
+        let own = self.is_own_thread(&params["threadId"]);
+        let why = if own { why } else { Refusal::Stranger };
         // The user answered a card. The agent works on with that answer.
         if why == Refusal::User {
             return self.send(reply).await;
@@ -710,7 +721,9 @@ impl Link {
             gate.trace("failed", "도구 요청 거절", why.cause());
             let access = &params["additionalPermissions"];
             let reason = gate.refused_command(kind, request, access, why);
-            self.explain(params, reason).await?;
+            if own {
+                self.explain(params, reason).await?;
+            }
         }
         // A question without an answer leaves no work undone by the host.
         if why != Refusal::Question {
@@ -974,7 +987,7 @@ impl Link {
                 }
                 let (id, reply) = self.codex_start(&params, &mut scope).await?;
                 if self.watches {
-                    self.codex_must_ask(&reply, &mut scope);
+                    self.codex_must_ask(&reply, &scope)?;
                 }
                 usage.model(&reply["model"]);
                 let text = scope
@@ -1031,6 +1044,10 @@ impl Link {
             };
             if let Some(cause) = self.notices.observe(&row) {
                 self.options.trace_wait(cause, "다시 시도하고 있습니다.");
+            }
+            self.claude_has_asked(&row)?;
+            if row["method"] == "item/completed" {
+                self.codex_has_asked(&row["params"])?;
             }
             // A `system` row only reports: Claude goes on after an error in it.
             if row["type"] != "system" && (!row["error"].is_null() || row["is_error"] == true) {
@@ -1741,9 +1758,13 @@ async fn execute_once(
         tool: tool.clone(),
         undone: undone::Undone::default(),
         started: HashMap::new(),
+        typed: typed::Lines::default(),
         told: vec![],
         notices: Default::default(),
         watches: agent == "codex" && full,
+        asks: consent
+            .as_ref()
+            .map(|(_, scope)| watched::Asks::new(scope, full)),
     };
     let watchdog = link.options.watchdog.clone();
     let gate = link.options.gate.clone();
@@ -1791,6 +1812,9 @@ async fn execute_once(
     if agent == "claude" && matches!(result, Err("CLI_EXIT" | "DISCONNECTED")) {
         if let Ok(Ok(tail)) = timeout(Duration::from_millis(500), errors).await {
             let diagnostic = String::from_utf8_lossy(&tail);
+            if consent.is_some() && failure::asks_in_vain(&diagnostic) {
+                return Err(failure.keep(failure::unasked(watched::CLAUDE, &diagnostic)));
+            }
             if let Some(cause) = failure::of_log(&diagnostic) {
                 return Err(cause);
             }
@@ -1963,12 +1987,14 @@ mod transport_tests {
             servers: json!([]),
             local_scope: None,
             watches: false,
+            asks: None,
             has_attachments: false,
             images: vec![],
             registered: "/tmp".into(),
             tool: Default::default(),
             undone: undone::Undone::default(),
             started: HashMap::new(),
+            typed: typed::Lines::default(),
             told: vec![],
             notices: Default::default(),
             options,
@@ -3279,12 +3305,20 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
                 "t1",
                 json!({"action":"decline","content":null,"_meta":null}),
             ),
+            // A conversation that nobody has announced gets nothing, and the
+            // turn goes on.
             (
                 "item/commandExecution/requestApproval",
                 "other",
-                Value::Null,
+                json!({"decision":"decline"}),
+            ),
+            (
+                "item/fileChange/requestApproval",
+                "other",
+                json!({"decision":"decline"}),
             ),
             ("unknown/request", "t1", Value::Null),
+            ("unknown/request", "other", Value::Null),
         ] {
             let ask = json!({"method":method,"id":90,"params":{"threadId":thread,
                 "additionalPermissions":{"network":{"enabled":true}},"command":"echo denied"}});
@@ -3348,18 +3382,16 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
                 "params":{"threadId":"child","command":"echo denied"}});
             let sent: Vec<&Value> = rows.iter().chain([&ask]).collect();
             let script = codex_turn(&sent, "reported");
+            // The watched turn answers only for itself and its sub-agents.
             let (answer, requests, _) =
-                scripted_link("codex", true, &script, Options::default(), |_| {}).await;
-            let expected = own.then_some("reported").ok_or("PERMISSION_REQUIRED");
-            assert_eq!(
-                answer.as_deref().map_err(|code| *code),
-                expected,
-                "{rows:?}"
-            );
-            if own {
-                let reply = requests.iter().find(|r| r["id"] == 90).unwrap();
-                assert_eq!(reply["result"], json!({"decision":"decline"}));
-            }
+                scripted_link("codex", true, &script, Options::default(), |link| {
+                    link.watches = true;
+                })
+                .await;
+            assert_eq!(answer.as_deref(), Ok("reported"), "{rows:?}");
+            let reply = requests.iter().find(|r| r["id"] == 90).unwrap();
+            let decision = if own { "accept" } else { "decline" };
+            assert_eq!(reply["result"]["decision"], decision, "{rows:?}");
         }
     }
 

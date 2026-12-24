@@ -129,8 +129,9 @@ fn kind(code: &str) -> &'static str {
         "STOPPED" | "INTERRUPTED" => "stopped",
         "TIMEOUT" | "SILENT_STALL" => "timeout",
         "QUOTA_LIMIT" => "quota",
-        "CI_UNAVAILABLE" | "CLI_EXIT" | "CLI_MISSING" | "CLI_START" | "DISCONNECTED"
-        | "LOGIN_REQUIRED" | "OFFLINE" | "PROFILE_MISSING" => "connection",
+        "CI_UNAVAILABLE" | "CLAUDE_CANNOT_ASK" | "CLI_EXIT" | "CLI_MISSING" | "CLI_START"
+        | "CODEX_CANNOT_ASK" | "DISCONNECTED" | "LOGIN_REQUIRED" | "OFFLINE"
+        | "PROFILE_MISSING" => "connection",
         "CONTEXT_FULL" | "SESSION_UNAVAILABLE" => "session",
         "EDIT_DISABLED" | "PERMISSION_REQUIRED" | "PROJECT_ACCESS" | "RETRY_GRANT" => "permission",
         "DOCUMENT_LIMIT" | "DOCUMENT_LOCKED" | "MEDIA_FORMAT" | "MEDIA_ID" | "MEDIA_SIZE"
@@ -248,6 +249,12 @@ fn provider(code: &str) -> Option<&'static str> {
         }
         "SESSION_UNAVAILABLE" | "THREAD_ARCHIVED" => {
             "에이전트의 이전 대화를 이어갈 수 없습니다. 세션을 초기화한 뒤 다시 시도하세요."
+        }
+        "CLAUDE_CANNOT_ASK" => {
+            "Claude가 실행할 명령을 미리 확인할 수 없어 멈췄습니다. Claude Code를 업데이트하고 앱을 다시 시작하거나 다른 에이전트로 바꾸세요."
+        }
+        "CODEX_CANNOT_ASK" => {
+            "이 컴퓨터의 Codex 설정 때문에 실행할 명령을 미리 확인할 수 없어 멈췄습니다. 전체 권한을 끄고 다시 시도하거나 다른 에이전트로 바꾸세요."
         }
         "SILENT_STALL" => {
             "에이전트가 오래 응답하지 않아 멈췄습니다. 이어서 진행하거나 다른 에이전트로 바꾸세요."

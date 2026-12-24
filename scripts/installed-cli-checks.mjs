@@ -194,8 +194,21 @@ check('full access lifts these limits', async t => {
   const studio = await setup(t, {files: secrets, personal: key});
   const attempts = await usualAndForbidden(t, studio);
   await studio.configure({fullAccess: true, nativeConfirmAccess: studio.room.id});
-  await studio.ask({calls: [trying(attempts)]}, {mode: 'work'});
+  // The text moves a folder in a group, so it needs an answer.
+  await studio.ask({calls: [trying(attempts)]}, {mode: 'work', allow: true});
   assert.deepEqual(worked(studio.model.first.outputs[0]), Object.keys(attempts));
+});
+
+check('with full access only a deletion at an unclear place waits for a card', async t => {
+  const files = {'package.json': '{"scripts":{"test":"node --version"}}', 'dist/a.js': '1\n'};
+  const {ask, configure, model, room, root} = await setup(t, {files});
+  await configure({fullAccess: true, nativeConfirmAccess: room.id});
+  const calls = ['ls', 'npm test', 'rm -rf dist', 'rm -rf "$NOT_SET"'].map(line => command(line));
+  const state = await ask({calls}, {mode: 'work'});
+  assert.deepEqual(state.cards.map(card => [card.tool, card.rememberable]), [['rm -rf "$NOT_SET"', false]]);
+  assert.match(model.first.outputs[0], /package\.json/u);
+  assert.equal(existsSync(join(root, 'dist')), false);
+  assert.equal(state.run.status, 'done', state.run.error);
 });
 
 const staging = command('git add -A', {sandbox_permissions: 'require_escalated', justification: '커밋하려면 필요합니다.', prefix_rule: ['git', 'add']});

@@ -34,7 +34,8 @@ use tokio::{
 };
 use uuid::Uuid;
 pub(crate) use words::{
-    joins_commands, leaves_folder, only_names_secrets, single_command, typed_text, unwrap_shell,
+    joins_commands, leaves_folder, only_names_secrets, single_command, typed, typed_text, types,
+    unwrap_shell,
 };
 
 const OUTPUT_BYTES: usize = 64 * 1024;

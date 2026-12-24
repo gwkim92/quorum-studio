@@ -454,6 +454,35 @@ pub(super) fn of_row(row: &Value) -> Failure {
     }
 }
 
+/// The host has not been asked about a command.
+pub(super) fn unasked(code: &'static str, why: &str) -> Failure {
+    Failure {
+        code,
+        detail: detail(why),
+        ..Failure::default()
+    }
+}
+
+/// An error about the launch options with which Claude has to ask. A version
+/// that does not know one of them names it as well.
+pub(super) fn names_the_question(row: &Value) -> bool {
+    row["is_error"] == true && texts(row).any(asks_in_vain)
+}
+
+/// The same in the log of a CLI that ended without a row.
+pub(super) fn asks_in_vain(text: &str) -> bool {
+    let has = |line: &str, words: &[&str]| words.iter().any(|word| line.contains(word));
+    text.lines().any(|line| {
+        let line = line.to_ascii_lowercase();
+        has(&line, &["--permission-prompt-tool", "--settings"])
+            && has(&line, &["not found", "unknown option", "must be"])
+    })
+}
+
+pub(super) fn said(row: &Value) -> Option<String> {
+    texts(row).next().map(str::to_owned)
+}
+
 /// Only for a CLI that ended without an error row. Its log also contains
 /// warnings of other programs, so just the unmistakable causes count.
 pub(super) fn of_log(log: &str) -> Option<&'static str> {

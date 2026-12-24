@@ -84,6 +84,8 @@ pub(crate) fn cause(code: &str) -> &'static str {
         "OFFLINE" => "offline",
         "CONTEXT_FULL" => "context_full",
         "MODEL_UNAVAILABLE" => "model_missing",
+        "CLAUDE_CANNOT_ASK" => "claude_unasked",
+        "CODEX_CANNOT_ASK" => "codex_unasked",
         "CLI_MISSING"
         | "CLI_START"
         | "CLI_EXIT"
@@ -707,7 +709,7 @@ fn passed_check(n: &Value) -> Option<String> {
     whole_command(check["command"].as_str()?).map(|command| format!("{command} 통과"))
 }
 
-const CAUSES: [&str; 25] = [
+const CAUSES: [&str; 27] = [
     "permission_tests",
     "permission_full",
     "unanswered",
@@ -723,6 +725,8 @@ const CAUSES: [&str; 25] = [
     "offline",
     "context_full",
     "model_missing",
+    "claude_unasked",
+    "codex_unasked",
     "cli",
     "timeout",
     "merge_conflict",

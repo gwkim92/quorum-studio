@@ -208,7 +208,8 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
         ],
         (
             "unverified",
-            "overloaded" | "offline" | "context_full" | "model_missing" | "cli" | "timeout",
+            "overloaded" | "offline" | "context_full" | "model_missing" | "claude_unasked"
+            | "codex_unasked" | "cli" | "timeout",
         ) => &[
             "retry_review",
             "switch_agent",
@@ -227,7 +228,9 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
         ("blocked", "permission_tests") => &["allow_tests_retry", "resume", "view_changes", "undo"],
         ("blocked" | "failed", "project") => &["environment", "resume", "view_changes", "undo"],
         ("blocked", _) => &["resume", "view_changes", "undo"],
-        ("failed", "quota") => &["switch_agent", "resume", "view_changes", "undo"],
+        ("failed", "quota" | "codex_unasked") => {
+            &["switch_agent", "resume", "view_changes", "undo"]
+        }
         ("failed", "login") => &["login", "resume", "switch_agent", "view_changes", "undo"],
         ("failed", _) => &["resume", "switch_agent", "view_changes", "undo"],
         ("interrupted" | "stopped", _) => &["resume", "view_changes", "undo"],

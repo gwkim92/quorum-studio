@@ -104,6 +104,8 @@ fn the_cause_of_missing_proof_follows_the_permission_and_the_report() {
         ("OFFLINE", "offline"),
         ("CONTEXT_FULL", "context_full"),
         ("MODEL_UNAVAILABLE", "model_missing"),
+        ("CLAUDE_CANNOT_ASK", "claude_unasked"),
+        ("CODEX_CANNOT_ASK", "codex_unasked"),
         ("TIMEOUT", "timeout"),
     ] {
         room["nativeRun"]["error"] = json!(code);

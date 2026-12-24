@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use tokio::{
@@ -42,6 +43,34 @@ pub(crate) enum Permitted {
 pub(crate) struct Scope {
     _job: JoinSet<()>,
     _dir: tempfile::TempDir,
+    asked: Asked,
+}
+
+impl Scope {
+    pub(crate) fn asked(&self) -> Asked {
+        self.asked.clone()
+    }
+}
+
+/// The commands about which Claude has asked, each with the id of its call.
+#[derive(Clone, Default)]
+pub(crate) struct Asked(Arc<Mutex<Vec<(String, String)>>>);
+
+impl Asked {
+    fn lock(&self) -> MutexGuard<'_, Vec<(String, String)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn note(&self, id: &str, command: &str) {
+        self.lock().push((id.to_owned(), command.to_owned()));
+    }
+    /// An older version may leave out the id.
+    pub(crate) fn about(&self, id: &str, command: &str) -> bool {
+        let asked = self.lock();
+        asked.iter().any(|(one, text)| one == id || text == command)
+    }
+    pub(crate) fn nothing(&self) -> bool {
+        self.lock().is_empty()
+    }
 }
 
 /// The launch options that make Claude ask. A rule to ask counts in every
@@ -81,7 +110,9 @@ pub(crate) fn listen(
         gate: gate.cloned(),
         cwd: cwd.to_owned(),
         permitted,
+        asked: Asked::default(),
     };
+    let asked = judge.asked.clone();
     let mut job = JoinSet::new();
     job.spawn(async move {
         let accepted = timeout(Duration::from_secs(240), listener.accept()).await;
@@ -95,6 +126,7 @@ pub(crate) fn listen(
         Scope {
             _job: job,
             _dir: dir,
+            asked,
         },
     ))
 }
@@ -138,12 +170,15 @@ struct Judge {
     gate: Option<Gate>,
     cwd: PathBuf,
     permitted: Permitted,
+    asked: Asked,
 }
 
 impl Judge {
     async fn answer(&self, request: &Value) -> Value {
         let input = &request["input"];
         let command = input["command"].as_str();
+        let id = request["tool_use_id"].as_str().unwrap_or_default();
+        self.asked.note(id, command.unwrap_or_default());
         let refused = match command.filter(|_| request["tool_name"] == "Bash") {
             Some(command) => self.refuses(command).await,
             // The launch options offer no other tool that has to ask.
