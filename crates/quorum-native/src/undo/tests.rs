@@ -1051,6 +1051,74 @@ async fn ignored_files_that_a_command_changed_are_named() {
 }
 
 #[tokio::test]
+async fn installed_packages_do_not_push_out_the_name_of_a_lost_file() {
+    let repo = Repo::committed(&[(".gitignore", "*.local.json\n")]);
+    repo.write("config.local.json", "mine\n");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let work = |repo: &Repo| {
+        for n in 0..60 {
+            repo.write(&format!("node_modules/{n}/index.js"), "x\n");
+        }
+        repo.write("config.local.json", "agent\n");
+        repo.write(".env", "KEY=1\n");
+    };
+    let record = repo.step(&[], work).await;
+    assert_eq!(
+        (&record["skipped"], &record["lost"]),
+        (&json!(62), &json!(2))
+    );
+    let named = names(&record["unrecorded"]);
+    assert_eq!(named.len(), 50);
+    assert_eq!(named[..2], [".env", "config.local.json"]);
+}
+
+/// Nobody can tell whether something in a closed folder changed, unless all of
+/// it is gone.
+#[tokio::test]
+async fn a_folder_that_cannot_be_compared_is_no_certain_change() {
+    let repo = Repo::committed(&[(".gitignore", "data/\n")]);
+    repo.write("data/closed/a.csv", "mine\n");
+    let closed = repo.root.join("data/closed");
+    let allow = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    let record = repo.step(&[], |repo| repo.write("a.js", "new\n")).await;
+    let row = &record["unrecorded"][0];
+    assert_eq!(
+        (&row["path"], &row["unsure"]),
+        (&json!("data"), &json!(true))
+    );
+    assert_eq!(
+        (&record["skipped"], &record["lost"]),
+        (&json!(1), &json!(0))
+    );
+    let work = |repo: &Repo| {
+        allow(0o755);
+        fs::remove_dir_all(repo.root.join("data")).unwrap();
+    };
+    let record = repo.step(&[], work).await;
+    let row = &record["unrecorded"][0];
+    assert_eq!(
+        (&row["path"], &row["unsure"]),
+        (&json!("data"), &Value::Null)
+    );
+    assert_eq!(record["lost"], 1);
+    // The same for a project that is in an ignored folder itself.
+    repo.write("data/closed/a.csv", "mine\n");
+    allow(0o000);
+    let inside = Repo {
+        root: repo.root.join("data"),
+        store: repo.store.clone(),
+        _dir: tempfile::tempdir().unwrap(),
+    };
+    let record = inside.step(&[], |_| {}).await;
+    allow(0o755);
+    assert_eq!(
+        (&record["skipped"], &record["lost"]),
+        (&json!(1), &json!(0))
+    );
+}
+
+#[tokio::test]
 async fn new_files_that_rules_from_elsewhere_hide_are_named() {
     let repo = Repo::committed(&[("src/a.js", "a\n")]);
     repo.nest("vendor/lib");

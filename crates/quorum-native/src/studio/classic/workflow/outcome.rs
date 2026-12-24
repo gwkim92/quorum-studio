@@ -6,12 +6,10 @@ use super::{
     Value, checks_possible, commit, enabled, failures, json, permits_tests, request_message,
     reviewer, rooms, rows, steering, verification_status, vote,
 };
+use crate::studio::dispatch::copies::beyond;
 use crate::{
     source,
-    studio::{
-        classic::integrations,
-        dispatch::{copies::beyond, facts::MISSING},
-    },
+    studio::{classic::integrations, dispatch::facts::MISSING},
 };
 use std::path::Path;
 
@@ -761,7 +759,7 @@ pub(super) fn undone(room: &Value, n: &Value, path: &Value) -> bool {
 // what was taken back since, and are all there is for older records.
 fn files(room: &Value, n: &Value, out: &Value) -> Value {
     let facts = &n["facts"];
-    let hidden = beyond::hidden(n);
+    let hidden = facts["hidden"].as_u64().unwrap_or_default();
     let (gone, mut list): (Vec<Value>, Vec<Value>) = rows(&facts["files"])
         .iter()
         .cloned()
@@ -776,6 +774,7 @@ fn files(room: &Value, n: &Value, out: &Value) -> Value {
             list.push(json!({"path":file["path"],"status":status}));
         }
     }
+    let hidden = hidden + beyond::uncounted(n);
     if list.is_empty() && hidden == 0 {
         return Value::Null;
     }

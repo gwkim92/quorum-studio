@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     file_rule, isolation, refusal,
-    studio::{Shared, classic::workflow, unfinished},
+    studio::{Shared, classic::workflow, dispatch::copies::beyond::Names, unfinished},
     tools,
     undo::{self, Applied, Lines, Restore},
 };
@@ -116,9 +116,12 @@ pub(crate) fn notable(r: &Value) -> Vec<Value> {
     let unrecorded = records
         .iter()
         .flat_map(|record| rows(&record["unrecorded"]));
+    // A step that changed nothing else has no record.
+    let lost = Names::lost(run, &[]);
     let mut seen = BTreeSet::new();
     marked
         .chain(unrecorded)
+        .chain(lost.rows())
         .filter(|row| seen.insert(row["path"].to_string()))
         .cloned()
         .collect()
@@ -143,6 +146,14 @@ fn summary(records: &[Value]) -> Value {
         "undone":count(&|_, change| !pending(change)),
         "partial":records.iter().any(|record| record["skipped"].as_u64().unwrap_or_default() > 0),
     })
+}
+
+/// What no undo of these records brings back. A step of the current run that
+/// changed nothing else left no record.
+fn lost(r: &Value, records: &[Value]) -> Names {
+    let run = &r["nativeRun"];
+    let own = records.iter().any(|record| owns_current(record, run));
+    Names::lost(if own { run } else { &Value::Null }, records)
 }
 
 /// What an undo of this run could do now. Null without any record.
@@ -253,7 +264,11 @@ fn read<T>(c: &Call<'_>, look: impl FnOnce(&Value) -> Result<T>) -> Result<T> {
 /// Every file of the run, before anything is written.
 pub(super) async fn files(c: &Call<'_>, project: &Path, store: &Path) -> Result<Value> {
     let id = c.param("runId");
-    let records = read(c, |r| Ok(records_of(r, &id)))?;
+    let (records, lost) = read(c, |r| {
+        let records = records_of(r, &id);
+        let lost = lost(r, &records);
+        Ok((records, lost))
+    })?;
     if records.is_empty() {
         return Err(NO_RECORD);
     }
@@ -280,16 +295,17 @@ pub(super) async fn files(c: &Call<'_>, project: &Path, store: &Path) -> Result<
     out["runId"] = json!(id);
     out["files"] = json!(files);
     out["moved"] = json!(moved);
-    out["commits"] = gathered(&records, "commits", "sha");
-    out["unrecorded"] = gathered(&records, "unrecorded", "path");
+    out["commits"] = gathered(&records, "commits", "sha", &[]);
+    out["unrecorded"] = gathered(&records, "unrecorded", "path", lost.rows());
     Ok(out)
 }
 
-/// The lists of all steps without repetitions.
-fn gathered(records: &[Value], key: &str, id: &str) -> Value {
+/// The lists of all steps and `more` without repetitions.
+fn gathered(records: &[Value], key: &str, id: &str, more: &[Value]) -> Value {
     let mut seen = BTreeSet::new();
     let all = records.iter().flat_map(|record| rows(&record[key]));
-    all.filter(|row| row[id].as_str().is_some_and(|id| seen.insert(id)))
+    all.chain(more)
+        .filter(|row| row[id].as_str().is_some_and(|id| seen.insert(id)))
         .cloned()
         .collect()
 }
@@ -389,11 +405,15 @@ pub(super) async fn rollback(
         Some(_) if step || redo => return Err("INVALID_INPUT"),
         Some(value) => Some(value.as_str().ok_or("INVALID_INPUT")?.to_owned()),
     };
-    let records = read(c, |r| {
+    let (records, lost) = read(c, |r| {
         if step {
-            return last_step(r, c.body);
+            let records = last_step(r, c.body)?;
+            let lost = Names::lost(&Value::Null, &records);
+            return Ok((records, lost));
         }
-        Ok(records_of(r, field(c.body, "runId", 64)?))
+        let records = records_of(r, field(c.body, "runId", 64)?);
+        let lost = lost(r, &records);
+        Ok((records, lost))
     })?;
     if paths(&records, |change| pending(change) != redo).is_empty() {
         let known = listed(paths(&records, |_| true));
@@ -411,6 +431,7 @@ pub(super) async fn rollback(
         root,
         store,
         records,
+        lost,
         chosen: named_paths(&c.body["files"])?,
         confirmed,
         step,
@@ -453,24 +474,29 @@ pub(super) async fn restore_file(
             return restore_in_copy(copy, base, store, path, guard).await;
         }
     }
-    let records = read(c, |r| {
+    let find = |r: &Value| -> Vec<Value> {
         let holds = |record: &Value| {
             let mut changes = rows(&record["changes"]).iter();
             changes.any(|change| pending(change) && change["path"] == path.as_str())
         };
         if let Some(id) = c.body["runId"].as_str() {
-            return Ok(records_of(r, id));
+            return records_of(r, id);
         }
         let all = rows(&r["nativeCheckpoints"]);
         let newest = all
             .iter()
             .find(|record| record["worktree"].as_str() == requested && holds(record));
-        Ok(newest.map_or_else(Vec::new, |newest| {
+        newest.map_or_else(Vec::new, |newest| {
             let same = |record: &&Value| {
                 record["batch"] == newest["batch"] && record["worktree"] == newest["worktree"]
             };
             all.iter().filter(same).cloned().collect()
-        }))
+        })
+    };
+    let (records, lost) = read(c, |r| {
+        let records = find(r);
+        let lost = lost(r, &records);
+        Ok((records, lost))
     })?;
     let found = changes(&records).any(|change| pending(change) && change["path"] == path.as_str());
     if !found {
@@ -484,6 +510,7 @@ pub(super) async fn restore_file(
         root,
         store,
         records,
+        lost,
         chosen: Some(BTreeSet::from([path.clone()])),
         confirmed: None,
         step: false,
@@ -544,6 +571,7 @@ struct Work {
     root: PathBuf,
     store: PathBuf,
     records: Vec<Value>,
+    lost: Names,
     chosen: Option<BTreeSet<String>>,
     confirmed: Option<String>,
     step: bool,
@@ -649,17 +677,17 @@ impl Work {
         let files = done.files.iter().filter(|file| !file.unchanged());
         let files: Vec<_> = files.collect();
         let remaining = paths(&self.records, pending);
-        let sum = |key: &str| -> u64 {
-            let counts = self.records.iter().map(|record| record[key].as_u64());
-            counts.flatten().sum()
-        };
-        let (skipped, commits) = (sum("skipped"), gathered(&self.records, "commits", "sha"));
+        let (skipped, commits) = (
+            self.lost.count(),
+            gathered(&self.records, "commits", "sha", &[]),
+        );
         let mut out = json!({"restored":!self.redo,"rolledBack":!self.redo,"redone":self.redo,
             "checkpointId":self.records[0]["batch"],"restoredCount":files.len(),
             "removedUntracked":files.iter().filter(|file| !self.redo && file.kind() == "add").count(),
             "files":files.iter().map(|file| &file.path).collect::<Vec<_>>(),
             "remaining":remaining,"skipped":skipped,
-            "unrecorded":gathered(&self.records, "unrecorded", "path"),"commits":commits});
+            "unrecorded":gathered(&self.records, "unrecorded", "path", self.lost.rows()),
+            "commits":commits});
         if let Some(place) = done.recovery() {
             out["recoveryCopy"] = json!(place);
         }
@@ -869,6 +897,31 @@ mod tests {
         let mut silent = old;
         silent["attributed"] = json!(false);
         assert_eq!(summary(&[silent])["maybeMine"], 1);
+    }
+
+    #[test]
+    fn a_reviewer_hears_of_a_file_that_left_no_record() {
+        let mut room = json!({"nativeRun":{"id":"run","batch":"b",
+            "lost":[{"path":".env","reason":"secret","hidden":true}],"lostCount":1}});
+        let named = |room: &Value| -> Vec<Value> {
+            notable(room)
+                .iter()
+                .map(|row| row["path"].clone())
+                .collect()
+        };
+        assert_eq!(named(&room), [".env"]);
+        // Once, if a record names it as well.
+        let mut one = record("r", "b", json!([{"path":"a.js","undone":false}]));
+        one["skipped"] = json!(2);
+        one["lost"] = json!(1);
+        one["unrecorded"] = json!([{"path":".env"},{"path":"data","unsure":true}]);
+        room["nativeCheckpoints"] = json!([one, one]);
+        assert_eq!(named(&room), [".env", "data"]);
+        let records = records_of(&room, "run");
+        assert_eq!(lost(&room, &records).count(), 1);
+        // An earlier run only has its records.
+        room["nativeRun"] = json!({"id":"next","batch":"c","lost":[{"path":"x"}],"lostCount":1});
+        assert_eq!(lost(&room, &records).rows()[0]["path"], ".env");
     }
 
     #[test]

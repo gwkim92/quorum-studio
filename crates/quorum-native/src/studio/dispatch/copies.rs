@@ -269,6 +269,7 @@ fn enter(
         let rows = vec![("paths", rows.collect())];
         note(room, &refusal::sentence(&text, &rows))?;
     }
+    beyond::tell(room, &landing.undo, &landing.beyond)?;
     landing.sign(room);
     Ok(expired)
 }
@@ -377,6 +378,9 @@ impl Edits {
             crate::studio::blocking(|| record.save(store))?;
             Ok(record.row.clone())
         });
+        if let Ok(record) = &self.record {
+            beyond::tell(room, &record.row, &[])?;
+        }
         let (state, expired) = match saved {
             Ok(row) => checkpoint(room, row, self.index, self.agent.clone())?,
             Err(reason) => {
@@ -459,16 +463,16 @@ pub(super) fn guidance(tree: &Value, step: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
-    struct World {
+    pub(super) struct World {
         _tmp: tempfile::TempDir,
-        app: Shared,
-        project: PathBuf,
+        pub(super) app: Shared,
+        pub(super) project: PathBuf,
         data: PathBuf,
-        file: PathBuf,
+        pub(super) file: PathBuf,
     }
 
     /// A project with one committed file.
-    async fn world() -> World {
+    pub(super) async fn world() -> World {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().canonicalize().unwrap().join("project");
         fs::create_dir(&project).unwrap();
@@ -501,7 +505,7 @@ mod tests {
         }
 
         /// The same, with more files that the agent wrote.
-        async fn edited_with(&self, files: &[(&str, &str)]) -> Value {
+        pub(super) async fn edited_with(&self, files: &[(&str, &str)]) -> Value {
             let batch = uuid();
             let mut tree = isolation::prepare(&self.project, &self.data, &batch)
                 .await
@@ -524,14 +528,14 @@ mod tests {
             run_record(&self.app, "r").unwrap()
         }
 
-        async fn publish(&self, run: &Value) -> Result<Value> {
+        pub(super) async fn publish(&self, run: &Value) -> Result<Value> {
             publish(&self.app, "r", &self.project, &self.data, run, (), |_| {
                 Ok(())
             })
             .await
         }
 
-        fn room(&self) -> Value {
+        pub(super) fn room(&self) -> Value {
             self.app.lock().unwrap().draft_room("r").unwrap()
         }
 
@@ -580,7 +584,7 @@ mod tests {
         assert_eq!(world.undo_files(), 0);
     }
 
-    fn said(room: &Value) -> Vec<&str> {
+    pub(super) fn said(room: &Value) -> Vec<&str> {
         let rows = room["messages"].as_array().unwrap().iter();
         rows.map(|row| row["text"].as_str().unwrap()).collect()
     }

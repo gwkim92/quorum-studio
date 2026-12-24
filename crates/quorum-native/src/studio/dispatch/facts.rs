@@ -2,7 +2,11 @@
 //! an agent tells it: its files with line counts, and the commits that were
 //! made while it was running.
 use super::*;
-use crate::tools::git_bytes;
+use crate::{
+    file_rule::{self, Known},
+    tools::git_bytes,
+};
+use copies::beyond::Names;
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use tokio::time::timeout;
 use workflow::commit;
@@ -50,7 +54,7 @@ async fn status_within(root: &Path, limit: u64) -> Option<Status> {
         Some(raw) => raw,
         None => list("--untracked-files=normal").await?,
     };
-    let (paths, protected): (Vec<_>, Vec<_>) = raw
+    let changed: Vec<_> = raw
         .split(|b| *b == 0)
         .filter_map(|row| Some((kind(row), row.get(3..)?)))
         .map(|(kind, path)| {
@@ -58,7 +62,12 @@ async fn status_within(root: &Path, limit: u64) -> Option<Status> {
             let path = String::from_utf8_lossy(path.strip_prefix(above).unwrap_or(path));
             (kind, path.trim_end_matches('/').to_owned())
         })
-        .partition(|(_, path)| crate::file_rule::readable(path, true));
+        .collect();
+    let names: Vec<_> = changed.iter().map(|(_, path)| path.as_str()).collect();
+    let known = history(root, "HEAD", &names).await;
+    let (paths, protected): (Vec<_>, Vec<_>) = changed
+        .into_iter()
+        .partition(|(_, path)| file_rule::readable(path, known.has(path)));
     let (kinds, paths) = paths.into_iter().unzip();
     Some(Status {
         paths,
@@ -66,6 +75,12 @@ async fn status_within(root: &Path, limit: u64) -> Option<Status> {
         protected: protected.into_iter().map(|(_, path)| path).collect(),
         nested: !above.is_empty(),
     })
+}
+
+/// Without an answer of Git no file counts as one that everybody has already.
+async fn history(root: &Path, commit: &str, paths: &[&str]) -> Known {
+    let paths = paths.iter().copied();
+    Known::read(root, commit, paths).await.unwrap_or_default()
 }
 
 fn kind(row: &[u8]) -> &'static str {
@@ -451,9 +466,16 @@ impl Ended {
             ..
         } = now.unwrap_or_default();
         let before = run["startProtected"].as_u64().unwrap_or_default() as usize;
-        let hidden = protected.len().saturating_sub(before);
+        let fresh = protected.len().saturating_sub(before);
+        // The names of the files without a version to go back to. Git can show
+        // one of them as well, and a commit puts it into the list.
+        let lost = Names::lost(run, &[]);
+        let named = |path: &&String| lost.rows().iter().any(|row| row["path"] == **path);
+        let shown = |row: &&Value| row["path"].as_str().is_some_and(|p| files.contains_key(p));
+        let hidden = lost.count() - lost.rows().iter().filter(shown).count()
+            + fresh.saturating_sub(protected.iter().filter(named).count());
         // The others were like this before the run.
-        if hidden == 0 {
+        if fresh == 0 {
             protected.clear();
         }
         Found {
@@ -495,9 +517,12 @@ impl Ended {
             (Some(base), Some(tree)) => numstat(&self.main, base, tree).await,
             _ => BTreeMap::new(),
         };
+        let base = run["worktree"]["base"].as_str().unwrap_or_default();
+        let names: Vec<_> = files.keys().map(String::as_str).collect();
+        let known = history(&self.main, base, &names).await;
         let (files, protected): (BTreeMap<_, _>, BTreeMap<_, _>) = files
             .into_iter()
-            .partition(|(path, _)| crate::file_rule::readable(path, true));
+            .partition(|(path, _)| file_rule::readable(path, known.has(path)));
         let mut new = Vec::new();
         let mut now = None;
         if run["merge"]["changed"] == true {
@@ -666,7 +691,10 @@ fn own_files(store: &Path, checkpoints: &[Value]) -> BTreeMap<String, File> {
             let Some(path) = change["path"].as_str() else {
                 continue;
             };
-            if change["undone"] == true || !crate::file_rule::readable(path, true) {
+            // The record says whether the history had the file. An older one
+            // does not, and only a name leaves here.
+            let known = change["known"] != false;
+            if change["undone"] == true || !file_rule::readable(path, known) {
                 continue;
             }
             open.push(index);
@@ -876,6 +904,39 @@ mod tests {
         // Such as installed packages that nobody told Git to ignore.
         assert_eq!(status_within(root, 20).await.unwrap().paths, ["src"]);
         assert!(status_within(root, 5).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_name_that_can_hold_a_login_is_listed_only_if_the_history_has_it() {
+        let (dir, git) = repository();
+        let root = dir.path().join("app");
+        std::fs::create_dir(&root).unwrap();
+        let write = |file: &str, text: &str| std::fs::write(root.join(file), text).unwrap();
+        write(".npmrc", "engine-strict=true\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "second"]);
+        write(".npmrc", "engine-strict=false\n");
+        write("prod.tfvars", "password=1\n");
+        let run = json!({"write":true,"startHead":head(&root).await,"startProtected":0});
+        let now = status(&root).await.unwrap();
+        assert_eq!(now.paths, [".npmrc"]);
+        assert_eq!(now.protected, ["prod.tfvars"]);
+        // Staged is not committed yet.
+        git(&["add", "."]);
+        let facts = facts(&root, &run).await;
+        assert_eq!(
+            (&facts["uncommitted"], &facts["hidden"]),
+            (&json!(1), &json!(1))
+        );
+
+        // The same in a private copy, where its first commit is the history.
+        let base = head(&root).await;
+        git(&["commit", "-qm", "third"]);
+        let run = json!({"write":true,"isolated":true,"steps":[],
+            "worktree":{"base":base,"reviewTree":"HEAD"}});
+        let found = ended(&root, run).find(None).await;
+        assert_eq!(found.files.keys().collect::<Vec<_>>(), [".npmrc"]);
+        assert_eq!(found.protected, ["prod.tfvars"]);
     }
 
     #[tokio::test]

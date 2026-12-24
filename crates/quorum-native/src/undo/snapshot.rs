@@ -79,6 +79,13 @@ struct Skipped {
     mark: Option<Mark>,
 }
 
+impl Skipped {
+    /// Nobody can tell whether something in this folder changed.
+    fn closed(&self) -> bool {
+        self.mark.is_none() && self.reason == Reason::Repository
+    }
+}
+
 pub struct Snapshot {
     position: Position,
     begun: (i64, i64),
@@ -514,8 +521,7 @@ impl Step<'_> {
                     let new = after.skipped.get(name).and_then(|new| new.mark.as_ref());
                     new != Some(folder)
                 }
-                // Nobody can tell whether something in this folder changed.
-                None => old.reason == Reason::Repository,
+                None => old.closed(),
             };
             if changed && !self.delivered(name) {
                 found.push((name.clone(), old.reason));
@@ -544,6 +550,20 @@ impl Step<'_> {
         let more = self.ignored().into_iter().chain(self.reported());
         found.extend(more.filter(|(name, _)| !named.contains(name)));
         found
+    }
+
+    /// Folders that may well be as they were. One that is gone is not.
+    fn unsure(&self) -> BTreeSet<String> {
+        let (before, after) = (self.before, self.after);
+        let closed = before.skipped.iter().filter(|(_, folder)| folder.closed());
+        // The project itself can be such a folder.
+        let there = |name: &&String| *name == "." || Stat::read(self.project, name).is_some();
+        closed
+            .map(|(name, _)| name)
+            .chain(before.unseen.union(&after.unseen))
+            .filter(there)
+            .cloned()
+            .collect()
     }
 
     /// Ignored files that are not as they were, and folders of which nobody can
@@ -587,15 +607,14 @@ impl Step<'_> {
                 None => before.ignored.contains_key(*name),
             })
             .map(|(_, name)| (name.clone(), after.absence(name)))
-            .filter(|(_, reason)| {
-                !matches!(reason, Reason::Output | Reason::Packages | Reason::System)
-            })
+            .filter(|(_, reason)| !reason.made_again())
             .collect()
     }
 
     fn record(&self) -> Record {
         let mut sheet = Sheet {
             left_out: self.unrecorded(),
+            unsure: self.unsure(),
             ..Sheet::default()
         };
         let mut changed = self.changed();
@@ -652,6 +671,8 @@ struct Sheet {
     /// What the room keeps of a change, and its bytes for the file beside it.
     kept: Vec<(Value, Value)>,
     left_out: Vec<(String, Reason)>,
+    /// Those of them that may be as they were.
+    unsure: BTreeSet<String>,
     lines: Lines,
 }
 
@@ -694,12 +715,23 @@ impl Sheet {
         let text = json!({"key":position.key,"rows":rows}).to_string();
         let hash = format!("{:x}", Sha256::digest(&text));
         let versions = (!changes.is_empty()).then_some(text);
-        let mut left_out = self.left_out;
+        let (mut left_out, unsure) = (self.left_out, self.unsure);
         let mut row = json!({"id":id,"hash":hash,"changes":changes,
             "skipped":left_out.len(),"attributed":true,"head":position.head});
         if !left_out.is_empty() {
-            left_out.sort_by(|(a, x), (b, y)| (x, a).cmp(&(y, b)));
-            let mut rows: Vec<_> = left_out.iter().map(|(name, why)| why.row(name)).collect();
+            // First comes what changed for certain and no program makes again.
+            // `lost` says how many files that are.
+            let minor = |(name, why): &(String, Reason)| why.made_again() || unsure.contains(name);
+            left_out.sort_by_cached_key(|file| (minor(file), file.1, file.0.clone()));
+            row["lost"] = json!(left_out.iter().filter(|file| !minor(file)).count());
+            let rows = left_out.iter().map(|(name, why)| {
+                let mut row = why.row(name);
+                if unsure.contains(name) {
+                    row["unsure"] = json!(true);
+                }
+                row
+            });
+            let mut rows: Vec<_> = rows.collect();
             row["groups"] = file_rule::groups(&rows);
             rows.truncate(MAX_NAMES);
             row["unrecorded"] = json!(rows);

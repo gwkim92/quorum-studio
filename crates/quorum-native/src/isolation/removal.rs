@@ -230,7 +230,7 @@ async fn kept_by_git(git: Git<'_>) -> Result<Vec<Value>> {
             let inside = format!("{name}_");
             let probe = if name.ends_with('/') { &inside } else { name };
             match file_rule::reason(probe, false) {
-                Some(Reason::Packages | Reason::Output | Reason::System) => None,
+                Some(reason) if reason.made_again() => None,
                 reason => {
                     let mut row = json!({"path":name.trim_end_matches('/'),"ignored":true});
                     if let Some(reason) = reason {

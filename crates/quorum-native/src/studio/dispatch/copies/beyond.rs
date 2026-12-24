@@ -1,20 +1,43 @@
-//! Files that a run could not bring along. The user reads their names in the
-//! conversation, and the card repeats them.
+//! Files that the app cannot bring back, or that a run could not bring along.
+//! The user reads their names in the conversation, and the card repeats them.
 use super::*;
 
 /// How many names the sentence on a card has room for.
 const SHOWN: usize = 5;
 /// In the record of a merge.
 const LEFT_OUT: &str = "leftOut";
+/// In the record of a run: files that changed without a version to go back to.
+const LOST: &str = "lost";
 
 /// Files by name. A long list loses names, but never the right number.
 #[derive(Default)]
-pub(in crate::studio::dispatch) struct Names {
+pub(in crate::studio) struct Names {
     rows: Vec<Value>,
     more: usize,
 }
 
 impl Names {
+    /// What nothing brings back after these edits. An older record does not
+    /// tell what may be as it was, or what a program makes again.
+    pub(in crate::studio) fn lost(run: &Value, records: &[Value]) -> Self {
+        let mut names = Self::of(run, LOST);
+        for record in records {
+            names.add(Self::unrecorded(record));
+        }
+        names
+    }
+
+    fn unrecorded(record: &Value) -> Self {
+        let all = record[LOST].as_u64().or(record["skipped"].as_u64());
+        let all = all.unwrap_or_default() as usize;
+        let rows = record["unrecorded"].as_array().into_iter().flatten();
+        let rows: Vec<_> = rows.take(all).cloned().collect();
+        Self {
+            more: all - rows.len(),
+            rows,
+        }
+    }
+
     /// A list that `keep` wrote. An older one has no number beside it.
     pub(super) fn of(owner: &Value, key: &str) -> Self {
         let rows = owner[key].as_array().cloned().unwrap_or_default();
@@ -25,14 +48,16 @@ impl Names {
         }
     }
 
-    /// A file that is in both counts once.
+    /// A file that is in both counts once. Those without a name can be the
+    /// same, so the number is the one that is certain.
     pub(super) fn add(&mut self, other: Self) {
+        let all = self.count().max(other.count());
         for row in other.rows {
             if !self.rows.iter().any(|known| known["path"] == row["path"]) {
                 self.rows.push(row);
             }
         }
-        self.more += other.more;
+        self.more = all.saturating_sub(self.rows.len());
     }
 
     /// What a run or a copy remembers of them.
@@ -41,8 +66,12 @@ impl Names {
         owner[key] = shortened(self.rows);
     }
 
-    pub(super) fn count(&self) -> usize {
+    pub(in crate::studio) fn count(&self) -> usize {
         self.rows.len() + self.more
+    }
+
+    pub(in crate::studio) fn rows(&self) -> &[Value] {
+        &self.rows
     }
 
     fn listed(&self, shown: usize) -> String {
@@ -58,6 +87,43 @@ impl From<Vec<Value>> for Names {
 
 fn number(key: &str) -> String {
     format!("{key}Count")
+}
+
+/// Say which files an edit changed without a way back, and keep their names
+/// for the card. Each one is news once. `said`: the user just heard of these.
+pub(super) fn tell(room: &mut Value, record: &Value, said: &[String]) -> Result<()> {
+    let run = &mut room["nativeRun"];
+    let known = Names::of(run, LOST);
+    let mut all = Names::of(run, LOST);
+    all.add(Names::unrecorded(record));
+    let grown = all.count() - known.count();
+    let heard = |row: &&Value| !said.iter().any(|path| row["path"] == *path);
+    let rows: Vec<_> = all.rows[known.rows.len()..].iter().filter(heard).collect();
+    let rows: Vec<_> = rows.into_iter().cloned().collect();
+    if all.count() > 0 {
+        all.keep(run, LOST);
+    }
+    if grown > 0 && !rows.is_empty() {
+        let new = Names {
+            more: grown.saturating_sub(said.len() + rows.len()),
+            rows,
+        };
+        let text = format!(
+            "이번 작업에서 바뀐 파일 중 앱이 이전 내용을 저장하지 않은 파일은 되돌릴 수 없습니다. 직접 확인하세요. 해당 파일: {}",
+            new.listed(3)
+        );
+        note(room, &text)?;
+    }
+    let rows = record["unrecorded"].as_array().into_iter().flatten();
+    let unsure: Vec<_> = rows.filter(|row| row["unsure"] == true).cloned().collect();
+    if unsure.is_empty() {
+        return Ok(());
+    }
+    let text = format!(
+        "파일이 너무 많거나 열 수 없어 앱이 바뀐 내용을 확인하지 못한 폴더가 있습니다. 이 폴더에서 바뀐 파일은 앱에서 되돌릴 수 없습니다. 해당 폴더: {}",
+        refusal::names(&unsure)
+    );
+    note_once(room, &text)
 }
 
 /// Say which files are only in the copy, and keep their names for the card.
@@ -92,6 +158,11 @@ pub(super) fn left_behind(room: &mut Value, names: Names) -> Result<()> {
 /// What the card of a run says about such files.
 pub(in crate::studio) fn notes(run: &Value) -> Vec<String> {
     let mut notes = Vec::new();
+    let lost = Names::of(run, LOST);
+    if lost.count() > 0 {
+        let names = lost.listed(SHOWN);
+        notes.push(format!("{names} 파일은 앱에서 되돌릴 수 없습니다."));
+    }
     let stayed = Names::of(&run["merge"], LEFT_OUT);
     if stayed.count() > 0 {
         let names = stayed.listed(SHOWN);
@@ -105,14 +176,19 @@ pub(in crate::studio) fn notes(run: &Value) -> Vec<String> {
     notes
 }
 
-/// How many files the card counts without listing them.
-pub(in crate::studio) fn hidden(run: &Value) -> usize {
-    let seen = run["facts"]["hidden"].as_u64().unwrap_or_default() as usize;
-    seen + Names::of(&run["merge"], LEFT_OUT).count()
+/// How many files a card has to count that the host did not see when it looked
+/// at the project: what stayed in a copy, or all if it had no time to look.
+pub(in crate::studio) fn uncounted(run: &Value) -> u64 {
+    let mut count = Names::of(&run["merge"], LEFT_OUT).count();
+    if run["isolated"] != true && run["facts"]["hidden"].is_null() {
+        count += Names::of(run, LOST).count();
+    }
+    count as u64
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{World, said, world};
     use super::*;
 
     fn rows(count: usize) -> Vec<Value> {
@@ -125,6 +201,182 @@ mod tests {
             "worktree":{"id":"copy"},"steps":[]}});
         left_behind(&mut room, names).unwrap();
         room
+    }
+
+    async fn save_all(root: &Path) {
+        for args in [
+            "init -q",
+            "add .",
+            "-c user.name=t -c user.email=t@localhost commit -qm all",
+        ] {
+            let args: Vec<_> = args.split(' ').collect();
+            let done = crate::tools::git_bytes(root, &args, 4096).await;
+            done.unwrap();
+        }
+    }
+
+    /// A run that edits the project itself. In there is a repository of its own
+    /// that Git cannot read any more.
+    async fn editing(ignored: &str) -> World {
+        let world = world().await;
+        let vendor = world.project.join("vendor");
+        fs::create_dir_all(vendor.join("dist")).unwrap();
+        fs::write(vendor.join("lib.js"), "mine\n").unwrap();
+        save_all(&vendor).await;
+        fs::write(world.project.join(".gitignore"), ignored).unwrap();
+        save_all(&world.project).await;
+        fs::remove_file(vendor.join(".git/HEAD")).unwrap();
+        world.app.lock().unwrap().data["rooms"] = json!([{"id":"r","name":"R","workspace":world.project,
+            "messages":[],"tasks":[],"history":[],"nativeRun":{"id":"run","batch":"b","classic":true,
+                "write":true,"status":"running","startedAt":"2020-01-01T00:00:00Z","steps":[
+                    {"stepId":"edit","role":"work","write":true,"agent":"claude","status":"done"}]}}]);
+        world
+    }
+
+    /// One writing step of it, as the host records it.
+    async fn step(world: &World, work: impl FnOnce(&Path)) {
+        let run = run_record(&world.app, "r").unwrap();
+        facts::begin(&world.app, "r", &world.project, &run)
+            .await
+            .unwrap();
+        let before = undo::snapshot(&world.project).await;
+        // The time of a file has to tell a change apart.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        work(&world.project);
+        let (touched, root) = (undo::Touched::default(), &world.project);
+        let ended = undo::finish(before, root, root, &world.file, &touched).await;
+        let (record, unchanged) = ended.unwrap();
+        let files = !record.row["changes"].as_array().unwrap().is_empty();
+        update(&world.app, "r", |room| {
+            let changed = (files || unchanged).then_some(files);
+            room["nativeRun"]["steps"][0]["changed"] = json!(changed);
+            Ok(())
+        })
+        .unwrap();
+        let edits = Edits {
+            run: json!("run"),
+            index: 0,
+            agent: json!("claude"),
+            record: Ok(record),
+            note: None,
+        };
+        edits.save(&world.app, "r").unwrap();
+    }
+
+    /// The card of the ended run.
+    async fn card(world: &World) -> Value {
+        facts::record(&world.app, "r").await;
+        let mut room = world.room();
+        room["nativeRun"]["status"] = json!("done");
+        classic::rooms::run(&room)["outcome"].take()
+    }
+
+    #[tokio::test]
+    async fn a_file_that_nothing_brings_back_is_named_although_there_is_no_undo() {
+        let world = editing(".env\n").await;
+        fs::write(world.project.join(".env"), "MINE=1\n").unwrap();
+        step(&world, |root| {
+            fs::write(root.join(".env"), "TOKEN=1\n").unwrap()
+        })
+        .await;
+        let text = "이번 작업에서 바뀐 파일 중 앱이 이전 내용을 저장하지 않은 파일은 되돌릴 수 없습니다. 직접 확인하세요.";
+        assert_eq!(said(&world.room()), [format!("{text} 해당 파일: .env")]);
+        let result = card(&world).await;
+        assert_eq!(
+            result["notes"],
+            json!([".env 파일은 앱에서 되돌릴 수 없습니다."])
+        );
+        assert_eq!(result["files"]["hidden"], 1);
+        assert_eq!(result["files"]["count"], 0);
+
+        // The same file again is no news. Another one is.
+        step(&world, |root| {
+            fs::write(root.join(".env"), "TOKEN=22\n").unwrap();
+            fs::write(root.join(".npmrc"), "x=1\n").unwrap();
+            fs::write(root.join("a.txt"), "agent\n").unwrap();
+        })
+        .await;
+        let room = world.room();
+        assert_eq!(said(&room).len(), 2);
+        assert!(said(&room)[1].ends_with("해당 파일: .npmrc"));
+        let result = card(&world).await;
+        assert_eq!(result["files"]["hidden"], 2);
+        assert_eq!(result["files"]["count"], 1);
+        assert_eq!(
+            result["notes"],
+            json!([".env, .npmrc 파일은 앱에서 되돌릴 수 없습니다."])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_card_counts_every_file_of_a_long_change() {
+        let world = editing("").await;
+        step(&world, |root| {
+            fs::create_dir(root.join("gen")).unwrap();
+            for n in 0..300 {
+                fs::write(root.join(format!("gen/{n:03}.txt")), "x\n").unwrap();
+            }
+        })
+        .await;
+        let result = card(&world).await;
+        let files = &result["files"];
+        assert_eq!(
+            (&files["count"], &files["hidden"]),
+            (&json!(250), &json!(50))
+        );
+        assert_eq!(
+            result["notes"],
+            json!([
+                "gen/250.txt, gen/251.txt, gen/252.txt, gen/253.txt, gen/254.txt 외 45개 파일은 앱에서 되돌릴 수 없습니다."
+            ])
+        );
+        assert!(
+            said(&world.room())[0]
+                .ends_with("해당 파일: gen/250.txt, gen/251.txt, gen/252.txt 외 47개")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_large_new_file_of_a_private_copy_is_named_when_it_arrives() {
+        let world = world().await;
+        let large = "x".repeat(9 * 1024 * 1024);
+        let run = world.edited_with(&[("large.sql", &large)]).await;
+        world.publish(&run).await.unwrap();
+        let room = world.room();
+        assert_eq!(said(&room).len(), 1);
+        assert!(said(&room)[0].ends_with("해당 파일: large.sql"));
+        let result = card(&world).await;
+        assert_eq!(
+            result["notes"],
+            json!(["large.sql 파일은 앱에서 되돌릴 수 없습니다."])
+        );
+        // It is in the list, so nothing is hidden.
+        let files = &result["files"];
+        assert_eq!((&files["count"], &files["hidden"]), (&json!(2), &json!(0)));
+    }
+
+    #[tokio::test]
+    async fn nobody_claims_a_change_in_a_folder_that_cannot_be_compared() {
+        let world = editing("").await;
+        let closed = world.project.join("vendor/dist");
+        let allow = |mode| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+            fs::set_permissions(&closed, mode).unwrap();
+        };
+        allow(0o000);
+        for text in ["one\n", "two\n"] {
+            step(&world, |root| fs::write(root.join("a.txt"), text).unwrap()).await;
+        }
+        let result = card(&world).await;
+        allow(0o755);
+        assert_eq!(
+            said(&world.room()),
+            [
+                "파일이 너무 많거나 열 수 없어 앱이 바뀐 내용을 확인하지 못한 폴더가 있습니다. 이 폴더에서 바뀐 파일은 앱에서 되돌릴 수 없습니다. 해당 폴더: vendor"
+            ]
+        );
+        assert_eq!(result["notes"], json!([]));
+        assert_eq!(result["files"]["hidden"], 0);
     }
 
     #[test]
@@ -144,7 +396,7 @@ mod tests {
             note.starts_with("f0, f1, f2, f3, f4 외 55개 파일은"),
             "{note}"
         );
-        assert_eq!(hidden(run), 60);
+        assert_eq!(uncounted(run), 60);
     }
 
     #[test]
@@ -159,6 +411,6 @@ mod tests {
         let room = merged(Names::default());
         assert!(room["messages"].as_array().unwrap().is_empty());
         assert!(notes(&room["nativeRun"]).is_empty());
-        assert_eq!(hidden(&room["nativeRun"]), 0);
+        assert_eq!(uncounted(&room["nativeRun"]), 0);
     }
 }

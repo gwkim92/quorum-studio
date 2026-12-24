@@ -69,6 +69,11 @@ impl Reason {
         }
     }
 
+    /// A program makes such a file again, so nobody misses an earlier version.
+    pub(crate) fn made_again(self) -> bool {
+        matches!(self, Self::Output | Self::Packages | Self::System)
+    }
+
     pub(crate) fn mark(self, row: &mut Value) {
         row["reason"] = json!(self.key());
         row["label"] = json!(self.label());
@@ -613,10 +618,7 @@ pub(crate) fn remade(path: &str) -> bool {
     imported
         || folders.iter().any(own)
         || ENDINGS.iter().any(|end| name.ends_with(end))
-        || matches!(
-            generated(&folders, name),
-            Some(Reason::Packages | Reason::Output | Reason::System)
-        )
+        || generated(&folders, name).is_some_and(Reason::made_again)
 }
 
 // These run or steer something by themselves: CI, hooks, editor tasks and the
