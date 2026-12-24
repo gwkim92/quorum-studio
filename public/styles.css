@@ -1323,6 +1323,12 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
   max-width: 90%;
 }
 .system-message.error { color: color-mix(in srgb, var(--red) 80%, var(--ink)); background: var(--red-wash); font-weight: 600; }
+/* 커밋 한 줄: 펼치면 브랜치와 파일이 나옵니다. 펼친 상자에 알약 모양은 맞지 않아 모서리를 줄입니다. */
+.commit-entry[open] { border-radius: var(--radius-md); }
+/* 입력창 위에는 흐려지는 띠가 있어 그만큼 더 올립니다. */
+.commit-entry { scroll-margin-block: 32px; }
+.commit-entry > summary { overflow-wrap: anywhere; }
+.commit-entry-rest { margin: var(--space-1) 0 var(--space-1); text-align: start; white-space: pre-line; overflow-wrap: anywhere; }
 
 /* 작업 카드의 스플릿 보기·이어서 지시는 공용 조용한 버튼(.quiet-button)입니다(5차 공용 값). 여기서는 자리만 정하고,
    테두리·배경은 공용 규칙을 그대로 따릅니다(5차 보정 A). */
@@ -2868,11 +2874,12 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .code-git-file:hover { background: var(--surface-hover); }
 .code-git-file > .path-code { flex: 1 1 auto; }
 .code-git-file > .field-hint { flex: none; padding-right: 8px; }
-.code-git-row { display: flex; align-items: center; gap: 6px; }
-.code-git-row input, .code-git-pr-box input, .code-git-pr-box textarea {
+.code-git-row { display: flex; align-items: flex-end; gap: 6px; }
+@media (min-width: 641px) { .code-git-row > button { min-height: 32px; } }
+.code-git-row textarea, .code-git-pr-box input, .code-git-pr-box textarea {
   width: 100%; min-width: 0; font-size: var(--font-xs); padding: 6px 8px;
 }
-.code-git-row input { flex: 1; }
+.code-git-row textarea { flex: 1; min-height: calc(2lh + 14px); max-height: calc(6lh + 14px); line-height: 18px; resize: none; field-sizing: content; }
 .code-git-pr-box { display: grid; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
 .code-git-pr-actions { display: flex; justify-content: flex-end; }
 
@@ -4606,7 +4613,8 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .pick-form > .dialog-content { display: grid; gap: var(--space-4); min-height: 0; overflow: auto; overscroll-behavior: contain; font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
 .pick-lead { max-width: 66ch; color: var(--body); }
 .pick-message { display: grid; gap: var(--space-1); color: var(--ink); font-weight: 500; }
-.pick-message input { width: 100%; min-height: var(--field-h); padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font-size: var(--font-sm); font-weight: 400; }
+/* 메시지 칸은 두 줄에서 시작해 여섯 줄까지 늘어나고, 그 뒤에는 안에서 굴러갑니다. */
+.pick-message textarea { width: 100%; min-height: calc(2lh + 14px); max-height: calc(6lh + 14px); padding: 6px var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font-size: var(--font-sm); font-weight: 400; line-height: 20px; resize: none; field-sizing: content; }
 .pick-group { display: grid; justify-items: start; min-width: 0; margin: 0; padding: 0; border: 0; }
 .pick-all { margin-top: var(--space-1); }
 .pick-title { padding: 0; color: var(--ink); font-weight: 600; }
@@ -4623,9 +4631,11 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
 .pick-counts .diff-stat { font: inherit; }
 .pick-form > .form-error { margin: 0; padding: 0 20px; }
 .pick-form > .dialog-actions { margin: 0; padding: var(--space-3) 20px var(--space-4); }
+.pick-keys, .pick-progress { color: var(--muted); font-size: var(--font-xs); }
+.pick-progress { margin-inline-end: auto; }
 @media (max-width: 620px) {
   .pick-row { padding-block: 10px; }
-  .pick-message input, .pick-form > .dialog-actions button { min-height: var(--touch-h); }
+  .pick-form > .dialog-actions button { min-height: var(--touch-h); }
   .pick-all { min-height: var(--touch-h-sub); }
   /* 낮은 화면에서는 표시줄의 여백을 줄여 대화에 자리를 더 남깁니다. */
   .run-strip { min-height: 56px; margin-bottom: var(--space-1); padding-block: 6px; }

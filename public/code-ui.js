@@ -1,7 +1,7 @@
 // 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·Git 커밋/PR·백그라운드 서버·방 아티팩트 관리.
 import { changeLabel, pathNode } from './diff.js';
+import { commitMessage, finishedTitles } from './diff-review-ui.js';
 import { pushBlocker } from './git-quickbar-ui.js';
-import { defaultSessionName, sessionName } from './sidebar-ui.js';
 import { createCopyIconButton, createSkeletonLines, createTreeIcon } from './uistacks-ui.js';
 import { quoteText } from './ui-format.js';
 
@@ -10,14 +10,14 @@ const shownFiles = 200;
 const changedPaths = run => (run?.changes?.kind === 'git' ? run.changes.files.map(file => file.path) : []);
 const sessionRuns = room => [room?.run, ...[...(room?.history || [])].reverse()].filter(Boolean);
 
-// 커밋 메시지 초안입니다. 이 세션이 바꾼 파일만 골랐으면 그 일을 시킨 말의 첫 줄이고, 아니면 파일 이름입니다.
+// 커밋 메시지 초안입니다. 이 세션이 바꾼 파일만 골랐으면 그 일을 한 실행으로 적고(커밋 창과 같은 글), 아니면 파일 이름입니다.
 function commitDraft(room, paths) {
   if (!paths.length) return '';
   const runs = sessionRuns(room);
   const own = new Set(runs.flatMap(changedPaths));
   const run = paths.every(path => own.has(path)) && runs.find(item => changedPaths(item).some(path => paths.includes(path)));
-  const asked = sessionName(String((run && run.request) || '').replace(/^(?:\s*@\S+)+\s*/u, ''));
-  if (asked !== defaultSessionName) return asked;
+  const told = run ? commitMessage({ tasks: finishedTitles(room, run), request: run.request }) : '';
+  if (told) return told;
   const names = paths.slice(0, 2).map(path => path.split('/').at(-1)).join(', ');
   return names + (paths.length > 2 ? ` 외 ${paths.length - 2}개` : '') + ' 변경';
 }
@@ -578,6 +578,11 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       fillDrafts((field, text) => { field.value = text; field.dataset.draft = text; });
     });
     $('code-git-commit-btn')?.addEventListener('click', commit);
+    $('code-git-msg')?.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.isComposing) return;
+      event.preventDefault();
+      if (!$('code-git-commit-btn').disabled) commit();
+    });
     $('code-git-pr-btn')?.addEventListener('click', openPullRequest);
   }
 

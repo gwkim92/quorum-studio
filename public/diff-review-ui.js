@@ -1,5 +1,5 @@
 // 변경 내용을 보고 하는 일입니다: 줄마다 의견 남기기, 되돌리거나 커밋할 파일 고르기.
-import { changeLabel, pathNode } from './diff.js';
+import { changeLabel, countNodes, pathNode } from './diff.js';
 import { ownWords, quoteText } from './ui-format.js';
 
 export function isTestFilePath(filePath) {
@@ -117,7 +117,7 @@ export function undoChoices({ files = [], unrecorded = [], commits = [], moved =
       commits.length ? `이 실행 중에 생긴 커밋 ${commits.length}개는 그대로 남습니다. 되돌린 내용은 커밋하지 않은 변경이 됩니다.` : '',
       moved ? '이 실행 뒤에 새 커밋이 생겼거나 브랜치가 바뀌었습니다. 커밋은 그대로 두고 파일만 되돌립니다.' : '',
     ].filter(Boolean),
-    verb: count => `파일 ${count}개 되돌리기`,
+    verb: count => `파일 ${count}개 되돌리기`, busy: '되돌리는 중입니다…',
   };
 }
 
@@ -127,14 +127,37 @@ export function wholeRunChoice(files) {
     title: '실행 전체 되돌리기', whole: true,
     lead: '이 실행이 시작된 뒤 프로젝트에서 바뀐 것을 모두 실행 전으로 되돌립니다. 실행 중이나 끝난 뒤에 직접 고친 내용과 그동안의 커밋도 함께 사라집니다. 되돌린 뒤에는 취소할 수 없습니다.',
     groups: [{ title: '이 실행이 바꾼 파일', files: files.map(file => ({ path: file.path, label: changeLabel(file) })) }],
-    notes: [], verb: () => '실행 전체 되돌리기',
+    notes: [], verb: () => '실행 전체 되돌리기', busy: '되돌리는 중입니다…',
   };
 }
 
-// 요청에서 사용자가 쓴 첫 줄을 커밋 메시지로 제안합니다. 보내기 전에 고칠 수 있습니다.
-export function commitMessage(request) {
-  const line = ownWords(request).split('\n')[0].trim();
-  return line.length > 72 ? line.slice(0, 71).trimEnd() + '…' : line;
+const messageMax = 500;
+const subjectMax = 72;
+const oneLine = text => String(text || '').trim().split('\n')[0].trim();
+
+// 이 실행이 끝낸 작업의 제목입니다. 확인만 한 작업은 바꾼 것이 없으므로 뺍니다.
+export function finishedTitles(room, run) {
+  const tasks = new Map((room?.tasks || []).map(task => [task.id, task]));
+  const results = new Map((run?.taskResults || []).map(result => [result.id, result]));
+  const titles = (run?.taskIds || []).map(id => ({ ...tasks.get(id), ...results.get(id) }))
+    .filter(({ status, phase }) => status === 'done' && phase !== 'verify').map(({ title }) => title);
+  const { brief } = room || {};
+  return !titles.length && brief && brief.runId === run?.id ? brief.done || [] : titles;
+}
+
+// 커밋 메시지 초안입니다. 끝낸 작업(tasks)의 제목이 있으면 첫 제목을 첫 줄에, 나머지를 한 줄씩 적고, 없으면 시킨 말의 첫 줄을 씁니다.
+// 부른 이름(@클로)과 명령(/work)은 무엇을 바꿨는지 말하지 않으므로 뺍니다. 보내기 전에 고칠 수 있습니다.
+export function commitMessage({ tasks = [], request = '' } = {}) {
+  const [first, ...rest] = new Set(tasks.map(oneLine).filter(Boolean));
+  const subject = first || oneLine(ownWords(request).replace(/^(?:\s*(?:@\S+|\/[a-z][\w-]*(?=\s|$)))+/iu, ''));
+  const lines = [subject.length > subjectMax ? subject.slice(0, subjectMax - 1).trimEnd() + '…' : subject, ...(rest.length ? [''] : [])];
+  let room = messageMax - lines.join('\n').length;
+  for (const line of rest) {
+    room -= line.length + 1;
+    if (room < 0) break;
+    lines.push(line);
+  }
+  return lines.join('\n').trimEnd();
 }
 
 const uncommittable = new Set(['special', 'foreign']);
@@ -152,7 +175,7 @@ const commitLabel = file => [
 ].filter(Boolean).join(' · ');
 
 // workflow: GET git-workflow의 응답, paths: 이 실행이 바꾼 파일(없으면 모두 고릅니다), earlier: 실행 전부터 커밋하지 않은 변경이 있었는지
-export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths, request = '', earlier = false } = {}) {
+export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths, tasks, request, earlier = false } = {}) {
   const mine = new Set(paths || files.map(file => file.path));
   const asked = new Set(leftOut);
   const rows = [...files, ...leftOut].map(file => {
@@ -165,7 +188,8 @@ export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths
   return {
     title: '커밋할 파일 고르기',
     lead: `고른 파일만 ${branch || '지금'} 브랜치에 커밋합니다.`,
-    message: { label: '커밋 메시지', value: commitMessage(request), max: 500 },
+    message: { label: '커밋 메시지', value: commitMessage({ tasks, request }), max: messageMax, hint: '무엇을 바꿨는지 적으세요', act: '커밋' },
+    busy: '커밋하는 중입니다…',
     groups: [
       { title: paths ? '이 실행이 바꾼 파일' : '커밋하지 않은 변경', files: rows.filter(file => mine.has(file.path)) },
       { title: '그 밖의 변경', files: rows.filter(file => !mine.has(file.path)) },
@@ -176,14 +200,15 @@ export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths
 }
 
 const rowLimit = 300;
+const messageLines = [2, 6];
 
 // 고른 파일로 한 가지 일을 하는 창을 여는 함수를 만듭니다. act({ files, message })가 실패하면 창을 닫지 않고 까닭을 보입니다.
 // closed는 창을 치운 뒤에 부릅니다. 창을 연 버튼이 그사이 사라졌으면 초점을 둘 곳을 여기서 정합니다.
-export function createFilePicker({ node, button, openModal }) {
-  function counts({ added, removed }) {
+// canType은 글을 쓸 칸에 초점을 두어도 되는지입니다. 휴대폰에서는 자판이 파일 목록을 가리므로 두지 않습니다.
+export function createFilePicker({ node, button, openModal, canType = () => true, commandKey = '⌘' }) {
+  function counts(file) {
     const element = node('span', 'pick-counts');
-    if (Number.isFinite(added)) element.append(node('span', 'diff-stat is-add', '+' + added));
-    if (Number.isFinite(removed)) element.append(node('span', 'diff-stat is-del', '−' + removed));
+    element.append(...countNodes(file));
     return element;
   }
 
@@ -219,10 +244,12 @@ export function createFilePicker({ node, button, openModal }) {
     return { element, boxes, sync: () => { toggle.textContent = all() ? '모두 빼기' : '모두 고르기'; } };
   }
 
-  function messageField({ label, value, max }) {
+  // 첫 줄은 커밋의 이름이고 그 아래가 설명입니다. 쓰는 만큼 늘어나고, 늘릴 줄 모르는 브라우저에서는 초안의 줄 수에 맞춥니다.
+  function messageField({ label, value, max, hint }) {
     const wrap = node('label', 'pick-message', label);
-    const input = node('input');
-    Object.assign(input, { type: 'text', value, maxLength: max, required: true, name: 'message' });
+    const input = node('textarea');
+    const [low, high] = messageLines;
+    Object.assign(input, { value, maxLength: max, required: true, name: 'message', placeholder: hint, rows: Math.min(high, Math.max(low, value.split('\n').length)) });
     wrap.append(input);
     return { wrap, input };
   }
@@ -254,6 +281,8 @@ export function createFilePicker({ node, button, openModal }) {
       const count = picked().length;
       send.textContent = choice.verb(count);
       send.disabled = !(choice.whole || count) || Boolean(field && !field.input.value.trim());
+      progress.textContent = busy ? choice.busy || '' : '';
+      keys.hidden = busy;
       // 보내는 동안에는 잠갔다는 표시만 합니다. 꺼 버리면 초점이 사라져, 실패한 뒤 다시 누를 자리를 잃습니다.
       if (busy) send.setAttribute('aria-disabled', 'true');
       else send.removeAttribute('aria-disabled');
@@ -261,9 +290,18 @@ export function createFilePicker({ node, button, openModal }) {
     }
     body.append(node('p', 'pick-lead', choice.lead), ...(field ? [field.wrap] : []), ...groups.map(group => group.element), ...choice.notes.map(text => node('p', 'field-hint', text)));
     const actions = node('div', 'dialog-actions');
-    actions.append(button('quiet-button', '취소', () => dialog.close()), send);
+    const typing = Boolean(field) && canType();
+    const progress = node('span', 'pick-progress');
+    progress.setAttribute('role', 'status');
+    const keys = node('span', 'pick-keys', typing ? `${commandKey}Enter로 ${choice.message.act}` : '');
+    actions.append(keys, progress, button('quiet-button', '취소', () => dialog.close()), send);
     form.append(body, alert, actions);
     form.addEventListener('input', sync);
+    field?.input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.isComposing) return;
+      event.preventDefault();
+      if (!send.disabled) form.requestSubmit();
+    });
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (busy) return;
@@ -284,5 +322,9 @@ export function createFilePicker({ node, button, openModal }) {
     document.body.append(dialog);
     sync();
     openModal(dialog);
+    if (!typing) return;
+    // 초안이 마음에 들지 않으면 바로 쳐서 첫 줄을 바꿉니다.
+    field.input.focus();
+    field.input.setSelectionRange(0, field.input.value.split('\n')[0].length);
   };
 }

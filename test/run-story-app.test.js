@@ -28,7 +28,7 @@ function appWith(t, room, extra = {}) {
   const calls = [];
   const context = {
     ...cards, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, calls, studioPage: false, document: globalThis.document,
-    agentIds: ['codex', 'claude', 'anti'], sending: false, taskRetrying: false, acceptedRun: undefined, readingChanges: '', gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
+    agentIds: ['codex', 'claude', 'anti'], sending: false, taskRetrying: false, acceptedRun: undefined, readingChanges: '', commandKey: '⌘', touchScreen: { matches: false }, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
     retryable: new Set(['error', 'blocked', 'unverified', 'stopped']),
     running: () => ['running', 'stopping'].includes(context.room.run?.status), awaitingRun: () => false,
     taskById: id => context.room.tasks?.find(task => task.id === id),
@@ -513,7 +513,7 @@ test('카드에서 연 되돌리기와 커밋 창을 닫으면 초점이 누른 
   draw();
   await press('commit');
   outcome.actions = [{ id: 'view_changes' }];
-  picker().querySelector('input[name="message"]').value = '할인을 고침';
+  picker().querySelector('[name="message"]').value = '할인을 고침';
   await confirmPick();
   assert.equal(at(), 'view_changes');
 });
@@ -545,7 +545,7 @@ test('커밋은 이 실행이 바꾼 파일과 요청에서 만든 메시지로 
   const run = { id: 'a', status: 'done', request: '할인을 고쳐줘', changes: { ...changed, files: [...changed.files, { path: 'docs/memo.md', after: ' M' }] }, undo: { files: 2, maybeMine: 1, undone: 0 } };
   const { context, calls } = appWith(t, roomOf({ run }), { reply: (path, body) => (body ? { committed: true } : path.endsWith('/git-workflow') ? found : record) });
   await context.runCardAct({ id: 'commit' }, 'a', {});
-  assert.equal(picker().querySelector('input[name="message"]').value, '할인을 고쳐줘');
+  assert.equal(picker().querySelector('[name="message"]').value, '할인을 고쳐줘');
   await confirmPick();
   assert.deepEqual(plain(calls.slice(-2)), [['/api/rooms/r/git-commit', { message: '할인을 고쳐줘', files: ['src/cart.js'] }], ['git', 'r']]);
 });
@@ -557,7 +557,7 @@ test('커밋만 요청한 답변에서는 커밋하지 않은 변경을 모두 �
   context.gitInfo = { isGit: true, changedCount: 2, files: found.files };
   assert.deepEqual(ids(context.runCardModels().get('a')), ['commit*']);
   await context.runCardAct({ id: 'commit' }, 'a', {});
-  const message = picker().querySelector('input[name="message"]');
+  const message = picker().querySelector('[name="message"]');
   assert.equal(message.value, '');
   message.value = '할인 계산 수정';
   await confirmPick();
@@ -1463,4 +1463,24 @@ test('가져온 이름을 같은 파일에서 다시 선언하지 않는다(가�
     const names = [...code.matchAll(/^import\s*\{([^}]+)\}/gmu)].flatMap(([, list]) => list.split(',').map(part => part.trim().split(/\s+as\s+/u).at(-1)).filter(Boolean));
     for (const name of names) assert.doesNotMatch(code, new RegExp(`\\b(?:const|let|var|function)\\s+${name.replaceAll('$', '\\$')}(?![\\w$])`, 'u'), `${file}: ${name}`);
   }
+});
+
+// 커밋한 뒤 대화에 남는 글이 브랜치와 메시지까지 한 문장이라 길었습니다.
+test('커밋 기록은 첫 줄만 보이고 나머지는 접어 두며, 예전 기록과 다른 안내는 그대로다', t => {
+  installDom(t);
+  const context = { node, glide: () => 'auto' };
+  runInNewContext(part('// 커밋 기록은 첫 줄', '// shownTask는 이미 열려 있는'), context);
+  const box = context.systemNode({ text: '커밋 a1b2c3d · 할인 계산 순서 수정\n할인 조합 테스트 추가\n브랜치 feature/coupon · 파일 3개\nsrc/price.js' });
+  let shown = 0;
+  box.scrollIntoView = () => { shown++; };
+  for (const open of [true, false]) { box.open = open; for (const listener of box.listeners.toggle) listener(); }
+  assert.equal(shown, 1, '펼칠 때만 끝까지 보이게 옮긴다');
+  assert.equal(box.tagName, 'DETAILS');
+  assert.equal(box.querySelector('summary').textContent, '커밋 a1b2c3d · 할인 계산 순서 수정');
+  assert.equal(box.querySelector('p').textContent, '할인 조합 테스트 추가\n브랜치 feature/coupon · 파일 3개\nsrc/price.js');
+  for (const text of ['Git 커밋 완료 (a1b2c3d · main) 할인 수정', '커밋 a1b2c3d · 할인 수정', '파일 3개를 이 실행 전 상태로 되돌렸습니다.\n자세한 말']) {
+    const line = context.systemNode({ text });
+    assert.deepEqual([line.tagName, line.textContent, line.className], ['P', text, 'system-message']);
+  }
+  assert.equal(context.systemNode({ text: '실패', error: true }).className, 'system-message error');
 });

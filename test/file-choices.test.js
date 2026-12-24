@@ -1,7 +1,7 @@
 // 되돌리거나 커밋할 파일 고르기: 내가 쓴 것을 모르고 지우거나 커밋하지 않게 하는 규칙을 확인한다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { commitChoices, commitMessage, createFilePicker, undoChoices, wholeRunChoice } from '../public/diff-review-ui.js';
+import { commitChoices, commitMessage, createFilePicker, finishedTitles, undoChoices, wholeRunChoice } from '../public/diff-review-ui.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
 const file = (path, extra) => ({ path, kind: 'modify', undone: false, touched: true, maybeMine: false, changedSince: false, added: 2, removed: 1, ...extra });
@@ -57,11 +57,33 @@ test('파일별 기록이 없는 호스트에서는 무엇이 사라지는지 �
   assert.equal(dialog.querySelector('.primary').disabled, false);
 });
 
-test('커밋 메시지는 요청의 첫 줄에서 만들고 길면 줄인다', () => {
-  assert.equal(commitMessage('\n  할인을 고쳐줘 \n둘째 줄'), '할인을 고쳐줘');
-  assert.equal(commitMessage('가'.repeat(100)).length, 72);
-  assert.equal(commitMessage(undefined), '');
-  assert.equal(commitMessage('> 부분 환불을 허용할까요?\n\n전액만 허용'), '전액만 허용', '인용한 글은 내 말이 아니다');
+// 요청은 무엇이 잘못됐는지 말하고, 작업의 제목은 무엇을 바꿨는지 말합니다. 제목이 있으면 그것을 씁니다.
+test('커밋 메시지는 끝난 작업의 제목으로 만든다', () => {
+  assert.equal(commitMessage({ tasks: ['할인 계산 순서 수정', '할인 조합 테스트 추가', '할인 계산 순서 수정', ' '], request: '금액이 달라' }), '할인 계산 순서 수정\n\n할인 조합 테스트 추가');
+  assert.equal(commitMessage({ tasks: ['할인 계산 순서 수정\n자세한 말'] }), '할인 계산 순서 수정', '제목 하나는 한 줄이다');
+  const long = commitMessage({ tasks: Array.from({ length: 60 }, (_, at) => `${at}번째로 고친 파일의 이름`) });
+  assert.ok(long.length <= 500 && /^\d+번째로 고친 파일의 이름$/u.test(long.split('\n').at(-1)), '넘치면 줄 하나를 통째로 뺀다');
+});
+
+test('끝난 작업의 제목이 없으면 요청의 첫 줄에서 만들고 길면 줄인다', () => {
+  const from = request => commitMessage({ request });
+  assert.equal(from('\n  할인을 고쳐줘 \n둘째 줄'), '할인을 고쳐줘');
+  assert.equal(from('가'.repeat(100)).length, 72);
+  assert.equal(commitMessage(), '');
+  assert.equal(from('> 부분 환불을 허용할까요?\n\n전액만 허용'), '전액만 허용', '인용한 글은 내 말이 아니다');
+  assert.equal(from('/work @클로 @코덱 할인을 고쳐줘'), '할인을 고쳐줘', '명령과 부른 이름은 뺀다');
+  assert.equal(from('/usr/local 경로를 고쳐줘'), '/usr/local 경로를 고쳐줘', '경로는 명령이 아니다');
+});
+
+test('작업의 제목은 그 실행에서 끝낸 것만 쓰고, 기록이 없으면 진행 요약의 끝난 것을 쓴다', () => {
+  const room = {
+    tasks: [{ id: 'a', title: '계산 수정', status: 'running', phase: 'implement' }, { id: 'b', title: '확인', status: 'done', phase: 'verify' }, { id: 'c', title: '문구 수정', status: 'failed', phase: 'implement' }],
+    brief: { runId: 'last', done: ['요약에 적힌 일'] },
+  };
+  const run = { id: 'old', taskIds: ['a', 'b', 'c', 'd'], taskResults: [{ id: 'a', status: 'done', title: '계산 수정' }, { id: 'd', status: 'done', title: '지운 작업' }] };
+  assert.deepEqual(finishedTitles(room, run), ['계산 수정', '지운 작업'], '그 뒤에 다시 시킨 작업도 그 실행에서는 끝났다');
+  assert.deepEqual(finishedTitles(room, { id: 'last' }), ['요약에 적힌 일']);
+  assert.deepEqual([finishedTitles(room, { id: 'old' }), finishedTitles(room, undefined)], [[], []], '다른 실행의 요약은 쓰지 않는다');
 });
 
 test('커밋은 이 실행이 바꾼 파일만 골라 두고, 비밀 파일은 고를 수 없다', () => {
@@ -127,7 +149,40 @@ test('커밋 메시지가 비면 커밋할 수 없다', async t => {
   createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({ ...commitChoices({ files: [{ path: 'a.js', after: ' M' }] }), act: async () => {} });
   const dialog = document.querySelector('dialog');
   assert.equal(dialog.querySelector('.primary').disabled, true);
-  dialog.querySelector('input[name="message"]').value = '할인 고침';
+  dialog.querySelector('[name="message"]').value = '할인 고침';
   await dialog.querySelector('form').dispatch('input');
   assert.equal(dialog.querySelector('.primary').disabled, false);
+});
+
+test('커밋 창은 첫 줄을 골라 둔 채 열리고, ⌘Enter로 커밋하며, 실패하면 쓴 글과 까닭이 남는다', async t => {
+  const document = installDom(t);
+  const sent = [];
+  let answer;
+  const show = canType => createFilePicker({ node, button, openModal: dialog => { dialog.open = true; dialog.focus(); }, canType: () => canType, commandKey: 'Ctrl+' })({
+    ...commitChoices({ files: [{ path: 'a.js', after: ' M' }] }, { tasks: ['할인 계산 순서 수정', '테스트 추가'] }),
+    act(picked) { sent.push(picked.message); return new Promise((resolve, reject) => { answer = { resolve, reject }; }); },
+  });
+  show(true);
+  const dialog = document.querySelector('dialog');
+  const field = dialog.querySelector('textarea');
+  assert.deepEqual([document.activeElement, field.selection], [field, [0, 11]]);
+  assert.equal(field.value, '할인 계산 순서 수정\n\n테스트 추가');
+  assert.equal(dialog.querySelector('.pick-keys').textContent, 'Ctrl+Enter로 커밋');
+  const press = extra => field.dispatch('keydown', { key: 'Enter', ...extra });
+  await press();
+  await press({ metaKey: true, isComposing: true });
+  assert.deepEqual(sent, [], '그냥 Enter는 줄을 바꾸고, 한글을 조합하는 동안에는 보내지 않는다');
+  const done = press({ metaKey: true });
+  await new Promise(setImmediate);
+  assert.equal(dialog.querySelector('.pick-progress').textContent, '커밋하는 중입니다…');
+  assert.equal(dialog.querySelector('.pick-keys').hidden, true);
+  answer.reject(Error('다른 프로그램이 Git을 쓰고 있습니다.'));
+  await done;
+  await new Promise(setImmediate);
+  assert.deepEqual([sent.length, field.value, dialog.querySelector('.form-error').textContent, dialog.querySelector('.pick-progress').textContent],
+    [1, '할인 계산 순서 수정\n\n테스트 추가', '다른 프로그램이 Git을 쓰고 있습니다.', '']);
+  await dialog.close();
+  show(false);
+  const phone = document.querySelector('dialog');
+  assert.deepEqual([document.activeElement, phone.querySelector('.pick-keys').textContent], [phone, ''], '휴대폰에서는 자판을 띄우지 않는다');
 });

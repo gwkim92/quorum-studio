@@ -192,25 +192,64 @@ impl Commit {
             "--",
         ];
         args.extend(self.paths.iter().map(String::as_str));
-        let intent = Intent::announce(root, &data, self.new.clone()).await?;
-        let made = exec(root, cmd, &args, "GIT_COMMIT").await;
+        let intent = match Intent::announce(root, &data, self.new.clone()).await {
+            Ok(intent) => intent,
+            Err(code) => return Err(held(root, code).await),
+        };
+        let made = match exec(root, cmd, &args, "GIT_COMMIT").await {
+            Err(code) => Err(held(root, code).await),
+            made => made,
+        };
         intent.close().await;
         made?;
         let sha = git(root, &["rev-parse", "--short", "HEAD"]).await?;
         let (branch, message) = (&self.branch, &self.message);
-        let mut text = format!("Git 커밋 완료 ({sha} · {branch}) {message}");
-        if !self.left_out.is_empty() {
-            text += &format!(" · 넣지 않은 파일: {}", refusal::names(&self.left_out));
-        }
+        let subject = subject(message);
+        let text = entry(&sha, message, branch, &self.paths, &self.left_out);
         let out = json!({"committed":true,"sha":sha,"branch":branch,"message":message,
             "filesCommitted":self.paths,"leftOut":self.left_out});
         let paths: Vec<_> = self.paths.iter().map(String::as_str).collect();
         save_room(&self.app, &self.room, out, Some(&text), |room| {
             kept::committed(room, &self.paths);
-            super::super::workflow::commit::made(room, &sha, message, &paths);
+            super::super::workflow::commit::made(room, &sha, subject, &paths);
             Ok(())
         })
     }
+}
+
+/// Git takes one writer at a time. That is the usual reason of a failure, and
+/// the only one that goes away by itself.
+async fn held(root: &Path, code: &'static str) -> &'static str {
+    let lock = git(root, &["rev-parse", "--git-path", "index.lock"]).await;
+    if lock.is_ok_and(|lock| root.join(lock).symlink_metadata().is_ok()) {
+        let text = "다른 Git 작업이 이 저장소를 쓰고 있어 커밋하지 못했습니다. 그 작업이 끝난 뒤 다시 커밋하세요. 실행 중인 Git 작업이 없으면 Git 폴더에 남아 있는 index.lock 파일을 지우고 다시 커밋하세요.";
+        return refusal::explain(code, text.into());
+    }
+    code
+}
+
+/// The first line is the name of a commit, here and in every list of Git.
+fn subject(message: &str) -> &str {
+    message.lines().next().unwrap_or_default().trim_end()
+}
+
+/// What the conversation keeps. The page shows the first line and folds the
+/// rest, so the first line has to say everything that is needed there.
+fn entry(sha: &str, message: &str, branch: &str, paths: &[String], left_out: &[Value]) -> String {
+    const LISTED: usize = 20;
+    let subject = subject(message);
+    let mut lines = vec![format!("커밋 {sha} · {subject}")];
+    let body = message.lines().skip(1).map(str::trim_end);
+    lines.extend(body.filter(|line| !line.is_empty()).map(str::to_owned));
+    lines.push(format!("브랜치 {branch} · 파일 {}개", paths.len()));
+    lines.extend(paths.iter().take(LISTED).cloned());
+    if paths.len() > LISTED {
+        lines.push(format!("그 밖의 파일 {}개", paths.len() - LISTED));
+    }
+    if !left_out.is_empty() {
+        lines.push(format!("넣지 않은 파일: {}", refusal::names(left_out)));
+    }
+    lines.join("\n")
 }
 
 pub(super) fn github_repo(origin: &str) -> Option<&str> {
@@ -384,7 +423,7 @@ pub(super) async fn pull_request(c: &Call<'_>, root: &Path, account: &str) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::lab_tests::Lab, *};
     #[test]
     fn publication_accepts_single_github_origin_only() {
         assert_eq!(github_repo("git@github.com:a/b.git"), Some("a/b"));
@@ -398,5 +437,41 @@ mod tests {
         ] {
             assert_eq!(github_repo(url), None);
         }
+    }
+
+    #[tokio::test]
+    async fn a_commit_that_another_git_holds_up_says_so() {
+        let lab = Lab::new(&[("a.txt", "one\n")]).await;
+        let reason = || async {
+            let failed = async { Err::<(), _>(held(&lab.project, "GIT_COMMIT").await) };
+            let (code, details) = refusal::scope(failed).await.unwrap_err();
+            assert_eq!(code, "GIT_COMMIT");
+            json!(details).to_string()
+        };
+        assert_eq!(reason().await, "[]");
+        std::fs::write(lab.project.join(".git/index.lock"), "").unwrap();
+        assert!(reason().await.contains("다른 Git 작업이 이 저장소를"));
+    }
+
+    #[test]
+    fn a_commit_is_one_line_with_its_details_below() {
+        let paths = |count| (0..count).map(|at| format!("f{at}.js")).collect::<Vec<_>>();
+        let message = "할인 계산 순서 수정\r\n\r\n할인 조합 테스트 추가";
+        assert_eq!(subject(message), "할인 계산 순서 수정");
+        assert_eq!(
+            entry("a1b2c3d", message, "feature/coupon", &paths(2), &[]),
+            "커밋 a1b2c3d · 할인 계산 순서 수정\n할인 조합 테스트 추가\n브랜치 feature/coupon · 파일 2개\nf0.js\nf1.js"
+        );
+        let left_out = [json!({"path":".env"})];
+        let long = entry("a1b2c3d", "정리", "main", &paths(22), &left_out);
+        let lines: Vec<_> = long.lines().collect();
+        assert_eq!(
+            lines[..2],
+            ["커밋 a1b2c3d · 정리", "브랜치 main · 파일 22개"]
+        );
+        assert_eq!(
+            lines[21..],
+            ["f19.js", "그 밖의 파일 2개", "넣지 않은 파일: .env"]
+        );
     }
 }

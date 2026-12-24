@@ -34,7 +34,7 @@ import { createAccountController } from './account-ui.js';
 import { formatCapabilitiesSummary, recordFault } from './diagnostics-ui.js';
 import { createChangesView, openFiles, runFiles } from './changes-ui.js';
 import { createCitationsController } from './citations-ui.js';
-import { commitChoices, commitCount, createDiffReviewController, createFilePicker, undoChoices, wholeRunChoice } from './diff-review-ui.js';
+import { commitChoices, commitCount, createDiffReviewController, createFilePicker, finishedTitles, undoChoices, wholeRunChoice } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
 import { createGhAccountController } from './gh-account-ui.js';
@@ -993,6 +993,17 @@ function renderAgentPlan(anchor, plan) {
   }));
 }
 
+// 커밋 기록은 첫 줄(커밋 번호 · 메시지)만 보이고, 브랜치와 파일은 누르면 펼쳐집니다. 예전 기록은 한 줄이라 그대로 둡니다.
+function systemNode({ text, error }) {
+  const [, first, rest] = /^(커밋 [0-9a-f]+ · .*)\n([\s\S]+)$/u.exec(text) || [];
+  if (!first) return node('p', 'system-message' + (error ? ' error' : ''), text);
+  const box = node('details', 'system-message commit-entry');
+  box.append(node('summary', 'disclosure', first), node('p', 'commit-entry-rest', rest));
+  // 대화의 마지막 줄이면 펼친 내용이 입력창 뒤로 내려갑니다.
+  box.addEventListener('toggle', () => { if (box.open) box.scrollIntoView({ block: 'nearest', behavior: glide() }); });
+  return box;
+}
+
 // shownTask는 이미 열려 있는 작업 대화입니다. 그 안에서는 같은 대화를 여는 버튼과 작업 제목을 두지 않습니다.
 function messageNode(item, enableActions = false, shownTask) {
   const fromTask = item.taskId && item.taskId !== shownTask;
@@ -1007,7 +1018,7 @@ function messageNode(item, enableActions = false, shownTask) {
     card.append(head,text);
     return card;
   }
-  if (item.author === 'system') return node('p', 'system-message' + (item.error ? ' error' : ''), item.text);
+  if (item.author === 'system') return systemNode(item);
   const person = people[item.author] || people.user;
   const article = node('article', 'message ' + item.author + (item.steering ? ' is-steering' : ''));
   if (item.id) article.dataset.msgId = item.id;
@@ -1417,7 +1428,7 @@ function showRunChanges(run, path) {
 // ---------------------------------------------------------------------------------------------
 // 되돌리기와 커밋
 
-const pickFiles = createFilePicker({ node, button, openModal });
+const pickFiles = createFilePicker({ node, button, openModal, commandKey, canType: () => !touchScreen.matches });
 const undoRecord = run => api(route() + '/rollback?' + new URLSearchParams({ runId: run.id }));
 
 // 창을 닫으면 브라우저가 초점을 창을 연 버튼으로 돌려줍니다. 창에서 한 일로 화면을 새로 그려 그 버튼이 사라졌으면
@@ -1466,7 +1477,7 @@ async function openCommit(run, opener) {
     await fetchGitInfo(roomId);
     throw Error('커밋할 변경이 없습니다.');
   }
-  const about = run && runPaths(run).length ? { paths: await agentPaths(run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
+  const about = run && runPaths(run).length ? { paths: await agentPaths(run), tasks: finishedTitles(room, run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
   pickFiles({ ...commitChoices(found, about), closed, async act({ files, message }) {
     const reply = await api(route(roomId) + '/git-commit', { message, files });
     takeRoom(reply.room);

@@ -76,7 +76,7 @@ function fixture(room, { tolerant = false } = {}) {
     ...groups, ...format, ...cards, ...states, ...rules, room, node, button: noop, messageNode: () => node('article', 'message'),
     createRunCards: () => ({ render: () => node('section', 'run-card') }), createFilePicker: () => noop, openModal: noop,
     document: { createElement: node }, $: () => feed, performance: { now: () => 0 },
-    composerExtras: {}, modelText: model => model.id,
+    composerExtras: {}, modelText: model => model.id, commandKey: '⌘', touchScreen: { matches: false },
     setTimeout: fn => timers.push(fn), sessionMail: { feed: () => [] },
     sending: false, acceptedRun: null, agentIds: ['codex', 'claude'], people: {},
     renderMarkdown: (body, value) => { body.textContent = value; },

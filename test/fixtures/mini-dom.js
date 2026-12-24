@@ -105,6 +105,8 @@ export class MiniElement {
   async click() { if (!this.disabled) await this.dispatch('click'); }
   close() { this.open = false; return this.dispatch('close'); }
   focus() { globalThis.document && (globalThis.document.activeElement = this); }
+  setSelectionRange(...range) { this.selection = range; }
+  requestSubmit() { return this.dispatch('submit'); }
 }
 
 // 전역 document를 잠시 바꾸고 테스트가 끝나면 되돌립니다.

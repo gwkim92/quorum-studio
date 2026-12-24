@@ -17,7 +17,7 @@ function codeTab({ room = {}, git = {}, answer = {}, canType = true } = {}) {
   globalThis.document = doc;
   for (const [tag, ids] of [
     ['section', ['code-git-section', 'code-daemons-section', 'code-artifacts-section']], ['details', ['code-git-details']],
-    ['input', ['code-git-msg', 'code-git-pr-title']], ['textarea', ['code-git-pr-body']],
+    ['input', ['code-git-pr-title']], ['textarea', ['code-git-msg', 'code-git-pr-body']],
     ['button', ['code-git-draft-btn', 'code-git-commit-btn', 'code-git-pr-btn']],
     ['div', ['code-git-files', 'code-git-pr-box']], ['p', ['code-git-badge', 'code-git-note', 'code-git-pr-note', 'code-git-status']],
     ['ul', ['code-tree-list', 'code-daemons-list', 'code-artifacts-list']],
