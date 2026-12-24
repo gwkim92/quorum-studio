@@ -6,6 +6,7 @@ use super::places::{self, Use};
 use super::roles::{self, Later, Role, Taken};
 use super::shell::{Command, Kind, UNKNOWN, Word, is_variable};
 use super::{Care, Checked, Scene, effects, environment, find, git, name, script, steps, written};
+use crate::accounts::HOST_LOGINS;
 use std::{collections::HashMap, ops::Range};
 
 /// Programs whose first word is a file that they run.
@@ -114,16 +115,20 @@ impl Judge {
         let words = command.parts().filter(|word| word.keeps().is_none());
         let variables: Vec<_> = words.flat_map(Word::variables).collect();
         let tests = matches!(name.as_str(), "[" | "[[" | "test") && !self.shows_last_words;
-        let is_login = |name: &&str| environment::shows_login(name, |name| self.is_set(name));
+        let is_login = |name: &&str| environment::shows_login(name, |name| self.is_harmless(name));
         // `${!A}` stands for a variable that `A` names.
         let unclear = variables.iter().any(|name| name.starts_with('!'));
         let others = environment::shows_others(&name, &args);
         !tests && variables.iter().any(is_login) || self.scene.about_logins && (unclear || others)
     }
 
-    /// Whether the text itself gives a value to this variable.
-    fn is_set(&self, name: &str) -> bool {
-        self.scene.values.contains_key(name) && !self.scene.kept.contains(name)
+    /// Whether no login from outside stands in this variable: the text itself
+    /// gives it a value, or the host takes it away. A profile of the shell could
+    /// bring it back, so that is not enough for a text with other words about
+    /// logins.
+    pub(super) fn is_harmless(&self, name: &str) -> bool {
+        let taken_away = HOST_LOGINS.contains(&name) && !self.scene.about_logins;
+        taken_away || self.scene.values.contains_key(name) && !self.scene.kept.contains(name)
     }
 
     /// Files that the text writes and could start are judged like a part of it.
@@ -345,7 +350,9 @@ impl Judge {
         let open: Vec<&str> = open.map(|taken| taken.text).collect();
         self.step_in(&open.join(" "));
         let mut others = taken.iter().filter(|taken| taken.role == Role::Other);
-        self.ask_if(others.any(|taken| environment::is_login(taken.text)));
+        self.ask_if(
+            others.any(|taken| environment::is_login(taken.text) && !self.is_harmless(taken.text)),
+        );
         let mut started = None;
         let mut at = 0;
         while at < args.len() {
@@ -489,7 +496,7 @@ impl Judge {
     /// Nobody knows whether something runs this text. The step that it names is
     /// a question then.
     fn step_in(&mut self, text: &str) {
-        let login = environment::login_named_in(text, |name| self.is_set(name));
+        let login = environment::login_named_in(text, |name| self.is_harmless(name));
         self.ask_if(login || steps::named_in(text));
     }
 

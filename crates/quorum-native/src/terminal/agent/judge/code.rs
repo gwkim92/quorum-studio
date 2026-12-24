@@ -161,6 +161,12 @@ impl Judge {
         }
     }
 
+    /// The settings of the agent that this code shows.
+    fn settings(&mut self, language: Language, text: &str) {
+        let shown = environment::read_by_code(language, text, |name| self.is_harmless(name));
+        self.ask_if(shown);
+    }
+
     /// Code of a language that can do everything. Each string can be a path
     /// or a command.
     fn program(&mut self, language: Language, text: &str) -> Checked {
@@ -193,7 +199,7 @@ impl Judge {
         }
         self.doubt_if(text.contains(UNKNOWN) || is_hidden(&parts, language, opens));
         self.doubt_if(has(&parts.code, &[], DELETES));
-        self.ask_if(environment::read_by_code(language, text));
+        self.settings(language, text);
         let about_logins = self.scene.about_logins;
         self.ask_if(about_logins && environment::reached_by_code(language, text));
         Ok(())
@@ -217,7 +223,7 @@ impl Judge {
     /// The strings of `awk` are only text until it opens a file or starts a
     /// program.
     fn awk(&mut self, text: &str) -> Checked {
-        self.ask_if(environment::read_by_code(Language::Awk, text));
+        self.settings(Language::Awk, text);
         let Some(parts) = Parts::of(text, Language::Awk) else {
             self.doubt_if(true);
             return places::named_in(text).map_or(Ok(()), Err);
@@ -244,7 +250,7 @@ impl Judge {
 
     /// The filters of `jq` only change data, apart from some that open files.
     fn filter(&mut self, text: &str) -> Checked {
-        self.ask_if(environment::read_by_code(Language::Filter, text));
+        self.settings(Language::Filter, text);
         let opens = |word| matches!(word, "import" | "include" | "load" | "load_str" | "strload");
         match words(text).any(opens) {
             true => self.file(text, Use::Content),

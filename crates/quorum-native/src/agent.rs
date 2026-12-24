@@ -1712,13 +1712,7 @@ const STDERR_TAIL: usize = 8192;
 pub fn command(agent: &str) -> Result<Command> {
     let mut cmd = Command::new(crate::tools::locate(program(agent)?)?);
     cmd.env("PATH", crate::tools::cli_path());
-    // Host credentials must not leak to a provider or one of its MCP children.
-    for name in [
-        "GH_TOKEN",
-        "GITHUB_TOKEN",
-        "GH_ENTERPRISE_TOKEN",
-        "GITHUB_ENTERPRISE_TOKEN",
-    ] {
+    for name in crate::accounts::HOST_LOGINS {
         cmd.env_remove(name);
     }
     for (name, _) in std::env::vars_os() {

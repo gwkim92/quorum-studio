@@ -3,6 +3,7 @@
 use super::places::decoded;
 use super::roles::Language;
 use super::values::names_login;
+use crate::accounts::HOST_LOGINS;
 
 /// Words with which a text says that it is about a login.
 const LOGINS: &[&str] = &[
@@ -46,19 +47,24 @@ const ONE: &[&str] = &[
 const FOLDERS: &[&str] = &["OLDPWD", "PWD"];
 
 /// Whether this part of a word, as it stands between the braces of a variable,
-/// shows a login that the text has not set itself.
-pub(super) fn shows_login(variable: &str, is_set: impl Fn(&str) -> bool) -> bool {
+/// shows a login that comes from outside of the text.
+pub(super) fn shows_login(variable: &str, is_harmless: impl Fn(&str) -> bool) -> bool {
     let end = variable.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
     let (name, change) = variable.split_at(end.unwrap_or(variable.len()));
     // `${A:+b}` only tells whether there is a value.
     let only_tells = change.trim_start_matches(':').starts_with('+');
-    !only_tells && names_login(name) && !FOLDERS.contains(&name) && !is_set(name)
+    !only_tells && names_login(name) && !FOLDERS.contains(&name) && !is_harmless(name)
 }
 
-/// Whether a text names a login, whatever it does with it.
+/// Whether a text names a login, whatever it does with it. Those that the host
+/// takes away do not count.
 pub(super) fn is_about_logins(text: &str) -> bool {
-    let plain = decoded(text).to_lowercase().replace(['\'', '"'], "");
-    LOGINS.iter().any(|word| plain.contains(word))
+    let sign = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+    let plain = decoded(text).replace(['\'', '"'], "");
+    let words = plain.split_inclusive(sign);
+    let others = words.filter(|word| !HOST_LOGINS.contains(&word.trim_end_matches(sign)));
+    let others = others.collect::<String>().to_lowercase();
+    LOGINS.iter().any(|word| others.contains(word))
 }
 
 /// Whether a word is only the name of such a variable, which a program such as
@@ -103,7 +109,7 @@ fn is_closed(name: &str) -> bool {
 
 /// The same for a text that a shell could read. Other languages have variables
 /// with a small name, which come from somewhere else.
-pub(super) fn login_named_in(text: &str, is_set: impl Fn(&str) -> bool) -> bool {
+pub(super) fn login_named_in(text: &str, is_harmless: impl Fn(&str) -> bool) -> bool {
     text.split('$').skip(1).any(|part| {
         let part = match part.strip_prefix('{') {
             Some(inside) => inside.split('}').next().unwrap_or_default(),
@@ -112,7 +118,7 @@ pub(super) fn login_named_in(text: &str, is_set: impl Fn(&str) -> bool) -> bool 
                 &part[..end.unwrap_or(part.len())]
             }
         };
-        !part.contains(|c: char| c.is_ascii_lowercase()) && shows_login(part, &is_set)
+        !part.contains(|c: char| c.is_ascii_lowercase()) && shows_login(part, &is_harmless)
     })
 }
 
@@ -123,8 +129,12 @@ pub(super) fn printed(args: &[&str]) -> bool {
     names.peek().is_none() || names.any(|name| is_closed(name) || !known(name))
 }
 
-/// Whether code reads more than single settings that are no login.
-pub(super) fn read_by_code(language: Language, text: &str) -> bool {
+/// Whether code reads more than single settings that are no login from outside.
+pub(super) fn read_by_code(
+    language: Language,
+    text: &str,
+    is_harmless: impl Fn(&str) -> bool,
+) -> bool {
     let code = without_blanks(text);
     let places = match language {
         Language::Script => IN_JAVASCRIPT,
@@ -138,7 +148,7 @@ pub(super) fn read_by_code(language: Language, text: &str) -> bool {
     };
     let mut uses = uses.filter(|place| language != Language::Filter || !of_data(place));
     uses.any(|(_, rest)| match single(rest, language) {
-        Some(name) => is_closed(name),
+        Some(name) => is_closed(name) && !is_harmless(name),
         None => true,
     })
 }
@@ -269,7 +279,7 @@ mod tests {
             (Filter, "{a: env.API_KEY}"),
             (Filter, ".a = strenv(API_KEY)"),
         ] {
-            assert!(read_by_code(language, text), "{text}");
+            assert!(read_by_code(language, text, |_| false), "{text}");
         }
         for (language, text) in [
             (Script, "console.log(process.env.HOME)"),
@@ -287,7 +297,7 @@ mod tests {
             (Filter, "select(.name == \"env\")"),
             (Filter, ".a = env(PORT) | .b = env.HOME"),
         ] {
-            assert!(!read_by_code(language, text), "{text}");
+            assert!(!read_by_code(language, text, |_| false), "{text}");
         }
         for text in [
             "const {env} = process",
