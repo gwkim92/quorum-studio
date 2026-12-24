@@ -75,7 +75,9 @@ export const RUN_CAUSES = {
   timeout: { title: '제한 시간을 넘겼습니다', next: '멈춘 작업부터 이어서 진행하세요.', again: resend },
   merge_conflict: { title: '다른 변경과 겹쳐 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
   merge_changed: { title: '그사이 프로젝트가 바뀌어 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
-  user_action: { title: '직접 하실 일이 있습니다', next: '아래 내용을 마친 뒤 이어서 진행하세요.', again: '아래 내용을 마친 뒤 요청을 다시 보내세요.' },
+  user_action: { title: '답변이나 조치가 필요합니다', next: '답은 입력창에 적어 보내세요. 조치를 마쳤으면 이어서 진행하세요.', again: '답이나 조치한 내용을 입력창에 적어 보내세요.', always: true },
+  // 서버가 보내는 까닭이 아닙니다. 보류된 실행의 마지막 답변에 질문이 남아 있으면 카드가 이 까닭으로 적습니다.
+  question: { title: '답변이 필요합니다', next: '답은 입력창에 적어 보내세요.', always: true },
   external: { title: '외부 조건을 기다리고 있습니다', next: '조건이 갖춰지면 이어서 진행하세요.', again: '조건이 갖춰지면 요청을 다시 보내세요.' },
   project: { title: '프로젝트에 필요한 항목이 없습니다', next: '빠진 항목을 갖춘 뒤 이어서 진행하세요.', again: '빠진 항목을 갖춘 뒤 요청을 다시 보내세요.' },
   interrupted: { title: '앱이 다시 시작되면서 끊겼습니다', next: '멈춘 작업부터 이어서 진행하세요.', again: resend },

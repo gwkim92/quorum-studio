@@ -240,9 +240,9 @@ const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 호스트가 스스로 이어가는지(outcome.resumes),
-// heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록,
+// asked: 답을 받지 못한 채 남은 질문, heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록,
 // enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, remote: 원격 접속인지. 그릴 것이 없으면 null입니다.
-export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', remote = false } = {}) {
+export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', remote = false } = {}) {
   const state = runStateKey(run);
   // 버린 결과는 서버가 어디에 보관했는지와 함께 대화에 한 줄로 적습니다.
   if (cardless.has(state) || run.copy === 'discarded') return null;
@@ -256,7 +256,10 @@ export function runCard(run, { current = false, actions, committable = true, age
   if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
   const refused = run.refusedRequests || [];
   // 켜야 할 권한(enable)이 따로 있으면 그 권한이 까닭입니다.
-  const cause = outcome.cause === 'stopped_user' ? null : causeInfo({ cause: outcome.cause, state }, enable ? [] : refused);
+  const cause = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? RUN_CAUSES.question
+    : causeInfo({ cause: outcome.cause, state }, enable ? [] : refused);
+  // 답을 받아야 이어지는 실행의 물음입니다. 사용자가 할 일이므로 다른 안내보다 크게 보입니다.
+  const ask = cause === RUN_CAUSES.question ? asked : current && cause === RUN_CAUSES.user_action && outcome.detail ? [outcome.detail] : [];
   const refusedItems = refused.map(({ request, text }) => ({ label: text, evidence: '', command: request })).filter(item => item.label);
   const stuck = cause === RUN_CAUSES.request_closed;
   // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
@@ -270,7 +273,7 @@ export function runCard(run, { current = false, actions, committable = true, age
   const advice = current ? nextText(cause, { state, resetAt: outcome.resetAt }, list, files, { autoResume, remote }) || kept : '';
   return {
     runId: run.id, state, boxed: current && needsUser(state), busy, title,
-    detail: open.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',
+    ask, detail: open.length || ask.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',
     next: [advice, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
     open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
@@ -479,7 +482,7 @@ export function createRunCards({ node, button, act }) {
     actions.append(...actionButtons(model));
     const error = node('p', 'form-error run-card-error');
     error.setAttribute('role', 'alert');
-    const parts = [head, model.detail && node('p', 'run-card-detail', model.detail), ...openItems(model), fileList(model), factList(model),
+    const parts = [head, ...model.ask.map(text => node('p', 'run-card-question', text)), model.detail && node('p', 'run-card-detail', model.detail), ...openItems(model), fileList(model), factList(model),
       model.next && node('p', 'run-card-next', model.next), actions, error, model.boxed || model.code || model.way || model.refused.length ? more(model) : null];
     card.append(...parts.filter(Boolean));
     return card;

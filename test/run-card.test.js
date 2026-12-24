@@ -201,6 +201,28 @@ test('내용이 없거나 요청을 그대로 되풀이하는 항목은 빼고, 
   assert.deepEqual(open([{ label: '할인이 상품 금액에만 적용된다' }, { label: '내용을 표시할 수 없는 항목' }]), ['할인이 상품 금액에만 적용된다', '내용을 표시할 수 없는 항목']);
 });
 
+// 물음을 작은 글로 적고 '이어서 진행'만 보이면, 답 없이 눌러 같은 자리에서 다시 멈춥니다.
+test('답을 받아야 이어지는 실행은 제목이 답을 청하고, 물음을 본문 크기로 보이며, 어디에 답하는지 알린다', t => {
+  installDom(t);
+  const detail = '운영 서버 주소를 알려 주셔야 합니다.';
+  const held = (extra, options) => runCard(run({ status: 'blocked', outcome: outcome({ state: 'blocked', cause: 'user_action', detail, actions: [{ id: 'resume', primary: true }], ...extra }) }), { current: true, ...options });
+  const { card } = mount(held());
+  assert.equal(card().querySelector('.run-card-title').textContent, '답변이나 조치가 필요합니다');
+  assert.equal(card().querySelector('.run-card-question').textContent, detail);
+  assert.equal(card().querySelector('.run-card-detail'), null, '같은 물음을 두 번 적지 않는다');
+  assert.equal(card().querySelector('.run-card-next').textContent, '답은 입력창에 적어 보내세요. 조치를 마쳤으면 이어서 진행하세요.', '기본 버튼이 있어도 적는다');
+  assert.doesNotMatch(held({ actions: [] }).next, /다시 보내세요|이어서 진행/u);
+  assert.deepEqual(held({ open: [{ label: '남은 화면' }] }).ask, [detail], '남은 항목이 있어도 물음은 보인다');
+  assert.deepEqual([held(undefined, { current: false }).ask, held(undefined, { current: false }).detail], [[], detail], '지난 실행의 물음은 기록으로만 남는다');
+
+  // 질문을 따로 남긴 실행은 그 질문을 보인다. 결과를 보내지 않는 예전 기록도 같다.
+  const asked = ['부분 환불을 허용할까요?', '언제부터 적용할까요?'];
+  const old = runCard({ id: 'old', status: 'blocked' }, { current: true, actions: [], asked });
+  assert.deepEqual([old.title, old.ask, old.next], ['답변이 필요합니다', asked, '답은 입력창에 적어 보내세요.']);
+  assert.equal(mount(old).card().querySelectorAll('.run-card-question').length, 2);
+  assert.deepEqual(runCard({ id: 'old', status: 'error' }, { current: true, actions: [], asked }).ask, [], '실패한 실행은 답을 기다리는 것이 아니다');
+});
+
 test('작업을 어떻게 나눴는지는 자세히 안에 적고, 그것만으로는 카드를 두지 않는다', t => {
   installDom(t);
   const split = '작업을 나누지 못해 요청 전체를 한 번에 진행했습니다.';

@@ -65,6 +65,21 @@ test('같은 요청을 이어서 한 실행은 마지막 카드만 남기고, �
   assert.deepEqual([...context.runCardModels().keys()], ['a'], '새 요청을 하는 동안에도 지난 결과는 남는다');
 });
 
+// 예전 기록에는 질문을 남기고 보류된 실행이 있습니다. 카드는 '작업을 마치지 못했습니다'와 '요청을 다시 보내세요.'만 말했습니다.
+test('질문을 남기고 보류된 실행의 카드는 그 질문을 보이고, 답한 뒤에는 묻지 않는다', t => {
+  const questions = ['부분 환불을 허용할까요?'];
+  const asking = { id: 'c', author: 'claude', runId: 'a', text: '정해 주셔야 합니다.', questions };
+  const held = { id: 'a', status: 'blocked', blockedReason: 'needs_input', taskIds: [], lineageId: 'a' };
+  const card = messages => {
+    const { context } = appWith(t, roomOf({ run: undefined, history: [held], messages: [{ id: 'u', author: 'user', runId: 'a', text: '연결해줘' }, ...messages] }));
+    return context.runCardModels().get('a');
+  };
+  assert.equal(card([asking]).title, '답변이 필요합니다');
+  assert.equal(card([asking, { id: 's', author: 'system', text: '예약 실행을 켰습니다.' }]).ask, questions, '대화는 카드와 같은 질문인지를 이 값으로 알아보고 되풀이하지 않는다');
+  assert.equal(card([asking, { id: 'u2', author: 'user', runId: 'a', text: '전액만요' }]).ask.length, 0);
+  assert.equal(card([{ ...asking, questions: undefined }]).ask.length, 0);
+});
+
 test('질문만 오간 뒤에도 끝나지 않은 실행(openRun)의 카드와 동작이 살아 있다', t => {
   const outcome = { version: 1, state: 'unverified', cause: 'permission_tests', open: [], notes: [], commits: [], actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }] };
   const work = { id: 'a', lineageId: 'a', status: 'done', outcome };

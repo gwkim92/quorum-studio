@@ -1238,6 +1238,13 @@ function lockedPermission(run) {
   return task && !settingOn(task) ? permissionAction(task.blockedNeed) : '';
 }
 
+// 답을 받지 못하고 보류된 실행에 남은 질문입니다. 그 뒤에 누가 무엇이든 말했으면 남은 질문이 아닙니다.
+// 답을 기다리는 중(awaitingReply)인 실행은 카드 대신 대화의 질문 상자가 답을 받습니다.
+function openQuestions(run) {
+  const last = room.messages.findLast(entry => entry.author !== 'system');
+  return (last?.runId === run.id && last.author !== 'user' && last.questions) || [];
+}
+
 function runCardOptions(run) {
   const current = !run.copy && (run.id === latestRunId() || run.id === room.openRun?.id);
   const shared = {
@@ -1247,7 +1254,7 @@ function runCardOptions(run) {
   if (!current) return shared;
   const author = room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator;
   return {
-    ...shared, current, ...unsettled(run),
+    ...shared, current, asked: openQuestions(run), ...unsettled(run),
     agents: enabledAgentIds().filter(id => id !== author && !isAgentUnavailable(id) && !isAgentQuotaLimited(id)),
     ...(run.outcome ? { enable: lockedPermission(run) } : { actions: legacyActions(run, legacyAbilities(run)) }),
   };
@@ -1472,8 +1479,9 @@ function activeQuestionId(feedTaskId) {
 }
 
 // 확인할 내용입니다. 답을 기다리는 동안(open)에만 고를 답을 두고, 답한 뒤에는 질문만 글로 남깁니다.
-function renderQuestions(questions, entry, open) {
-  const list = Array.isArray(entry.questions) ? entry.questions : [];
+// 결과 카드가 같은 질문을 보이면(told) 되풀이하지 않습니다.
+function renderQuestions(questions, entry, open, told) {
+  const list = Array.isArray(entry.questions) && !told ? entry.questions : [];
   const choices = list.map((_, index) => {
     const offered = open && Array.isArray(entry.questionOptions) ? entry.questionOptions[index] : [];
     return (Array.isArray(offered) ? offered : []).map((text, at) => ({ text, at })).filter(({ text }) => typeof text === 'string' && text);
@@ -1894,7 +1902,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       statusText(reviewers, showReviewers ? '의견을 보탠 에이전트 · ' + names.join(', ') : '');
     }
     const questions = messagePart(item, 'div', 'message-questions', entry.questions?.length);
-    if (questions) renderQuestions(questions, entry, entry.id === questionTarget);
+    if (questions) renderQuestions(questions, entry, entry.id === questionTarget, cards.get(entry.runId)?.ask === entry.questions);
   };
   entries.forEach((entry, index) => draw('대화', () => fillMessage(entry, index)));
 
