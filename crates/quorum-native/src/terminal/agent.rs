@@ -871,7 +871,7 @@ pub(crate) struct Checked {
     /// What the test runner reported, or null.
     pub(crate) report: Value,
     pub(crate) truncated: bool,
-    /// The end of what a check printed that did not succeed, without secrets.
+    /// How its output ends, without secrets.
     pub(crate) output: String,
     /// What it looked for in vain in the environment of the host.
     pub(crate) missed: Option<String>,
@@ -928,10 +928,7 @@ impl Terminal {
             ms: result["durationMs"].as_u64().unwrap_or_default(),
             report: result["_testExecution"].take(),
             truncated: result["truncated"] == true,
-            output: match result["ok"] == true {
-                true => String::new(),
-                false => printed_last(&result),
-            },
+            output: printed_last(&result),
             missed: result["environment"].as_str().map(str::to_owned),
         })
     }

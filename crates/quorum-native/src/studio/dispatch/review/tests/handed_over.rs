@@ -133,6 +133,27 @@ async fn what_the_run_broke_reaches_the_reviewer_with_its_name() {
 }
 
 #[tokio::test]
+async fn a_failure_behind_a_good_exit_code_comes_with_what_it_printed() {
+    let fails = format!("{MARKS}\ntest('할인', () => {{ throw new Error('18000이 아닙니다'); }});");
+    let Some(scene) = allowed(&fails) else {
+        return;
+    };
+    let script = format!("{CHECK} || true");
+    let scripts = json!({"scripts":{"test":script}});
+    scene.save("package.json", &scripts.to_string());
+    let round = scene
+        .review(async |r| {
+            let given = r.given().unwrap();
+            assert_eq!(given["exitCode"], 0, "{given}");
+            let output = given["output"].as_str().unwrap_or_default();
+            assert!(output.contains("18000이 아닙니다"), "{given}");
+            None
+        })
+        .await;
+    assert!(!round.passed(), "{}", round.step);
+}
+
+#[tokio::test]
 async fn a_red_check_of_unknown_age_is_no_failure_of_the_run() {
     let Some(scene) = Scene::mixed(false) else {
         return;

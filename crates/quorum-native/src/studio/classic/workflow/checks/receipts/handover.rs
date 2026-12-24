@@ -131,7 +131,10 @@ impl ReviewProofs {
             &mut result,
             report,
         )?;
-        if !checked.output.is_empty() {
+        // A script can hide its failures behind a good exit code.
+        let failures = Tally::of(&checked.report, true, false).failed;
+        let failed = checked.exit != Some(0) || failures.unwrap_or(0) > 0;
+        if failed && !checked.output.is_empty() {
             result["output"] = json!(checked.output);
         }
         Ok(result)
