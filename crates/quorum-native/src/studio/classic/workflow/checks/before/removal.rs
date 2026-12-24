@@ -1,13 +1,14 @@
-//! Which tests and scripts the user asked to take away. Only a request that
-//! names them as the object of its verb counts: removing something else in the
-//! same sentence says nothing about them. What this does not understand waives
-//! nothing, so that a wrong guess only makes the run stricter.
+//! Which checks of the project the user asked to take away. Only a request that
+//! names a script or command as the object of its verb counts, or one that
+//! clearly means all tests. A request about single tests waives nothing, and
+//! neither does what this does not understand: a wrong guess only makes the run
+//! stricter.
 use super::super::project::script_of;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in super::super) struct Removal {
-    /// The tests themselves, with everything that starts them.
+    /// All tests, with everything that starts them.
     tests: bool,
     /// Names of single scripts or targets.
     named: BTreeSet<String>,
@@ -79,6 +80,26 @@ const PARTS: &[&str] = &[
     "폴더",
 ];
 const RUNNERS: &[&str] = &["npm", "pnpm", "yarn", "bun", "make", "just", "run"];
+// All tests are meant only with one of these.
+const WHOLE: &[&str] = &[
+    "all", "entire", "every", "whole", "모든", "전체", "모두", "전부", "싹",
+];
+// Any other word beside them says which tests are meant.
+const NEUTRAL: &[&str] = &["the", "of", "our", "project", "프로젝트", "프로젝트의"];
+// What can stand in front of the name of a script of the project. "its" and
+// "related" speak of another one.
+const FRONTS: &[&str] = &["a", "an", "old", "this", "unused", "package.json"];
+// Behind these words a new object begins in Korean.
+const LINKS: &[&str] = &[
+    ",",
+    "그리고",
+    "package.json의",
+    "package.json에서",
+    "고치고",
+    "바꾸고",
+    "지우고",
+    "만들고",
+];
 
 const STEMS: &[&str] = &["삭제", "제거", "지우", "지워", "없애"];
 // Only these forms ask for it. "지우는", "삭제한" and "지워도" tell something.
@@ -163,10 +184,6 @@ const PARTICLES: &[&str] = &[
     "의",
 ];
 const JOINERS: &[&str] = &["과", "와", "랑", "이랑"];
-// Behind a joined word they compare it with the object instead.
-const RELATIONS: &[&str] = &[
-    "같", "관련", "다른", "다르", "달리", "동일", "무관", "비슷", "상관", "함께",
-];
 
 /// "지우지 마", "제거하면 안 돼" and "삭제 금지" are the opposite of a request.
 pub(super) fn forbids(word: &str, behind: &[&str]) -> bool {
@@ -188,8 +205,10 @@ impl Removal {
         let mut all = Self::default();
         for sentence in sentences(&text.to_lowercase()) {
             let words: Vec<_> = sentence.iter().map(String::as_str).collect();
-            // One that also says what has to stay waives nothing.
-            let found = Self::in_sentence(&words).unwrap_or_default();
+            // A request that also says what has to stay waives nothing.
+            let Some(found) = Self::in_sentence(&words) else {
+                return Self::default();
+            };
             all.tests |= found.tests;
             all.named.extend(found.named);
         }
@@ -219,12 +238,18 @@ impl Removal {
         Some(found)
     }
 
-    // The last word says what it is, the ones in front which one.
+    // The last word says what it is, the ones in front which one. A word that
+    // nobody expects there can mean something else, like "the login test
+    // script" or "all flaky tests".
     fn add(&mut self, object: &[&str]) {
         let Some((head, front)) = object.split_last() else {
             return;
         };
-        let before = front.last().copied().unwrap_or_default();
+        let known = |words: &[&str], lists: &[&[&str]]| {
+            let mut words = words.iter();
+            words.all(|word| lists.iter().any(|list| list.contains(word)))
+        };
+        let begins = [FRONTS, RUNNERS, NEUTRAL, WHOLE];
         let name = |word: &str| {
             match word {
                 "tests" | "테스트" => "test",
@@ -234,14 +259,24 @@ impl Removal {
             }
             .to_owned()
         };
+        let runner = front.last().is_some_and(|word| RUNNERS.contains(word));
         if SCRIPTS.contains(head) {
-            let known =
-                !before.is_empty() && !DETERMINERS.contains(&before) && !RUNNERS.contains(&before);
-            self.named.extend(known.then(|| name(before)));
-        } else if RUNNERS.contains(&before) || head.contains(':') {
-            self.named.insert(name(head));
+            let script = front.split_last();
+            let script = script.filter(|(word, front)| {
+                let named = !known(&[**word], &begins) && !DETERMINERS.contains(*word);
+                named && known(front, &begins)
+            });
+            self.named.extend(script.map(|(word, _)| name(word)));
+        } else if runner || head.contains(':') {
+            self.named.extend(known(front, &begins).then(|| name(head)));
         } else {
-            self.tests |= SUITES.contains(head) || PARTS.contains(head) && SUITES.contains(&before);
+            let front = match front {
+                [front @ .., suite] if PARTS.contains(head) && SUITES.contains(suite) => front,
+                _ if SUITES.contains(head) => front,
+                _ => return,
+            };
+            let whole = front.iter().any(|word| WHOLE.contains(word));
+            self.tests |= whole && known(front, &[WHOLE, NEUTRAL]);
         }
     }
 
@@ -369,34 +404,31 @@ fn korean<'a>(words: &[&'a str]) -> Vec<Vec<&'a str>> {
     if JOINERS.contains(&particle) || particle == "의" {
         return Vec::new();
     }
-    let front = |at: usize| at.checked_sub(1).map(|at| words[at]);
-    let object = |at: usize, head| front(at).into_iter().chain([head]).collect::<Vec<_>>();
-    let mut objects = vec![object(last, head)];
-    // "테스트와 할인 배너를", "배너 및 테스트를"
-    for at in (last.saturating_sub(3)..last).rev() {
-        let (word, particle) = stem(words[at]);
-        let joined = match (word, particle) {
-            ("및" | ",", _) if at > 0 => (at - 1, stem(words[at - 1]).0),
-            (_, "의" | "") => continue,
-            (_, particle) if JOINERS.contains(&particle) => {
-                if RELATIONS
-                    .iter()
-                    .any(|start| words[at + 1].starts_with(start))
-                {
-                    break;
-                }
-                (at, word)
-            }
-            _ => break,
-        };
-        let (at, name) = joined;
-        let mut joined = object(at, name);
-        // "lint와 test 스크립트를"
-        joined.extend(SCRIPTS.contains(&head).then_some(head));
-        objects.push(joined);
-        break;
+    // "테스트를 전부"
+    let whole = words[last + 1..].iter().find(|word| WHOLE.contains(word));
+    let start = words[..last].iter().rposition(|word| begins_behind(word));
+    let mut object = words[start.map_or(0, |at| at + 1)..last].to_vec();
+    // "lint와 test 스크립트를"
+    let joined = object.iter().rposition(|word| {
+        let (_, particle) = stem(word);
+        JOINERS.contains(&particle) || *word == "및"
+    });
+    let mut objects = Vec::new();
+    if let Some(at) = joined.filter(|_| SCRIPTS.contains(&head)) {
+        let mut other = object[..at].to_vec();
+        other.extend((object[at] != "및").then(|| stem(object[at]).0));
+        other.push(head);
+        objects.push(other);
+        object = object[at + 1..].to_vec();
     }
+    object.splice(0..0, whole.copied());
+    object.push(head);
+    objects.push(object);
     objects
+}
+
+fn begins_behind(word: &str) -> bool {
+    LINKS.contains(&word) || word.ends_with("하고")
 }
 
 #[cfg(test)]
@@ -447,17 +479,47 @@ mod tests {
             ("Fix the banner and remove the test script", test),
             ("Remove the banner and the lint script", &["npm run lint"]),
             ("We need to delete npm run lint", &["npm run lint"]),
+            ("배너를 고치고 test 스크립트를 삭제해 줘", test),
+            ("Delete the old test script", test),
             ("테스트를 전부 지워 줘", ALL),
-            ("할인 버튼과 그 테스트를 지워 줘", ALL),
-            ("테스트와 할인 버튼을 지워 줘", ALL),
-            ("테스트 및 배너를 삭제해 주세요", ALL),
-            ("테스트 파일 삭제 부탁드립니다", ALL),
-            ("Remove the old tests", ALL),
-            ("Delete the button and its tests", ALL),
+            ("모든 테스트를 지워 줘", ALL),
+            ("프로젝트의 테스트 파일을 모두 삭제해 줘", ALL),
+            ("Remove all tests", ALL),
+            ("Delete the entire test suite", ALL),
             ("Delete the button, the banner, and all tests", ALL),
-            ("Do not touch the header. Delete the test files", ALL),
+            ("Do not touch the header. Delete all the test files", ALL),
         ] {
             assert_eq!(gone(text), waived, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_request_about_single_tests_waives_no_check() {
+        for text in [
+            "Fix the discount and remove the flaky test",
+            "Remove the skipped test and fix the total",
+            "중복된 테스트를 삭제하고 할인을 고쳐 줘",
+            "쿠폰 테스트를 지우고 합계를 고쳐 줘",
+            "Remove the old tests",
+            "Remove all flaky tests",
+            "Remove all of its tests",
+            "Delete the tests",
+            "Delete the test files",
+            "Delete the button and its tests",
+            "Remove the login test script",
+            "Remove the widget and its test script",
+            "테스트를 지워 줘",
+            "테스트 파일 삭제 부탁드립니다",
+            "할인 버튼과 그 테스트를 지워 줘",
+            "테스트와 할인 버튼을 지워 줘",
+            "쿠폰 관련 모든 테스트를 지워 줘",
+            "쿠폰 테스트를 전부 지워 줘",
+            "장바구니의 테스트를 모두 삭제해 줘",
+            "광고 테스트 스크립트를 지워 줘",
+            "e2e 테스트 스크립트를 지워 줘",
+            "모든 테스트를 지워 줘. 할인 테스트는 지우지 마",
+        ] {
+            assert_eq!(gone(text), [""; 0], "{text}");
         }
     }
 
