@@ -222,6 +222,18 @@ struct Check {
     merged: Merged,
 }
 
+/// What Git has to say before a file changes: the combined tree and what the
+/// room keeps about it.
+async fn plan(root: &Path, base: &str, review: &str) -> Result<(Check, String, Value)> {
+    let git = Git::new(root);
+    let found = check(root, base, review).await?;
+    let next = found.merged.settled()?.to_owned();
+    let merged = json!({"head":found.head,"patched":true,"retained":true,
+        "changed":git.oid(&format!("{base}^{{tree}}")).await? != review,
+        "combined":mixed(git, base, review, &next).await?});
+    Ok((found, next, merged))
+}
+
 async fn check(root: &Path, base: &str, result: &str) -> Result<Check> {
     let git = Git::new(root);
     let (branch, head) = git.source().await?;
@@ -245,7 +257,8 @@ pub async fn merge(project: &Path, data: &Path, record: &Value, about: Value) ->
     let path = resume(project, data, record).await?;
     let base = object(string(record, "base")?)?;
     let review = object(string(record, "reviewTree").map_err(|_| REVIEW)?).map_err(|_| REVIEW)?;
-    if Capture::take(&path, base, Owner::Run).await?.tree != review {
+    let present = once_more(|| Capture::take(&path, base, Owner::Run)).await?;
+    if present.tree != review {
         return Err(REVIEW);
     }
     let root = project.canonicalize().map_err(|_| CHANGED)?;
@@ -258,12 +271,8 @@ pub async fn merge(project: &Path, data: &Path, record: &Value, about: Value) ->
     let git = Git::new(&root);
     let mut earlier = None;
     for _ in 0..ATTEMPTS {
-        let found = check(&root, base, review).await?;
-        let next = found.merged.settled()?;
-        let merged = json!({"head":found.head,"patched":true,"retained":true,
-            "changed":git.oid(&format!("{base}^{{tree}}")).await? != review,
-            "combined":mixed(git, base, review, next).await?});
-        let changed = match patch(git, data, &found, next, &about).await? {
+        let (found, next, merged) = once_more(|| plan(&root, base, review)).await?;
+        let changed = match patch(git, data, &found, &next, &about).await? {
             Ok(mut landing) => {
                 landing.merged = merged;
                 return landing.recorded(data).await;
@@ -326,9 +335,27 @@ async fn commit(
     root: &Path,
     data: &Path,
     record: &Value,
-    (base, review): (&str, &str),
+    trees: (&str, &str),
     about: &Value,
 ) -> Result<Option<Landing>> {
+    let (step, result) = match once_more(|| commit_plan(root, record, trees)).await? {
+        Some((Some(step), result)) => (step, result),
+        Some((None, result)) => return Ok(Some(Landing::nothing(root, result))),
+        None => return Ok(None),
+    };
+    let mut landing = advance(Git::new(root), data, step, about.clone()).await?;
+    if let Some(landing) = &mut landing {
+        landing.merged = result;
+    }
+    Ok(landing)
+}
+
+/// The commit that the branch would move on to, unless it has everything.
+async fn commit_plan(
+    root: &Path,
+    record: &Value,
+    (base, review): (&str, &str),
+) -> Result<Option<(Option<Advance>, Value)>> {
     let git = Git::new(root);
     let (branch, head) = git.source().await?;
     if branch.is_none()
@@ -341,7 +368,7 @@ async fn commit(
     let done = |head: &str, changed: bool| json!({"head":head,"changed":changed,"retained":true});
     let draft = candidate(git, record, review).await?;
     if git.ancestor(&draft, &head).await? {
-        return Ok(Some(Landing::nothing(root, done(&head, draft != base))));
+        return Ok(Some((None, done(&head, draft != base))));
     }
     let title = format!("Merge Quorum Native edit {}", string(record, "id")?);
     let next = match integrate(git, &head, &draft, &title).await {
@@ -360,11 +387,7 @@ async fn commit(
         from: head,
         to: next,
     };
-    let mut landing = advance(git, data, step, about.clone()).await?;
-    if let Some(landing) = &mut landing {
-        landing.merged = result;
-    }
-    Ok(landing)
+    Ok(Some((Some(step), result)))
 }
 
 pub(super) async fn integrate(
