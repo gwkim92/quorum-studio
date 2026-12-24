@@ -1064,11 +1064,16 @@ mod tests {
     async fn a_finding_ends_with_the_file_it_is_about() {
         // The user saved the second file, or a script of the agent wrote it.
         let about = "src/a.txt 1행: 할인이 두 번 적용됩니다.";
+        let found = |text: &str| json!({"scope":"r1","evidence":text});
         for (finding, evidence, settled) in [
-            (about, about, true),
-            (about, "할인이 두 번 적용됩니다.", false),
-            ("src/a.txt와 b.txt의 합계가 다릅니다.", about, false),
-            ("src/b.txt가 비어 있습니다.", about, false),
+            (found(about), about, true),
+            // Not every agent keeps to the form of a report.
+            (json!(about), about, true),
+            (json!({}), about, true),
+            (json!({}), "", false),
+            (found(about), "할인이 두 번 적용됩니다.", false),
+            (found("src/a.txt와 b.txt의 합계가 다릅니다."), about, false),
+            (json!("src/b.txt가 비어 있습니다."), about, false),
         ] {
             let lab = Lab::new(&[("src/a.txt", "one\n"), ("src/b.txt", "one\n")]).await;
             let run = json!({"id":"run","batch":"b","classic":true,"mode":"work","write":true,
@@ -1079,7 +1084,7 @@ mod tests {
             lab.reviewed(
                 json!({"id":"m","author":"claude","text":"고칠 점이 있습니다.",
                 "runId":"run","nativeBatch":"b","nativeStep":"review",
-                "nativeFindings":[{"id":"r1","evidence":finding}],
+                "nativeFindings":[finding],
                 "nativeChecks":[{"id":"r1","basis":"diff","status":"failed","evidence":evidence}]}),
             );
             let files = [("src/a.txt", "agent\n"), ("src/b.txt", "mine\n")];

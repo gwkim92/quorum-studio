@@ -17,13 +17,17 @@ pub(in crate::studio::classic) fn solved(
     let step = review_step(n);
     let report = report(room, n, step);
     let checks = checks(step, report);
-    let mut open = rows(&report["nativeFindings"])
-        .iter()
-        .chain(checks.iter().filter(|c| c["status"] != "passed"))
-        .map(|row| {
-            let text = |key: &str| row[key].as_str().unwrap_or_default();
-            [text("evidence"), text("recheckCommand")].join("\n")
-        })
+    let text = |row: &Value| {
+        let part = |key: &str| row[key].as_str().unwrap_or_default();
+        let whole = row.as_str().map(str::to_owned);
+        whole.unwrap_or_else(|| [part("evidence"), part("recheckCommand")].join("\n"))
+    };
+    // A finding without a word says nothing about any file.
+    let findings = rows(&report["nativeFindings"]).iter().map(text);
+    let failed = checks.iter().filter(|c| c["status"] != "passed").map(text);
+    let mut open = findings
+        .filter(|text| !text.trim().is_empty())
+        .chain(failed)
         .peekable();
     open.peek().is_some()
         && open.all(|text| {
