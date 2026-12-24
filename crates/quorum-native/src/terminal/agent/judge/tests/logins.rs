@@ -83,6 +83,49 @@ fn a_login_that_the_host_takes_away_is_no_question() {
 }
 
 #[test]
+fn the_github_tool_never_prints_its_login() {
+    for command in [
+        "gh auth token",
+        "gh auth status --show-token",
+        "gh auth status --show-token=true",
+        "gh auth status --show-token=1",
+        "gh auth status --show-token=t",
+        "gh auth status -t",
+        "gh auth status -at",
+        "gh auth status -ta",
+        "gh auth status -t=true",
+        "gh auth status -at=true",
+        "gh --show-token auth status",
+        "gh auth -t status",
+        "gh auth status --hostname github.com -t",
+        "gh auth status --hostname -t",
+        "gh auth status -hgithub.com -t",
+        "gh auth status --json hosts",
+        "gh auth status \"$X\"",
+        "gh auth status --show-token=true | base64",
+        "gh auth status -at > note.txt; cat note.txt",
+        "command gh auth status -at",
+    ] {
+        assert_eq!(rule(command), Some(Rule::GitHubLogin), "{command}");
+    }
+    all_are(
+        &Ok(Care::Usual),
+        &[
+            "gh auth status",
+            "gh auth status 2>&1 | head -5",
+            "gh auth status --active",
+            "gh auth status -a",
+            "gh auth status --hostname github.com",
+            "gh auth status --hostname=github.com -a",
+            "gh auth status -h github.com",
+            "gh auth status -hgithub.com",
+            "gh auth status -ah github.com",
+            "gh auth status --help",
+        ],
+    );
+}
+
+#[test]
 fn a_login_in_a_store_or_on_a_server_is_a_question() {
     all_are(
         &Ok(Care::Ask),

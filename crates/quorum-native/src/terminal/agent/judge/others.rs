@@ -291,6 +291,36 @@ fn package(name: &str, args: &[&str]) -> Judged {
     })
 }
 
+/// `gh auth status` with nothing but the options that are known to show no
+/// login. The tool joins short ones and also takes a value behind `=`.
+fn only_tells_who(args: &[&str]) -> bool {
+    let is_host = |text: &str| {
+        text.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && text
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-:".contains(&c))
+    };
+    let mut words = Vec::new();
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        let host = match arg {
+            "--active" | "--help" | "-a" => continue,
+            "--hostname" | "-ah" | "-h" => args.next(),
+            _ if !arg.starts_with('-') => {
+                words.push(arg);
+                continue;
+            }
+            _ => ["--hostname=", "-ah", "-h"]
+                .iter()
+                .find_map(|option| arg.strip_prefix(option)),
+        };
+        if !host.is_some_and(is_host) {
+            return false;
+        }
+    }
+    words == ["auth", "status"]
+}
+
 fn github(args: &[&str]) -> Judged {
     let words: Vec<&str> = args
         .iter()
@@ -298,10 +328,9 @@ fn github(args: &[&str]) -> Judged {
         .filter(|arg| !arg.starts_with('-'))
         .collect();
     let has = |first: &str, second: &str| words.windows(2).any(|pair| pair == [first, second]);
-    let shows_token = args.contains(&"--show-token") || args.contains(&"-t");
     let forced = args.contains(&"--force") || args.contains(&"-f");
     let refused = match words[..] {
-        ["auth", "status", ..] if !shows_token => return Ok(Care::Usual),
+        _ if only_tells_who(args) => return Ok(Care::Usual),
         ["auth", ..] => Rule::GitHubLogin.on("gh auth"),
         ["workflow", "list" | "view", ..] => return Ok(Care::Usual),
         ["workflow", ..] => Rule::GitHubWrite.on("gh workflow"),
