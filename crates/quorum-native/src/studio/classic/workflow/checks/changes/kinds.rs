@@ -29,12 +29,20 @@ const SETUP: &[&str] = &[
     "pnpm-lock.yaml",
     "bun.lock",
     "bun.lockb",
+    "pnpm-workspace.yaml",
+    "lerna.json",
+    "nx.json",
+    "turbo.json",
     "deno.json",
     "deno.lock",
     "cargo.toml",
     "cargo.lock",
+    "rust-toolchain",
+    "rust-toolchain.toml",
     "go.mod",
     "go.sum",
+    "go.work",
+    "go.work.sum",
     "pyproject.toml",
     "poetry.lock",
     "uv.lock",
@@ -44,18 +52,34 @@ const SETUP: &[&str] = &[
     "setup.cfg",
     "tox.ini",
     "pytest.ini",
+    "noxfile.py",
     "gemfile",
     "gemfile.lock",
+    "rakefile",
     "composer.json",
     "composer.lock",
+    "phpunit.xml",
     "pom.xml",
     "build.gradle",
     "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "gradle.properties",
     "package.swift",
     "package.resolved",
     "makefile",
+    "justfile",
+    "taskfile.yml",
+    "taskfile.yaml",
     "cmakelists.txt",
+    ".node-version",
+    ".python-version",
+    ".ruby-version",
+    ".tool-versions",
 ];
+
+// For example vite.config.ts, karma.conf.js and jest.setup.js.
+const SETUP_MARKS: &[&str] = &[".config.", ".conf.", ".setup.", ".workspace."];
 
 // Agents read these as rules of the project.
 const RULES: &[&str] = &["agents.md", "claude.md", "gemini.md", "skill.md"];
@@ -68,6 +92,17 @@ const CACHES: &[&str] = &[
     ".nyc_output",
     "test-results",
     "playwright-report",
+];
+
+// Words for tests in the names of their reports.
+const TESTS: &[&str] = &[
+    "test",
+    "tests",
+    "unittest",
+    "unittests",
+    "jest",
+    "vitest",
+    "pytest",
 ];
 
 const REPORTS: &[&str] = &[
@@ -122,11 +157,21 @@ impl<'a> Name<'a> {
             || TEST_MARKS.iter().any(|mark| self.stem.ends_with(mark))
     }
 
-    // For example junit.xml and test-results.json.
+    // For example junit.xml, test-results.json and TestResults.xml. The product
+    // may well have a latest-results.json or a contest-report.csv.
     fn test_report(&self) -> bool {
-        let words = |list: &[&str]| list.iter().any(|word| self.stem.contains(word));
+        let has = |fits: &dyn Fn(&str) -> bool| {
+            let mut words = self.stem.split(|c: char| !c.is_alphanumeric());
+            words.any(fits)
+        };
+        let report = |word: &str| {
+            ["output", "report", "result"]
+                .iter()
+                .any(|start| word.starts_with(start))
+        };
         matches!(self.kind, "txt" | "json" | "xml" | "html" | "csv")
-            && (words(&["junit"]) || words(&["test"]) && words(&["output", "result", "report"]))
+            && (has(&|word| word == "junit" || word.strip_prefix("test").is_some_and(report))
+                || has(&|word| TESTS.contains(&word)) && has(&report))
     }
 }
 
@@ -137,7 +182,7 @@ pub(crate) fn governs_checks(path: &str) -> bool {
     let name = Name::of(&path);
     name.tests()
         || SETUP.contains(&name.file)
-        || name.file.contains(".config.")
+        || SETUP_MARKS.iter().any(|mark| name.file.contains(mark))
         || name.file.starts_with("tsconfig")
         || name.file.starts_with("requirements") && name.kind == "txt"
         || name.file.starts_with('.') && name.file.contains("rc")
@@ -258,7 +303,12 @@ mod tests {
             "coverage/lcov.info",
             "coverage/lcov-report/index.html",
             "junit.xml",
+            "junit-api.xml",
             "test-output.txt",
+            "web/jest-results.json",
+            "pytest_report.xml",
+            "TestResults.xml",
+            "unit.tests-report.html",
         ] {
             assert!(leftover(path), "{path}");
         }
@@ -267,6 +317,10 @@ mod tests {
             "src/report.html",
             "report.html",
             "results.json",
+            "src/data/latest-results.json",
+            "public/contest-report.csv",
+            "attestation-report.json",
+            "content/testimonial-results.json",
             "tests/fixtures/sample.log",
             "tests/results/a.json",
             "src/generated.ts",
@@ -329,6 +383,16 @@ mod tests {
             "tsconfig.build.json",
             ".eslintrc.json",
             "Makefile",
+            "justfile",
+            "Rakefile",
+            "turbo.json",
+            "pnpm-workspace.yaml",
+            "vitest.workspace.ts",
+            "jest.setup.js",
+            "karma.conf.js",
+            "go.work",
+            "settings.gradle.kts",
+            ".python-version",
         ] {
             assert!(governs_checks(path), "{path}");
             assert!(!leftover(path) && !incidental(path), "{path}");

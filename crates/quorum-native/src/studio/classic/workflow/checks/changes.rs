@@ -373,7 +373,7 @@ mod tests {
             ["README.md", "notes.md", "server.log"]
         );
 
-        for name in ["api.js", "package.json", "data.txt"] {
+        for name in ["api.js", "package.json", "latest-results.json"] {
             fs::write(root.join(name), "new").unwrap();
             let now = state(&root).await;
             assert_ne!(ground.revision(&saved), ground.revision(&now));
