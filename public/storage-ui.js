@@ -18,17 +18,19 @@ export function storageWarnings(state) {
 
 const joined = (...parts) => parts.filter(Boolean).join(' · ');
 // 폴더 없이 만든 세션은 앱이 만든 general 폴더에 있습니다. 사용자가 고른 폴더가 아니므로 이름을 보이지 않습니다.
-const ownFolder = (path, rooms) => path.endsWith('/general') && !rooms.some(room => room.workspace === path);
+// 프로젝트 목록에 있는 폴더는 호스트가 알려 줍니다(general). 목록에 없는 폴더(뺀 프로젝트의 백업 등)만 경로로 짐작합니다.
+const looksOwn = (path, rooms) => path.endsWith('/general') && !rooms.some(room => room.workspace === path);
 
 export function createStorageController({
   $, node, button, openModal, togglePanel, statusText, api, runDate, quantity, pathBase, getRooms, openSession, onSessions,
+  isOwn = path => looksOwn(path, getRooms()),
 }) {
   let storageState;
   let storageBusy = false;
   // 작업 사본 목록을 함께 주는 호스트만 사본을 지우고 백업에서 세션 하나를 복원할 수 있습니다.
   let copies;
   const backupRows = new Map();
-  const projectName = path => (ownFolder(path, getRooms()) ? '' : pathBase(path));
+  const projectName = path => (isOwn(path) ? '' : pathBase(path));
   const runMetrics = createRunMetricsController({ container: $('run-metrics'), api, node });
 
   function storageSize(bytes) {
@@ -277,16 +279,21 @@ export function createStorageController({
 // onProjects(목록)는 목록을 받을 때마다 부릅니다. 폴더가 없어지거나 돌아온 것을 호스트가 이때 알아냅니다.
 export function createProjectListController({ $, node, button, openModal, togglePanel, statusText, api, pathBase, canChoose, getRooms, onProjects }) {
   let busy = false;
+  // 목록에 있는 폴더의 경로와, 앱이 만든 폴더인지입니다.
+  const known = new Map();
+  const isOwn = path => known.get(path) ?? looksOwn(path, getRooms());
 
   function render(all) {
-    const projects = all.filter(project => project.actions.length || !ownFolder(project.path, getRooms()));
+    known.clear();
+    for (const { path, general } of all) known.set(path, general === true);
+    const projects = all.filter(project => project.actions.length || !project.general);
     const missing = projects.some(project => project.status === 'missing');
     $('open-projects').hidden = false;
     $('projects-sidebar-badge').hidden = !missing;
     statusText($('projects-sidebar-badge'), missing ? '확인 필요' : '');
     $('projects-empty').hidden = projects.length > 0;
     $('projects-list').replaceChildren(...projects.map(projectRow));
-    return onProjects(projects);
+    return onProjects(all);
   }
 
   function projectRow(project) {
@@ -360,7 +367,7 @@ export function createProjectListController({ $, node, button, openModal, toggle
   $('refresh-projects').onclick = refresh;
 
   return {
-    show,
+    show, isOwn,
     // 이 목록을 주지 않는 호스트에서는 묶음을 숨긴 채로 둡니다.
     start: () => api('/api/projects/list').then(({ projects }) => render(projects)).catch(() => {}),
   };

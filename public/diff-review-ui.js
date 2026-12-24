@@ -125,12 +125,12 @@ export function undoChoices({ files = [], unrecorded = [], commits = [] }) {
   };
 }
 
-// 파일마다 되돌릴 수 없는 호스트에서는 무엇이 바뀌는지 목록으로 보이고 실행 전체를 되돌립니다.
+// 파일마다 되돌릴 수 없는 호스트는 프로젝트를 실행을 시작할 때의 커밋으로 돌립니다. 그 뒤의 수정과 커밋까지 사라지므로 목록의 파일만 바뀐다고 하지 않습니다.
 export function wholeRunChoice(files) {
   return {
     title: '실행 전체 되돌리기', whole: true,
-    lead: '이 실행이 시작된 뒤 바뀐 파일을 모두 실행 전 내용으로 되돌립니다. 실행하는 동안 직접 고친 내용이 있으면 함께 사라지며, 되돌린 뒤에는 취소할 수 없습니다.',
-    groups: [{ title: '바뀌는 파일', files: files.map(file => ({ path: file.path, label: changeLabel(file) })) }],
+    lead: '이 실행이 시작된 뒤 프로젝트에서 바뀐 것을 모두 실행 전으로 되돌립니다. 실행 중이나 끝난 뒤에 직접 고친 내용과 그동안의 커밋도 함께 사라집니다. 되돌린 뒤에는 취소할 수 없습니다.',
+    groups: [{ title: '이 실행이 바꾼 파일', files: files.map(file => ({ path: file.path, label: changeLabel(file) })) }],
     notes: [], verb: () => '실행 전체 되돌리기',
   };
 }
@@ -143,6 +143,11 @@ export function commitMessage(request) {
 
 const uncommittable = new Set(['special', 'foreign']);
 
+// 커밋할 파일 한 줄의 설명입니다. 호스트가 알려 준 까닭(label)이 이미 말하는 '새 파일'과 '스테이징'은 되풀이하지 않습니다.
+const commitLabel = file => [
+  file.reason !== 'unfamiliar' && changeLabel(file), file.label, file.staged && file.reason !== 'staged' && '스테이징됨',
+].filter(Boolean).join(' · ');
+
 // workflow: GET git-workflow의 응답, paths: 이 실행이 바꾼 파일(없으면 모두 고릅니다), earlier: 실행 전부터 커밋하지 않은 변경이 있었는지
 export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths, request = '', earlier = false } = {}) {
   const mine = new Set(paths || files.map(file => file.path));
@@ -150,7 +155,7 @@ export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths
   const rows = [...files, ...leftOut].map(file => {
     const disabled = Boolean(file.hidden) || uncommittable.has(file.reason);
     return {
-      path: file.path, label: [changeLabel(file), file.label].filter(Boolean).join(' · '), disabled, checked: mine.has(file.path) && !disabled && !asked.has(file),
+      path: file.path, label: commitLabel(file), disabled, checked: mine.has(file.path) && !disabled && !asked.has(file),
       note: file.hidden ? '비밀 정보가 들어 있을 수 있어 여기서는 커밋하지 않습니다.' : disabled ? '프로젝트 밖과 연결된 파일이라 커밋할 수 없습니다.' : asked.has(file) ? '내용을 확인한 뒤 커밋하려면 고르세요.' : '',
     };
   });

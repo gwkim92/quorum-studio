@@ -30,10 +30,14 @@ test('되돌릴 수 없는 파일과 남는 커밋을 미리 알린다', () => {
   assert.doesNotMatch(notes[1], /실행이 만든/u, '실행하는 동안 사용자가 직접 커밋했을 수 있다');
 });
 
+// 그 호스트는 실행을 시작할 때의 커밋으로 돌아갑니다. 실행이 끝난 뒤의 수정과 커밋까지 사라지는데, 창은 실행하는 동안의 것만 말했습니다.
 test('파일별 기록이 없는 호스트에서는 무엇이 사라지는지 적고 고르는 칸을 두지 않는다', t => {
   const document = installDom(t);
   const choice = wholeRunChoice([{ path: 'src/cart.js', before: '', after: ' M' }]);
-  assert.match(choice.lead, /직접 고친 내용이 있으면 함께 사라지며/u);
+  assert.match(choice.lead, /시작된 뒤 프로젝트에서 바뀐 것을 모두/u);
+  assert.match(choice.lead, /실행 중이나 끝난 뒤에 직접 고친 내용과 그동안의 커밋도 함께 사라집니다/u);
+  assert.match(choice.lead, /취소할 수 없습니다/u);
+  assert.deepEqual(choice.groups.map(group => group.title), ['이 실행이 바꾼 파일'], '사라지는 것이 이 파일뿐이라고 하지 않는다');
   createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({ ...choice, act: async () => {} });
   const dialog = document.querySelector('dialog');
   assert.equal(dialog.querySelectorAll('.pick-box').length, 0);
@@ -59,6 +63,19 @@ test('커밋은 이 실행이 바꾼 파일만 골라 두고, 비밀 파일은 �
   assert.match(choice.lead, /main/u);
   assert.match(choice.notes[0], /예전 변경도 함께/u);
   assert.deepEqual(rows(commitChoices(found)).filter(([, checked]) => checked).map(([path]) => path), ['src/cart.js', 'notes.txt'], '실행 없이 부르면 보통 파일을 모두 고른다');
+});
+
+// 스테이징한 새 숨김 파일을 '변경 · 새 숨김 파일'이라고 적어, 이미 스테이징했다는 것도 새 파일이라는 것도 알 수 없었습니다.
+test('커밋할 파일의 줄은 스테이징한 파일이면 그렇다고 적고, 스테이징한 새 파일을 변경이라고 하지 않는다', () => {
+  const label = extra => commitChoices({ leftOut: [{ path: '.tool/state.json', before: '', ...extra }] }).groups.flatMap(group => group.files)[0].label;
+  const hidden = { reason: 'unfamiliar', label: '새 숨김 파일' };
+  assert.equal(label({ after: 'A ', staged: true, ...hidden }), '새 숨김 파일 · 스테이징됨');
+  assert.equal(label({ after: '??', staged: false, ...hidden }), '새 숨김 파일', '새 파일이라는 말을 두 번 적지 않는다');
+  assert.equal(label({ after: 'A ', staged: true }), '새 파일 · 스테이징됨');
+  assert.equal(label({ after: 'MM', staged: true }), '변경 · 스테이징됨');
+  assert.equal(label({ after: 'D ', staged: true, reason: 'automation', label: '자동 실행 설정' }), '삭제 · 자동 실행 설정 · 스테이징됨');
+  assert.equal(label({ after: 'AD', staged: true, reason: 'staged', label: '스테이징에만 있는 변경' }), '삭제 · 스테이징에만 있는 변경');
+  assert.equal(label({ after: ' M' }), '변경', '알려 주지 않는 호스트에서는 짐작하지 않는다');
 });
 
 test('고르기 창은 고른 파일만 넘기고, 실패하면 닫지 않고 까닭을 보인다', async t => {

@@ -450,8 +450,9 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     section.hidden = !gitState?.isGit;
     if (section.hidden) return;
     const files = gitState.files || [];
-    const skipNote = gitState.skippedSensitive ? ` · .env ${gitState.skippedSensitive}건 제외` : '';
-    statusText($('code-git-badge'), `${gitState.branch || 'HEAD'} · 변경 ${files.length}개${skipNote}`);
+    // 목록에 없는 파일입니다. .env만이 아니라 새 숨김 파일·빌드 결과처럼 사용자가 확인해야 커밋하는 파일을 모두 셉니다.
+    const leftOut = gitState.skippedSensitive ? ` · 따로 확인할 파일 ${gitState.skippedSensitive}개` : '';
+    statusText($('code-git-badge'), `${gitState.branch || 'HEAD'} · 변경 ${files.length}개${leftOut}`);
     renderGitFiles(files);
     for (const { path, box } of gitRows) box.checked = picked.get(path) === true;
     for (const { box, paths } of gitGroups) {

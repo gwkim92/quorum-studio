@@ -94,9 +94,12 @@ test('뒤에 질문만 한 실행이 끝나면 예전 실패를 다시 알리지
 test('알림 한 줄은 결과 카드와 같은 까닭을 말하고, 남은 항목이나 바뀐 파일의 수를 덧붙인다', () => {
   const body = extra => sessionNotice(run(), run(extra)).body;
   assert.equal(body(outcome('done', { files: { count: 2 } })), '요청을 마쳤습니다. 파일 2개를 바꿨습니다.');
+  assert.equal(body(outcome('done', { files: { count: 0, hidden: 1 } })), '요청을 마쳤습니다. 파일 1개를 바꿨습니다.', '내용을 보이지 않는 파일도 센다');
   assert.equal(body(outcome('unverified', { cause: 'permission_tests', open: [{ label: '가' }, { label: '나' }] })), '테스트 실행이 허용되지 않아 확인하지 못했습니다. 확인할 항목이 2개 있습니다.');
+  assert.equal(body(outcome('unverified', { cause: 'report_incomplete', open: [{ label: '요청한 작업' }] })), '검토 보고가 완전하지 않습니다.', '카드에 없는 항목은 세지 않는다');
   assert.match(body({ status: 'error', outcome: { state: 'failed', cause: 'quota', resetAt: new Date(Date.now() + 3 * 3600_000).toISOString() } }), /^사용 한도에 도달했습니다\. .+에 한도가 풀립니다\.$/u);
   assert.equal(body({ status: 'error', error: 'LOGIN_REQUIRED' }), '로그인이 만료됐습니다.');
+  assert.equal(body({ ...outcome('failed', { cause: 'permission_full' }), refusedRequests: [{ reason: 'forbidden' }] }), '허용할 수 없는 요청이 있어 멈췄습니다.');
   assert.doesNotMatch(body({ status: 'error', error: 'NEW_CODE' }), /[A-Z_]{4,}/u, '모르는 오류의 코드는 적지 않는다');
 });
 

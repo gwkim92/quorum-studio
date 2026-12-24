@@ -31,7 +31,6 @@ function appWith(t, room, extra = {}) {
     retryable: new Set(['error', 'blocked', 'unverified', 'stopped']),
     running: () => ['running', 'stopping'].includes(context.room.run?.status), awaitingRun: () => false,
     taskById: id => context.room.tasks?.find(task => task.id === id),
-    preflight: { available: () => true, open: id => calls.push(['preflight', id]) },
     enabledAgentIds: () => ['codex', 'claude', 'anti'], isAgentUnavailable: () => false, isAgentQuotaLimited: () => false,
     route: (id = context.room.id) => '/api/rooms/' + id,
     sendRequest: async (path, body) => { calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path, body) ?? { ok: true, runId: 'next' }; }, stream: undefined,
@@ -42,7 +41,7 @@ function appWith(t, room, extra = {}) {
     ...extra.context,
   };
   runInNewContext(part('const askedWith =', '// 답으로 받은 내용 끝') + part('// 실행을 받았지만 아직 화면에 오지 않은 동안', 'const byId =') + part('const capabilitySettings =', '// 답변 대기 중인 가장 최근 질문 메시지에서만') + part('let entryRetrying', '// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다')
-    + '\nObject.assign(globalThis, { needsHost, runCards });', context);
+    + '\nObject.assign(globalThis, { runCards });', context);
   return { context, calls };
 }
 
@@ -65,6 +64,21 @@ test('같은 요청을 이어서 한 실행은 마지막 카드만 남기고, �
   assert.deepEqual([...context.runCardModels().keys()], ['a'], '새 요청을 하는 동안에도 지난 결과는 남는다');
 });
 
+// 예전 기록에는 질문을 남기고 보류된 실행이 있습니다. 카드는 '작업을 마치지 못했습니다'와 '요청을 다시 보내세요.'만 말했습니다.
+test('질문을 남기고 보류된 실행의 카드는 그 질문을 보이고, 답한 뒤에는 묻지 않는다', t => {
+  const questions = ['부분 환불을 허용할까요?'];
+  const asking = { id: 'c', author: 'claude', runId: 'a', text: '정해 주셔야 합니다.', questions };
+  const held = { id: 'a', status: 'blocked', blockedReason: 'needs_input', taskIds: [], lineageId: 'a' };
+  const card = messages => {
+    const { context } = appWith(t, roomOf({ run: undefined, history: [held], messages: [{ id: 'u', author: 'user', runId: 'a', text: '연결해줘' }, ...messages] }));
+    return context.runCardModels().get('a');
+  };
+  assert.equal(card([asking]).title, '답변이 필요합니다');
+  assert.equal(card([asking, { id: 's', author: 'system', text: '예약 실행을 켰습니다.' }]).ask, questions, '대화는 카드와 같은 질문인지를 이 값으로 알아보고 되풀이하지 않는다');
+  assert.equal(card([asking, { id: 'u2', author: 'user', runId: 'a', text: '전액만요' }]).ask.length, 0);
+  assert.equal(card([{ ...asking, questions: undefined }]).ask.length, 0);
+});
+
 test('질문만 오간 뒤에도 끝나지 않은 실행(openRun)의 카드와 동작이 살아 있다', t => {
   const outcome = { version: 1, state: 'unverified', cause: 'permission_tests', open: [], notes: [], commits: [], actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }] };
   const work = { id: 'a', lineageId: 'a', status: 'done', outcome };
@@ -79,18 +93,30 @@ test('질문만 오간 뒤에도 끝나지 않은 실행(openRun)의 카드와 �
 });
 
 // VIS-19: 권한이 없어 멈춘 작업에서 '다시 시도'는 늘 거절됐습니다.
-test('권한이 없어 멈춘 실행은 그 권한을 허용하고 이어가며, 이미 켰는데도 막히면 직접 실행을 권한다', async t => {
-  const task = { id: 't', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell', canRetryHost: true };
+test('권한이 없어 멈춘 실행은 그 권한을 허용하고 이어간다', async t => {
+  const task = { id: 't', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' };
   const held = { id: 'c', author: 'claude', runId: 'a', taskId: 't', taskStatus: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell', text: '빌드를 실행해야 합니다.' };
-  const { context, calls } = appWith(t, roomOf({ tasks: [task], messages: [held], run: { id: 'a', status: 'blocked', error: 'TASK_BLOCKED', blockedReason: 'permission', blockedNeed: 'testShell', taskIds: ['t'] } }));
+  const { context, calls } = appWith(t, roomOf({ tasks: [task], messages: [held], run: { id: 'a', status: 'blocked', error: 'TASK_BLOCKED', blockedReason: 'permission', blockedNeed: 'testShell', taskIds: ['t'] } }), { context: { window: {} } });
   const model = context.runCardModels().get('a');
   assert.deepEqual(ids(model), ['allow_tests_retry*']);
   await context.runCardAct(model.actions[0], 'a', {});
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['settings', { allowTestShell: true }], ['/api/rooms/r/retry-task', { taskId: 't' }]]);
-  const again = context.runCardModels().get('a');
-  assert.deepEqual(ids(again), ['host_retry*']);
-  await context.runCardAct(again.actions[0], 'a', {});
-  assert.deepEqual(calls.at(-1), ['preflight', 't']);
+});
+
+// Node 호스트에서 가져온 세션의 마지막 실행입니다. 앱의 호스트는 자기가 시작한 실행만 이어가므로, 눌러도 늘 거절되는 버튼만 있었습니다.
+test('앱의 호스트에서는 결과가 없는 실행을 이어갈 수 없으므로, 이어가는 버튼 대신 요청을 다시 보내라고 안내한다', t => {
+  const card = (room, native) => {
+    const { context } = appWith(t, room, { context: { window: native ? { quorumNativeClassic: true } : {} } });
+    const model = context.runCardModels().get('a');
+    return [ids(model), model.next, room.messages.filter((entry, index) => context.canRetryEntry(entry, index, 0)).length];
+  };
+  const failed = roomOf({ run: ended({ checkpoint: { id: 'c' } }) });
+  assert.deepEqual(card(failed, true), [['undo'], '요청을 다시 보내세요.', 0]);
+  assert.deepEqual(card(failed, false), [['retry_review*', 'undo'], '', 1]);
+  const task = { id: 't', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' };
+  const held = roomOf({ tasks: [task], run: { id: 'a', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell', taskIds: ['t'] } });
+  assert.deepEqual(card(held, true), [[], '테스트 실행을 허용한 뒤 요청을 다시 보내세요.', 0]);
+  assert.deepEqual(card(held, false)[0], ['allow_tests_retry*']);
 });
 
 // 결과를 보내는 호스트는 이어가기만 알려 주는데, 전체 권한이 꺼져 있으면 이어가도 같은 자리에서 다시 멈춥니다.
@@ -132,7 +158,7 @@ test('켤 권한이 없거나 켤 수 없는 화면에서는 허용 버튼을 �
 test('까닭을 알 수 없는 실패는 답변이 말한 까닭을 카드에 남기고, 지난 실행에서도 지우지 않는다', t => {
   const lost = { id: 'c', author: 'codex', runId: 'a', error: true, text: '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요. (SESSION_LOST)', failure: { kind: 'provider', retryable: true } };
   const messages = [{ id: 'u', author: 'user', runId: 'a', text: '고쳐줘' }, lost];
-  const { context } = appWith(t, roomOf({ messages, run: { id: 'a', status: 'error', error: 'SESSION_LOST' } }));
+  const { context } = appWith(t, roomOf({ messages, run: { id: 'a', status: 'error', error: 'SESSION_LOST' } }), { context: { window: {} } });
   const card = () => context.runCardModels().get('a');
   assert.deepEqual([card().title, card().detail, card().next], ['작업을 마치지 못했습니다', '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요.', '']);
   assert.deepEqual(ids(card()), ['resume*']);
@@ -216,6 +242,32 @@ test('따로 보관한 결과는 카드와 실행 기록에서 다시 부르거�
   await discard.click();
   assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['/api/rooms/r/worktree-discard', { runId: 'a', confirmed: true }]);
   assert.equal(asked[0], states.discardWarning);
+});
+
+// 짝지은 기기에서 늘 거절되는 요청입니다. 작업 패널의 변경 목록에도 같은 버튼이 있습니다.
+test('원격 접속의 변경 목록에도 Mac에서만 되는 버튼을 두지 않고, 버튼이 없어도 안내는 보인다', t => {
+  const files = [{ path: 'src/cart.js', before: '', after: ' M' }];
+  const { context } = appWith(t, roomOf({ run: null }), { context: { ...diff, studioPage: true, diffReviewUi: undefined, runTasksOpen: new Set(), pathCode: path => node('code', '', path), isTestFilePath: () => false, refreshDiff() {}, statusText: (element, text) => { element.textContent = text; element.hidden = !text; } } });
+  runInNewContext(part('// 누르면 비동기로 일하고, 실패하면 status에', 'function renderRunChanges('), context);
+  const panel = (run, savedTrees = []) => {
+    context.room = roomOf({ run: null, history: [run], savedTrees });
+    const changesSection = node('section', 'changes-section');
+    const els = { changesSection, detailEl: node('p'), listEl: node('ul'), viewerEl: node('div') };
+    changesSection.append(els.detailEl, els.listEl, els.viewerEl);
+    context.renderChangeList(els, { run, files, detail: '', actions: status => context.runChangeActions(run, status) });
+    const bar = changesSection.querySelector('.checkpoint-actions');
+    return [bar.hidden, bar.querySelectorAll('button').map(item => item.textContent), bar.querySelector('.merge-status-note').textContent];
+  };
+  const run = { id: 'a', lineageId: 'a', status: 'done', checkpoint: { id: 'c' } };
+  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 0 } }), [false, ['되돌리기'], '']);
+  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 1 } }), [false, ['되돌리기', '되돌리기 취소'], '']);
+  assert.deepEqual(panel(run), [false, [], '되돌리기는 Mac에서 할 수 있습니다.'], '실행 전체를 되돌리는 호스트');
+  const saved = [{ id: 'w', runId: 'a', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy' }] }];
+  assert.deepEqual(panel({ id: 'a', status: 'error', copy: 'kept', worktree: '/data/a' }, saved), [false, [], '반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(panel({ id: 'a', status: 'done', worktree: '/data/a' }), [false, ['작업 사본 병합'], ''], '병합은 Mac의 확인을 받아 할 수 있다');
+  assert.deepEqual(panel({ id: 'a', status: 'done' }), [true, [], '']);
+  context.studioPage = false;
+  assert.deepEqual(panel(run), [false, ['되돌리기'], ''], 'Mac에서는 그대로 둔다');
 });
 
 test('상단 바와 상태 줄은 목록과 같은 기준으로 상태를 정하고, 끝나지 않은 일은 뒤에 질문해도 남는다', t => {
@@ -489,7 +541,7 @@ test('파일별 기록이 없는 호스트에서는 무엇이 사라지는지 �
   const { context } = appWith(t, roomOf({ run: { id: 'a', status: 'done', changes: changed, checkpoint: { id: 'c' } } }), { context: { rollbackRun: async run => { rolled.push(run.id); } } });
   await context.runCardAct({ id: 'undo' }, 'a', {});
   assert.deepEqual(rolled, []);
-  assert.match(picker().textContent, /직접 고친 내용이 있으면 함께 사라지며/u);
+  assert.match(picker().textContent, /끝난 뒤에 직접 고친 내용과 그동안의 커밋도 함께 사라집니다/u);
   await confirmPick();
   assert.deepEqual(rolled, ['a']);
 });
@@ -554,7 +606,7 @@ function diffApp(t, room, reply) {
     ...choices, ...states, node, button, room, URLSearchParams, sending: false, diffReviewUi: undefined,
     statusText: (element, text) => { element.textContent = text; }, running: () => context.room.run?.status === 'running',
     route: () => '/api/rooms/r', api: async (path, body) => { calls.push(body === undefined ? path : [path, body]); return reply(path, body); },
-    changeLabel: () => '변경', pathCode: path => node('code', 'path-code', path), revealDiff() {}, showRun() {}, savedCopy() {}, savedActions: cards.savedActions, openUndo() {}, redoRun() {}, mergeRunCopy() {},
+    changeLabel: () => '변경', pathCode: path => node('code', 'path-code', path), revealDiff() {}, showRun() {}, savedCopy() {}, savedActions: cards.savedActions, reachable: cards.reachable, studioPage: false, openUndo() {}, redoRun() {}, mergeRunCopy() {},
     restoreRunFiles: async (run, files, options) => { calls.push(['restore', files, options.redo]); },
     renderDiff(viewer, result, options = {}) { drawn = { result, ...options }; viewer.replaceChildren(node('pre', '', result.content || result.kind)); },
   };
@@ -577,6 +629,21 @@ test('실행의 변경 내용은 그 실행의 기록에서 읽고, 되돌리기
   context.room.run = { id: 'b', status: 'running' };
   await context.loadFileDiff(work(), 'src/cart.js', els.viewerEl, els.listEl);
   assert.equal(drawn().restore, undefined, '실행하는 동안에는 파일을 건드리지 않는다');
+});
+
+// 파일을 골라 되돌리는 요청과 그것을 취소하는 요청은 Mac에서 한 번 물은 뒤 받아들입니다.
+test('원격 접속에서도 파일 하나를 되돌리고 같은 자리에서 취소한다', async t => {
+  let undone = false;
+  const { context, calls, els, drawn } = diffApp(t, roomOf({ run: work() }), () => ({ path: 'src/cart.js', kind: 'diff', content: '+1', runId: 'a', undone, changedSince: false }));
+  context.studioPage = true;
+  const open = () => context.loadFileDiff(work({ undo: { files: 1, undone: 0 } }), 'src/cart.js', els.viewerEl, els.listEl);
+  await open();
+  assert.deepEqual([drawn().restore?.label, drawn().note], ['이 실행 전으로 되돌리기', '']);
+  undone = true;
+  await open();
+  assert.deepEqual([drawn().restore?.label, drawn().note], ['되돌리기 취소', '']);
+  await drawn().onRestore('src/cart.js');
+  assert.deepEqual(plain(calls.find(call => call[0] === 'restore')), ['restore', ['src/cart.js'], true]);
 });
 
 test('기록과 다른 내용을 보일 때는 되돌리기 버튼 없이 무엇과 비교했는지 적는다', async t => {
@@ -682,6 +749,26 @@ test('프로젝트를 옮기거나 세션을 복원한 뒤 다시 읽은 목록�
   runInNewContext(part('async function reloadSessions(', '// 열려 있던 세션이 없어지면'), context);
   await context.reloadSessions();
   assert.deepEqual(calls, ['list', 'composer']);
+});
+
+// 기록이 모두 닫혀 세션이 하나도 없던 화면에서 '다시 열기'를 누르면, 세션이 돌아왔는데도 새로고침할 때까지 사이드바가 비어 있었습니다.
+test('첫 화면에서 프로젝트를 다시 열면 세션 목록을 다시 읽어 첫 세션을 연다', async () => {
+  const shop = { path: '/tmp/shop', status: 'ready' }, session = { id: 'r', workspace: '/tmp/shop' };
+  let next = [], welcome = true, calls = [];
+  const context = { room: null, rooms: [], studioPage: false, canChooseFolder: true, api: async path => { calls.push(path); return next; }, byId: (items, id) => items.find(item => item.id === id),
+    document: { body: { classList: { contains: name => welcome && name === 'no-session' } } }, createProjectListController: options => options,
+    $: null, node: null, button: null, openModal: null, togglePanel: null, statusText: null, pathBase: null,
+    replaceRooms(list) { context.rooms = list; }, renderComposer: () => calls.push('composer'), selectRoom: () => calls.push('select'), openNextRoom: () => calls.push('next') };
+  runInNewContext(part('const onWelcome =', '// 열려 있던 세션이 없어지면') + part('const projectsUi = createProjectListController({', 'const remoteUi =') + '\nglobalThis.projectsUi = projectsUi;', context);
+  const read = async projects => { calls = []; await context.projectsUi.onProjects(projects); return calls; };
+  assert.deepEqual(await read([shop]), ['/api/rooms', 'composer'], '돌아온 세션이 없으면 첫 화면에 남는다');
+  next = [session];
+  assert.deepEqual(await read([shop]), ['/api/rooms', 'next']);
+  context.room = session;
+  welcome = false;
+  assert.deepEqual(await read([shop]), [], '열어 둔 세션이 그대로면 다시 읽지 않는다');
+  Object.assign(context, { room: null, rooms: [] });
+  assert.deepEqual(await read([shop]), [], '처음 목록을 읽는 동안에는 그 일이 고른 세션을 바꾸지 않는다');
 });
 
 // ── 실행 중 화면 ──
@@ -892,7 +979,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     running: () => ['running', 'stopping'].includes(context.room?.run?.status), staticPreview: false, studioPage: false,
     api: async (path, body) => { log.calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path) ?? {}; },
     EventSource: Stream, Notification: Alert, setTimeout: () => 0, clearTimeout() {}, afterLiveRender: run => run(),
-    statusText: (element, text) => { element.textContent = text; }, renderRooms() {}, renderRoomState() {}, scheduleLiveRender() {}, promptRoomRender: () => true,
+    statusText: (element, text) => { element.textContent = text; }, renderRooms() {}, scheduleLiveRender() {}, promptRoomRender: () => true,
     soundUi: { playAttention: () => log.sounds.push('attention'), playCompletion: () => log.sounds.push('completion') },
     sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
     notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
@@ -1096,7 +1183,7 @@ test('정리해야 달라지는 것이 있을 때만 카드에서 정리하고, 
   assert.match(calls.find(([path]) => path === 'toast')[1].title, /예약 실행/u);
   assert.deepEqual([settle(model(context)), model(context).notes.length], [[], 0]);
 
-  const outcome = { version: 1, state: 'failed', cause: 'quota', resetAt: new Date(Date.now() + 3 * 3600_000).toISOString(), open: [], notes: [], commits: [], actions: [{ id: 'resume', primary: true }] };
+  const outcome = { version: 1, state: 'failed', cause: 'quota', code: 'QUOTA_LIMIT', resetAt: new Date(Date.now() + 3 * 3600_000).toISOString(), open: [], notes: [], commits: [], resumes: true, actions: [{ id: 'resume', primary: true }] };
   context.room = { ...held, automations: [], run: { id: 'a', status: 'error', outcome } };
   assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
   assert.match(model(context).notes[0], /풀리면 자동으로 이어서 진행합니다/u);
@@ -1104,8 +1191,26 @@ test('정리해야 달라지는 것이 있을 때만 카드에서 정리하고, 
   assert.deepEqual(settle(model(context)), []);
   assert.doesNotMatch(model(context).notes[0], /자동으로/u, '취소한 이어가기를 약속하지 않는다');
 
+  // 설정을 켜 두어도 호스트가 이어가지 않는 요청이 많습니다. 정말 이어갈 때만(resumes) 약속하고, 아니면 언제 풀리는지만 적습니다.
+  for (const resumes of [undefined, false]) {
+    context.room = { ...held, automations: [], run: { id: 'a', status: 'error', outcome: { ...outcome, resumes } } };
+    assert.deepEqual(settle(model(context)), [], String(resumes));
+    assert.match(model(context).notes[0], /한도가 풀립니다\.$/u);
+  }
+
+  // 확인하지 못한 결과는 완료로 오지만, 오류 코드가 있으면 호스트는 끝나지 않은 실행으로 보고 예약 실행을 미룹니다.
+  const unsure = { ...outcome, state: 'unverified', cause: 'permission_tests', code: 'REVIEW_BLOCKED', resetAt: null, resumes: undefined };
+  context.room = { ...held, run: { id: 'a', status: 'done', outcome: unsure } };
+  assert.deepEqual(settle(model(context)), [['예약 실행 계속하기', false]]);
+  assert.ok(model(context).notes.some(text => /예약 실행을 미루고 있습니다/u.test(text)));
+  // 검토가 사용 한도에 걸려도 결과는 완료로 옵니다.
+  context.room = { ...held, automations: [], run: { id: 'a', status: 'done', outcome: { ...outcome, state: 'unverified' } } };
+  assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
+  assert.match(model(context).notes[0], /풀리면 자동으로 이어서 진행합니다/u);
+
   for (const [why, extra] of [
-    ['끝난 실행', { run: { id: 'a', status: 'done', outcome: { ...outcome, state: 'unverified', cause: null, resetAt: null } } }],
+    ['끝난 실행', { run: { id: 'a', status: 'done', outcome: { ...unsure, state: 'accepted', code: null } } }],
+    ['커밋했다는 보고만 확인하지 못한 실행', { run: { id: 'a', status: 'done', outcome: { ...unsure, cause: 'unknown', code: null } } }],
     ['예약이 꺼져 있음', { automations: [{ id: 'j', enabled: false }] }], ['예약이 없음', { automations: [] }],
     ['따로 둔 작업 사본', { run: ended({ worktree: { id: 'w' } }) }],
   ]) {
@@ -1142,7 +1247,7 @@ test('실행이 2분을 넘으면 데스크톱 알림을 한 번만 권하고, �
 });
 
 // 실행 중에 에이전트가 묻는 카드: 무엇을 허용하는지, 얼마나 오래 허용하는지가 분명해야 합니다.
-test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른 범위만 허용한다', async t => {
+function permissionCards(t) {
   installDom(t);
   const area = node('div');
   const calls = [];
@@ -1159,6 +1264,10 @@ test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른
     const card = area.querySelector('.mcp-permission');
     return { card, text: card.textContent, title: card.querySelector('strong').textContent, buttons: card.querySelectorAll('.mcp-permission-actions button') };
   };
+  return { area, calls, context, show };
+}
+test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른 범위만 허용한다', async t => {
+  const { area, calls, context, show } = permissionCards(t);
   const labels = view => view.buttons.map(item => item.textContent);
 
   const tests = show({ kind: 'capability', capability: 'testShell', why: '테스트를 돌려야 합니다.', taskId: 't' });
@@ -1235,29 +1344,107 @@ test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른
   assert.doesNotMatch(show({ kind: 'shell', tool: 'npm start' }).text, /직전에 한 일/u, '대화에 이미 보이는 단계 이름뿐이면 되풀이하지 않는다');
 });
 
-// 일을 남긴 채 질문만 오갔을 때 그림은 남은 일, 말은 마지막 답변을 따라 서로 달랐다.
-test('입력창 아래 상태 줄의 그림과 말은 세션의 같은 상태를 가리킨다', t => {
+// 여는 접근을 명령과 한 글로 적었습니다. 그래서 에이전트가 명령에 같은 글을 적으면, 있지도 않은 제한이 카드에 적혔습니다.
+test('명령에만 여는 접근은 서버가 따로 보낸 값으로 명령 밖에 적는다', t => {
+  const { show } = permissionCards(t);
+  const read = extra => {
+    const { card } = show({ kind: 'shell', tool: '한 글로 적은 요청', command: 'npm run build', ...extra });
+    for (const count of card.querySelectorAll('.mcp-access-count')) count.remove();
+    const [box, code] = [card.querySelector('.mcp-access'), card.querySelector('.mcp-command')];
+    const order = card.querySelector('.mcp-permission-info').children;
+    if (box) assert.ok(order.indexOf(box) < order.indexOf(code), '명령보다 먼저, 명령 밖에 있다');
+    return { command: code.textContent, box: box && box.children.map(item => [item.tagName, ...item.children.map(part => part.textContent)].concat(item.children.length ? [] : item.textContent)) };
+  };
+  const warning = '표시할 수 없는 접근이 있습니다. 확실하지 않으면 거절하세요.';
+  const only = ['DT', '이 명령에만 허용'];
+
+  assert.deepEqual(read({ access: [{ kind: 'write', text: '/tmp/shop/dist' }, { kind: 'read', text: '/etc/hosts' }, { kind: 'network', text: '' }] }),
+    { command: 'npm run build', box: [only, ['DD', '쓰기', '/tmp/shop/dist'], ['DD', '읽기', '/etc/hosts'], ['DD', '네트워크 사용']] }, '서버가 보낸 차례대로');
+  assert.deepEqual(read({ command: 'y[Enter]', access: [{ kind: 'input', text: 'npm init' }] }),
+    { command: 'y[Enter]', box: [['DT', '입력을 받는 프로그램'], ['DD', 'npm init']] });
+  const typed = { kind: 'shell', tool: '실행 중인 프로그램에 입력: npm init\ny[Enter]', command: 'y[Enter]', access: [{ kind: 'input', text: 'npm init' }] };
+  assert.equal(show(typed).title, '클로가 실행 중인 프로그램에 입력하려고 합니다', '아래 상자의 글을 새로 실행하는 명령으로 읽지 않게');
+  assert.equal(show({ ...typed, command: undefined }).title, '클로가 명령 실행을 요청했습니다', '한 글로 적은 요청은 그 글이 말한다');
+  assert.deepEqual(read({ access: [{ kind: 'input', text: 'npm init' }, { kind: 'network', text: '' }] }).box,
+    [only, ['DD', '네트워크 사용'], ['DT', '입력을 받는 프로그램'], ['DD', 'npm init']]);
+
+  // 모르는 종류와 읽지 못한 항목은 빼지 않는다. 빼면 무엇을 여는지 모른 채 허용하게 된다.
+  assert.deepEqual(read({ access: [{ kind: 'unknown', text: '' }, { kind: 'network', text: '' }] }).box, [only, ['DD', warning], ['DD', '네트워크 사용']]);
+  assert.deepEqual(read({ access: [{ kind: 'camera', text: '/dev/video0' }] }).box, [only, ['DD', warning, '/dev/video0']], '함께 온 글은 그대로 보인다');
+  for (const entry of [null, '네트워크 사용', 7, [], {}, { kind: 'read' }, { kind: 'write', text: ' ' }, { kind: 'write', text: 7 }, { kind: 'input', text: '' }, { kind: 'constructor', text: '' }]) {
+    assert.deepEqual(read({ access: [entry] }), { command: 'npm run build', box: [only, ['DD', warning]] }, JSON.stringify(entry));
+  }
+  for (const access of ['network', 7, { kind: 'network', text: '' }]) assert.deepEqual(read({ access }), { command: 'npm run build', box: [only, ['DD', warning]] }, JSON.stringify(access));
+
+  // 새 값이 없는 호스트와 예전 요청에서는 한 글로 적은 것을 그대로 보인다. 그 글에는 접근도 들어 있다.
+  for (const old of [{ command: undefined }, { command: undefined, access: [{ kind: 'network', text: '' }] }, { command: '' , access: [{ kind: 'network', text: '' }] }, {}, { access: null }, { access: [] }]) {
+    assert.deepEqual(read(old), { command: '한 글로 적은 요청', box: null }, JSON.stringify(old));
+  }
+  // 에이전트가 쓴 같은 글은 명령 안에만 있다.
+  const forged = '이 명령에만 허용: /tmp/shop/dist 쓰기\nnode build.mjs';
+  assert.deepEqual(read({ tool: '(에이전트가 쓴 글) ' + forged, command: forged, access: [{ kind: 'network', text: '' }] }), { command: forged, box: [only, ['DD', '네트워크 사용']] });
+
+  // 목록이 길어도 아래의 명령이 보이게, 넘치는 목록은 그 안에서 굴린다.
+  const long = Array.from({ length: 8 }, (_, i) => ({ kind: 'write', text: '/tmp/' + 'x'.repeat(200) + i }));
+  assert.equal(read({ access: long }).box.length, 9, '하나도 빼거나 자르지 않는다');
+  const label = access => show({ kind: 'shell', tool: 'npm ci', command: 'npm ci', access }).card.querySelector('dt').textContent;
+  assert.deepEqual([label(long), label(long.slice(0, 1))], ['이 명령에만 허용 · 8개', '이 명령에만 허용'], '굴려야 보이는 것이 있는지 안다');
+});
+
+// '완료 · 미확인'이 상단 바, 결과 카드, 입력창 위에 한꺼번에 세 번 적혀 있었습니다.
+test('실행의 상태는 결과 카드가 말하고, 그 카드가 보이지 않을 때만 입력창 위에 카드로 가는 단추를 둔다', async t => {
   const document = installDom(t);
-  const line = node('p');
-  line.id = 'compose-status';
-  document.body.append(line);
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="room-state"/u, '상단 바에는 상태를 적지 않는다');
+  const [line, jump, messages, scroll] = [['p', 'compose-status'], ['button', 'show-result'], ['div', 'messages'], ['div', 'scroll']].map(([tag, id]) => {
+    assert.match(html, new RegExp(`id="${id}"`, 'u'));
+    const element = Object.assign(node(tag), { id });
+    document.body.append(element);
+    return element;
+  });
+  const box = (top, bottom) => ({ top, bottom, height: bottom - top });
+  let place = box(500, 600);
+  const moves = [];
+  const put = (element, extra) => { messages.append(Object.assign(element, { getBoundingClientRect: () => place, scrollIntoView: options => moves.push([element, options.block]) })); Object.assign(element.dataset, extra); return element; };
+  scroll.getBoundingClientRect = () => box(0, 700);
+  // 일을 남긴 채 질문만 오간 세션입니다. 단추의 그림과 말은 마지막 답변이 아니라 남은 일을 따릅니다.
   const work = { id: 'a', status: 'done', taskIds: ['1', '2', '3'], outcome: { version: 1, state: 'unverified' } };
   const context = {
-    ...rules, ...icons, ...states, node, document, $: id => document.getElementById(id), composerError: '',
-    byId: () => null, rooms: [], endedRun: id => (id === 'a' ? work : null),
+    ...rules, ...icons, ...states, node, document, CSS: { escape: value => value }, $: id => document.getElementById(id), composerError: '', busy: false, glide: () => 'auto',
+    byId: () => null, rooms: [], endedRun: id => (id === 'a' ? work : null), latestRunId: () => 'b', running: () => context.busy, sending: false, awaitingRun: () => false, composerExtras: { isUploading: () => false },
     room: { id: 'r', history: [work], run: { id: 'b', status: 'done', outcome: { version: 1, state: 'answered' } }, openRun: { id: 'a', status: 'done', outcome: work.outcome },
       tasks: ['1', '2', '3'].map((id, i) => ({ id, status: i ? 'done' : 'blocked' })) },
   };
-  runInNewContext(part('function renderStatusParts(', '// 상태 그림과 말을 한자리에') + part('function currentStateKey()', 'const awaitingRun =') + part('// 입력창 아래 상태 줄입니다.', 'function syncPlanBanner('), context);
-  const draw = (options = {}) => { context.renderStatusLine({ busy: false, uploading: false, ...options }); return line.textContent; };
-  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3');
-  assert.equal(line.querySelector('.us-status-icon').getAttribute('data-icon'), states.RUN_STATES.unverified.icon);
-  assert.equal(draw({ busy: true }), '', '진행 중에는 표시줄이 말한다');
-  assert.equal(line.classList.contains('has-state'), false);
-  assert.equal(draw({ uploading: true }), '파일 업로드 중…');
+  runInNewContext(part('function renderStatusParts(', '// 상태 그림과 말을 한자리에') + part('// 입력창 위 상태 줄입니다.', 'function syncPlanBanner(') + part('// 대화의 항목이 절반 이상', 'let badgeCount ='), context);
+  const card = put(node('section', 'run-card'), { runId: 'a', state: 'unverified' });
+  const draw = (options = {}) => { context.renderStatusLine({ busy: context.busy, uploading: false, ...options }); return jump.hidden ? '' : jump.textContent; };
+
+  assert.equal(draw(), '', '카드가 보이면 되풀이하지 않는다');
+  assert.equal(line.textContent, '');
+  place = box(720, 820);
+  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3결과 보기');
+  assert.equal(jump.querySelector('.us-status-icon').getAttribute('data-icon'), states.RUN_STATES.unverified.icon);
+  await context.showStatePlace();
+  assert.deepEqual([moves, document.activeElement], [[[card, 'center']], card], '누르면 카드로 가고 초점도 옮긴다');
+  place = box(680, 1080);
+  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3결과 보기', '가장자리만 걸친 카드에서는 상태를 읽을 수 없다');
+  place = box(620, 1020);
+  assert.equal(draw(), '', '카드의 첫 줄이 보이면 상태도 보인다');
+  place = box(680, 1080);
+  context.busy = true;
+  assert.equal(draw(), '', '진행 중에는 입력창 위 표시줄이 말한다');
+  context.busy = false;
   context.composerError = '보내지 못했습니다.';
-  assert.equal(draw({ busy: true }), '보내지 못했습니다.');
-  assert.equal(line.classList.contains('error'), true);
+  assert.deepEqual([draw(), line.textContent, line.classList.contains('error')], ['', '보내지 못했습니다.', true], '오류를 먼저 적는다');
+  context.composerError = '';
+  assert.equal(draw({ uploading: true }), '');
+  assert.equal(line.textContent, '파일 업로드 중…');
+
+  // 답을 기다리는 세션에는 카드 대신 질문이 있습니다. 카드도 질문도 없으면 갈 곳이 없습니다.
+  put(node('div', 'message-questions is-open'));
+  assert.equal(draw(), '답변 대기질문 보기');
+  messages.replaceChildren();
+  assert.equal(draw(), '');
 });
 
 test('가져온 이름을 같은 파일에서 다시 선언하지 않는다(가려진 함수는 그 화면을 그릴 때에야 오류가 난다)', () => {

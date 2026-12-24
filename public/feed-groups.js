@@ -177,16 +177,20 @@ export function withRetryGroups(units, retry) {
 }
 
 // 실행 카드를 둘 자리(단위 번호 → 실행 id)입니다. 실행의 마지막 메시지가 든 단위 바로 뒤에 둡니다.
-// 이미 다시 시도한 실패 묶음에 들어간 실행은 카드를 두지 않고, 메시지를 하나도 남기지 못한 마지막 실행은 대화 끝에 둡니다.
+// 이미 다시 시도한 실패로 끝난 실행에는 카드를 두지 않습니다. 함께 접힌 다시 시도 알림만 남긴 실행은 그 알림이 있던 자리에,
+// 메시지를 하나도 남기지 못한 마지막 실행은 대화 끝에 둡니다.
 export function cardPlaces(entries, units, runIds) {
   const unitOf = new Map();
   units.forEach((unit, number) => { for (const index of unit.indexes || [unit.index]) unitOf.set(index, number); });
   const last = new Map();
   entries.forEach((entry, index) => { if (entry?.runId) last.set(entry.runId, index); });
+  const lastBefore = at => entries.slice(0, at).reduce((most, _, index) => Math.max(most, unitOf.get(index) ?? -1), -1);
   const places = new Map();
   for (const runId of runIds) {
-    const number = last.has(runId) ? unitOf.get(last.get(runId)) : runId === runIds.at(-1) ? units.length - 1 : -1;
-    if (units[number]?.kind === 'retries' || number < 0) continue;
+    const at = last.get(runId);
+    let number = last.has(runId) ? unitOf.get(at) : runId === runIds.at(-1) ? units.length - 1 : -1;
+    if (units[number]?.kind === 'retries') number = isRetryNote(entries[at]) ? lastBefore(at) : -1;
+    if (number < 0) continue;
     places.set(number, [...(places.get(number) || []), runId]);
   }
   return places;

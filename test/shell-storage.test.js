@@ -182,7 +182,7 @@ test('저장 소식이 와도 펼친 백업과 그 단추는 그대로이고, �
 
 const shop = { id: 'p1', name: 'shop', path: '/work/shop', edits: true, rooms: 4, actions: ['remove'], status: 'ready' };
 const moved = { id: 'p2', name: 'api', path: '/work/api', edits: false, rooms: 3, actions: ['relocate', 'remove'], status: 'missing', reason: 'moved', text: '프로젝트 폴더를 찾을 수 없습니다. 이름을 바꾸었거나 외장 디스크가 연결되지 않았는지 확인하세요.', movedTo: '/work/api-2' };
-const own = { id: 'p3', name: 'general', path: '/data/general', edits: false, rooms: 2, actions: [], status: 'ready' };
+const own = { id: 'p3', name: '일반 세션', path: '/data/general', general: true, edits: false, rooms: 2, actions: [], status: 'ready' };
 
 test('프로젝트 묶음은 폴더를 찾지 못한 까닭과 할 일을 보이고, 앱이 만든 폴더는 빼며, 찾은 폴더로 다시 잇는다', async t => {
   const answers = { '/api/projects/list': { projects: [shop, moved, own] }, '/api/projects/relocate': { projects: [shop, { ...moved, name: 'api-2', path: '/work/api-2', status: 'ready', actions: ['remove'] }] } };
@@ -206,6 +206,33 @@ test('프로젝트 묶음은 폴더를 찾지 못한 까닭과 할 일을 보이
   assert.match($('projects-list').textContent, /api-2/u);
   assert.equal($('projects-sidebar-badge').hidden, true);
   assert.equal($('refresh-projects').disabled, false);
+});
+
+// 폴더의 이름만 보고 앱의 것으로 여겨, 하나뿐인 프로젝트가 general이면 연결한 프로젝트가 없다고 했습니다.
+test('이름이 general인 사용자 폴더는 프로젝트로 보이고, 앱이 만든 폴더만 뺀다', async t => {
+  const mine = { id: 'p5', name: 'general', path: '/work/general', edits: true, rooms: 0, actions: [], status: 'ready' };
+  const asked = [];
+  const { $, tools } = settings(t, { '/api/projects/list': { projects: [mine, own] } }, { onProjects: projects => { asked.push(projects.map(project => project.path)); } });
+  const ui = createProjectListController(tools);
+  assert.equal(ui.isOwn('/work/general'), true, '목록을 받기 전에는 경로로 짐작한다');
+  await ui.start();
+  assert.deepEqual($('projects-list').children.map(row => row.querySelector('strong').textContent), ['general']);
+  assert.equal($('projects-empty').hidden, true);
+  assert.deepEqual(asked, [['/work/general', '/data/general']], '세션 목록과 맞출 때는 앱의 폴더도 센다');
+  assert.deepEqual([ui.isOwn('/work/general'), ui.isOwn('/data/general'), ui.isOwn('/old/general'), ui.isOwn('/work/shop')], [false, true, true, false]);
+  // 기록을 열지 못한 앱의 폴더는 다시 열 수 있게 보인다.
+  const closed = { ...own, status: 'missing', text: '기록을 읽지 못했습니다.', actions: ['reopen'] };
+  await createProjectListController({ ...tools, api: async () => ({ projects: [mine, closed] }) }).start();
+  assert.deepEqual($('projects-list').children.map(row => row.querySelector('strong').textContent), ['general', '일반 세션']);
+});
+
+test('백업과 작업 사본의 줄에도 이름이 general인 사용자 폴더를 적는다', async t => {
+  const { $, tools } = settings(t, { '/api/storage': { ...state, copies: [{ ...copy, project: '/work/general' }, { ...copy, id: 'c2', project: '/data/general' }] } });
+  await createStorageController({ ...tools, isOwn: path => path === '/data/general' }).refreshStorage();
+  const [first, second] = $('storage-copies').children;
+  assert.match(first.textContent, /general · /u);
+  assert.doesNotMatch(second.textContent, /general/u);
+  assert.match(app, /isOwn: path => projectsUi\.isOwn\(path\)/u);
 });
 
 test('폴더 선택 창을 닫으면 오류로 알리지 않고, 폴더 선택 창을 열 수 없는 곳에서는 그 단추를 보이지 않는다', async t => {

@@ -70,6 +70,21 @@ test('커밋은 고른 파일만 담는다: 이 세션이 바꾼 파일은 골�
   assert.equal(tab.text('code-git-status'), '파일 3개를 커밋했습니다: abc1234');
 });
 
+// 호스트가 뺀 파일을 모두 .env라고 불러, .env가 없는 프로젝트에서도 '.env 3건 제외'라고 적었습니다.
+test('목록에 넣지 않은 파일은 무엇인지 짐작하지 않고 몇 개인지만 적는다', async () => {
+  const groups = [{ reason: 'automation', label: '자동 실행 설정', count: 1 }, { reason: 'unfamiliar', label: '새 숨김 파일', count: 2 }];
+  for (const [git, text] of [
+    [{ skippedSensitive: 3, groups }, 'feature/cart · 변경 1개 · 따로 확인할 파일 3개'],
+    [{ skippedSensitive: 1 }, 'feature/cart · 변경 1개 · 따로 확인할 파일 1개'],
+    [{ skippedSensitive: 0, groups: [] }, 'feature/cart · 변경 1개'],
+    [{}, 'feature/cart · 변경 1개'],
+  ]) {
+    const tab = codeTab({ git: { files: [file('a.js')], ...git } });
+    await tab.code.refreshGitWorkflow();
+    assert.equal(tab.text('code-git-badge'), text);
+  }
+});
+
 test('커밋이 끝나 단추가 꺼지면 초점은 다음 커밋 메시지를 쓸 자리로 간다', async () => {
   for (const [canType, moved, expected] of [[true, false, 'code-git-msg'], [true, true, 'code-git-pr-title'], [false, false, '']]) {
     const tab = codeTab({

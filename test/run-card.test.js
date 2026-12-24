@@ -116,6 +116,126 @@ test('카드가 필요 없는 실행: 진행 중, 질문, 답변만 한 실행, 
   assert.ok(runCard(run({ outcome: outcome({ commits: [{ sha: 'abcdef1234', subject: '할인 수정' }] }) })), '커밋한 완료');
 });
 
+// 이 버튼은 이번 실행만이 아니라 세션의 권한을 켭니다. 승인 요청 카드에서는 '이 세션에서 계속 허용'과 '이번 실행만 허용'이 나뉘어 있습니다.
+test('테스트를 허용하는 버튼이 있으면 그 권한이 계속 켜져 있음을 카드에 적는다', () => {
+  const lasting = '허용하면 이 세션에서 테스트·빌드 실행을 계속 켜 둡니다. 세션 설정에서 다시 끌 수 있습니다.';
+  const next = (value, options) => runCard(run(value), { current: true, ...options }).next;
+  assert.equal(next({ outcome: unverified }), lasting);
+  assert.equal(next({ outcome: undefined, status: 'blocked', blockedNeed: 'testShell' }, { actions: legacyActions(run({ outcome: undefined, status: 'blocked' }), { enable: 'testShell' }) }), lasting, '결과를 보내지 않는 호스트');
+  // 전체 권한은 누르면 세션에서 계속 허용할지 따로 묻습니다.
+  for (const options of [{ enable: '전체 권한 허용하고 이어서' }, { actions: legacyActions(run({ outcome: undefined, status: 'blocked' }), { enable: 'fullAccess' }) }]) {
+    assert.doesNotMatch(next({ status: 'blocked', blockedNeed: 'fullAccess', outcome: options.enable && outcome({ state: 'blocked', cause: 'permission_full', actions: [{ id: 'resume', primary: true }] }) }, options), /계속 켜/u);
+  }
+  assert.doesNotMatch(next({ outcome: unverified }, { remote: true }), /계속 켜/u, '원격 접속에는 이 버튼이 없다');
+  assert.equal(runCard(run({ outcome: unverified })).next, '', '지난 실행에는 이 버튼이 없다');
+});
+
+// 전체 권한을 켠 세션에서 npm publish처럼 막아 둔 명령 때문에 멈춰도 '이 작업에 필요한 권한이 없습니다'라고 했습니다.
+test('권한을 켜도 허용되지 않는 요청 때문에 멈췄으면 권한이 없다고 하지 않고, 이어가면 어떻게 되는지 알린다', t => {
+  installDom(t);
+  const forbidden = { kind: 'shell', request: 'npm publish', reason: 'forbidden', text: '보안을 위해 막아 둔 명령입니다.' };
+  const network = { kind: 'permissions', request: null, reason: 'network', text: '인터넷에 접속하는 요청은 허용하지 않습니다.' };
+  const stopped = (refusedRequests, actions = [{ id: 'resume', primary: true }], extra = {}) => runCard(run({ status: 'error', refusedRequests, outcome: outcome({ state: 'failed', cause: 'permission_full', actions }) }), { current: true, ...extra });
+  const closed = stopped([forbidden, network]);
+  assert.equal(closed.title, '허용할 수 없는 요청이 있어 멈췄습니다');
+  assert.equal(closed.next, '설정을 바꿔도 허용되지 않습니다. 이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', '기본 버튼이 있어도 적는다');
+  const { card } = mount(closed);
+  const [first, second] = card().querySelectorAll('.run-card-item');
+  assert.equal(first.textContent, '보안을 위해 막아 둔 명령입니다.npm publish');
+  assert.equal(second.textContent, '인터넷에 접속하는 요청은 허용하지 않습니다.', '비밀이 들어 있어 남기지 않은 요청은 까닭만 적는다');
+  assert.ok(!card().querySelector('.run-card-more').textContent.includes('npm publish'), '카드에 적은 요청을 자세히에서 되풀이하지 않는다');
+  assert.equal(stopped([forbidden], []).next, '설정을 바꿔도 허용되지 않습니다. 이 요청 없이 진행해 달라고 보내세요.');
+
+  // 하나라도 권한을 켜서 풀리면 권한이 없다는 말이 맞습니다.
+  const outside = { kind: 'shell', request: 'cat ../a', reason: 'outside', text: '작업 폴더 밖에서 실행하는 명령입니다.' };
+  for (const rows of [[], undefined, [outside], [forbidden, outside], [{ ...forbidden, reason: 'user' }], [{ ...forbidden, reason: '모르는 까닭' }]]) assert.equal(stopped(rows).title, RUN_CAUSES.permission_full.title);
+  assert.equal(stopped([forbidden], undefined, { enable: '전체 권한 허용하고 이어서' }).title, RUN_CAUSES.permission_full.title, '꺼진 권한이 따로 있으면 그 권한을 먼저 말한다');
+  assert.equal(runCard(run({ status: 'error', refusedRequests: [forbidden], outcome: outcome({ state: 'failed', cause: 'timeout' }) }), { current: true }).title, RUN_CAUSES.timeout.title, '다른 까닭으로 멈춘 실행');
+});
+
+// 바꿔 달라는 요청에 답변만 했거나, 커밋했다는데 커밋이 없는 것처럼 서버가 알리는 말은 카드가 없으면 어디에도 보이지 않습니다.
+test('바꾼 파일이 없어도 서버가 남긴 안내가 있으면 카드를 두고, 지난 실행에서도 남긴다', t => {
+  installDom(t);
+  for (const [state, note] of [['answered', '진행 방법을 정하지 못해 파일을 바꾸지 않고 답변만 했습니다.'], ['done', '커밋했다는 보고가 있지만 새 커밋이 없습니다.'], ['done', '커밋할 변경이 없었습니다.']]) {
+    for (const current of [true, false]) {
+      const { card } = mount(runCard(run({ outcome: outcome({ state, notes: [note] }) }), { current }));
+      assert.equal(card().textContent.trim(), RUN_STATES[state].word + note, note);
+    }
+  }
+});
+
+// .env처럼 앱이 내용을 저장하지 않는 파일만 바뀌면 목록은 비고 수(hidden)만 옵니다.
+test('내용을 보이지 않는 파일만 바뀌어도 카드에 적고, 그 밖의 파일과 섞어 세지 않는다', t => {
+  installDom(t);
+  const shown = value => {
+    const element = mount(runCard(run({ outcome: outcome({ files: value }) }), { current: true })).card();
+    return [element.querySelector('.run-card-files-summary').textContent, ...element.querySelector('.run-card-file-list').querySelectorAll('.field-hint').map(item => item.textContent)];
+  };
+  assert.deepEqual(shown({ count: 0, added: null, removed: null, hidden: 1, list: [] }), ['파일 1개', '내용을 보이지 않는 파일 1개']);
+  assert.deepEqual(shown({ ...files, hidden: 1 }), ['파일 3개+6−1', '내용을 보이지 않는 파일 1개']);
+  assert.deepEqual(shown({ ...files, count: 52, hidden: 3 }), ['파일 55개+6−1', '그 밖의 파일 50개', '내용을 보이지 않는 파일 3개']);
+  assert.equal(runCard(run({ outcome: outcome({ files: { count: 0, hidden: 0, list: [] } }) })), null);
+});
+
+test('되돌릴 수 없다는 말은 서버가 이미 했으면 되풀이하지 않는다', () => {
+  const only = { count: 0, added: null, removed: null, hidden: 1, list: [] };
+  const notes = given => runCard(run({ outcome: outcome({ files: only, notes: given }) }), { current: true }).notes;
+  assert.deepEqual(notes([]), ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.']);
+  assert.deepEqual(notes(['.env는 앱에서 되돌릴 수 없습니다.']), ['.env는 앱에서 되돌릴 수 없습니다.']);
+});
+
+// 무엇을 확인하지 못했는지 말하지 않는 항목입니다. 검토 보고가 없으면 요청과 '요청한 작업'만 목록에 남았습니다.
+test('내용이 없거나 요청을 그대로 되풀이하는 항목은 빼고, 까닭이 있으면 그 까닭을 적는다', () => {
+  const request = '할인 계산을 고쳐 줘';
+  const open = (items, asked = request) => runCard(run({ request: asked, outcome: outcome({ state: 'unverified', cause: 'report_incomplete', open: items }) }), { current: true }).open
+    .map(({ label, evidence, command }) => [label, evidence, command].filter(Boolean).join(' | '));
+  assert.deepEqual(open([{ label: '요청 내용: 할인 계산을 고쳐 줘', evidence: '', command: '' }, { label: '요청한 작업', evidence: '', command: '' }]), []);
+  assert.deepEqual(open([{ label: '요청한 작업', evidence: '테스트를 실행하지 못했습니다.', command: 'npm test' }, { label: '요청 내용: 할인 계산을 고쳐 줘', evidence: '테스트를 실행하지 못했습니다.', command: 'npm test' }]), ['테스트를 실행하지 못했습니다. | npm test'], '같은 까닭은 한 번만');
+  assert.deepEqual(open([{ label: '요청한 결과', evidence: '', command: 'npm test' }]), ['npm test']);
+  // 요청의 일부만 확인하지 못했으면 어느 부분인지가 내용입니다.
+  const both = '할인 계산을 고쳐 줘. 테스트도 돌려 줘.';
+  assert.deepEqual(open([{ label: '요청 내용: 테스트도 돌려 줘.' }], both), ['요청 내용: 테스트도 돌려 줘.']);
+  assert.deepEqual(open([{ label: '요청 내용: 할인 계산을 고쳐 줘.' }, { label: '요청 내용: 테스트도 돌려 줘.' }], both), []);
+  const long = '할인 계산을 '.repeat(40) + '고쳐 줘';
+  assert.deepEqual(open([{ label: '요청 내용: ' + long.slice(0, 190) + '…' }], long), [], '길어서 잘린 요청');
+  assert.deepEqual(open([{ label: '할인이 상품 금액에만 적용된다' }, { label: '내용을 표시할 수 없는 항목' }]), ['할인이 상품 금액에만 적용된다', '내용을 표시할 수 없는 항목']);
+});
+
+// 물음을 작은 글로 적고 '이어서 진행'만 보이면, 답 없이 눌러 같은 자리에서 다시 멈춥니다.
+test('답을 받아야 이어지는 실행은 제목이 답을 청하고, 물음을 본문 크기로 보이며, 어디에 답하는지 알린다', t => {
+  installDom(t);
+  const detail = '운영 서버 주소를 알려 주셔야 합니다.';
+  const held = (extra, options) => runCard(run({ status: 'blocked', outcome: outcome({ state: 'blocked', cause: 'user_action', detail, actions: [{ id: 'resume', primary: true }], ...extra }) }), { current: true, ...options });
+  const { card } = mount(held());
+  assert.equal(card().querySelector('.run-card-title').textContent, '답변이나 조치가 필요합니다');
+  assert.equal(card().querySelector('.run-card-question').textContent, detail);
+  assert.equal(card().querySelector('.run-card-detail'), null, '같은 물음을 두 번 적지 않는다');
+  assert.equal(card().querySelector('.run-card-next').textContent, '답은 입력창에 적어 보내세요. 조치를 마쳤으면 이어서 진행하세요.', '기본 버튼이 있어도 적는다');
+  assert.doesNotMatch(held({ actions: [] }).next, /다시 보내세요|이어서 진행/u);
+  assert.deepEqual(held({ open: [{ label: '남은 화면' }] }).ask, [detail], '남은 항목이 있어도 물음은 보인다');
+  assert.deepEqual([held(undefined, { current: false }).ask, held(undefined, { current: false }).detail], [[], detail], '지난 실행의 물음은 기록으로만 남는다');
+
+  // 질문을 따로 남긴 실행은 그 질문을 보인다. 결과를 보내지 않는 예전 기록도 같다.
+  const asked = ['부분 환불을 허용할까요?', '언제부터 적용할까요?'];
+  const old = runCard({ id: 'old', status: 'blocked' }, { current: true, actions: [], asked });
+  assert.deepEqual([old.title, old.ask, old.next], ['답변이 필요합니다', asked, '답은 입력창에 적어 보내세요.']);
+  assert.equal(mount(old).card().querySelectorAll('.run-card-question').length, 2);
+  assert.deepEqual(runCard({ id: 'old', status: 'error' }, { current: true, actions: [], asked }).ask, [], '실패한 실행은 답을 기다리는 것이 아니다');
+});
+
+test('작업을 어떻게 나눴는지는 자세히 안에 적고, 그것만으로는 카드를 두지 않는다', t => {
+  installDom(t);
+  const split = '작업을 나누지 못해 요청 전체를 한 번에 진행했습니다.';
+  for (const value of [{ status: 'done', outcome: outcome({ files, notes: [split] }) }, { outcome: { ...unverified, notes: [split] } }]) {
+    const { card } = mount(runCard(run(value), { current: true }));
+    const inside = card().querySelector('.run-card-more');
+    assert.ok(inside.textContent.includes(split));
+    inside.remove();
+    assert.ok(!card().textContent.includes(split));
+  }
+  assert.equal(runCard(run({ outcome: outcome({ notes: [split] }) })), null);
+});
+
 test('완료한 실행도 변경 보기, 커밋, 되돌리기를 같은 카드에서 고른다', t => {
   installDom(t);
   const model = runCard(run({ outcome: outcome({ files, actions: [{ id: 'view_changes' }, { id: 'commit' }, { id: 'undo' }] }) }), { current: true });
@@ -160,6 +280,42 @@ test('따로 보관한 결과는 지난 실행의 카드에서 다시 반영하�
   assert.equal(runStateKey(discarded), 'reverted', '실행 기록에도 반영 대기로 남지 않는다');
 });
 
+// 짝지은 기기의 요청 가운데 작업 사본을 정하는 것과 실행 전체를 되돌리는 것은 Mac에 묻지도 않고 거절됩니다. 눌러도 안 되는 버튼만 있고 어디서 하는지는 알 수 없었습니다.
+test('원격 접속에서는 Mac에서만 되는 동작을 빼고, 무엇을 Mac에서 하는지 한 번만 적는다', () => {
+  const says = (extra, options) => { const model = runCard(run(extra), { current: true, remote: true, ...options }); return [labels(model), model.next]; };
+  const waiting = outcome({ state: 'merge_pending', cause: 'merge_conflict', files, actions: [{ id: 'merge_retry', primary: true }, { id: 'view_changes' }, { id: 'keep_copy' }, { id: 'discard_copy' }] });
+  assert.deepEqual(says({ status: 'blocked', worktree: '/data/a', outcome: waiting }), [['변경 보기'], '작업 결과는 따로 보관되어 있습니다. 반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
+  const unsure = outcome({ state: 'unverified', cause: 'report_incomplete', files, actions: [{ id: 'retry_review', primary: true }, { id: 'accept' }, { id: 'view_changes' }, { id: 'keep_copy' }, { id: 'discard_copy' }] });
+  assert.deepEqual(says({ worktree: '/data/a', outcome: unsure }), [['검토만 다시', '이대로 완료', '변경 보기'], '작업 결과를 따로 보관하거나 버리는 일은 Mac에서 할 수 있습니다.'], '기본 동작이 있어도 빠진 것은 알린다');
+  // 따로 보관한 결과는 지난 실행의 카드에 남는다.
+  const kept = { status: 'error', copy: 'kept', worktree: '/data/a', outcome: waiting };
+  const saved = ids => ({ runId: 'run-1', actions: ids.map(id => ({ id })) });
+  assert.deepEqual(says(kept, { current: false, saved: saved(['merge_retry', 'discard_copy']) }), [['변경 보기'], '반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(says(kept, { current: false, saved: saved(['resume', 'discard_copy']) }), [['변경 보기'], '작업을 다시 불러오거나 버리는 일은 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(says(kept, { current: false }), [['변경 보기'], ''], '빠진 것이 없으면 말도 없다');
+});
+
+test('원격 접속에서도 커밋과 파일을 골라 되돌리기, 되돌리기 취소는 두고, 실행 전체 되돌리기는 Mac에서 하게 한다', () => {
+  const done = outcome({ files, actions: [{ id: 'view_changes' }, { id: 'commit' }, { id: 'undo' }] });
+  const says = extra => { const model = runCard(run({ outcome: done, ...extra }), { current: true, remote: true }); return [labels(model), model.next]; };
+  assert.deepEqual(says({ undo: { files: 2, undone: 0 } }), [['변경 보기', '커밋', '되돌리기'], '']);
+  assert.deepEqual(says({ undo: { files: 1, undone: 1 } }), [['변경 보기', '커밋', '되돌리기', '되돌리기 취소'], '']);
+  assert.deepEqual(says({}), [['변경 보기', '커밋'], '되돌리기는 Mac에서 할 수 있습니다.'], '파일별 기록이 없으면 실행 전체를 되돌린다');
+  const old = runCard({ id: 'old', status: 'done', checkpoint: { id: 'c' }, changes: { kind: 'git', files: [{ path: 'a.js', after: ' M' }] } }, { current: true, remote: true, actions: [{ id: 'view_changes' }, { id: 'undo' }] });
+  assert.deepEqual([labels(old), old.next], [['변경 보기'], '되돌리기는 Mac에서 할 수 있습니다.'], '결과를 보내지 않는 호스트');
+});
+
+// 결과를 정리하는 요청(ack-failure)도 짝지은 기기에서는 늘 거절됩니다. 권한 안내와 겹치면 Mac 이야기는 한 번만 합니다.
+test('원격 접속에는 정리 버튼을 두지 않고, 권한 안내가 있으면 Mac 안내를 되풀이하지 않는다', () => {
+  const failed = runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'timeout', actions: [{ id: 'resume', primary: true }] }) }), { current: true, remote: true, canSettle: true, heldJobs: true });
+  assert.deepEqual(labels(failed), ['이어서 진행']);
+  assert.ok(failed.notes.includes('끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.'));
+  const locked = outcome({ state: 'unverified', cause: 'permission_tests', files, actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }, { id: 'view_changes' }, { id: 'keep_copy' }, { id: 'discard_copy' }] });
+  const model = runCard(run({ worktree: '/data/a', outcome: locked }), { current: true, remote: true });
+  assert.deepEqual(labels(model), ['이대로 완료', '변경 보기']);
+  assert.equal(model.next.match(/Mac/gu).length, 1, model.next);
+});
+
 test('모두 되돌린 실행은 되돌리기 취소만 권하고, 사라진 결과의 검사와 파일을 내세우지 않는다', () => {
   const reverted = outcome({ state: 'reverted', checks: unverified.checks, files: { ...files, count: 1 } });
   const model = runCard(run({ status: 'stopped', outcome: reverted, undo: { files: 1, maybeMine: 1, undone: 2 } }), { current: true });
@@ -189,9 +345,44 @@ test('답변만 한 실행도 커밋이 남았으면 커밋 버튼을 두고, �
 
 test('기본 동작이 없으면 할 일을 문장으로 알리고, 있으면 되풀이하지 않는다', () => {
   const quota = actions => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt: soon, actions }) }), { current: true, agents: ['codex'], autoResume: true });
-  assert.equal(quota([]).next, RUN_CAUSES.quota.next);
-  assert.equal(quota([{ id: 'switch_agent', primary: true }]).next, '');
+  const waiting = actions => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'login', actions }) }), { current: true, agents: ['codex'] });
+  assert.equal(waiting([{ id: 'resume' }]).next, RUN_CAUSES.login.next);
+  assert.equal(waiting([{ id: 'switch_agent', primary: true }]).next, '');
   assert.match(quota([]).notes[0], /한도가 풀립니다\. 풀리면 자동으로 이어서 진행합니다\./u);
+  assert.equal(quota([{ id: 'resume' }]).next, '', '스스로 이어가면 사용자가 할 일은 없다');
+});
+
+// 백업에서 되살린 세션의 결과에는 이어갈 버튼이 없습니다. 그래도 '검토만 다시 실행하세요.'라고 안내했습니다.
+test('이어갈 버튼이 없으면 어떤 까닭에서도 없는 버튼을 누르라고 하지 않는다', () => {
+  const advice = (cause, extra = {}, actions = [{ id: 'view_changes' }]) => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause, files, actions, ...extra }) }), { current: true }).next;
+  for (const cause of Object.keys(RUN_CAUSES)) {
+    for (const state of ['failed', 'blocked', 'unverified', 'needs_fix']) assert.doesNotMatch(advice(cause, { state }), /이어서|다시 (?:검토|확인|실행)|검토만/u, cause + ' ' + state);
+  }
+  assert.equal(advice('interrupted'), '요청을 다시 보내세요.');
+  assert.equal(advice('login'), '다시 로그인한 뒤 요청을 다시 보내세요.', '먼저 갖출 것은 남긴다');
+  assert.equal(advice('report_incomplete', { state: 'unverified' }), '바뀐 내용을 직접 확인하세요.', '끝난 일을 처음부터 다시 시키지 않는다');
+  assert.equal(advice('report_incomplete', { state: 'unverified', files: null }, []), '요청을 다시 보내세요.');
+  assert.equal(advice('report_incomplete', { state: 'unverified' }, [{ id: 'retry_review' }]), RUN_CAUSES.report_incomplete.next, '버튼이 있으면 그 버튼을 가리킨다');
+  assert.equal(advice('model_missing'), RUN_CAUSES.model_missing.next, '버튼 없이 할 수 있는 일은 그대로 적는다');
+});
+
+test('바뀐 파일이 없으면 바뀐 내용을 확인하라고 하지 않는다', () => {
+  const advice = (cause, value, actions = [{ id: 'accept' }]) => runCard(run({ status: 'error', outcome: outcome({ state: 'unverified', cause, files: value, detail: '이 실행은 파일을 바꾸지 않았습니다.', actions }) }), { current: true }).next;
+  for (const cause of ['unknown', 'tests_unavailable']) {
+    assert.equal(advice(cause, files), '바뀐 내용을 직접 확인하세요.');
+    assert.equal(advice(cause, { count: 0, hidden: 1, list: [] }), '바뀐 내용을 직접 확인하세요.', '내용을 보이지 않는 파일도 바뀐 파일이다');
+    for (const none of [null, { count: 0, hidden: 0, list: [] }]) assert.equal(advice(cause, none), '요청을 다시 보내세요.');
+    assert.equal(advice(cause, null, [{ id: 'retry_review' }]), '', '이어갈 버튼이 할 일을 말한다');
+  }
+});
+
+test('한도가 이미 풀렸으면 풀릴 때까지 기다리라고 하지 않고, 맡길 에이전트가 없으면 바꾸라고 하지 않는다', () => {
+  const advice = (resetAt, actions) => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt, actions }) }), { current: true }).next;
+  const past = new Date(Date.now() - 60_000).toISOString();
+  assert.equal(advice(soon, [{ id: 'switch_agent', primary: true }, { id: 'resume' }]), '한도가 풀리면 이어서 진행하세요.');
+  assert.equal(advice(past, [{ id: 'resume' }]), '이어서 진행하세요.');
+  assert.equal(advice(null, []), '한도가 풀리면 요청을 다시 보내세요.');
+  assert.equal(advice(past, []), '요청을 다시 보내세요.');
 });
 
 test('오늘 풀리는 한도는 시각만, 다른 날이면 날짜까지 적는다', () => {
@@ -199,6 +390,7 @@ test('오늘 풀리는 한도는 시각만, 다른 날이면 날짜까지 적는
   assert.equal(resetText(new Date(2026, 11, 23, 21, 5).toISOString(), false, now), '21:05에 한도가 풀립니다.');
   assert.match(resetText(new Date(2026, 11, 24, 1, 5).toISOString(), false, now), /24.*01:05에/u);
   assert.equal(resetText(null), '');
+  assert.equal(resetText(null, true), '한도가 풀리면 자동으로 이어서 진행합니다.', '언제 풀리는지 몰라도 이어간다는 것은 알린다');
   assert.equal(resetText(new Date(2026, 11, 23, 8, 59).toISOString(), true, now), '한도가 풀렸습니다.', '지난 시각을 앞으로 풀린다고 하지 않는다');
 });
 
@@ -447,6 +639,19 @@ test('이미 다시 시도한 실패 묶음 안에는 카드를 두지 않는다
   assert.deepEqual([...cardPlaces(entries, drawn, ['a', 'b'])], [[drawn.length - 1, ['b']]]);
 });
 
+// '이대로 완료'나 '지금 프로젝트에 다시 반영'으로 시작한 실행은 안내 한 줄만 남기고, 그 안내는 앞선 실패와 함께 접힙니다. 카드까지 사라져 변경 보기와 되돌리기를 누를 곳이 없었습니다.
+test('안내만 남긴 실행의 카드는 접힌 묶음에 가려지지 않고 그 안내가 있던 자리에 놓인다', () => {
+  const failed = { id: 'c1', author: 'codex', runId: 'a', error: true, failure: { kind: 'review' }, text: '검토를 마치지 못했습니다.' };
+  const note = { id: 's1', author: 'system', retryOf: 'a', runId: 'b', text: '이전 결과를 유지하고 남은 단계부터 다시 시작합니다.' };
+  const accepted = [{ id: 'u1', author: 'user', runId: 'a' }, failed, note];
+  const drawn = units(accepted);
+  assert.deepEqual(drawn.map(unit => unit.kind), ['entry', 'retries']);
+  assert.deepEqual([...cardPlaces(accepted, drawn, ['b'])], [[1, ['b']]]);
+  // 실패한 답과 안내 사이에 다른 답이 있으면 그 뒤에, 다음 요청보다는 앞에 둔다.
+  const longer = [...accepted.slice(0, 2), { id: 'c2', author: 'claude', runId: 'a', text: '여기까지 했습니다.' }, note, { id: 'u2', author: 'user', runId: 'c' }, { id: 'c3', author: 'codex', runId: 'c' }];
+  assert.deepEqual([...cardPlaces(longer, units(longer), ['b', 'c'])], [[2, ['b']], [4, ['c']]]);
+});
+
 test('답변 하나의 문제는 받은 내용과 까닭으로 나누고, 코드는 떼어 낸다', () => {
   const failed = (text, failure, extra) => replyTrouble({ author: 'codex', text, error: true, failure, ...extra });
   assert.deepEqual(failed('여기까지 고쳤습니다.\n\n한도에 도달했습니다. (QUOTA_LIMIT)', { kind: 'quota' }), { state: 'failed', body: '여기까지 고쳤습니다.', title: RUN_CAUSES.quota.title });
@@ -456,6 +661,12 @@ test('답변 하나의 문제는 받은 내용과 까닭으로 나누고, 코드
   const held = replyTrouble({ author: 'claude', text: '빌드를 실행해야 합니다.', taskStatus: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' });
   assert.deepEqual(held, { state: 'blocked', body: '빌드를 실행해야 합니다.', title: RUN_CAUSES.permission_tests.title });
   assert.equal(replyTrouble({ author: 'claude', text: '마쳤습니다.' }), null);
+  // 답변 아래 한 줄도 카드와 같은 까닭을 말합니다. 다른 에이전트의 요청은 이 답변의 까닭이 아닙니다.
+  const refused = agent => [{ agent, reason: 'forbidden', text: '보안을 위해 막아 둔 명령입니다.' }];
+  const entry = { author: 'codex', text: '', error: true, failure: { kind: 'permission', cause: 'permission_full' } };
+  assert.equal(replyTrouble(entry, refused('codex')).title, '허용할 수 없는 요청이 있어 멈췄습니다');
+  assert.equal(replyTrouble(entry, refused('claude')).title, RUN_CAUSES.permission_full.title);
+  assert.equal(replyTrouble({ ...held, author: 'claude', text: '빌드를 실행해야 합니다.', failure: null, taskStatus: 'blocked', blockedReason: 'permission' }, null).title, RUN_CAUSES.permission_full.title, '기록이 없는 답변');
   // 형식대로 쓰다가 끊긴 답은 글로 보이지 않고, 끝까지 쓴 JSON 답은 그대로 둔다.
   const cut = text => replyTrouble({ author: 'codex', text: text + '\n\n요청을 중단했습니다.', interrupted: true, failure: { kind: 'stopped' } }).body;
   assert.equal(cut('{"status":"done","message":"고쳤'), '');

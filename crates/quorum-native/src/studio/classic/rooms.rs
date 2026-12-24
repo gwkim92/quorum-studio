@@ -647,11 +647,10 @@ pub(crate) fn run(r: &Value) -> Value {
         }
         return out;
     }
-    let imported = &r["run"];
-    if rows(&r["history"])
-        .iter()
-        .any(|h| h["id"] == imported["id"])
-    {
+    let (imported, history) = (&r["run"], rows(&r["history"]));
+    // The Node host keeps an ended run here and as the last record.
+    let known = history.iter().position(|h| h["id"] == imported["id"]);
+    if known.is_some_and(|at| at + 1 < history.len()) {
         // Native runs came after it, even if none of them is current now.
         return Value::Null;
     }
@@ -772,7 +771,17 @@ fn ended_state(run: &Value) -> Option<&str> {
 
 // One word for the room list. A later answer does not hide work that still
 // needs the user, and opening the room does not change what happened in it.
-fn state<'a>(r: &Value, current: &'a Value, open: &'a Value) -> &'a str {
+fn state(r: &Value, current: &Value, open: &Value) -> String {
+    // A session from a file has its latest run in the history only. One that
+    // the user set aside or threw away needs nobody.
+    let record = rows(&r["history"])
+        .last()
+        .filter(|h| current.is_null() && open.is_null() && !h["copy"].is_string());
+    let last = record.map(archived_run).unwrap_or_default();
+    state_of(r, current, if record.is_some() { &last } else { open }).to_owned()
+}
+
+fn state_of<'a>(r: &Value, current: &'a Value, open: &'a Value) -> &'a str {
     match current["status"].as_str() {
         Some("stopping") => return "stopping",
         Some("running") if !rows(&current["mcpPermissions"]).is_empty() => return "approval",
@@ -796,6 +805,8 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     let waiting = s.waiting_for(r);
     let (attention, held) = attention(r, &current);
     let open = workflow::open_run(s, r);
+    // Only a run that is still here can be named as seen.
+    let seen = current.is_null() && open.is_null() || seen::is_seen(r, &current);
     let last = rows(&r["messages"]).iter().rev().find(|m| visible(m));
     let at = current["endedAt"]
         .as_str()
@@ -814,7 +825,7 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     };
     let mut out = json!({"id":r["id"],"name":r["name"],"workspace":path,"demo":r["demo"]==true,
         "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
-        "pendingPlan":pending_plan(r),"attention":attention,"state":state(r,&current,&open),"seen":seen::is_seen(r,&current),"updatedAt":at,
+        "pendingPlan":pending_plan(r),"attention":attention,"state":state(r,&current,&open),"seen":seen,"updatedAt":at,
         "ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
     if open.is_object() {
         out["openRun"] = open;
@@ -3186,6 +3197,59 @@ mod tests {
                 "{record}"
             );
         }
+    }
+
+    #[test]
+    fn a_session_from_another_host_keeps_the_state_of_its_last_run() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let s = entries[1].app.lock().unwrap();
+        let listed = |room: &Value| {
+            let row = summary(&s, room);
+            let field = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+            (field("state"), field("status"), row["seen"] == true)
+        };
+        let failed = json!({"id":"b","mode":"work","status":"error","error":"QUOTA_LIMIT"});
+        let earlier = json!({"id":"a","mode":"work","status":"done"});
+        // That host keeps an ended run in both places.
+        let mut room = json!({"id":"r","name":"R","messages":[],"tasks":[],"run":failed,"history":[earlier,failed]});
+        assert_eq!(listed(&room), ("failed".into(), "error".into(), false));
+        room["seenRunId"] = json!("b");
+        assert_eq!(listed(&room), ("failed".into(), "error".into(), true));
+        // A run of this host came after it and is not the current one any more.
+        for (copy, state) in [
+            (json!("kept"), "idle"),
+            (json!("discarded"), "idle"),
+            (Value::Null, "blocked"),
+        ] {
+            let later = json!({"id":"c","status":"error","error":"TASK_BLOCKED","copy":copy});
+            room["history"] = json!([earlier, failed, later]);
+            assert_eq!(listed(&room), (state.into(), String::new(), true));
+        }
+        // A session from a file has its runs in the history only. The page has no
+        // current run to report as seen, so these must not count as news.
+        room["run"] = Value::Null;
+        for (record, state) in [
+            (json!({"id":"b","status":"blocked"}), "blocked"),
+            (
+                json!({"id":"b","status":"done","outcome":{"state":"unverified"}}),
+                "unverified",
+            ),
+            (
+                json!({"id":"b","status":"done","awaitingReply":true}),
+                "done",
+            ),
+            (json!({"id":"b","status":"done","private":true}), "idle"),
+        ] {
+            room["history"] = json!([earlier, record]);
+            assert_eq!(
+                listed(&room),
+                (state.into(), String::new(), true),
+                "{record}"
+            );
+        }
+        room["history"] = json!([]);
+        assert_eq!(listed(&room).0, "idle");
     }
 
     #[test]

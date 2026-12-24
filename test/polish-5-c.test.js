@@ -198,6 +198,9 @@ test('5C 통합: 달라진 파일 표시 이름은 실행 뒤 Git 상태 코드�
   assert.equal(changeLabel({ before: ' M', after: 'AD' }), '삭제');
   assert.equal(changeLabel({ before: '', after: 'UD' }), '변경', '충돌 표시는 삭제로 보지 않는다');
   assert.equal(changeLabel({ before: '', after: '??' }), '새 파일');
+  for (const after of ['A ', 'AM', ' A']) assert.equal(changeLabel({ before: '', after }), '새 파일', '스테이징한 새 파일: ' + after);
+  for (const after of ['AA', 'AU', 'UA']) assert.equal(changeLabel({ before: '', after }), '변경', '충돌 표시는 새 파일로 보지 않는다: ' + after);
+  assert.equal(changeLabel({ before: '??', after: 'A ' }), '변경', '있던 파일을 스테이징만 했다');
   assert.equal(changeLabel({ before: '??', after: '??' }), '변경');
   assert.equal(changeLabel({ before: '', after: ' M' }), '변경');
   assert.equal(changeLabel({ before: ' M', after: '' }), '변경 해소');

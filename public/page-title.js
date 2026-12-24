@@ -1,7 +1,7 @@
 // 화면을 보고 있지 않아도 알아야 할 것을 정합니다: 탭 제목, 볼 일이 있는 세션의 수, 알림 한 줄, 답이 끝났다는 안내.
 // DOM 없이 쓰며 화면(app.js)과 테스트가 함께 씁니다. 상태 말과 까닭은 run-state.js에서 읽습니다.
 import { RUN_CAUSES, causeInfo, needsLook, needsUser, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
-import { legacyCause, resetText } from './run-card.js';
+import { changedCount, legacyCause, openList, resetText } from './run-card.js';
 import { agentName, agentNames, permissionLabel, withGa } from './ui-format.js';
 
 // 상태는 답해야 이어지는 것과 멈추는 중만 제목에 적습니다. 끝난 실행의 상태는 사이드바와 결과 카드가 말합니다.
@@ -28,7 +28,7 @@ function endingKey(room) {
 
 // 끝난 실행이 작업에만 까닭을 남겼으면 보류된 작업에서 읽습니다.
 function endingCause({ run, tasks = [] }) {
-  if (run.outcome) return causeInfo(run.outcome);
+  if (run.outcome) return causeInfo(run.outcome, run.refusedRequests);
   const held = tasks.find(task => run.taskIds?.includes(task.id) && task.status === 'blocked' && task.blockedReason !== 'dependency');
   const cause = legacyCause({ ...run, blockedNeed: run.blockedNeed || held?.blockedNeed, blockedReason: run.blockedReason || held?.blockedReason });
   return cause === 'unknown' ? null : RUN_CAUSES[cause];
@@ -43,8 +43,12 @@ const endings = {
 function endingText(room, key) {
   const outcome = room.run?.outcome;
   const cause = room.run && needsUser(key) && !waitsForAnswer(key) ? endingCause(room) : null;
-  if (cause) return [cause.title + '.', resetText(outcome?.resetAt) || (outcome?.open?.length ? `확인할 항목이 ${outcome.open.length}개 있습니다.` : '')].filter(Boolean).join(' ');
-  return endings[key] + (key === 'done' && outcome?.files?.count ? ` 파일 ${outcome.files.count}개를 바꿨습니다.` : '');
+  if (cause) {
+    const left = openList(room.run).length;
+    return [cause.title + '.', resetText(outcome?.resetAt) || (left ? `확인할 항목이 ${left}개 있습니다.` : '')].filter(Boolean).join(' ');
+  }
+  const changed = key === 'done' ? changedCount(outcome?.files) : 0;
+  return endings[key] + (changed ? ` 파일 ${changed}개를 바꿨습니다.` : '');
 }
 
 // 명령이나 파일의 내용은 잠긴 화면에도 뜰 수 있으므로 적지 않습니다.
