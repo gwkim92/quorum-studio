@@ -1396,6 +1396,14 @@ test('명령에만 여는 접근은 서버가 따로 보낸 값으로 명령 밖
   const once = request => /[^.]* 이번만 허용할 수 있습니다\./u.exec(show({ onceReason: 'local-command', ...request }).text)[0];
   assert.match(once(typed), /이 입력은 이번만/u, '입력을 명령이라고 부르지 않는다');
   assert.match(once({ kind: 'shell', tool: 'open -a Safari' }), /이 명령은 이번만/u);
+  for (const [onceReason, why] of [['removal-unclear', /지우거나 옮기는 명령인데 대상 위치가 확실하지 않아/u], ['removal-outside', /프로젝트 밖의 파일을/u], ['removal-whole', /프로젝트 전체나 Git 기록을/u]]) {
+    const { text, buttons } = show({ kind: 'shell', tool: 'rm -rf "$OUT"', onceReason, rememberable: false });
+    assert.match(text, why, '전체 권한을 켰는데도 묻는 까닭을 말한다');
+    assert.match(text, /전체 권한에서도 매번 묻습니다\./u);
+    assert.doesNotMatch(text, /여러 명령을 이은|실행 폴더/u);
+    assert.deepEqual(buttons.map(item => item.textContent), ['거절', '이번만 허용']);
+    assert.match(show({ kind: 'shell', tool: 'rm -rf dist', onceReason, runDir: '/tmp/shop' }).text, /실행 폴더\(프로젝트 폴더 아님\): \/tmp\/shop/u, '어디에서 지우는지');
+  }
   assert.deepEqual(read({ access: [{ kind: 'input', text: 'npm init' }, { kind: 'network', text: '' }] }).box,
     [only, ['DD', '네트워크 사용'], ['DT', '입력을 받는 프로그램'], ['DD', 'npm init']]);
 

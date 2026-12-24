@@ -113,10 +113,10 @@ const quantity = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
 const localRoom = 'hablyu:last-room';
 const themeKey = 'hablyu:theme';
 const nativeAccessHint = '작업이 끝난 뒤 편집이 허용된 로컬 프로젝트에서 변경하세요. 공유 중인 세션에서는 사용할 수 없습니다.';
-const nativeFullHint = '허용된 로컬 편집 작업에서 Claude Code와 Codex가 프로젝트 밖의 파일, 네트워크와 셸을 사용할 수 있습니다. 자동 작업과 재시도에는 추가 제한이 있습니다. 실제 권한은 입력창의 권한 메뉴에 있는 실행 환경에서 확인하세요.';
+const nativeFullHint = '허용된 로컬 편집 작업에서 Claude Code와 Codex가 프로젝트 밖의 파일, 네트워크와 셸을 사용할 수 있습니다. 파일을 지우거나 옮기는 명령은 위치가 확실하지 않으면 실행 전에 묻습니다. 자동 작업과 재시도에는 추가 제한이 있습니다. 실제 권한은 입력창의 권한 메뉴에 있는 실행 환경에서 확인하세요.';
 const nativePermissionHints = {
   safe: '승인한 프로젝트에서만 편집합니다. 검토와 예약 실행은 읽기 전용입니다.',
-  full: '프로젝트 밖의 파일, 네트워크와 셸까지 쓸 수 있습니다. 자동 작업과 재시도에는 추가 제한이 있습니다.',
+  full: '프로젝트 밖의 파일, 네트워크와 셸까지 쓸 수 있습니다. 파일을 지우거나 옮기는 명령은 위치가 확실하지 않으면 실행 전에 묻습니다. 자동 작업과 재시도에는 추가 제한이 있습니다.',
 };
 // 읽기 전용으로 연결한 프로젝트의 폴더입니다. 쉬고 있는 세션(nativeResumeAvailable)만 편집할 수 있는지 알려 주므로,
 // 실행 중에는 마지막으로 들은 값을 씁니다.
@@ -2983,6 +2983,10 @@ const onceHints = {
   'cwd-other': '프로젝트 폴더가 아닌 곳에서 실행하는 명령이라 이번만 허용할 수 있습니다.',
   'cwd-unknown': '실행 폴더를 확인하지 못해 이번만 허용할 수 있습니다.',
   outside: '프로젝트 폴더 밖을 가리키는 경로가 있어 이번만 허용할 수 있습니다.',
+  // 전체 권한을 켠 세션에서도 묻는 까닭입니다. 계속 허용할 수 없습니다.
+  'removal-unclear': '파일을 지우거나 옮기는 명령인데 대상 위치가 확실하지 않아 전체 권한에서도 매번 묻습니다.',
+  'removal-outside': '프로젝트 밖의 파일을 지우거나 옮기는 명령이라 전체 권한에서도 매번 묻습니다.',
+  'removal-whole': '프로젝트 전체나 Git 기록을 지우거나 옮길 수 있는 명령이라 전체 권한에서도 매번 묻습니다.',
 };
 
 function requestTitle(request, agent) {
@@ -3052,7 +3056,7 @@ function requestScope(request, line) {
   if (!commandKinds[request.kind]) return [node('code', 'mcp-tool-name', request.server + ' / ' + request.tool)];
   const opens = accessOf(request);
   const parts = [...(opens ? [accessList(opens)] : []), node('code', 'mcp-tool-name mcp-command', opens ? request.command : request.tool)];
-  if (request.onceReason === 'cwd-other') parts.push(line('실행 폴더(프로젝트 폴더 아님): ' + (request.runDir || ''), 'mcp-permission-why'));
+  if (request.onceReason === 'cwd-other' || (/^removal-/u.test(request.onceReason) && request.runDir)) parts.push(line('실행 폴더(프로젝트 폴더 아님): ' + (request.runDir || ''), 'mcp-permission-why'));
   if (request.onceReason === 'cwd-unknown') parts.push(line('실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.'), 'mcp-permission-why'));
   return [...parts, line(request.rememberable === true ? '‘계속 허용’은 똑같은 명령에만 적용됩니다.'
     : request.commandUnknown === true ? '실행할 명령을 확인하지 못해 이번만 허용할 수 있습니다.'
