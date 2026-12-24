@@ -3,8 +3,9 @@
 //! It looks at the name only and never opens a file.
 //!
 //! Every path is listed by name. Only keys and passwords keep their content
-//! out of rooms, undo records, copies and prompts. What a tool generates stays
-//! out of a commit until the user picks it, unless Git already tracks it.
+//! out of rooms, undo records, copies and prompts. What a tool generates, and a
+//! new hidden file nobody can place, stays out of a commit until the user picks
+//! it, unless Git already tracks it.
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -12,6 +13,7 @@ use std::collections::BTreeMap;
 pub(crate) enum Reason {
     Secret,
     Automation,
+    Unfamiliar,
     Data,
     Output,
     Packages,
@@ -29,6 +31,7 @@ impl Reason {
         match self {
             Self::Secret => "secret",
             Self::Automation => "automation",
+            Self::Unfamiliar => "unfamiliar",
             Self::Data => "data",
             Self::Output => "output",
             Self::Packages => "packages",
@@ -46,6 +49,7 @@ impl Reason {
         match self {
             Self::Secret => "비밀 파일",
             Self::Automation => "자동 실행 설정",
+            Self::Unfamiliar => "새 숨김 파일",
             Self::Data => "데이터베이스 파일",
             Self::Output => "빌드 결과",
             Self::Packages => "설치된 패키지·캐시",
@@ -210,6 +214,8 @@ fn secret(folders: &[&str], name: &str, tracked: bool) -> bool {
         ".keystore",
         ".mobileprovision",
         ".kdbx",
+        ".ovpn",
+        ".kubeconfig",
         ".secret",
         ".tfstate",
         ".tfstate.backup",
@@ -226,35 +232,82 @@ fn secret(folders: &[&str], name: &str, tracked: bool) -> bool {
         ".pgpass",
         ".htpasswd",
         ".dockercfg",
+        ".dockerconfigjson",
         ".my.cnf",
         ".boto",
         ".s3cfg",
+        ".clasprc.json",
         ".vault-token",
         "kubeconfig",
+        "rclone.conf",
+        "rootkey.csv",
     ];
-    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    // These often hold plain settings. Once they are in the history, hiding
+    // them protects nothing.
+    const MIXED: &[&str] = &[
+        ".npmrc",
+        ".yarnrc.yml",
+        ".sentryclirc",
+        ".terraformrc",
+        "local.settings.json",
+        "wp-config.php",
+    ];
+    let bare = name.strip_prefix('.').unwrap_or(name);
+    let (stem, ext) = bare.rsplit_once('.').unwrap_or((bare, ""));
     let code = CODE.contains(&ext);
     environment(name)
         || KEY_FILES.iter().any(|suffix| name.ends_with(suffix))
         || LOGINS.contains(&name)
         || !code && private_key(name, stem)
-        || SETTINGS.contains(&ext)
-            && (matches!(
-                stem,
-                "secret" | "secrets" | "credential" | "credentials" | "client_secret"
-            ) || service_account(stem))
+        || SETTINGS.contains(&ext) && (values(stem, ext) || service_account(stem, ext))
         || folders.iter().any(|folder| {
-            matches!(*folder, ".ssh" | ".gnupg" | ".aws" | ".kube" | ".azure")
-                || !code && matches!(*folder, "secrets" | "credentials")
+            matches!(
+                *folder,
+                ".ssh" | ".gnupg" | ".aws" | ".kube" | ".azure" | ".terraform.d"
+            ) || !code && matches!(*folder, "secrets" | "credentials")
         })
         || folders.last() == Some(&".docker") && name == "config.json"
-        // These often hold plain settings. Once they are in the history,
-        // hiding them protects nothing.
-        || !tracked && (name == ".npmrc" || terraform_values(name))
+        || folders.ends_with(&[".config", "gh"]) && name == "hosts.yml"
+        || folders.windows(2).any(|pair| pair == [".config", "gcloud"])
+        || !tracked && (MIXED.contains(&name) || terraform_values(name))
+}
+
+/// The name says that the values themselves are inside: "app-secrets.yml",
+/// "secrets.production.json", "vault-password.txt".
+fn values(stem: &str, ext: &str) -> bool {
+    const ALWAYS: &[&str] = &[
+        "secret",
+        "secrets",
+        "credential",
+        "credentials",
+        "creds",
+        "apikey",
+        "apikeys",
+        "accesskey",
+        "accesskeys",
+        "accesstoken",
+        "refreshtoken",
+        "authtoken",
+        "apitoken",
+        "bottoken",
+    ];
+    // In settings and translations these are ordinary words.
+    const ALONE: &[&str] = &["password", "passwords", "passwd", "passphrase", "token"];
+    let mut words = stem.split(['.', '-', '_', ' ']);
+    if words.any(|word| template(word) || elsewhere(word)) {
+        return false;
+    }
+    let alone = matches!(ext, "" | "txt");
+    stem.split('.').any(|part| {
+        let part = part.replace(['-', '_', ' '], "");
+        let ends = |words: &[&str]| words.iter().any(|word| part.ends_with(word));
+        ends(ALWAYS) || alone && ends(ALONE) || part.starts_with("vaultpass")
+    })
 }
 
 fn environment(name: &str) -> bool {
-    let tail = match (name.strip_prefix(".env"), name.strip_suffix(".env")) {
+    let start = name.strip_prefix(".env").or(name.strip_prefix(".dev.vars"));
+    let tail = match (start, name.strip_suffix(".env")) {
         (Some("" | "rc"), _) => return true,
         (Some(tail), _) if tail.starts_with(['.', '-', '_']) => tail,
         (_, Some(stem)) => stem,
@@ -283,24 +336,139 @@ fn template(word: &str) -> bool {
     )
 }
 
-fn private_key(name: &str, stem: &str) -> bool {
-    matches!(stem, "private_key" | "private-key" | "privatekey")
-        || !name.ends_with(".pub")
-            && ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss"]
-                .iter()
-                .any(|key| name.starts_with(key))
+/// Its values are encrypted, or another place has them.
+fn elsewhere(word: &str) -> bool {
+    matches!(word, "enc" | "encrypted" | "sops" | "sealed" | "external")
 }
 
-fn service_account(stem: &str) -> bool {
-    [
-        "service-account",
-        "service_account",
-        "serviceaccount",
-        "firebase-adminsdk",
-        "client_secret_",
-    ]
-    .iter()
-    .any(|part| stem.contains(part))
+fn private_key(name: &str, stem: &str) -> bool {
+    let joined = stem.replace(['-', '_'], "");
+    !name.ends_with(".pub")
+        && (matches!(joined.as_str(), "privatekey" | "deploykey")
+            || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss"]
+                .iter()
+                .any(|key| name.starts_with(key)))
+}
+
+/// The key files of a cloud are JSON. A manifest only gives the account a name.
+fn service_account(stem: &str, ext: &str) -> bool {
+    matches!(ext, "" | "json")
+        && [
+            "service-account",
+            "service_account",
+            "serviceaccount",
+            "firebase-adminsdk",
+            "client_secret_",
+        ]
+        .iter()
+        .any(|part| stem.contains(part))
+}
+
+/// A new hidden file that is not one of the usual settings of a project. Many
+/// tools keep a login in such a file, so the user decides about it.
+pub(crate) fn unfamiliar(path: &str) -> bool {
+    const FOLDERS: &[&str] = &[
+        ".agents",
+        ".cargo",
+        ".changeset",
+        ".mvn",
+        ".storybook",
+        ".streamlit",
+        ".vitepress",
+        ".vuepress",
+        ".well-known",
+        ".windsurf",
+        ".yarn",
+    ];
+    const FILES: &[&str] = &[
+        "all-contributorsrc",
+        "babelrc",
+        "browserslistrc",
+        "c8rc",
+        "clang-format",
+        "clang-tidy",
+        "clangd",
+        "clinerules",
+        "commitlintrc",
+        "coveragerc",
+        "cursorrules",
+        "editorconfig",
+        "env",
+        "eslintrc",
+        "flake8",
+        "git-blame-ignore-revs",
+        "gitattributes",
+        "gitkeep",
+        "gitlab-ci",
+        "gitmessage",
+        "gitmodules",
+        "golangci",
+        "goreleaser",
+        "hadolint",
+        "htaccess",
+        "htmlhintrc",
+        "huskyrc",
+        "isort",
+        "jshintrc",
+        "keep",
+        "lintstagedrc",
+        "luacheckrc",
+        "mailmap",
+        "markdownlint",
+        "markdownlint-cli2",
+        "mocharc",
+        "nojekyll",
+        "nvmrc",
+        "nycrc",
+        "oxlintrc",
+        "parcelrc",
+        "php-cs-fixer",
+        "postcssrc",
+        "pre-commit-config",
+        "prettierrc",
+        "pylintrc",
+        "readthedocs",
+        "releaserc",
+        "remarkrc",
+        "rspec",
+        "rubocop",
+        "rubocop_todo",
+        "rustfmt",
+        "shellcheckrc",
+        "sqlfluff",
+        "stylelintrc",
+        "stylua",
+        "swcrc",
+        "swiftformat",
+        "swiftlint",
+        "tflint",
+        "travis",
+        "watchmanconfig",
+        "windsurfrules",
+        "yamllint",
+    ];
+    let path = path.trim_end_matches('/').to_ascii_lowercase();
+    let parts: Vec<_> = path.split('/').collect();
+    let Some((name, folders)) = parts.split_last() else {
+        return true;
+    };
+    let hidden = |part: &&str| part.starts_with('.');
+    let known = |bare: &str| {
+        let (first, ext) = (bare.split('.').next(), bare.rsplit('.').next());
+        ["ignore", "version", "versions"]
+            .iter()
+            .any(|end| bare.ends_with(end))
+            || first.is_some_and(|first| FILES.contains(&first))
+            || ext.is_some_and(|ext| ext != bare && CODE.contains(&ext))
+    };
+    // Servers with their keys, and what is meant for one computer only.
+    let personal = matches!(*name, "mcp.json" | ".mcp.json") || name.contains(".local.");
+    folders
+        .iter()
+        .filter(|folder| hidden(folder))
+        .any(|folder| !FOLDERS.contains(folder) && !runs(folder))
+        || name.strip_prefix('.').is_some_and(|bare| !known(bare))
+        || personal && parts.iter().any(|part| hidden(part))
 }
 
 fn generated(folders: &[&str], name: &str) -> Option<Reason> {
@@ -367,38 +535,42 @@ fn generated(folders: &[&str], name: &str) -> Option<Reason> {
 // These run or steer something by themselves: CI, hooks, editor tasks and the
 // agents' own settings. They are ordinary files, but deserve a look.
 fn automation(folders: &[&str], name: &str) -> bool {
-    folders.iter().any(|folder| {
-        matches!(
-            *folder,
-            ".github"
-                | ".gitlab"
-                | ".circleci"
-                | ".buildkite"
-                | ".husky"
-                | ".githooks"
-                | ".claude"
-                | ".codex"
-                | ".gemini"
-                | ".cursor"
-                | ".vscode"
-                | ".devcontainer"
+    folders.iter().any(|folder| runs(folder))
+        || matches!(
+            name,
+            ".gitlab-ci.yml"
+                | ".travis.yml"
+                | "azure-pipelines.yml"
+                | "bitbucket-pipelines.yml"
+                | "jenkinsfile"
+                | ".pre-commit-config.yaml"
+                | "lefthook.yml"
+                | ".mcp.json"
+                | ".gitmodules"
+                | ".gitattributes"
         )
-    }) || matches!(
-        name,
-        ".gitlab-ci.yml"
-            | ".travis.yml"
-            | "azure-pipelines.yml"
-            | "bitbucket-pipelines.yml"
-            | "jenkinsfile"
-            | ".pre-commit-config.yaml"
-            | "lefthook.yml"
-            | ".mcp.json"
-            | ".gitmodules"
-            | ".gitattributes"
-    ) || folders
-        .last()
-        .is_some_and(|folder| folder.contains("hooks"))
-        && git_hook(name)
+        || folders
+            .last()
+            .is_some_and(|folder| folder.contains("hooks"))
+            && git_hook(name)
+}
+
+fn runs(folder: &str) -> bool {
+    matches!(
+        folder,
+        ".github"
+            | ".gitlab"
+            | ".circleci"
+            | ".buildkite"
+            | ".husky"
+            | ".githooks"
+            | ".claude"
+            | ".codex"
+            | ".gemini"
+            | ".cursor"
+            | ".vscode"
+            | ".devcontainer"
+    )
 }
 
 fn git_hook(name: &str) -> bool {
@@ -476,6 +648,135 @@ mod tests {
         }
     }
 
+    /// Where people and tools really keep a key or a password.
+    const VALUES: &[&str] = &[
+        ".env",
+        ".env.production",
+        ".envrc",
+        ".dev.vars",
+        ".dev.vars.production",
+        ".secret",
+        ".secrets",
+        ".streamlit/secrets.toml",
+        ".cargo/credentials.toml",
+        ".aws/credentials",
+        ".docker/config.json",
+        ".dockerconfigjson",
+        ".terraform.d/credentials.tfrc.json",
+        ".config/gh/hosts.yml",
+        ".config/gcloud/credentials.db",
+        ".clasprc.json",
+        ".netrc",
+        ".pgpass",
+        ".vault_pass",
+        ".vault_pass_prod",
+        "ansible/vault-password.txt",
+        ".ssh/config",
+        ".gnupg/x",
+        ".github_token",
+        "config/master.key",
+        "config/secrets.yml",
+        "secrets.production.json",
+        "application-secrets.yml",
+        "appSecrets.json",
+        "service-account.json",
+        "client_secret_1.json",
+        "AuthKey_ABC.p8",
+        "deploy_key",
+        "id_ed25519",
+        "private.key",
+        "server.pem",
+        "passwords.txt",
+        "db-password",
+        "token.txt",
+        "refresh-token.json",
+        "api_key.txt",
+        "accessKeys.csv",
+        "prod.kubeconfig",
+    ];
+    /// The same until they are in the history.
+    const MIXED: &[&str] = &[
+        ".npmrc",
+        ".yarnrc.yml",
+        ".sentryclirc",
+        "prod.tfvars",
+        "local.settings.json",
+        "wp-config.php",
+    ];
+
+    #[test]
+    fn every_usual_place_of_a_key_or_a_password_is_known() {
+        for path in VALUES {
+            for tracked in [true, false] {
+                assert_eq!(reason(path, tracked), Some(Reason::Secret), "{path}");
+            }
+        }
+        for path in MIXED {
+            assert_eq!(reason(path, false), Some(Reason::Secret), "{path}");
+            assert_eq!(reason(path, true), None, "{path}");
+        }
+        // The same words, but no value of the user in the file.
+        for path in [
+            ".dev.vars.example",
+            "credentials.example.json",
+            "secrets.schema.json",
+            "secrets.enc.yaml",
+            "sealed-secret.yaml",
+            "config/credentials.yml.enc",
+            "charts/app/templates/serviceaccount.yaml",
+            "secrets-manager.yaml",
+            "deploy_key.pub",
+            "locales/en/forgot-password.json",
+            "theme/button.token.json",
+            "docs/api-key.md",
+            "vault-password.sh",
+        ] {
+            assert_eq!(reason(path, false), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_new_hidden_file_that_nobody_can_place_waits_for_the_user() {
+        for path in [
+            ".mcp.json",
+            ".claude/settings.local.json",
+            ".cursor/mcp.json",
+            ".wakatime.cfg",
+            ".aider.conf.yml",
+            ".idea/dataSources.xml",
+            ".tool/state.json",
+            "apps/web/.unknownrc",
+        ] {
+            assert!(unfamiliar(path), "{path}");
+        }
+        for path in [
+            "README.md",
+            "docker-compose.local.yml",
+            ".gitignore",
+            "web/.dockerignore",
+            ".editorconfig",
+            ".prettierrc",
+            ".eslintrc.cjs",
+            ".lintstagedrc.mjs",
+            ".nvmrc",
+            ".tool-versions",
+            ".python-version",
+            ".env.example",
+            ".env.d.ts",
+            ".pre-commit-config.yaml",
+            ".gitlab-ci.yml",
+            ".github/workflows/ci.yml",
+            ".github/.linkcheck.sh",
+            ".claude/settings.json",
+            ".claude/skills/a/SKILL.md",
+            ".vscode/launch.json",
+            ".storybook/main.ts",
+            ".mvn/wrapper/maven-wrapper.properties",
+        ] {
+            assert!(!unfamiliar(path), "{path}");
+        }
+    }
+
     #[test]
     fn generated_files_are_grouped_only_until_git_tracks_them() {
         for (path, kind) in [
@@ -493,7 +794,7 @@ mod tests {
         assert_eq!(reason("vendor/lib/", false), Some(Reason::Repository));
         assert_eq!(reason("node_modules/lib/", false), Some(Reason::Packages));
         assert_eq!(reason("../lib/", false), Some(Reason::Foreign));
-        for path in [".npmrc", "infra/dev.tfvars", "infra/dev.auto.tfvars.json"] {
+        for path in ["infra/dev.tfvars", "infra/dev.auto.tfvars.json"] {
             assert_eq!(reason(path, false), Some(Reason::Secret), "{path}");
             assert_eq!(reason(path, true), None, "{path}");
         }

@@ -15,15 +15,23 @@ pub(super) struct Entry<'a> {
     pub path: &'a str,
     pub status: &'a str,
     pub reason: Option<Reason>,
+    /// A new file that the user has to decide about.
+    pub unfamiliar: bool,
 }
 
 pub(super) fn entries(raw: &str) -> impl Iterator<Item = Entry<'_>> {
     raw.split_terminator('\0').filter_map(|row| {
         let (status, path) = (row.get(..2)?, row.get(3..)?);
+        // What is only staged is not in the history yet.
+        let reason = match file_rule::reason(path, false) {
+            Some(Reason::Secret) if status.starts_with('A') => Some(Reason::Secret),
+            _ => file_rule::reason(path, status != "??"),
+        };
         Some(Entry {
             path,
             status,
-            reason: file_rule::reason(path, status != "??"),
+            reason,
+            unfamiliar: status == "??" && file_rule::unfamiliar(path),
         })
     })
 }
@@ -48,16 +56,26 @@ impl Entry<'_> {
         use std::os::unix::fs::MetadataExt;
         if let Ok(meta) = root.join(self.path).symlink_metadata() {
             let linked = meta.is_file() && meta.nlink() != 1;
-            if self.ordinary() && (linked || self.deleted()) {
+            if self.plain() && (linked || self.deleted()) {
                 self.reason = Some(Reason::Special);
             }
         }
         self
     }
 
+    fn plain(&self) -> bool {
+        matches!(self.reason, None | Some(Reason::Automation))
+    }
+
     /// What a commit takes unless the user picks files.
     pub(super) fn ordinary(&self) -> bool {
-        matches!(self.reason, None | Some(Reason::Automation))
+        self.plain() && !self.unfamiliar
+    }
+
+    /// Why the file is marked, or why it waits for the user.
+    fn label(&self) -> Option<Reason> {
+        let unfamiliar = self.unfamiliar.then_some(Reason::Unfamiliar);
+        self.reason.or(unfamiliar)
     }
 
     fn row(&self) -> Value {
@@ -65,7 +83,7 @@ impl Entry<'_> {
         let mut row = json!({"path":self.path,"status":self.status.trim(),"after":self.status,
             "before":"","staged":!other && !self.status.starts_with(' '),
             "unstaged":!other && !self.status.ends_with(' '),"untracked":other});
-        if let Some(reason) = self.reason {
+        if let Some(reason) = self.label() {
             reason.mark(&mut row);
         }
         row
@@ -226,6 +244,27 @@ mod tests {
         );
         assert_eq!(view["skippedSensitive"], 2);
         assert_eq!(view["dirtyCount"], 6);
+    }
+
+    #[test]
+    fn a_new_hidden_file_is_shown_and_waits_until_the_user_picks_it() {
+        let raw = "?? .tool/state.json\0?? .mcp.json\0?? .nvmrc\0 M .tool/kept.json\0A  .npmrc\0";
+        let view = summary(entries(raw));
+        assert_eq!(paths(&view["files"]), [".nvmrc", ".tool/kept.json"]);
+        let left_out = &view["leftOut"];
+        assert_eq!(paths(left_out), [".tool/state.json", ".mcp.json", ".npmrc"]);
+        assert_eq!(left_out[0]["label"], "새 숨김 파일");
+        // Its content can be looked at, and one that runs by itself says so.
+        assert!(left_out[0]["hidden"].is_null());
+        assert_eq!(left_out[1]["sensitive"], true);
+        assert_eq!(left_out[2]["hidden"], true);
+
+        let picked = json!({"files":[".tool/state.json",".mcp.json"]});
+        let (taken, _) = selection(entries(raw).collect(), &picked).unwrap();
+        assert_eq!(names(&taken), [".tool/state.json", ".mcp.json"]);
+        let secret = json!({"files":[".npmrc"]});
+        let refused = selection(entries(raw).collect(), &secret).err();
+        assert_eq!(refused, Some("COMMIT_SECRET"));
     }
 
     #[test]

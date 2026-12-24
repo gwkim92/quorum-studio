@@ -5,7 +5,10 @@ use super::{
     changes::{Entry, entries, summary},
     code, json, nested,
 };
-use crate::{file_rule, refusal, tools, undo};
+use crate::{
+    file_rule::{self, Reason},
+    refusal, tools, undo,
+};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -423,9 +426,10 @@ pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
         return Ok(no_diff(path, "unavailable"));
     }
     let entry = entry.inspect(root);
-    if !file_rule::readable(path, !entry.untracked())
-        || entry.reason == Some(file_rule::Reason::Special)
-    {
+    if matches!(
+        entry.reason,
+        Some(Reason::Secret | Reason::Foreign | Reason::Special)
+    ) {
         return Ok(no_diff(path, "denied"));
     }
     let (kind, raw, truncated) = if entry.untracked() {

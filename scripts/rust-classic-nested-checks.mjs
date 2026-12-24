@@ -1,7 +1,8 @@
 // Files that are easy to overlook: those in a repository inside the project,
 // settings that run by themselves, and secrets.
 import assert from 'node:assert/strict';
-import {mkdirSync} from 'node:fs';
+import {existsSync, mkdirSync} from 'node:fs';
+import {dirname, join} from 'node:path';
 import test from 'node:test';
 import {studio} from './rust-classic-sessions-fixture.mjs';
 
@@ -69,4 +70,44 @@ test('a reviewer hears which changed files run by themselves and which hold secr
     assert.ok(!prompt.includes('KEY='));
   }
   assert.match(reviews[0],/내용을 열거나 옮겨 적지 말고.*\["\.env"\]/u);
+});
+
+test('a new file that may hold a login gets into a commit only when the user picks it', async t => {
+  const s = await studio(t);
+  s.git('config','user.name','Fixture');
+  s.git('config','user.email','local@example.invalid');
+  const id = await s.room('새 설정');
+  const path = 'rooms/' + id + '/';
+  const logins = ['.config/gh/hosts.yml','.dev.vars','.secrets','deploy_key','passwords.txt'];
+  const waiting = ['.mcp.json','.tool/state.json'];
+  for (const name of [...logins,...waiting,'.nvmrc','plain.txt']) {
+    mkdirSync(dirname(join(s.root,name)),{recursive:true});
+    s.put(name,'VALUE\n');
+  }
+  const {files, leftOut} = await s.api(path + 'git-workflow');
+  assert.deepEqual(files.map(file => file.path),['.nvmrc','plain.txt']);
+  assert.deepEqual(leftOut.filter(file => file.hidden).map(file => file.path).sort(),logins);
+  assert.deepEqual(leftOut.filter(file => !file.hidden).map(file => [file.path,file.label]),[
+    ['.mcp.json','자동 실행 설정'],['.tool/state.json','새 숨김 파일'],
+  ]);
+  const shown = async name => (await s.api(path + 'diff?path=' + encodeURIComponent(name))).content;
+  for (const name of logins) assert.equal(await shown(name),'',name);
+  for (const name of waiting) assert.match(await shown(name),/VALUE/u,name);
+
+  const commit = async (body, status) => (await s.api(path + 'git-commit',{body:{message:'저장',...body},status}));
+  assert.deepEqual((await commit({},200)).filesCommitted,['.nvmrc','plain.txt']);
+  assert.equal((await commit({files:['.secrets']},409)).code,'COMMIT_SECRET');
+  assert.deepEqual((await commit({files:['.tool/state.json']},200)).filesCommitted,['.tool/state.json']);
+
+  // None of them is copied to a place where it could be forgotten.
+  s.job('alpha',{'shared.txt':'agent\n'});
+  s.hold('alpha');
+  const run = await s.ask(id,'alpha',{isolate:true});
+  await s.ready('alpha');
+  const [{dir}] = s.calls('alpha');
+  assert.notEqual(dir,s.root);
+  assert.ok(existsSync(join(dir,'plain.txt')));
+  assert.deepEqual(logins.filter(name => existsSync(join(dir,name))),[]);
+  s.release('alpha');
+  await s.settled(id,run);
 });
