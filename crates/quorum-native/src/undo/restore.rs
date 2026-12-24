@@ -50,6 +50,15 @@ impl Restore {
         change_kind(self.before.as_ref(), self.after.as_ref())
     }
 
+    /// Whether `new` holds exactly what this deleted file had. The two are one
+    /// file with another name.
+    pub(crate) fn became(&self, new: &Self) -> bool {
+        match (&self.before, &self.after, &new.before, &new.after) {
+            (Some(old), None, None, Some(new)) => !old.bytes.is_empty() && old.bytes == new.bytes,
+            _ => false,
+        }
+    }
+
     /// The steps cancelled each other out.
     pub(crate) fn unchanged(&self) -> bool {
         self.before == self.after

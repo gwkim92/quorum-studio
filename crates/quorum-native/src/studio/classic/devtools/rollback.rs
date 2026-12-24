@@ -287,6 +287,7 @@ pub(super) async fn files(c: &Call<'_>, project: &Path, store: &Path) -> Result<
             .filter(|(file, _)| !file.unchanged())
             .map(|(file, undone)| describe(&listed, file, undone, &root, &mut lines))
             .collect();
+        name_renamed(&undo, &mut found);
         found.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
         Ok(found)
     })
@@ -298,6 +299,25 @@ pub(super) async fn files(c: &Call<'_>, project: &Path, store: &Path) -> Result<
     out["commits"] = gathered(&records, "commits", "sha", &[]);
     out["unrecorded"] = gathered(&records, "unrecorded", "path", lost.rows());
     Ok(out)
+}
+
+/// A file with another name is a deleted one and a new one. Without its other
+/// half, taking back the new one leaves neither.
+fn name_renamed(undo: &[Restore], found: &mut [Value]) {
+    let mut new: Vec<_> = undo.iter().filter(|file| file.kind() == "add").collect();
+    for old in undo {
+        let Some(at) = new.iter().position(|new| old.became(new)) else {
+            continue;
+        };
+        let new = &new.swap_remove(at).path;
+        for row in found.iter_mut().filter(|row| row["undone"] == false) {
+            if row["path"] == old.path {
+                row["renamedTo"] = json!(new);
+            } else if row["path"] == *new {
+                row["renamedFrom"] = json!(old.path);
+            }
+        }
+    }
 }
 
 /// The lists of all steps and `more` without repetitions.
@@ -949,6 +969,39 @@ mod tests {
             lab.post("rollback", redo).await.unwrap();
             let now = lab.room()["nativeRun"].take();
             assert_eq!(now["status"], run["status"], "{named:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_with_another_name_is_listed_with_its_other_half() {
+        let lab = Lab::new(&[("a.md", "guide\n"), ("b.md", "other\n"), ("c.txt", "")]).await;
+        lab.run(
+            json!({"id":"run","batch":"b","classic":true,"write":true,"status":"done",
+            "steps":[{"role":"work","write":true,"status":"done"}]}),
+        );
+        let work = || {
+            for name in ["a.md", "b.md", "c.txt"] {
+                std::fs::remove_file(lab.project.join(name)).unwrap();
+            }
+            // The text of the second one is a new one, and nothing tells two
+            // empty files apart.
+            lab.write(&[
+                ("new-a.md", "guide\n"),
+                ("new-b.md", "else\n"),
+                ("new-c.txt", ""),
+            ]);
+        };
+        lab.step_by(&["new-a.md"], work).await;
+        let list = lab.get("rollback", "runId=run").await.unwrap();
+        let named = |path: &str| {
+            let row = rows(&list["files"]).iter().find(|row| row["path"] == path);
+            let row = row.unwrap();
+            (row["renamedFrom"].clone(), row["renamedTo"].clone())
+        };
+        assert_eq!(named("a.md"), (Value::Null, json!("new-a.md")));
+        assert_eq!(named("new-a.md"), (json!("a.md"), Value::Null));
+        for path in ["b.md", "new-b.md", "c.txt", "new-c.txt"] {
+            assert_eq!(named(path), (Value::Null, Value::Null), "{path}");
         }
     }
 

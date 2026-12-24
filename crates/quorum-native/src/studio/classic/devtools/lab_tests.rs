@@ -96,6 +96,10 @@ impl Lab {
     /// The first step of the run writes these files. The tools of the agent
     /// name some of them.
     pub(super) async fn step(&self, files: &[(&str, &str)], named: &[&str]) {
+        self.step_by(named, || self.write(files)).await;
+    }
+
+    pub(super) async fn step_by(&self, named: &[&str], work: impl FnOnce()) {
         let touched = undo::Touched::default();
         for path in named {
             let edit = json!({"type":"tool_use","name":"Edit","input":{"file_path":path}});
@@ -107,7 +111,7 @@ impl Lab {
         touched.observe("claude", None, &row);
         let (project, store) = (&self.project, self.store());
         let before = undo::snapshot(project).await;
-        self.write(files);
+        work();
         let ended = undo::finish(before, project, project, &store, &touched).await;
         let (record, _) = ended.unwrap();
         record.save(&store).unwrap();

@@ -19,6 +19,8 @@ pub(super) struct Entry<'a> {
     pub unfamiliar: bool,
     /// What is on the disk now, once somebody looked.
     pub disk: Option<Disk>,
+    /// The same content under another name, gone or new.
+    pub other: Option<&'a str>,
 }
 
 /// One state of a file. Another text, or another file in its place, has
@@ -63,6 +65,7 @@ pub(super) fn entries<'a>(raw: &'a str, known: &Known) -> impl Iterator<Item = E
             reason: file_rule::reason(path, known),
             unfamiliar: file_rule::unfamiliar(path, known),
             disk: None,
+            other: None,
         }
     })
 }
@@ -74,6 +77,11 @@ impl Entry<'_> {
 
     pub(super) fn deleted(&self) -> bool {
         self.status.ends_with('D') || self.status == "D "
+    }
+
+    /// Two empty files have nothing in common.
+    pub(super) fn has_text(&self) -> bool {
+        self.disk.is_some_and(|disk| disk.size > 0)
     }
 
     fn unmerged(&self) -> bool {
@@ -105,7 +113,7 @@ impl Entry<'_> {
         json!(self.disk.map(|disk| disk.stamp()))
     }
 
-    fn plain(&self) -> bool {
+    pub(super) fn plain(&self) -> bool {
         matches!(self.reason, None | Some(Reason::Automation))
     }
 
@@ -131,6 +139,13 @@ impl Entry<'_> {
         if let Some(disk) = self.disk {
             row["stamp"] = self.stamp();
             row["modified"] = json!((disk.modified / 1_000_000) as i64);
+        }
+        if let Some(path) = self.other {
+            row[if self.deleted() {
+                "renamedTo"
+            } else {
+                "renamedFrom"
+            }] = json!(path);
         }
         row
     }

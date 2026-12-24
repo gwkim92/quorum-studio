@@ -205,6 +205,55 @@ async fn inspected_since<'a>(root: &Path, base: &str, raw: &'a str) -> Result<Ve
         .collect())
 }
 
+/// Names the two sides of a file that only has another name now. Git lists it
+/// as one that is gone and one that is new. Without an answer from Git they
+/// stay two files.
+async fn renamed<'a>(root: &Path, mut found: Vec<Entry<'a>>) -> Vec<Entry<'a>> {
+    const COMPARED: usize = 200;
+    let gone = |entry: &&Entry<'_>| entry.plain() && entry.deleted() && entry.disk.is_none();
+    let new = |entry: &&Entry<'_>| entry.plain() && entry.untracked() && entry.has_text();
+    let gone: Vec<_> = found.iter().filter(gone).map(|entry| entry.path).collect();
+    let new: Vec<_> = found.iter().filter(new).map(|entry| entry.path).collect();
+    if gone.is_empty() || new.is_empty() || gone.len().max(new.len()) > COMPARED {
+        return found;
+    }
+    let before = [&["ls-tree", "-z", "HEAD", "--"], gone.as_slice()].concat();
+    let now = [&["hash-object", "--"], new.as_slice()].concat();
+    let Ok((before, now)) = tokio::try_join!(git(root, &before), git(root, &now)) else {
+        return found;
+    };
+    let mut before: Vec<_> = before
+        .split_terminator('\0')
+        .filter_map(|row| {
+            let (about, path) = row.split_once('\t')?;
+            Some((about.rsplit(' ').next()?, path))
+        })
+        .collect();
+    let mut now: Vec<_> = now.lines().zip(new).collect();
+    let name = |path: &str| path.rsplit('/').next().map(str::to_owned);
+    // The one with the same name first, if several have this content.
+    for named in [true, false] {
+        before.retain(|(hash, old)| {
+            let same =
+                |(other, new): &(&str, &str)| other == hash && (!named || name(new) == name(old));
+            let old = gone.iter().find(|path| *path == old);
+            let (Some(at), Some(old)) = (now.iter().position(same), old) else {
+                return true;
+            };
+            let (_, new) = now.swap_remove(at);
+            for entry in &mut found {
+                if entry.path == new {
+                    entry.other = Some(old);
+                } else if entry.path == *old {
+                    entry.other = Some(new);
+                }
+            }
+            false
+        });
+    }
+    found
+}
+
 fn worktrees(raw: &str, root: &Path, allowed: &[String]) -> Vec<Value> {
     raw.split("\0\0")
         .filter_map(|record| {
@@ -334,7 +383,8 @@ pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> 
                 .unwrap_or_else(|_| "HEAD".into()),
         )
     })?;
-    let mut result = summary(inspected(root, &raw).await?.into_iter());
+    let found = renamed(root, inspected(root, &raw).await?).await;
+    let mut result = summary(found.into_iter());
     result["isGit"] = json!(true);
     // The rows carry stamps, and a commit takes them back.
     result["stamped"] = json!(true);
@@ -683,6 +733,38 @@ mod tests {
         assert_eq!(told(&again).await.unwrap(), 3);
         // A page that says nothing about it is an older one.
         assert_eq!(told(&json!({"files":first["files"]})).await.unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_file_with_another_name_is_told_apart_from_a_new_one() {
+        let (long, empty) = ("one\ntwo\nthree\n", "");
+        let lab = Lab::new(&[
+            ("lib/coupon.js", long),
+            ("lib/a.js", long),
+            ("lib/none.js", empty),
+            ("lib/other.js", "other\n"),
+        ])
+        .await;
+        for name in ["coupon", "a", "none", "other"] {
+            std::fs::remove_file(lab.project.join(format!("lib/{name}.js"))).unwrap();
+        }
+        lab.write(&[
+            ("src/rules.js", long),
+            ("src/coupon.js", long),
+            ("src/none.js", empty),
+            ("src/other.js", "not the same\n"),
+        ]);
+        let view = status(&lab.project, true, None).await.unwrap();
+        let to = |path: &str| row(&view, path)["renamedTo"].clone();
+        let from = |path: &str| row(&view, path)["renamedFrom"].clone();
+        assert_eq!(to("lib/coupon.js"), "src/coupon.js");
+        assert_eq!(from("src/coupon.js"), "lib/coupon.js");
+        assert_eq!(to("lib/a.js"), "src/rules.js");
+        assert_eq!(from("src/rules.js"), "lib/a.js");
+        for path in ["none", "other"] {
+            assert!(to(&format!("lib/{path}.js")).is_null(), "{path}");
+            assert!(from(&format!("src/{path}.js")).is_null(), "{path}");
+        }
     }
 
     #[tokio::test]
