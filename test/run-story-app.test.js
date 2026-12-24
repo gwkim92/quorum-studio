@@ -41,7 +41,7 @@ function appWith(t, room, extra = {}) {
     ...extra.context,
   };
   runInNewContext(part('const askedWith =', '// 답으로 받은 내용 끝') + part('// 실행을 받았지만 아직 화면에 오지 않은 동안', 'const byId =') + part('const capabilitySettings =', '// 답변 대기 중인 가장 최근 질문 메시지에서만') + part('let entryRetrying', '// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다')
-    + '\nObject.assign(globalThis, { runCards });', context);
+    + '\nObject.assign(globalThis, { runCards, canEnableRetry });', context);
   return { context, calls };
 }
 
@@ -152,6 +152,34 @@ test('켤 권한이 없거나 켤 수 없는 화면에서는 허용 버튼을 �
   tests.run.outcome = heldOutcome({ state: 'unverified', cause: 'permission_tests', actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }] });
   assert.deepEqual(shown(tests), ['accept']);
   assert.match(context.runCardModels().get('a').next, /Mac에서 허용/u);
+});
+
+// 원격 접속으로 공유하는 세션은 이 Mac에서도 권한을 켤 수 없습니다. 카드의 버튼을 눌러도 '권한을 변경하지 않았습니다'로 끝났습니다.
+test('공유하는 세션에는 권한을 켜는 버튼을 두지 않고, 원격 접속을 끄라는 호스트의 안내만 남긴다', t => {
+  const note = '이 세션을 다른 기기와 공유하는 동안에는 일부 버튼이 나타나지 않습니다. Mac에서 원격 접속을 끄면 다시 나타납니다.';
+  const shared = heldRoom(heldTask(), { nativePreflightAvailable: false });
+  shared.run.outcome = heldOutcome({ actions: [], notes: [note] });
+  const { context } = appWith(t, shared);
+  const model = context.runCardModels().get('a');
+  assert.deepEqual([ids(model), model.next, model.notes], [[], '', [note]]);
+  assert.equal(context.canEnableRetry(shared.tasks[0]), false, '작업의 버튼도 같다');
+  context.room = heldRoom(heldTask(), { nativePreflightAvailable: true });
+  assert.deepEqual(ids(context.runCardModels().get('a')), ['enable_retry*', 'resume']);
+});
+
+// 클로가 고치던 실행을 멈춘 뒤 검토를 맡은 코덱스를 세션에서 빼면, 호스트는 클로가 이어가게 해 주는데 카드에는 이어갈 버튼이 없었습니다.
+test('멈춘 담당자만 세션에 남았으면 그 에이전트로 이어가고, 실패한 담당자는 후보에서 뺀다', t => {
+  const agents = (state, enabled, status = 'stopped') => {
+    const outcome = { version: 1, state, cause: 'stopped_user', open: [], notes: [], commits: [], actions: [{ id: 'switch_agent', primary: true }, { id: 'view_changes' }] };
+    const messages = [{ id: 'u', author: 'user', runId: 'a', text: '고쳐줘' }, { id: 'c', author: 'claude', runId: 'a', text: '', failure: { kind: 'stopped' }, interrupted: true }];
+    const { context } = appWith(t, roomOf({ messages, run: { id: 'a', lineageId: 'a', status, coordinator: 'claude', taskIds: [], outcome } }), { context: { enabledAgentIds: () => enabled } });
+    const model = context.runCardModels().get('a');
+    return [ids(model).includes('switch_agent*'), plain(model.agents.map(({ id }) => id))];
+  };
+  for (const state of ['stopped', 'interrupted', 'blocked']) assert.deepEqual(agents(state, ['claude']), [true, ['claude']], state);
+  assert.deepEqual(agents('stopped', ['claude', 'anti']), [true, ['claude', 'anti']]);
+  assert.deepEqual(agents('failed', ['claude'], 'error'), [false, []], '실패한 담당자에게 다시 맡기지 않는다');
+  assert.deepEqual(agents('failed', ['claude', 'anti'], 'error'), [true, ['anti']]);
 });
 
 // F4: 실패한 답변은 카드가 대신하므로 그 까닭을 카드가 말하지 않으면 어디에도 남지 않습니다.
@@ -1365,6 +1393,9 @@ test('명령에만 여는 접근은 서버가 따로 보낸 값으로 명령 밖
   const typed = { kind: 'shell', tool: '실행 중인 프로그램에 입력: npm init\ny[Enter]', command: 'y[Enter]', access: [{ kind: 'input', text: 'npm init' }] };
   assert.equal(show(typed).title, '클로가 실행 중인 프로그램에 입력하려고 합니다', '아래 상자의 글을 새로 실행하는 명령으로 읽지 않게');
   assert.equal(show({ ...typed, command: undefined }).title, '클로가 명령 실행을 요청했습니다', '한 글로 적은 요청은 그 글이 말한다');
+  const once = request => /[^.]* 이번만 허용할 수 있습니다\./u.exec(show({ onceReason: 'local-command', ...request }).text)[0];
+  assert.match(once(typed), /이 입력은 이번만/u, '입력을 명령이라고 부르지 않는다');
+  assert.match(once({ kind: 'shell', tool: 'open -a Safari' }), /이 명령은 이번만/u);
   assert.deepEqual(read({ access: [{ kind: 'input', text: 'npm init' }, { kind: 'network', text: '' }] }).box,
     [only, ['DD', '네트워크 사용'], ['DT', '입력을 받는 프로그램'], ['DD', 'npm init']]);
 

@@ -104,11 +104,11 @@ const undoEffects = { add: '새 파일 · 되돌리면 삭제', delete: '지운 
 const names = files => files.slice(0, 5).map(file => file.path).join(', ') + (files.length > 5 ? ` 외 ${files.length - 5}개` : '');
 
 // 서버가 가진 실행 기록(GET rollback)에서 되돌릴 수 있는 파일을 고릅니다. 에이전트가 바꿨다는 기록이 있는 파일만 미리 골라 둡니다.
-export function undoChoices({ files = [], unrecorded = [], commits = [] }) {
+export function undoChoices({ files = [], unrecorded = [], commits = [], moved = false }) {
   const left = files.filter(file => !file.undone).map(file => ({
     path: file.path, added: file.added, removed: file.removed, label: undoEffects[file.kind] || '', maybeMine: file.maybeMine,
     checked: !file.maybeMine && !file.changedSince, disabled: Boolean(file.changedSince),
-    note: file.changedSince ? '실행이 끝난 뒤 다시 바뀌어 되돌릴 수 없습니다.' : '',
+    note: file.changedSince ? '실행이 끝난 뒤 다시 바뀌어 되돌릴 수 없습니다.' : file.mixed ? '직접 고친 내용도 함께 되돌아갈 수 있습니다.' : '',
   }));
   return {
     title: '되돌릴 파일 고르기',
@@ -120,6 +120,7 @@ export function undoChoices({ files = [], unrecorded = [], commits = [] }) {
     notes: [
       unrecorded.length ? `이전 내용을 저장하지 못해 되돌릴 수 없는 파일: ${names(unrecorded)}` : '',
       commits.length ? `이 실행 중에 생긴 커밋 ${commits.length}개는 그대로 남습니다. 되돌린 내용은 커밋하지 않은 변경이 됩니다.` : '',
+      moved ? '이 실행 뒤에 새 커밋이 생겼거나 브랜치가 바뀌었습니다. 커밋은 그대로 두고 파일만 되돌립니다.' : '',
     ].filter(Boolean),
     verb: count => `파일 ${count}개 되돌리기`,
   };

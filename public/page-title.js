@@ -28,7 +28,7 @@ function endingKey(room) {
 
 // 끝난 실행이 작업에만 까닭을 남겼으면 보류된 작업에서 읽습니다.
 function endingCause({ run, tasks = [] }) {
-  if (run.outcome) return causeInfo(run.outcome, run.refusedRequests);
+  if (run.outcome) return causeInfo(run.outcome, run);
   const held = tasks.find(task => run.taskIds?.includes(task.id) && task.status === 'blocked' && task.blockedReason !== 'dependency');
   const cause = legacyCause({ ...run, blockedNeed: run.blockedNeed || held?.blockedNeed, blockedReason: run.blockedReason || held?.blockedReason });
   return cause === 'unknown' ? null : RUN_CAUSES[cause];

@@ -1131,8 +1131,9 @@ function needsPermission(task) {
   if (window.quorumNativeClassic && (task?.blockedNeed === 'computerUse' || (task?.canRetryHost && settingOn(task)))) return false;
   return Boolean(task?.status === 'blocked' && (task.blockedReason === 'permission' || task.blockedReason === 'tool') && capabilitySettings[task.blockedNeed] && room && !room.demo && room.workspace);
 }
-// 원격 접속에서는 권한을 바꿀 수 없습니다.
-const canEnableRetry = task => !studioPage && needsPermission(task);
+// 원격 접속에서는 권한을 바꿀 수 없습니다. 다른 기기와 공유하는 세션은 이 Mac에서도 원격 접속을 끌 때까지 켤 수 없습니다.
+const permissionsShared = () => room?.nativePreflightAvailable === false;
+const canEnableRetry = task => !studioPage && !permissionsShared() && needsPermission(task);
 const settingOn = task => Object.keys(capabilitySettings[task.blockedNeed] || {}).every(key => room?.[key] === true);
 // 필요한 설정이 이미 켜져 있으면(다른 작업에서 켠 경우) 버튼은 '이어서 진행'만 말합니다.
 const enableLabel = task => (settingOn(task) ? RUN_ACTIONS.resume.label : permissionAction(task.blockedNeed));
@@ -1233,7 +1234,7 @@ function toldReason(run) {
 // 같은 까닭(permission_full)으로 멈춰도 켤 권한이 없는 작업이 있어 작업에 적힌 권한을 봅니다.
 function lockedPermission(run) {
   const task = run.outcome?.cause === 'permission_full' && tasksOf(run).find(needsPermission);
-  return task && !settingOn(task) ? permissionAction(task.blockedNeed) : '';
+  return task && !settingOn(task) && (studioPage || !permissionsShared()) ? permissionAction(task.blockedNeed) : '';
 }
 
 // 답을 받지 못하고 보류된 실행에 남은 질문입니다. 그 뒤에 누가 무엇이든 말했으면 남은 질문이 아닙니다.
@@ -1250,10 +1251,12 @@ function runCardOptions(run) {
     reported: (!run.outcome && reportedCause(room.messages, run)) || toldReason(run),
   };
   if (!current) return shared;
-  const author = room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator;
+  // 실패한 에이전트에게는 다시 맡기지 않습니다. 멈추거나 보류된 담당자는 실패한 것이 아니어서, 함께 하던 에이전트가 세션에서 빠졌으면 직접 이어갑니다.
+  const paused = ['stopped', 'interrupted', 'blocked'].includes(run.outcome?.state);
+  const failed = !paused && (room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator);
   return {
     ...shared, current, asked: openQuestions(run), ...unsettled(run),
-    agents: enabledAgentIds().filter(id => id !== author && !isAgentUnavailable(id) && !isAgentQuotaLimited(id)),
+    agents: enabledAgentIds().filter(id => id !== failed && !isAgentUnavailable(id) && !isAgentQuotaLimited(id)),
     ...(run.outcome ? { enable: lockedPermission(run) } : { actions: legacyActions(run, legacyAbilities(run)) }),
   };
 }
@@ -1711,7 +1714,7 @@ function renderMessageContent(item, entry, body) {
     taskOrder.hidden = !result?.order;
   }
   // 실패한 응답은 받은 내용만 본문에 두고, 까닭은 실행 카드(또는 답변 아래 한 줄)에 한 번만 적습니다.
-  const trouble = replyTrouble(entry, entry.failure && endedRun(entry.runId)?.refusedRequests);
+  const trouble = replyTrouble(entry, entry.failure && endedRun(entry.runId));
   const text = trouble ? trouble.body : isUnreadableYet(entry) ? '' : entry.text || '';
   body.hidden = !text;
   const imageRun = agentIds.includes(entry.author) && !entry.pending && entry.runId && text.includes('[') ? entry.runId : '';
@@ -3053,7 +3056,8 @@ function requestScope(request, line) {
   if (request.onceReason === 'cwd-unknown') parts.push(line('실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.'), 'mcp-permission-why'));
   return [...parts, line(request.rememberable === true ? '‘계속 허용’은 똑같은 명령에만 적용됩니다.'
     : request.commandUnknown === true ? '실행할 명령을 확인하지 못해 이번만 허용할 수 있습니다.'
-      : onceHints[request.onceReason] || '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.')];
+      : request.onceReason === 'local-command' && opens?.some(takesInput) ? '이 입력은 이번만 허용할 수 있습니다.'
+        : onceHints[request.onceReason] || '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.')];
 }
 
 // 마지막 선택이 기본 동작입니다. 서버가 도구를 확실히 구분한 요청에만 계속 허용을 보이고, 앱 사용과 이름 없는 도구는 이번만 허용합니다.
@@ -3464,6 +3468,7 @@ function renderTask(force = false, live = false) {
     statusText($('task-worktree-status'), `작업 사본: ${shortPath(task.worktree)}`);
     $('task-worktree-merge').disabled = running() || sending || taskRetrying;
     $('task-worktree-remove').disabled = running() || sending || taskRetrying;
+    $('task-worktree-remove').hidden = studioPage;
   }
   statusText($('task-draft-label'), assignedName(task) + '에게 이어서 지시');
   renderTaskRecovery('', task);
@@ -5556,7 +5561,8 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     const { runId } = await api(route(roomId) + '/message', {
       text: outgoingText,
       mode,
-      ...(inRoom && !taskId && mode === 'auto' && {
+      // 고른 작업은 이 Mac의 화면만 알립니다. 짝지은 기기의 글에 함께 있으면 글까지 거절됩니다.
+      ...(inRoom && !taskId && mode === 'auto' && !studioPage && {
         planSelection: inlinePlanSelection(room?.plan, inlinePlanId, inlinePlanDrafts),
       }),
       ...(preset && { preset }),
@@ -7457,11 +7463,12 @@ $('task-worktree-merge')?.addEventListener('click', async () => {
       statusText(statusEl, reason);
       return;
     }
-    const agreed = agreeToMerge(status, '병합하고 작업 사본을 정리할까요?');
+    // 짝지은 기기에서는 병합만 할 수 있습니다. 작업 사본을 지우는 일까지 요청하면 병합도 거절됩니다.
+    const agreed = agreeToMerge(status, studioPage ? '병합할까요?' : '병합하고 작업 사본을 정리할까요?');
     if (!agreed) {
       return;
     }
-    const out = await api(route() + '/worktree-merge', { worktree: task.worktree, cleanup: true, ...agreed });
+    const out = await api(route() + '/worktree-merge', { worktree: task.worktree, cleanup: studioPage ? undefined : true, ...agreed });
     takeRoom(out.room);
     await fetchGitInfo(room.id);
     render();

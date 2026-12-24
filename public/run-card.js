@@ -51,12 +51,12 @@ function legacyOutcome(run, reported) {
 }
 
 // 실패하거나 보류된 답변 하나의 상태와 까닭입니다. 본문(받은 내용)과 오류 문구도 나눠 돌려줍니다. 문제가 없으면 null입니다.
-// refused는 그 답변의 실행이 허용하지 않은 요청입니다.
-export function replyTrouble(entry, refused) {
+// run은 그 답변의 실행입니다. 다른 에이전트가 거절당한 요청은 이 답변의 까닭이 아닙니다.
+export function replyTrouble(entry, run) {
   if (entry.pending || !(entry.failure || heldReply(entry))) return null;
   const { body, notice } = splitFailureText(entry);
   const code = entry.failure?.code || /\(([A-Z_]+)\)\s*$/u.exec(notice)?.[1];
-  const cause = causeInfo(entry.failure, refused?.filter(({ agent }) => agent === entry.author)) || RUN_CAUSES[legacyCause({ ...entry, error: code })];
+  const cause = causeInfo(entry.failure, { ...run, refusedRequests: run?.refusedRequests?.filter(({ agent }) => agent === entry.author) }) || RUN_CAUSES[legacyCause({ ...entry, error: code })];
   const state = entry.interrupted && !entry.error ? 'stopped' : heldReply(entry) || isBlockedFailure(entry) ? 'blocked' : 'failed';
   const text = notice.replace(/\s*\([A-Z_]+\)\s*$/u, '');
   return { state, body: isCutReport(body) ? '' : body, title: cause === RUN_CAUSES.unknown && text ? text : cause.title };
@@ -223,17 +223,25 @@ export function openList({ outcome, request } = {}) {
 // 이어갈 버튼이 없는데 이어서 진행하라고 하거나, 바뀐 파일이 없는데 바뀐 내용을 확인하라고 하면 할 수 없는 일을 시키게 됩니다.
 const goingOn = new Set(['resume', 'retry_review', 'fix_findings', 'switch_agent', 'allow_tests_retry', 'enable_retry', 'merge_retry', 'restore_copy']);
 const macPermission = '권한은 Quorum을 실행 중인 Mac에서 허용하세요.';
-function nextText(cause, { state, resetAt }, list, files, { autoResume, remote }) {
+const macTools = 'MCP 도구는 Quorum을 실행 중인 Mac에서 연결하세요.';
+// 이어서 진행하는 실행에는 새로 고른 도구가 연결되지 않습니다.
+const toolsHelp = 'MCP 도구가 필요하면 설정의 연결(MCP)에서 고른 뒤 /work로 요청하세요.';
+// 다른 기기와 공유하는 동안 호스트가 버튼을 빼면 outcome.notes에 이 말과 함께 원격 접속을 끄면 다시 나타난다고 적어 보냅니다.
+const sharedNote = '다른 기기와 공유하는 동안';
+function nextText(cause, { state, resetAt }, list, files, { autoResume, remote, shared }) {
   if (!cause || !cause.always && list.some(({ primary }) => primary)) return '';
   if (remote && [RUN_CAUSES.permission_tests, RUN_CAUSES.permission_full].includes(cause)) return macPermission;
+  if (cause === PAGE_CAUSES.commit_left) return !list.some(({ id }) => id === 'commit') && list.some(({ id }) => id === 'accept') ? cause.next : '';
   // 한도가 풀리면 스스로 이어가므로 할 일이 없습니다. 이미 풀렸으면 바로 이어갈 수 있습니다.
   if (cause === RUN_CAUSES.quota && autoResume) return '';
   const { next, again } = cause === RUN_CAUSES.quota && Date.parse(resetAt) <= Date.now() ? RUN_CAUSES.unanswered : cause;
   const canGoOn = list.some(({ id }) => goingOn.has(id));
-  if (next === lookText) return files ? lookText : canGoOn ? '' : RUN_CAUSES.unknown.again;
+  if (next === lookText) return files ? lookText : canGoOn || shared ? '' : RUN_CAUSES.unknown.again;
   if (canGoOn || !again) return next;
   // 일은 끝났고 확인만 남았으면 처음부터 다시 시키지 않습니다.
-  return state === 'unverified' && files ? lookText : again;
+  if (state === 'unverified' && files) return lookText;
+  // 빠진 버튼을 되찾으면 이어갈 수 있습니다. 요청을 다시 보내면 처음부터 다시 합니다.
+  return shared && !cause.always ? '' : again;
 }
 const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 
@@ -256,11 +264,12 @@ export function runCard(run, { current = false, actions, committable = true, age
   const refused = run.refusedRequests || [];
   // 켜야 할 권한(enable)이 따로 있으면 그 권한이 까닭입니다.
   const cause = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? PAGE_CAUSES.question
-    : causeInfo({ cause: outcome.cause, state }, enable ? [] : refused);
-  // 답을 받아야 이어지는 실행의 물음입니다. 사용자가 할 일이므로 다른 안내보다 크게 보입니다.
-  const ask = cause === PAGE_CAUSES.question ? asked : current && cause === RUN_CAUSES.user_action && outcome.detail ? [outcome.detail] : [];
+    : causeInfo({ cause: outcome.cause, state }, enable ? { status: run.status } : run);
+  // 답을 받거나 커밋해야 끝나는 실행의 안내입니다. 사용자가 할 일이므로 다른 안내보다 크게 보입니다.
+  const waits = current && [RUN_CAUSES.user_action, PAGE_CAUSES.commit_left].includes(cause);
+  const ask = cause === PAGE_CAUSES.question ? asked : waits && outcome.detail ? [outcome.detail] : [];
   const refusedItems = refused.map(({ request, text }) => ({ label: text, evidence: '', command: request })).filter(item => item.label);
-  const stuck = cause === PAGE_CAUSES.request_closed;
+  const stuck = [PAGE_CAUSES.request_closed, PAGE_CAUSES.tool_missing].includes(cause);
   // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
   const reasons = [outcome.detail, outcome.cause === 'unknown' ? reported : ''];
   const open = [...(stuck ? refusedItems : []), ...openList(run)];
@@ -269,11 +278,13 @@ export function runCard(run, { current = false, actions, committable = true, age
   // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
   const { label: testsLabel, effect } = RUN_ACTIONS.allow_tests_retry;
   const lasting = list.some(({ label }) => label === testsLabel) ? effect : '';
-  const advice = current ? nextText(cause, { state, resetAt: outcome.resetAt }, list, files, { autoResume, remote }) || kept : '';
+  const connect = current && cause === PAGE_CAUSES.tool_missing ? (remote ? macTools : toolsHelp) : '';
+  const shared = told.some(text => text.includes(sharedNote));
+  const advice = current ? nextText(cause, { state, resetAt: outcome.resetAt }, list, files, { autoResume, remote, shared }) || kept : '';
   return {
     runId: run.id, state, boxed: current && needsUser(state), busy, title,
     ask, detail: open.length || ask.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',
-    next: [advice, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
+    next: [advice, connect, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
     open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
     notes: [

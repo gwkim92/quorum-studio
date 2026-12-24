@@ -99,7 +99,11 @@ test('알림 한 줄은 결과 카드와 같은 까닭을 말하고, 남은 항�
   assert.equal(body(outcome('unverified', { cause: 'report_incomplete', open: [{ label: '요청한 작업' }] })), '검토 보고가 완전하지 않습니다.', '카드에 없는 항목은 세지 않는다');
   assert.match(body({ status: 'error', outcome: { state: 'failed', cause: 'quota', resetAt: new Date(Date.now() + 3 * 3600_000).toISOString() } }), /^사용 한도에 도달했습니다\. .+에 한도가 풀립니다\.$/u);
   assert.equal(body({ status: 'error', error: 'LOGIN_REQUIRED' }), '로그인이 만료됐습니다.');
+  assert.equal(body(outcome('blocked', { cause: 'user_action', detail: '요청한 커밋이 남았습니다.' })), '직접 하실 일이 있습니다.', '커밋만 남은 실행은 답을 청하지 않는다');
+  assert.equal(body({ ...outcome('blocked', { cause: 'user_action' }), status: 'blocked' }), '답변이나 조치가 필요합니다.');
   assert.equal(body({ ...outcome('failed', { cause: 'permission_full' }), refusedRequests: [{ reason: 'forbidden' }] }), '허용할 수 없는 요청이 있어 멈췄습니다.');
+  assert.equal(body({ ...outcome('failed', { cause: 'permission_full' }), refusedRequests: [{ agent: 'anti', reason: 'outside' }] }), '허용할 수 없는 요청이 있어 멈췄습니다.');
+  assert.equal(body({ ...outcome('failed', { cause: 'permission_full' }), refusedRequests: [{ agent: 'codex', reason: 'connector' }] }), '연결하지 않은 도구가 필요해 멈췄습니다.');
   assert.doesNotMatch(body({ status: 'error', error: 'NEW_CODE' }), /[A-Z_]{4,}/u, '모르는 오류의 코드는 적지 않는다');
 });
 
