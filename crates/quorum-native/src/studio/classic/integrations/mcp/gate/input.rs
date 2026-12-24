@@ -68,7 +68,7 @@ pub(super) fn shown(command: &str) -> String {
     typed_text(command).map_or_else(|| spelled_out(command), |text| read(&text))
 }
 
-/// The whole request in words.
+/// Such a request in words, for the record of one that nobody was asked about.
 pub(crate) fn typed_request(command: &str, program: Option<&str>) -> Request {
     Request {
         access: vec![into(program)],

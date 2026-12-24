@@ -143,6 +143,10 @@ impl Place {
         [Path::new(&self.path), &self.target]
     }
 
+    fn lies_in(&self, root: Option<&Path>) -> bool {
+        root.is_some_and(|root| self.target.starts_with(root))
+    }
+
     fn named(&self) -> String {
         spelled_out(&self.path)
     }
@@ -280,11 +284,7 @@ impl Extra {
 
     fn leaves(&self, root: &Path) -> bool {
         let root = root.canonicalize().ok();
-        let inside = |place: &Place| {
-            root.as_ref()
-                .is_some_and(|root| place.target.starts_with(root))
-        };
-        !self.places().all(inside)
+        !self.places().all(|place| place.lies_in(root.as_deref()))
     }
 
     /// Whether this would open a place that the turn hides. The folder of the
@@ -316,16 +316,24 @@ impl Extra {
         self.changes_settings().then_some(Once::Local)
     }
 
-    /// Everything that a card has to name.
-    pub(super) fn opens(&self) -> Vec<Access> {
-        self.listed(Place::named)
+    /// Everything that a card has to name, the widest first: places outside of
+    /// the folder before those in it, and a folder before what lies below it.
+    pub(super) fn opens(&self, root: &Path) -> Vec<Access> {
+        self.listed(root, Place::named)
     }
 
-    fn listed(&self, name: fn(&Place) -> String) -> Vec<Access> {
+    fn listed(&self, root: &Path, name: fn(&Place) -> String) -> Vec<Access> {
+        let root = root.canonicalize().ok();
+        let write = self.write.iter().map(|p| (p, Access::Write(name(p))));
+        let read = self.read.iter().map(|p| (p, Access::Read(name(p))));
+        let mut places: Vec<_> = write.chain(read).collect();
+        places.sort_by_key(|(place, _)| {
+            let depth = place.target.components().count();
+            (place.lies_in(root.as_deref()), depth)
+        });
         let network = self.network.then_some(Access::Network);
-        let read = self.read.iter().map(|place| Access::Read(name(place)));
-        let write = self.write.iter().map(|place| Access::Write(name(place)));
-        network.into_iter().chain(read).chain(write).collect()
+        let places = places.into_iter().map(|(_, access)| access);
+        network.into_iter().chain(places).collect()
     }
 
     /// The form in which Codex sends it, and the places at this moment.
@@ -349,12 +357,12 @@ fn holds(places: &[Place], asked: &Place) -> bool {
 
 /// A refused request for the record, with what it asked for on top of the
 /// sandbox. Only one that names a link gets to know the real place.
-pub(super) fn refused(mut request: Request, access: &Value, why: Refusal) -> Request {
+pub(super) fn refused(mut request: Request, access: &Value, why: Refusal, root: &Path) -> Request {
     match Extra::parse(access) {
         Some(extra) if why == Refusal::Linked => {
-            request.access.extend(extra.listed(Place::resolved));
+            request.access.extend(extra.listed(root, Place::resolved));
         }
-        Some(extra) => request.access.extend(extra.opens()),
+        Some(extra) => request.access.extend(extra.opens(root)),
         None => request.access.push(Access::Unknown),
     }
     request
@@ -597,12 +605,12 @@ mod tests {
                 {"path":path("/a"),"access":"read"},{"path":path("/c"),"access":"write"}]}}))
         .unwrap();
         assert_eq!(
-            full.opens(),
+            full.opens(Path::new("/")),
             [
                 Access::Network,
-                Access::Read("/a".into()),
                 Access::Write("/b".into()),
                 Access::Write("/c".into()),
+                Access::Read("/a".into()),
             ]
         );
         assert_eq!(Extra::load(&full.store()), Some(full));
@@ -630,7 +638,7 @@ mod tests {
         let path = "/a/\u{202e}b\u{200b}";
         let extra = asked("write", Path::new(path)).unwrap();
         assert_eq!(
-            extra.opens(),
+            extra.opens(Path::new("/")),
             [Access::Write("/a/\\u{202e}b\\u{200b}".into())]
         );
         assert_eq!(extra.store()["access"]["fileSystem"]["write"][0], path);
@@ -663,9 +671,9 @@ mod tests {
         let first = asked("read", &new).unwrap();
         assert!(first.follows_link());
         let raw = json!({"fileSystem":{"read":[new]}});
-        let told = |why| refused("ls".into(), &raw, why).access;
+        let told = |why| refused("ls".into(), &raw, why, &root).access;
         let named = [Access::Read(new.display().to_string())];
-        assert_eq!(first.opens(), named);
+        assert_eq!(first.opens(&root), named);
         assert_eq!(told(Refusal::Hidden), named);
         let real = format!("{}(실제 위치: {}/new)", new.display(), one.display());
         assert_eq!(told(Refusal::Linked), [Access::Read(real)]);

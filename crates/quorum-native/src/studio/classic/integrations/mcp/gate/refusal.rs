@@ -24,6 +24,7 @@ pub(crate) enum Refusal {
     ReadOnly,
     Lookup,
     ExtraAccess,
+    TooMany,
     Question,
     Connector,
     Unreadable,
@@ -70,6 +71,10 @@ impl Refusal {
             Self::ExtraAccess => (
                 "extra_access",
                 "명령별로 확인할 수 없는 접근 권한이라 허용하지 않습니다.",
+            ),
+            Self::TooMany => (
+                "too_many",
+                "한 번에 요청한 접근이 너무 많아 확인할 수 없습니다. 네트워크와 위치를 합쳐 8개 이하로 나누어 요청하세요.",
             ),
             Self::Question => (
                 "question",

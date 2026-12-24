@@ -216,6 +216,7 @@ fn lifted(s: &Studio, room: &Value, step: &Value, row: &Value, access: (bool, bo
                 Refusal::Outside,
                 Refusal::FileOutside,
                 Refusal::ExtraAccess,
+                Refusal::TooMany,
                 Refusal::Linked,
                 Refusal::Moved,
             ]) =>
@@ -296,14 +297,16 @@ impl Gate {
     }
 
     /// The stored request as it can be shown for the second time. None if a
-    /// name in it leads to another place by now, or to one that is hidden.
+    /// name in it leads to another place by now, or to one that is hidden, or
+    /// if it opens more than a card names.
     fn again<'a>(&self, held: &'a Value) -> Option<Ask<'a>> {
         let ask = Ask {
             extra: Extra::load(&held["extra"])?,
             dir: self.stored_dir(&held["dir"])?,
             ..words(held)?
         };
-        (!self.hides(&ask.extra)).then(|| ask.within(&self.cwd))
+        let ask = ask.within(&self.cwd);
+        (!self.hides(&ask.extra) && !ask.opens_too_much()).then_some(ask)
     }
 
     fn stored_dir(&self, stored: &Value) -> Option<RunDir> {

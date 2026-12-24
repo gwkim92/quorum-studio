@@ -13,6 +13,8 @@ const ONLY: &str = "이 명령에만 허용";
 /// How the lines of the host begin, in such a text and on the screen.
 const TITLES: [&str; 3] = [ONLY, INPUT, "입력을 받는 프로그램"];
 const MARK: &str = "(에이전트가 쓴 글) ";
+/// As much as a person reads before a click. `Refusal::TooMany` names it.
+pub(super) const MOST: usize = 8;
 /// Each of them can begin a new line on the screen.
 const LINE_ENDS: [char; 7] = [
     '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',

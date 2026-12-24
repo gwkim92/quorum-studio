@@ -26,7 +26,7 @@ pub(crate) use held::{earlier_requests, offer_held, unanswered};
 pub(crate) use input::typed_request;
 use quorum_process::child::watchdog::TurnWatch;
 pub(crate) use refusal::Refusal;
-use request::{Access, Request};
+use request::{Access, MOST, Request};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -103,6 +103,8 @@ struct Ask<'a> {
     /// The command that has started the program which gets a typed text.
     program: Option<&'a str>,
     extra: Extra,
+    /// What the card names beside the words of the agent.
+    access: Vec<Access>,
     why: Option<&'a str>,
     /// The command it is for, and what an answer for this run alone is worth.
     check: Option<&'a str>,
@@ -128,6 +130,7 @@ impl<'a> Ask<'a> {
             tool,
             program: None,
             extra: Extra::default(),
+            access: Vec::new(),
             why: None,
             check: None,
             checks: Vec::new(),
@@ -136,13 +139,24 @@ impl<'a> Ask<'a> {
             once: (!lasting).then_some(Once::Local),
         }
     }
-    /// Whether an answer about this command can be kept for the room.
+    /// What a card in this folder has to name, and whether an answer about
+    /// this command can be kept for the room.
     fn within(mut self, root: &Path) -> Self {
-        if matches!(self.kind, Kind::Shell | Kind::Daemon) {
-            let reason = Once::reason(self.tool, &self.dir, root);
-            self.once = reason.or_else(|| self.extra.once(root));
-        }
+        let program = (self.kind == Kind::Input).then(|| input::into(self.program));
+        self.access = program.into_iter().chain(self.extra.opens(root)).collect();
+        let command = match self.kind {
+            Kind::Shell | Kind::Daemon => Once::reason(self.tool, &self.dir, root),
+            _ => self.once.take(),
+        };
+        self.once = match (command, self.extra.once(root)) {
+            // Of these reasons the place is the one that the user has to know.
+            (Some(Once::Joined | Once::Local), Some(Once::Outside)) => Some(Once::Outside),
+            (command, access) => command.or(access),
+        };
         self
+    }
+    fn opens_too_much(&self) -> bool {
+        self.access.len() > MOST
     }
     /// Whether the answer to `shown` answers this as well: every name leads to
     /// the same place, and nothing got stricter.
@@ -164,12 +178,13 @@ impl<'a> Ask<'a> {
     }
     /// The words of the agent, and what they would open or where they go.
     fn request(&self) -> Request {
-        let mut request = match self.kind {
-            Kind::Input => typed_request(self.tool, self.program),
-            _ => self.tool.into(),
-        };
-        request.access.extend(self.extra.opens());
-        request
+        Request {
+            access: self.access.clone(),
+            words: match self.kind {
+                Kind::Input => input::shown(self.tool),
+                _ => self.tool.into(),
+            },
+        }
     }
     /// The same request as a line for the activity record. Of the commands
     /// that were carried out it only names the known checks.
@@ -565,7 +580,11 @@ impl Gate {
             dir,
             ..Ask::new(ask.kind, ask.server, ask.tool)
         };
-        Ok(ask.within(&self.cwd))
+        let ask = ask.within(&self.cwd);
+        if ask.opens_too_much() {
+            return Err(Refusal::TooMany);
+        }
+        Ok(ask)
     }
 
     pub(crate) fn validate_server(&self, server: &str) -> Result<()> {
@@ -608,7 +627,7 @@ impl Gate {
         access: &Value,
         why: Refusal,
     ) -> String {
-        let request = command::refused(request, access, why);
+        let request = command::refused(request, access, why, &self.cwd);
         self.record(kind, &request, why);
         refusal::explained(&request, why)
     }

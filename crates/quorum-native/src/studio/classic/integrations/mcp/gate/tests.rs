@@ -1199,3 +1199,114 @@ async fn a_card_names_the_program_apart_from_the_text_that_it_gets() {
     assert_eq!(card["tool"], record);
     assert!(!record.starts_with("실행 중인"), "{record}");
 }
+
+/// Network, three places outside of the folder and four in it, in an order
+/// that puts the narrow ones first.
+fn eight_things(root: &Path, other: &Path) -> Value {
+    json!({"network":{"enabled":true},"fileSystem":{
+        "read":[root.join("a/b"), other.join("x/y")],
+        "write":[root.join("a/b/c"), root.join("a"), other.join("x/y/z"), other.join("x"),
+            root.join("a/b")]}})
+}
+
+#[tokio::test]
+async fn a_card_names_the_widest_access_first_and_no_more_than_eight() {
+    let (dir, mut gate) = asking();
+    gate.close(Vec::new());
+    let raw = json!({"cwd":gate.cwd});
+    let command = "npm run build && npm run pack";
+    let other = dir.path().canonicalize().unwrap().join("other");
+    let mut access = eight_things(&gate.cwd, &other);
+    let run = gate.command(&raw, command, &access);
+    let (card, record) = refused_card(&gate, run).await;
+    let wanted = [
+        ("write", other.join("x")),
+        ("read", other.join("x/y")),
+        ("write", other.join("x/y/z")),
+        ("write", gate.cwd.join("a")),
+        ("write", gate.cwd.join("a/b")),
+        ("read", gate.cwd.join("a/b")),
+        ("write", gate.cwd.join("a/b/c")),
+    ];
+    let named = card["access"].as_array().unwrap();
+    assert_eq!(named[0], json!({"kind":"network","text":""}));
+    let wanted = wanted.map(|(kind, path)| json!({"kind":kind,"text":path}));
+    assert_eq!(named[1..], wanted);
+    assert!(record.starts_with("이 명령에만 허용: 네트워크 사용, "));
+
+    // One more, and nobody is asked.
+    let more = access["fileSystem"]["read"].as_array_mut().unwrap();
+    more.push(json!(gate.cwd.join("b")));
+    for command in [command, INSTALL] {
+        let run = gate.test_command(&raw, command, &access);
+        let refused = timeout(Duration::from_secs(2), run).await;
+        let refused = refused.expect("a card was opened").unwrap().unwrap();
+        assert_eq!(refused.code(), "too_many");
+        assert!(refused.cause().contains('8'), "{}", refused.cause());
+    }
+    let told = gate.refused_command("shell", command.into(), &access, Refusal::ExtraAccess);
+    assert!(told.contains(command), "{told}");
+}
+
+#[tokio::test]
+async fn a_place_outside_of_the_folder_is_named_as_the_reason_also_for_joined_commands() {
+    let (dir, mut gate) = asking();
+    gate.close(Vec::new());
+    let raw = json!({"cwd":gate.cwd});
+    let other = dir.path().canonicalize().unwrap().join("other");
+    let joined = "npm run build && npm run pack";
+    for (command, path, reason) in [
+        (INSTALL, &other, json!("outside")),
+        (joined, &other, json!("outside")),
+        ("npm test > log.txt", &other, json!("outside")),
+        // The screen has a sentence for these without a reason.
+        (joined, &gate.cwd.join("dist"), Value::Null),
+        (
+            "npm test > log.txt",
+            &gate.cwd.join("dist"),
+            json!("local-command"),
+        ),
+    ] {
+        let access = place("write", path);
+        let (card, _) = refused_card(&gate, gate.command(&raw, command, &access)).await;
+        assert_eq!(card["onceReason"], reason, "{command}");
+        assert_eq!(card["rememberable"], false);
+    }
+    // A command that runs elsewhere has to show that folder.
+    let raw = json!({"cwd":gate.cwd.join("web")});
+    std::fs::create_dir(gate.cwd.join("web")).unwrap();
+    let access = place("write", &other);
+    let (card, _) = refused_card(&gate, gate.command(&raw, joined, &access)).await;
+    assert_eq!(card["onceReason"], "cwd-other");
+    // The text for a running program.
+    let typed = "write_stdin --session-id 5 'y\n'";
+    let raw = json!({"cwd":gate.cwd});
+    let run = gate.input(&raw, typed, &access, Some("npm init"));
+    let (card, _) = refused_card(&gate, run).await;
+    assert_eq!(card["onceReason"], "outside");
+    let kinds = card["access"].as_array().unwrap().iter();
+    let kinds: Vec<_> = kinds.map(|entry| entry["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["input", "write"]);
+}
+
+#[tokio::test]
+async fn a_stored_request_for_more_than_a_card_can_name_is_not_shown_again() {
+    let (dir, mut gate) = asking();
+    gate.limit = Duration::from_millis(30);
+    gate.close(Vec::new());
+    let raw = json!({"command":INSTALL,"cwd":gate.cwd});
+    let run = gate.test_command(&raw, INSTALL, &network()).await;
+    assert_eq!(run, Err("TASK_BLOCKED"));
+    let gate = gate.test_retry();
+    // An earlier version kept lists of every length.
+    let mut access = eight_things(&gate.cwd, &dir.path().canonicalize().unwrap().join("other"));
+    let more = access["fileSystem"]["read"].as_array_mut().unwrap();
+    more.push(json!(gate.cwd.join("b")));
+    let stored = Extra::parse(&access).unwrap().store();
+    gate.test_change(|room| {
+        room["nativeRun"]["steps"][0]["heldRequest"]["extra"] = stored;
+    });
+    assert_eq!(gate.test_offer(|| ()).await, None);
+    let notes = gate.test_notes((false, false));
+    assert!(notes.contains("다시 요청하세요"), "{notes}");
+}
