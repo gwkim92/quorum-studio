@@ -13,7 +13,7 @@ use crate::{
     Result,
     studio::{
         Shared, Studio,
-        classic::{Call, accounts, rooms, silence, workflow},
+        classic::{Call, accounts, integrations::spell_out, rooms, silence, workflow},
         find, now, uuid,
     },
 };
@@ -929,6 +929,7 @@ impl Gate {
         if ask.again {
             card["again"] = json!(true);
         }
+        spell_out(&mut card);
         accounts::notify_approval(room(&s, &self.room)?);
         // A conflict fallback cannot cross an interactive decision. Keep only
         // a revision marker, never the prompt, credentials or an approval.
