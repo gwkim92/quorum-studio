@@ -283,6 +283,10 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
             .collect();
     }
     let quote = quote.or(below.and_then(|below| below.quote));
+    // A value can begin with a backslash. In a text in quotes it ends the line.
+    if quote.is_none() && at.rest().starts_with('\\') && !below::is_quoted(front) {
+        at.skip(&['\\']);
+    }
     let length = at.length(quote, slashes);
     let value = Value {
         at,

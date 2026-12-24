@@ -36,6 +36,7 @@ fn holds_real_one(text: &str) -> bool {
     private_key::is_named(text)
         || login::in_addresses(text).next().is_some()
         || login::real_in_options(text).next().is_some()
+        || login::real_in_short_addresses(text).next().is_some()
         || words(text).any(real)
         || shown::assigns(text)
 }

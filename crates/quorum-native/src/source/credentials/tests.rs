@@ -413,6 +413,19 @@ fn a_login_keeps_only_a_plain_name() {
             "curl -uapp:hunter https://h",
             "curl -uapp:[redacted] https://h",
         ),
+        (
+            "curl -X POST -u\"app:hunter\" https://h",
+            "curl -X POST -u\"app:[redacted]\" https://h",
+        ),
+        (
+            "curl -unix-socket x -u'app:hunter' https://h",
+            "curl -unix-socket x -u'app:[redacted]' https://h",
+        ),
+        (
+            "curl \\\n  -uapp:hunter \\\n  https://h",
+            "curl \\\n  -uapp:[redacted] \\\n  https://h",
+        ),
+        ("sort -uk1:2 a.txt", "sort -uk1:2 a.txt"),
         // A mail address can be the user.
         (
             "https://kim@shop.example:hunter@db/a",
@@ -440,11 +453,86 @@ fn a_login_keeps_only_a_plain_name() {
             r#"{"url":"https:\/\/app:hunter@db\/a"}"#,
             r#"{"url":"https:\/\/app:[redacted]@db\/a"}"#,
         ),
+        (
+            "curl app:hunter@db.example/a",
+            "curl app:[redacted]@db.example/a",
+        ),
+        (
+            "wget app:hunter@db.example:8443",
+            "wget app:[redacted]@db.example:8443",
+        ),
+        ("mailto:kim@shop.example", "mailto:kim@shop.example"),
+        ("npm:react@18.2.0/a.js", "npm:react@18.2.0/a.js"),
+        (
+            "git clone git@github.com:owner/repo.git",
+            "git clone git@github.com:owner/repo.git",
+        ),
         // A table
         ("| password | hunter2x |", "| password | [redacted] |"),
         ("| password | string |", "| password | string |"),
     ] {
         assert_eq!(hide_values(text), shown);
+    }
+}
+
+#[test]
+fn a_login_is_found_wherever_it_is_hidden() {
+    let password = ["k7Q", "x2Vn", "9Lp4"].concat();
+    let forms = |login: &str, host: &str| {
+        [
+            format!("curl -u {login} https://{host}/a"),
+            format!("curl -u{login} https://{host}/a"),
+            format!("curl -u\"{login}\" https://{host}/a"),
+            format!("curl -u'{login}' https://{host}/a"),
+            format!("curl -s -unix x -u{login} https://{host}/a"),
+            format!("curl \\\n -u{login} \\\n https://{host}/a"),
+            format!("curl --user={login} https://{host}/a"),
+            format!("curl --proxy-user \"{login}\" https://{host}/a"),
+            format!("git clone {login}@{host}/a"),
+            format!("fetch('//{login}@{host}/a')"),
+            format!("db = \"{login}@tcp({host}:3306)/shop\""),
+        ]
+    };
+    for text in forms(&format!("app:{password}"), "api.example.com") {
+        assert!(contains_credential(&text), "{text}");
+        assert!(!hide_values(&text).contains(&password), "{text}");
+    }
+    // The way to this computer, a group, and a word for a password
+    for text in [
+        &forms("app:opensesame", "api.example.com")[..],
+        &forms(&format!("app:{password}"), "localhost")[..],
+        &["docker run -u1000:1000 app".to_owned()],
+        &["mailto:kim1992x@shop.example".to_owned()],
+        &["pkg:npm/app2@registry.example/a".to_owned()],
+    ]
+    .concat()
+    {
+        assert!(!contains_credential(&text), "{text}");
+    }
+}
+
+#[test]
+fn a_backslash_can_be_the_first_sign_of_a_value() {
+    let password = ["3wK", "9pLm", "2xQ"].concat();
+    for first in ["n", "r", "t", "k"] {
+        for text in [
+            format!("DB_PASSWORD=\\{first}{password}"),
+            format!("export DB_PASSWORD=\\{first}{password}\nnext"),
+            format!("password: \\{first}{password}"),
+            format!("it's old\nDB_PASSWORD=\\{first}{password}"),
+        ] {
+            assert!(contains_credential(&text), "{text}");
+            assert!(!hide_values(&text).contains(&password), "{text}");
+        }
+    }
+    // In a text in quotes these two signs end the line.
+    for text in [
+        "{\"text\":\"API_KEY=\\nBUILD_ID=9f86d081884c7d65\"}",
+        "{\"a\":\"{\\\"text\\\":\\\"API_KEY=\\\\nBUILD_ID=9f86d081884c7d65\\\"}\"}",
+        "print('API_KEY=\\r\\nBUILD_ID=9f86d081884c7d65')",
+    ] {
+        assert!(!contains_credential(text), "{text}");
+        assert_eq!(hide_values(text), text);
     }
 }
 

@@ -30,8 +30,18 @@ pub(super) fn in_addresses(text: &str) -> impl Iterator<Item = Range<usize>> + '
     })
 }
 
-/// `//user:password@host` and `user:password@tcp(host)`
+/// `//user:password@host`, `user:password@host.example/path` and
+/// `user:password@tcp(host)`
 pub(super) fn in_short_addresses(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    short_addresses(text).filter_map(hidden)
+}
+
+/// The same with a password that looks real, and not for this computer
+pub(super) fn real_in_short_addresses(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    short_addresses(text).filter_map(|login| real(text, login))
+}
+
+fn short_addresses(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let without_scheme = text.match_indices("//").filter_map(|(at, sign)| {
         let start = at + sign.len();
         let place = reach(&text[start..]);
@@ -39,17 +49,38 @@ pub(super) fn in_short_addresses(text: &str) -> impl Iterator<Item = Range<usize
         let named = text[..at].ends_with(':');
         (!named).then_some((start, &place[..place.rfind('@')?]))
     });
-    let signs = ["@tcp(", "@udp(", "@unix("].into_iter();
-    let to_host = signs.flat_map(|sign| text.match_indices(sign));
-    let to_host = to_host.map(|(at, _)| {
+    let to_host = text.match_indices('@').filter_map(|(at, sign)| {
+        if !is_host(reach(&text[at + sign.len()..])) {
+            return None;
+        }
         let line = below::start_of_line(&text[..at]).unwrap_or_default();
         let login = line.rsplit(ends_address).next().unwrap_or_default();
-        (at - login.len(), login)
+        // An address with a scheme or a path in front of the name
+        (!login.contains('/')).then_some((at - login.len(), login))
     });
-    without_scheme.chain(to_host).filter_map(|(start, login)| {
-        let (user, password) = login.split_once(':')?;
-        secret(user, Some(password)).map(|part| start + part.start..start + part.end)
-    })
+    without_scheme.chain(to_host)
+}
+
+/// `tcp(`, or the name of a computer with a port or a path behind it. Without
+/// them it can be a mail address.
+fn is_host(text: &str) -> bool {
+    if ["tcp(", "udp(", "unix("]
+        .iter()
+        .any(|sign| text.starts_with(sign))
+    {
+        return true;
+    }
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+    let (name, rest) = text.split_at(text.find(|c| !part(c)).unwrap_or(text.len()));
+    let domain = name.rsplit_once('.').map(|(_, domain)| domain);
+    let domain = domain
+        .is_some_and(|domain| domain.len() > 1 && domain.bytes().all(|c| c.is_ascii_alphabetic()));
+    let port = rest.strip_prefix(':');
+    domain && (rest.starts_with('/') || port.is_some_and(|port| port.starts_with(is_digit)))
+}
+
+fn is_digit(c: char) -> bool {
+    c.is_ascii_digit()
 }
 
 fn ends_address(c: char) -> bool {
@@ -71,47 +102,59 @@ pub(super) fn is_user(text: &str, word: &Range<usize>) -> bool {
 
 /// `curl -u user:password` and `curl -uuser:password`
 pub(super) fn in_options(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    let joined = text.match_indices("curl ").filter_map(|(at, name)| {
-        let start = at + name.len();
-        let line = reach(&text[start..]).lines().next()?;
-        let at = line.find(" -u").map_or_else(
-            || line.starts_with("-u").then_some("-u".len()),
-            |at| Some(at + " -u".len()),
-        )?;
-        Some((start + at, line[at..].split([' ', '"', '\'']).next()?))
-    });
-    options(text).chain(joined).filter_map(|(start, login)| {
-        let (user, password) = login.split_once(':')?;
-        // Other commands name a user and a group like this.
-        let number = |name: &str| name.bytes().all(|c| c.is_ascii_digit());
-        if number(user) && number(password) && !user.is_empty() {
-            return None;
-        }
-        secret(user, Some(password)).map(|part| start + part.start..start + part.end)
-    })
+    options(text).filter_map(hidden)
 }
 
 /// The same with a password that looks real, and not for this computer
 pub(super) fn real_in_options(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    options(text).filter_map(|(start, login)| {
-        let (_, password) = login.split_once(':')?;
+    options(text).filter_map(|login| real(text, login))
+}
+
+/// The place of each login that a command gets, and the login
+fn options(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    // The last two are `--user` and `--proxy-user`.
+    let options = ["-u ", "-user ", "-user="].into_iter();
+    let apart = options.flat_map(|option| text.match_indices(option));
+    let apart = apart.map(|(at, option)| at + option.len());
+    // Other commands have an `-u` of their own.
+    let joined = text.match_indices("curl ").flat_map(|(at, name)| {
+        let words = command(&text[at..]);
+        let options = words.match_indices(" -u");
+        options
+            .map(move |(next, option)| at + next + option.len())
+            .filter(move |start| *start > at + name.len())
+    });
+    apart.chain(joined).filter_map(|start| {
         let line = reach(&text[start..]).lines().next()?;
-        let local = LOCAL.iter().any(|name| line.contains(name));
-        let end = start + login.len();
-        let real = !local && plausible(password, Form::Bare, false);
-        real.then(|| end - password.len()..end)
+        let login = line.trim_start_matches([' ', '"', '\'']);
+        let start = start + line.len() - login.len();
+        let login = login.split([' ', '"', '\'']).next()?;
+        // Other commands name a user and a group like this.
+        let group = login.bytes().all(|c| c.is_ascii_digit() || c == b':');
+        (!group || login.starts_with(':')).then_some((start, login))
     })
 }
 
-fn options(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    let options = ["-u ", "--user ", "--user="].into_iter();
-    let places = options.flat_map(|option| text.match_indices(option));
-    places.filter_map(|(at, option)| {
-        let line = reach(&text[at + option.len()..]).lines().next()?;
-        let login = line.trim_start_matches([' ', '"', '\'']);
-        let start = at + option.len() + line.len() - login.len();
-        Some((start, login.split([' ', '"', '\'']).next()?))
-    })
+/// The command that begins here, with the lines that a backslash adds to it
+fn command(text: &str) -> &str {
+    let near = reach(text);
+    let ends = |(at, _): &(usize, &str)| !near[..*at].trim_end_matches('\r').ends_with('\\');
+    let end = near.match_indices('\n').find(ends);
+    &near[..end.map_or(near.len(), |(at, _)| at)]
+}
+
+fn hidden((start, login): (usize, &str)) -> Option<Range<usize>> {
+    let (user, password) = login.split_once(':')?;
+    secret(user, Some(password)).map(|part| start + part.start..start + part.end)
+}
+
+fn real(text: &str, (start, login): (usize, &str)) -> Option<Range<usize>> {
+    let (_, password) = login.split_once(':')?;
+    let command = command(&text[start..]);
+    let local = LOCAL.iter().any(|name| command.contains(name));
+    let end = start + login.len();
+    let real = !local && plausible(password, Form::Bare, false);
+    real.then(|| end - password.len()..end)
 }
 
 /// The part of a login that nobody else may know. Only a plain name is none.

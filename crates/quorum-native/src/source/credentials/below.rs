@@ -286,3 +286,20 @@ pub(super) fn is_open(line: &str, quote: char) -> bool {
     });
     quotes.count() % 2 == 1
 }
+
+/// Whether the line up to here ends in a text in quotes. A quote behind a
+/// backslash belongs to that text. In a text in a text the last quote tells
+/// more than their number.
+pub(super) fn is_quoted(front: &str) -> bool {
+    let line = start_of_line(front).map(|line| line.replace("\\\"", "").replace("\\'", ""));
+    let Some(line) = line else {
+        return false;
+    };
+    let begins = |at: usize| {
+        let before = line[..at].chars().next_back();
+        let behind = line[at + 1..].chars().next();
+        before.is_none_or(|c| c.is_whitespace() || "=:,([{".contains(c))
+            && !behind.is_some_and(char::is_whitespace)
+    };
+    QUOTES.iter().any(|quote| is_open(&line, *quote)) || line.rfind(QUOTES).is_some_and(begins)
+}

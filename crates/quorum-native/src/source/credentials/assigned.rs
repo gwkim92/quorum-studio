@@ -101,6 +101,13 @@ pub(super) fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
     let cookie = name.to_ascii_lowercase().ends_with("cookie");
     let places = (!cookie).then_some(rest).into_iter();
     let places = places.chain(rest.behind_equals(cookie));
+    // `\n` ends the line in a text in quotes. Elsewhere a value begins with it.
+    let ended = |place: &Rest| {
+        let behind = place.0.trim_start_matches('\\');
+        let sign = behind.len() < place.0.len() && behind.starts_with(['n', 'r']);
+        sign && below::is_quoted(&text[..word.start])
+    };
+    let places = places.filter(|place| !ended(place));
     let real = |place: Rest| {
         let (value, length) = place.value(sign, password, below.as_ref())?;
         let start = text.len() - value.0.len();
@@ -205,10 +212,6 @@ impl<'a> Rest<'a> {
     fn value(mut self, sign: Sign, password: bool, below: Option<&Below>) -> Option<(Self, usize)> {
         let escaped = self.skip(&['\\']);
         let quote = self.0.chars().next().filter(|c| QUOTES.contains(c));
-        // The end of the line in a text in a text
-        if escaped && self.0.starts_with(['n', 'r']) {
-            return None;
-        }
         self.0 = &self.0[quote.map_or(0, char::len_utf8)..];
         self.skip_scheme();
         let end = |c: char| match quote {
