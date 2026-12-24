@@ -30,10 +30,14 @@ test('되돌릴 수 없는 파일과 남는 커밋을 미리 알린다', () => {
   assert.doesNotMatch(notes[1], /실행이 만든/u, '실행하는 동안 사용자가 직접 커밋했을 수 있다');
 });
 
+// 그 호스트는 실행을 시작할 때의 커밋으로 돌아갑니다. 실행이 끝난 뒤의 수정과 커밋까지 사라지는데, 창은 실행하는 동안의 것만 말했습니다.
 test('파일별 기록이 없는 호스트에서는 무엇이 사라지는지 적고 고르는 칸을 두지 않는다', t => {
   const document = installDom(t);
   const choice = wholeRunChoice([{ path: 'src/cart.js', before: '', after: ' M' }]);
-  assert.match(choice.lead, /직접 고친 내용이 있으면 함께 사라지며/u);
+  assert.match(choice.lead, /시작된 뒤 프로젝트에서 바뀐 것을 모두/u);
+  assert.match(choice.lead, /실행 중이나 끝난 뒤에 직접 고친 내용과 그동안의 커밋도 함께 사라집니다/u);
+  assert.match(choice.lead, /취소할 수 없습니다/u);
+  assert.deepEqual(choice.groups.map(group => group.title), ['이 실행이 바꾼 파일'], '사라지는 것이 이 파일뿐이라고 하지 않는다');
   createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({ ...choice, act: async () => {} });
   const dialog = document.querySelector('dialog');
   assert.equal(dialog.querySelectorAll('.pick-box').length, 0);

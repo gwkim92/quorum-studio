@@ -530,7 +530,7 @@ test('파일별 기록이 없는 호스트에서는 무엇이 사라지는지 �
   const { context } = appWith(t, roomOf({ run: { id: 'a', status: 'done', changes: changed, checkpoint: { id: 'c' } } }), { context: { rollbackRun: async run => { rolled.push(run.id); } } });
   await context.runCardAct({ id: 'undo' }, 'a', {});
   assert.deepEqual(rolled, []);
-  assert.match(picker().textContent, /직접 고친 내용이 있으면 함께 사라지며/u);
+  assert.match(picker().textContent, /끝난 뒤에 직접 고친 내용과 그동안의 커밋도 함께 사라집니다/u);
   await confirmPick();
   assert.deepEqual(rolled, ['a']);
 });
