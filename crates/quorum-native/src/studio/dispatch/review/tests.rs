@@ -5,6 +5,7 @@ use std::fs;
 mod handed_over;
 mod old_failures;
 mod surroundings;
+mod taken_away;
 mod time_limit;
 mod unseen;
 mod witnessed;

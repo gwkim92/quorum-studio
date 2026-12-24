@@ -2,6 +2,7 @@
 //! user reads. It explains the stored verdict. It never grants anything, and
 //! texts of agents in it are data.
 use super::before::{self, Standing};
+use super::declared::gone;
 use super::tally::{HIDDEN, Tally, list};
 use super::verdict::UNRECORDED;
 use super::*;
@@ -269,6 +270,15 @@ impl Review<'_> {
     // The project's tests have no result, although the review has one. An agent
     // may still have run them on other files or together with other commands.
     fn untested(&self) -> Option<Untested> {
+        // Other tests say nothing about the ones that a run takes away.
+        if let Some(command) = self.proofs.gone().first() {
+            return Some(Untested {
+                cause: Some("tests_unavailable"),
+                command: command.clone(),
+                reason: String::new(),
+                told: gone(self.proofs.gone()),
+            });
+        }
         let Unrun { command, hindrance } = self.proofs.unrun()?;
         let mut results = self.proofs.results();
         if results.any(|(ran, tally)| tally.executed && (command.is_empty() || ran == command)) {
@@ -280,19 +290,14 @@ impl Review<'_> {
             tally.executed && matches!(standing, Standing::Plain | Standing::Excused)
         };
         let only_read = !self.proofs.results().any(|(_, tally)| proves(tally));
-        // A run can also take the tests away.
-        let earlier = self.run["testsBefore"]["command"].as_str();
-        let Some(command) = Some(command.as_str())
-            .filter(|command| !command.is_empty())
-            .or(earlier)
-        else {
+        if command.is_empty() {
             return Some(Untested {
                 cause: None,
                 command: String::new(),
                 reason: String::new(),
                 told: "실행할 테스트가 없어 코드만 읽고 확인했습니다.".into(),
             });
-        };
+        }
         let reason = hindrance.as_ref().map_or("", |known| &known.reason);
         let mut told = format!("프로젝트 테스트({command}) 결과를 확인하지 못했습니다.");
         if !reason.is_empty() {
@@ -346,6 +351,8 @@ impl Review<'_> {
             && self.step["browserProof"]["status"] != "observed"
         {
             ("unverified", "browser_check")
+        } else if !self.proofs.gone().is_empty() {
+            ("unverified", "tests_unavailable")
         } else if !missing.is_empty() && self.untested().is_some() {
             ("unverified", self.no_command(missing))
         } else {
@@ -367,6 +374,7 @@ impl Review<'_> {
                 "읽을 수 없는 항목이 있어 검사 결과를 확인하지 못했습니다: {}",
                 stats["unreadable"].as_str()?
             ),
+            "tests_unavailable" if !self.proofs.gone().is_empty() => gone(self.proofs.gone()),
             "tests_unavailable" | "timeout" => {
                 let Unrun { command, hindrance } = self.proofs.unrun()?;
                 let reason = &hindrance.as_ref()?.reason;
@@ -485,6 +493,9 @@ impl Review<'_> {
         let wrong = |c: &Value| c["basis"] != "command";
         let defects = !findings.is_empty() || failed.iter().any(wrong);
         let (status, cause) = self.cause(defects, !failed.is_empty(), &missing);
+        if cause != "tests_unavailable" && !self.proofs.gone().is_empty() {
+            notes.push(gone(self.proofs.gone()));
+        }
         let mut open: Vec<_> = findings
             .iter()
             .enumerate()
@@ -629,6 +640,12 @@ fn combine(run: &mut Value) {
         return;
     };
     let mut proof = worst.clone();
+    if proof["detail"].is_null() {
+        // Another one can say more about the same cause.
+        let mut same = parts.iter().filter(|p| p["cause"] == worst["cause"]);
+        let told = same.find(|p| p["detail"].is_string());
+        proof["detail"] = told.map_or(Value::Null, |p| p["detail"].clone());
+    }
     let open = parts.iter().flat_map(|p| rows(&p["open"]).to_vec());
     proof["open"] = json!(distinct(open.collect()));
     let mut notes: Vec<Value> = Vec::new();

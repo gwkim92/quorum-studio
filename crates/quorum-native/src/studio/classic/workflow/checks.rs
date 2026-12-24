@@ -150,6 +150,8 @@ pub(crate) use changes::{
     Ground, Moved, SourceWatch, always_written, data, governs_checks, note_writes, output,
     record_edits,
 };
+mod declared;
+pub(crate) use declared::{Declared, declare, gone_for_reviewers};
 mod limit;
 pub(crate) use limit::{check_minutes, check_seconds, choose_limit};
 mod project;

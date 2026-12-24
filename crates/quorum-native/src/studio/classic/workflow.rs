@@ -49,14 +49,15 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    Before, Ground, Handover, Hindrance, Judgement, Moved, NO_SCRIPT, Offer, Ran, Recalled,
-    ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp, Target, Unrun,
-    Witness, always_written, ask_reviewer, begin, check_minutes, check_result, check_seconds,
-    choose_limit, claims_pass, continues, data, governs_checks, hooks, judge, known_check,
-    lacks_script, link_repair, look_again, note_writes, open_question, outdate_proof, output,
-    project_check_passed, project_hooks, project_test, prove_project_check, prove_review,
-    quality_repair, question_answered, recall, remember, restart_review, review_can_restart,
-    review_diff, review_prompt, rules, targeted_review, witnessed,
+    Before, Declared, Ground, Handover, Hindrance, Judgement, Moved, NO_SCRIPT, Offer, Ran,
+    Recalled, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp, Target,
+    Unrun, Witness, always_written, ask_reviewer, begin, check_minutes, check_result,
+    check_seconds, choose_limit, claims_pass, continues, data, declare, gone_for_reviewers,
+    governs_checks, hooks, judge, known_check, lacks_script, link_repair, look_again, note_writes,
+    open_question, outdate_proof, output, project_check_passed, project_hooks, project_test,
+    prove_project_check, prove_review, quality_repair, question_answered, recall, remember,
+    restart_review, review_can_restart, review_diff, review_prompt, rules, targeted_review,
+    witnessed,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome, verified_outcome};

@@ -161,7 +161,7 @@ impl Checks<'_> {
         }
         if let Some(command) = target.command() {
             if workflow::lacks_script(root, command).await {
-                return Ok(self.not_there(command));
+                return Ok(self.not_there(target, command));
             }
         }
         let now = read(root).await;
@@ -176,11 +176,19 @@ impl Checks<'_> {
     }
 
     // Nothing ran, so nothing failed and nothing is proven.
-    fn not_there(&self, command: &str) -> Value {
+    fn not_there(&self, target: &Target, command: &str) -> Value {
         let hindrance = workflow::Hindrance::of(command, workflow::NO_SCRIPT, 0);
         let reason = hindrance.map(|known| known.reason).unwrap_or_default();
+        let judged = match self.proofs.misses(target, command) {
+            true => {
+                "작업 전에는 있었습니다. 사용자가 요청한 삭제가 아니라면 원인과 위치를 findings에 적고 FIX로 판정하세요."
+            }
+            false => {
+                "테스트가 없는 것은 결함이 아닙니다. 코드로 확인할 수 있는 항목은 직접 읽고 inspection으로 판정하세요."
+            }
+        };
         json!({"command":command,"ok":false,"exitCode":null,"status":"not_run",
-            "message":format!("{reason} 그래서 실행하지 않았습니다. 테스트가 없는 것은 결함이 아닙니다. 코드로 확인할 수 있는 항목은 직접 읽고 inspection으로 판정하세요.")})
+            "message":format!("{reason} 그래서 실행하지 않았습니다. {judged}")})
     }
 
     // Nobody can say which version of a file a check has seen that moved while

@@ -187,7 +187,7 @@ pub(crate) async fn lacks_script(project: &Path, command: &str) -> bool {
 
 /// The program and the script that it starts in this folder. An option in front
 /// of the script's own ones can choose another place.
-fn script_of(command: &str) -> Option<(&str, &str)> {
+pub(super) fn script_of(command: &str) -> Option<(&str, &str)> {
     let mut words = command.split_whitespace();
     let program = words.next()?;
     let runs_scripts = matches!(program, "npm" | "pnpm" | "yarn" | "bun");
@@ -215,11 +215,23 @@ fn is_script(script: &Value) -> bool {
 /// It still takes the permission of the user to run it.
 pub(crate) async fn project_test(project: &Path) -> Option<String> {
     let root = project.to_owned();
-    let command = super::super::super::project_read(move || Ok(declared_test(&root)));
+    let read = move || Ok(declared_tests(&root).into_iter().next());
+    let command = super::super::super::project_read(read);
     command.await.ok().flatten().map(str::to_owned)
 }
 
-fn declared_test(root: &Path) -> Option<&'static str> {
+/// The names of the scripts in package.json that do something.
+pub(super) fn runnable_scripts(root: &Path) -> impl Iterator<Item = String> {
+    let manifest = rooms::read_entry(root, "package.json");
+    let manifest = manifest.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let scripts = manifest.and_then(|manifest| manifest["scripts"].as_object().cloned());
+    let scripts = scripts.into_iter().flatten();
+    scripts.filter_map(|(name, script)| is_script(&script).then_some(name))
+}
+
+/// The commands for the tests that the files of a project declare, one for each
+/// kind of project. The first one is the check of the project.
+pub(super) fn declared_tests(root: &Path) -> Vec<&'static str> {
     let read = |path: &str| rooms::read_entry(root, path);
     let has = |path: &str| {
         root.join(path)
@@ -227,17 +239,14 @@ fn declared_test(root: &Path) -> Option<&'static str> {
             .is_ok_and(|m| m.is_file())
     };
     let node = read("package.json").and_then(|manifest| node_test(&manifest, has));
-    if node.is_some() {
-        return node;
-    }
-    if let Some(manifest) = read("Cargo.toml") {
+    let cargo = read("Cargo.toml").map(|manifest| {
         let workspace = manifest.lines().any(|line| line.trim() == "[workspace]");
-        return Some(match workspace {
+        match workspace {
             true => "cargo test --workspace",
             false => "cargo test",
-        });
-    }
-    [
+        }
+    });
+    let others = [
         (has("go.mod"), "go test ./..."),
         (has("Package.swift"), "swift test"),
         (has("pom.xml"), "mvn test"),
@@ -250,10 +259,11 @@ fn declared_test(root: &Path) -> Option<&'static str> {
             has_target(read("justfile").or_else(|| read("Justfile")), 1),
             "just test",
         ),
-    ]
-    .into_iter()
-    .find_map(|(declared, command)| declared.then_some(command))
-    .or_else(|| python_test(root))
+    ];
+    let others = others.into_iter();
+    let others = others.filter_map(|(declared, command)| declared.then_some(command));
+    let first = node.into_iter().chain(cargo);
+    first.chain(others).chain(python_test(root)).collect()
 }
 
 fn python_test(root: &Path) -> Option<&'static str> {
@@ -418,7 +428,7 @@ mod tests {
             for (name, text) in &files {
                 fs::write(root.join(name), text).unwrap();
             }
-            let found = declared_test(&root);
+            let found = declared_tests(&root).into_iter().next();
             assert_eq!(found, command, "{files:?}");
             assert!(found.is_none_or(verification_command));
         }

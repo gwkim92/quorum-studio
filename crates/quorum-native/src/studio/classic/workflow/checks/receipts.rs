@@ -7,6 +7,7 @@ mod coverage;
 mod handover;
 mod progress;
 use super::before::{self, Before, Compared, Standing};
+use super::declared::Declared;
 use super::tally::Tally;
 use super::*;
 use crate::{
@@ -33,6 +34,7 @@ pub(crate) struct ReviewProofs {
     pub(crate) linked_roots: Vec<PathBuf>,
     ground: Ground,
     before: Option<Before>,
+    declared: Option<Declared>,
 }
 
 /// What a result is bound to. All files that count decide whether it still
@@ -282,6 +284,8 @@ pub(crate) struct ProofView {
     // every check that needs the same command.
     targeted: bool,
     unrun: Option<Unrun>,
+    // Checks that the project had before the run and does not have any more.
+    gone: BTreeSet<String>,
     // The command that the reviewer may run in its own shell, and the ID that
     // its result will have.
     reserved: Option<[String; 2]>,
@@ -426,6 +430,7 @@ impl ProofView {
     fn take_over(&mut self, earlier: Self) {
         self.noise = earlier.noise;
         self.unrun = earlier.unrun;
+        self.gone = earlier.gone;
         let idle = |last: &Execution| last.tally.compared.standing == Standing::Idle;
         let known = earlier.executions.into_iter();
         self.executions.extend(known.filter(|(_, last)| idle(last)));
@@ -434,6 +439,10 @@ impl ProofView {
     /// The tests of the project, if the host did not run them.
     pub(super) fn unrun(&self) -> Option<&Unrun> {
         self.unrun.as_ref()
+    }
+
+    pub(super) fn gone(&self) -> &BTreeSet<String> {
+        &self.gone
     }
 
     pub(super) fn corrected_progress(&self, correction: &Value) -> Value {
@@ -929,6 +938,7 @@ impl ReviewProofs {
             linked_roots: Vec::new(),
             ground: Ground::of(run),
             before,
+            declared: Declared::of(run),
         }
     }
 

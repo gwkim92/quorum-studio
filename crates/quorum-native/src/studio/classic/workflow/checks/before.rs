@@ -13,8 +13,9 @@ mod room;
 #[cfg(test)]
 mod tests;
 mod wish;
+pub(super) use room::unfinished;
 pub(crate) use room::{Recalled, begin, recall, remember};
-use wish::Wish;
+pub(super) use wish::Wish;
 
 // Nobody reads a longer list, so a result with more names is not compared.
 const NAMED: usize = 200;

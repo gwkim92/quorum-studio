@@ -25,6 +25,19 @@ const OMISSIONS: &[&str] = &["건너뛰", "건너뛴", "스킵", "skip", "skippe
 const REMOVALS: &[&str] = &[
     "삭제", "제거", "지우", "지워", "없애", "delete", "deletes", "remove", "removes", "drop",
 ];
+// The words for the tests of a project and for what starts them.
+const TESTS: &[&str] = &[
+    "테스트",
+    "스크립트",
+    "test",
+    "tests",
+    "script",
+    "scripts",
+    "lint",
+];
+// Behind a Korean verb and in front of an English one: this must not happen.
+const FORBID_BEHIND: &[&str] = &["마세", "마요", "말고", "말아", "말라", "않", "금지"];
+const FORBID_BEFORE: &[&str] = &["not", "don", "never", "without"];
 // The user knows about it and wants it to stay as it is.
 const IGNORED: &[&str] = &[
     "무시",
@@ -51,7 +64,7 @@ const CONTINUED: &[&str] = &[
 ];
 
 #[derive(Default)]
-pub(super) struct Wish {
+pub(in super::super) struct Wish {
     text: String,
     /// The user only wants the rest of the last request.
     pub(super) continues: bool,
@@ -61,6 +74,8 @@ pub(super) struct Wish {
     pub(super) running: bool,
     /// Something has to go, and its tests go with it.
     pub(super) removing: bool,
+    /// The tests themselves have to go, or the script that starts them.
+    pub(in super::super) dropping: bool,
 }
 
 // Korean joins nouns and attaches its particles to a word, also to an English
@@ -85,7 +100,7 @@ fn sentences(text: &str) -> impl Iterator<Item = Vec<&str>> {
 impl Wish {
     /// Only the words of the user count: the request and the notes during the
     /// run, never the plan of an agent.
-    pub(super) fn of(run: &Value) -> Self {
+    pub(in super::super) fn of(run: &Value) -> Self {
         let notes = rows(&run["steps"])
             .iter()
             .flat_map(|step| rows(&step["steering"]));
@@ -107,7 +122,9 @@ impl Wish {
         let mut wish = Self::default();
         for words in sentences(&text) {
             let has = |list| words.iter().any(|word| is_one_of(word, list));
-            wish.removing |= has(REMOVALS);
+            let removes = asks_for_removal(&words);
+            wish.removing |= removes;
+            wish.dropping |= removes && has(TESTS);
             if !has(CHECKS) || has(IGNORED) {
                 continue;
             }
@@ -163,6 +180,21 @@ fn asks_for_repair(words: &[&str]) -> bool {
     })
 }
 
+// "테스트는 지우지 마", "never delete a test": this is the opposite.
+fn asks_for_removal(words: &[&str]) -> bool {
+    let forbids = |word: &&str| {
+        let begins = |entry: &&str| word.starts_with(entry);
+        matches!(*word, "마" | "말") || FORBID_BEHIND.iter().any(begins)
+    };
+    words.iter().enumerate().any(|(i, word)| {
+        let behind = words[i + 1..].iter().take(2);
+        let before = words[i.saturating_sub(3)..i].iter();
+        is_one_of(word, REMOVALS)
+            && !behind.clone().any(forbids)
+            && !before.clone().any(|word| FORBID_BEFORE.contains(word))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +229,36 @@ mod tests {
         assert!(Wish::read("건너뛴 테스트를 다시 켜 줘").running);
         assert!(Wish::read("run the skipped tests again").running);
         assert!(!Wish::read("테스트 하나는 건너뛰어도 상관없어").running);
+    }
+
+    #[test]
+    fn tests_only_go_with_something_that_the_user_wants_to_go() {
+        for (text, removing, dropping) in [
+            ("할인 버튼을 삭제해 줘", true, false),
+            ("할인 버튼과 그 테스트를 지워 줘", true, true),
+            ("package.json의 lint 스크립트를 제거해 주세요", true, true),
+            ("Remove the old tests", true, true),
+            ("할인을 고쳐 줘. 테스트는 지우지 마", false, false),
+            ("테스트를 삭제하지 말고 고쳐 주세요", false, false),
+            ("테스트를 없애지 않으면 좋겠어", false, false),
+            ("테스트 삭제는 하지 마세요", false, false),
+            ("쓰지 않는 테스트를 삭제해 줘", true, true),
+            (
+                "Do not touch the header but delete the old test",
+                true,
+                true,
+            ),
+            ("Don't delete any tests", false, false),
+            ("Delete the button, but never remove its tests", true, false),
+            ("할인을 고쳐 줘", false, false),
+        ] {
+            let wish = Wish::read(text);
+            assert_eq!(
+                (wish.removing, wish.dropping),
+                (removing, dropping),
+                "{text}"
+            );
+        }
     }
 
     #[test]

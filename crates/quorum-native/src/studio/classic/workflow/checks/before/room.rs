@@ -98,9 +98,8 @@ pub(crate) fn begin(room: &mut Value, mut before: Before) {
     before.expect(&wish);
     let last = &room["testsBefore"];
     let earlier: Option<Before> = serde_json::from_value(last["before"].clone()).ok();
-    let unfinished = earlier
-        .filter(|earlier| earlier.command == before.command && !confirmed(room, &last["batch"]));
-    if let Some(earlier) = unfinished {
+    let open = unfinished(room, &last["batch"]).is_some();
+    if let Some(earlier) = earlier.filter(|earlier| open && earlier.command == before.command) {
         before.broken = Due::opened(&earlier.results, &before.results).with(&earlier.broken);
         if wish.continues {
             before.asked = before.asked.with(&earlier.asked);
@@ -111,14 +110,13 @@ pub(crate) fn begin(room: &mut Value, mut before: Before) {
     room["testsBefore"] = json!({"batch":run["batch"],"before":before});
 }
 
-// The last attempt of a run decides.
-fn confirmed(room: &Value, batch: &Value) -> bool {
-    let run = rows(&room["history"])
-        .iter()
-        .rev()
-        .find(|run| run["lineageId"] == *batch);
-    run.is_none_or(|run| match run["outcome"]["state"].as_str() {
+/// The last attempt of a run, if nobody has confirmed what it did.
+pub(in super::super) fn unfinished<'a>(room: &'a Value, batch: &Value) -> Option<&'a Value> {
+    let mut attempts = rows(&room["history"]).iter().rev();
+    let last = attempts.find(|run| run["lineageId"] == *batch)?;
+    let confirmed = match last["outcome"]["state"].as_str() {
         Some(state) => matches!(state, "done" | "accepted" | "answered" | "reverted"),
-        None => run["status"] == "done",
-    })
+        None => last["status"] == "done",
+    };
+    (!confirmed).then_some(last)
 }

@@ -191,6 +191,35 @@ impl ReviewProofs {
         }
     }
 
+    /// Look for the checks that the project had before the run. Returns those
+    /// that are gone.
+    pub(crate) async fn miss(&self, run: &Value, project: &Path) -> BTreeSet<String> {
+        let Some(before) = &self.declared else {
+            return BTreeSet::new();
+        };
+        let Some(now) = Declared::read(project).await else {
+            return BTreeSet::new();
+        };
+        let missing = before.missing(&now, run["verifyCommand"].as_str());
+        if let Ok(mut view) = self.state.lock() {
+            // What this review missed in an earlier turn can be back.
+            view.gone.retain(|command| !now.starts(command));
+            view.gone.extend(missing.iter().cloned());
+        }
+        missing
+    }
+
+    /// The reviewer asked for a script that is not there. Returns whether it was
+    /// there before the run, so that its result stays open.
+    pub(crate) fn misses(&self, target: &Target, command: &str) -> bool {
+        let before = self.declared.as_ref().filter(|_| target.cwd.is_empty());
+        let there = before.is_some_and(|before| before.starts(command));
+        if let Ok(mut view) = self.state.lock() {
+            view.gone.extend(there.then(|| command.to_owned()));
+        }
+        there
+    }
+
     /// The reviewer has a tool that runs commands.
     pub(crate) fn runs_commands(&self) -> bool {
         self.state.lock().is_ok_and(|view| view.active)

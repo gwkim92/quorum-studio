@@ -2,7 +2,7 @@
 //! and the environment of the later ones, so that their results compare.
 use super::measure::OwnCheck;
 use super::*;
-use workflow::{Before, Recalled};
+use workflow::{Before, Declared, Recalled};
 
 // The first edit waits for this long at most.
 const SECONDS: u64 = 60;
@@ -21,7 +21,7 @@ fn due(run: &Value, starting: &[usize]) -> bool {
         && steps().any(|step| step["role"] == "review")
 }
 
-/// A check that cannot be measured leaves no record, and its later results then
+/// A check that cannot be measured leaves no result, and its later ones then
 /// speak for themselves. Only the user's stop ends the run.
 pub(in super::super) async fn measure(
     shared: &Shared,
@@ -33,6 +33,16 @@ pub(in super::super) async fn measure(
 ) -> Result<()> {
     if !due(run, starting) {
         return Ok(());
+    }
+    let declared = match run["declaredBefore"].is_null() {
+        true => Declared::read(project).await,
+        false => None,
+    };
+    if let Some(declared) = declared {
+        update(shared, id, |room| {
+            workflow::declare(room, declared);
+            Ok(())
+        })?;
     }
     let Some(own) = OwnCheck::allowed(shared, id, run, project, rx).await else {
         return Ok(());
