@@ -93,6 +93,18 @@ export async function studio(t, {repository = true} = {}) {
   const ask = async (id, name, extra = {}) => (await api('rooms/' + id + '/message',{
     body:{mode:'work',text:'@클로 job-' + name + ' 요청한 파일을 고쳐 줘.',...extra},status:202,
   })).runId;
+  // The next Git command with these words fails, as on a busy machine.
+  const disturb = words => {
+    const flag = join(f.home,'disturb');
+    writeFileSync(flag,'');
+    rmSync(join(f.home,'git'));
+    writeFileSync(join(f.home,'git'),[
+      '#!/bin/sh',
+      `case "$*" in *"${words}"*) if /bin/rm "${flag}" 2>/dev/null; then exit 128; fi;; esac`,
+      `exec "${binary}" "$@"`,
+    ].join('\n') + '\n',{mode:0o700});
+    return () => !existsSync(flag);
+  };
   // The button that lets a run go on after a failure.
   const again = async id => {
     const {messages} = await api('rooms/' + id);
@@ -128,5 +140,5 @@ export async function studio(t, {repository = true} = {}) {
     child.kill('SIGKILL');
     await restart();
   };
-  return {...f,root,git,put,text,api,room,job,hold,release,ready,ask,again,editing,settled,calls,until,restart,crash};
+  return {...f,root,git,put,text,api,room,job,hold,release,ready,ask,again,disturb,editing,settled,calls,until,restart,crash};
 }

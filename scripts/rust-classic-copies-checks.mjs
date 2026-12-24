@@ -47,6 +47,19 @@ test('a copy never contains the half-finished edit of another session', async t 
   assert.equal(s.text('beta.txt'),'beta\n');
 });
 
+test('a question to Git that fails once does not cost a session its copy', async t => {
+  for (const words of ['rev-parse --show-toplevel','worktree add']) {
+    const s = await studio(t);
+    const id = await s.room('화면 정리');
+    s.job('alpha',{'shared.txt':'agent\n'});
+    const happened = s.disturb(words);
+    const {run} = await s.settled(id,await s.ask(id,'alpha',{isolate:true}));
+    assert.equal(run.status,'done',words + ' ' + run.error);
+    assert.ok(happened(),words);
+    assert.equal(s.text('shared.txt'),'agent\n');
+  }
+});
+
 test('a copy beside a repeated run has what the user did since, and nothing half-finished', async t => {
   const s = await studio(t);
   const [first, second] = [await s.room('화면 정리'), await s.room('문서 정리')];

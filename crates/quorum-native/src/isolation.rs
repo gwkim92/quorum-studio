@@ -59,9 +59,16 @@ async fn once_more<T, F>(step: impl Fn() -> F) -> Result<T>
 where
     F: Future<Output = Result<T>>,
 {
+    repeated(FAILED, step).await
+}
+
+async fn repeated<T, F>(failure: &'static str, step: impl Fn() -> F) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
     let started = Instant::now();
     match step().await {
-        Err(FAILED) if started.elapsed() < TRANSIENT => {
+        Err(code) if code == failure && started.elapsed() < TRANSIENT => {
             tokio::time::sleep(RETRY_PAUSE).await;
             step().await
         }
@@ -326,8 +333,13 @@ impl<'a> Git<'a> {
         }
         Ok(())
     }
-    /// The branch, unless a single commit is checked out, and the commit.
+    /// The branch, unless a single commit is checked out, and the commit. No
+    /// answer means that the project has no usable repository, so a failure
+    /// that is gone a moment later must not count.
     async fn source(self) -> Result<(Option<String>, String)> {
+        repeated(UNAVAILABLE, || self.position()).await
+    }
+    async fn position(self) -> Result<(Option<String>, String)> {
         let root = self
             .run(&["rev-parse", "--show-toplevel"])
             .await
