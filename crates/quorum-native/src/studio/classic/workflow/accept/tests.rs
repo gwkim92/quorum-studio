@@ -611,6 +611,46 @@ async fn a_result_that_was_given_up_has_no_place_any_more() {
     assert_eq!(place(&lab), (json!("discarded"), Value::Null));
 }
 
+/// The same line was changed in the project while the card was waiting.
+#[tokio::test]
+async fn a_conflict_after_the_click_is_told_with_its_file() {
+    for lab in [Lab::new(), Lab::with_finding()] {
+        apart(&lab);
+        lab.write("cart.js", "changed in the project\n");
+        lab.commit();
+        lab.act(click()).unwrap();
+        let run = lab.drive();
+        assert_eq!(run["error"], "WORKTREE_CONFLICT", "{run}");
+        assert_eq!(run["steps"][1]["error"], "REVIEW_BLOCKED", "as accepted");
+        let room = lab.room();
+        let told = rows(&room["messages"]).last().unwrap();
+        assert_eq!(told["failure"]["code"], "WORKTREE_CONFLICT", "{told}");
+        assert_eq!(told["failure"]["cause"], "merge_conflict");
+        assert_eq!(told["author"], "codex", "the review said nothing new");
+        let text = told["text"].as_str().unwrap();
+        assert!(text.ends_with("해당 파일: cart.js"), "{text}");
+        let outcome = result(&lab);
+        assert_eq!(outcome["state"], "merge_pending");
+        assert_eq!(outcome["cause"], "merge_conflict");
+        assert_eq!(outcome["detail"], "해당 파일: cart.js");
+    }
+}
+
+#[tokio::test]
+async fn a_cut_off_merge_of_an_accepted_copy_is_not_told_as_its_review() {
+    for by_user in [true, false] {
+        let lab = Lab::new();
+        apart(&lab);
+        lab.act(click()).unwrap();
+        lab.cut_off(by_user);
+        let room = lab.room();
+        let told = rows(&room["messages"]).last().unwrap();
+        let code = if by_user { "STOPPED" } else { "INTERRUPTED" };
+        assert_eq!(told["failure"]["code"], code, "{told}");
+        assert_eq!(told["interrupted"], true);
+    }
+}
+
 #[tokio::test]
 async fn a_private_copy_can_be_taken_while_its_session_is_shared() {
     let lab = Lab::new();

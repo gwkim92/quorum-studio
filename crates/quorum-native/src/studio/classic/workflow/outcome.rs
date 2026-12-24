@@ -7,7 +7,7 @@ use super::{
     reviewer, rooms, rows, steering, verification_status, vote,
 };
 use crate::{
-    source,
+    refusal, source,
     studio::{classic::integrations, dispatch::facts::MISSING, kept},
 };
 use std::{collections::HashSet, path::Path};
@@ -174,7 +174,7 @@ pub(super) fn verdict(room: &Value, n: &Value) -> Option<Verdict> {
     } else {
         match status {
             "done" => finished(room, n),
-            "stopped" if stopped_before_landing(n) => unmerged(code(n)),
+            "stopped" if stopped_before_landing(n) => unmerged(n),
             "stopped" => match n["error"].as_str() {
                 Some(code @ ("INTERRUPTED" | "SAVE_FAILED")) => {
                     failure("interrupted", &Value::Null, code)
@@ -239,7 +239,7 @@ fn proven(n: &Value) -> Verdict {
 fn unfinished(room: &Value, n: &Value) -> Verdict {
     let code = code(n);
     if only_landing_left(n) && code != "REVIEW_BLOCKED" {
-        return unmerged(code);
+        return unmerged(n);
     }
     if failures::blocked(n) {
         return held(room, n);
@@ -281,20 +281,24 @@ pub(super) fn stopped_before_landing(n: &Value) -> bool {
 }
 
 // The reviewed result is kept in its own copy until the project takes it.
-fn unmerged(code: &str) -> Verdict {
+fn unmerged(n: &Value) -> Verdict {
+    let code = code(n);
     let state = if code == MISSING {
         "failed"
     } else {
         "merge_pending"
     };
     let verdict = failure(state, &Value::Null, code);
-    if !matches!(code, "STOPPED" | "INTERRUPTED") {
-        return verdict;
-    }
-    // The cause alone sounds as if the work were not finished.
-    let said = "작업은 마쳤지만 결과를 아직 프로젝트에 반영하지 않았습니다.";
+    let said = if matches!(code, "STOPPED" | "INTERRUPTED") {
+        // The cause alone sounds as if the work were not finished.
+        "작업은 마쳤지만 결과를 아직 프로젝트에 반영하지 않았습니다.".into()
+    } else {
+        // Which files are in the way, if the refusal named them.
+        let known = verdict.detail.as_deref().unwrap_or_default();
+        refusal::recorded(known, code, &n["refused"])
+    };
     Verdict {
-        detail: Some(said.into()),
+        detail: line(&said, DETAIL),
         ..verdict
     }
 }

@@ -2538,7 +2538,11 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
         }
     }
     if (n["status"] == "failed" || n["status"] == "stopped") && n["error"] != "RESTORED" {
-        if failed.is_empty() {
+        if accept::taken(&n) {
+            // No step ran in this attempt. The review keeps its old failure,
+            // and that one was told before the user decided.
+            failed = vec![&Value::Null];
+        } else if failed.is_empty() {
             // Discovery or finalization can fail outside any step.
             failed.push(
                 rows(&n["steps"])
