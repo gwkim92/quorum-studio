@@ -1131,8 +1131,9 @@ function needsPermission(task) {
   if (window.quorumNativeClassic && (task?.blockedNeed === 'computerUse' || (task?.canRetryHost && settingOn(task)))) return false;
   return Boolean(task?.status === 'blocked' && (task.blockedReason === 'permission' || task.blockedReason === 'tool') && capabilitySettings[task.blockedNeed] && room && !room.demo && room.workspace);
 }
-// 원격 접속에서는 권한을 바꿀 수 없습니다.
-const canEnableRetry = task => !studioPage && needsPermission(task);
+// 원격 접속에서는 권한을 바꿀 수 없습니다. 다른 기기와 공유하는 세션은 이 Mac에서도 원격 접속을 끌 때까지 켤 수 없습니다.
+const permissionsShared = () => room?.nativePreflightAvailable === false;
+const canEnableRetry = task => !studioPage && !permissionsShared() && needsPermission(task);
 const settingOn = task => Object.keys(capabilitySettings[task.blockedNeed] || {}).every(key => room?.[key] === true);
 // 필요한 설정이 이미 켜져 있으면(다른 작업에서 켠 경우) 버튼은 '이어서 진행'만 말합니다.
 const enableLabel = task => (settingOn(task) ? RUN_ACTIONS.resume.label : permissionAction(task.blockedNeed));
@@ -1233,7 +1234,7 @@ function toldReason(run) {
 // 같은 까닭(permission_full)으로 멈춰도 켤 권한이 없는 작업이 있어 작업에 적힌 권한을 봅니다.
 function lockedPermission(run) {
   const task = run.outcome?.cause === 'permission_full' && tasksOf(run).find(needsPermission);
-  return task && !settingOn(task) ? permissionAction(task.blockedNeed) : '';
+  return task && !settingOn(task) && (studioPage || !permissionsShared()) ? permissionAction(task.blockedNeed) : '';
 }
 
 // 답을 받지 못하고 보류된 실행에 남은 질문입니다. 그 뒤에 누가 무엇이든 말했으면 남은 질문이 아닙니다.

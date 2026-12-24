@@ -41,7 +41,7 @@ function appWith(t, room, extra = {}) {
     ...extra.context,
   };
   runInNewContext(part('const askedWith =', '// 답으로 받은 내용 끝') + part('// 실행을 받았지만 아직 화면에 오지 않은 동안', 'const byId =') + part('const capabilitySettings =', '// 답변 대기 중인 가장 최근 질문 메시지에서만') + part('let entryRetrying', '// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다')
-    + '\nObject.assign(globalThis, { runCards });', context);
+    + '\nObject.assign(globalThis, { runCards, canEnableRetry });', context);
   return { context, calls };
 }
 
@@ -152,6 +152,19 @@ test('켤 권한이 없거나 켤 수 없는 화면에서는 허용 버튼을 �
   tests.run.outcome = heldOutcome({ state: 'unverified', cause: 'permission_tests', actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }] });
   assert.deepEqual(shown(tests), ['accept']);
   assert.match(context.runCardModels().get('a').next, /Mac에서 허용/u);
+});
+
+// 원격 접속으로 공유하는 세션은 이 Mac에서도 권한을 켤 수 없습니다. 카드의 버튼을 눌러도 '권한을 변경하지 않았습니다'로 끝났습니다.
+test('공유하는 세션에는 권한을 켜는 버튼을 두지 않고, 원격 접속을 끄라는 호스트의 안내만 남긴다', t => {
+  const note = '이 세션을 다른 기기와 공유하는 동안에는 일부 버튼이 나타나지 않습니다. Mac에서 원격 접속을 끄면 다시 나타납니다.';
+  const shared = heldRoom(heldTask(), { nativePreflightAvailable: false });
+  shared.run.outcome = heldOutcome({ actions: [], notes: [note] });
+  const { context } = appWith(t, shared);
+  const model = context.runCardModels().get('a');
+  assert.deepEqual([ids(model), model.next, model.notes], [[], '', [note]]);
+  assert.equal(context.canEnableRetry(shared.tasks[0]), false, '작업의 버튼도 같다');
+  context.room = heldRoom(heldTask(), { nativePreflightAvailable: true });
+  assert.deepEqual(ids(context.runCardModels().get('a')), ['enable_retry*', 'resume']);
 });
 
 // 클로가 고치던 실행을 멈춘 뒤 검토를 맡은 코덱스를 세션에서 빼면, 호스트는 클로가 이어가게 해 주는데 카드에는 이어갈 버튼이 없었습니다.

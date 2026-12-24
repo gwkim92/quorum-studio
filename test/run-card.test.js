@@ -189,6 +189,19 @@ test('연결하지 않은 도구 때문에 멈췄으면 어디에서 연결하�
   assert.equal(stopped([figma], undefined, { current: false }).next, '', '지난 실행에는 할 일을 적지 않는다');
 });
 
+// 공유하는 동안 서버가 이어가는 버튼을 빼면 카드는 버튼을 되찾는 방법 옆에 '요청을 다시 보내세요'라고 적어 처음부터 다시 시키게 했습니다.
+test('공유하는 동안 버튼이 빠진 카드는 원격 접속을 끄라는 안내와 다른 말을 하지 않는다', () => {
+  const host = readFileSync(new URL('../crates/quorum-native/src/studio/classic/workflow/run_action.rs', import.meta.url), 'utf8');
+  const note = /const WHILE_SHARED: &str = "([^"]+)"/u.exec(host)[1];
+  const next = (cause, extra, options) => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause, notes: [note], ...extra }) }), { current: true, ...options }).next;
+  for (const cause of ['timeout', 'unknown', 'permission_full', 'interrupted', 'tests_unavailable']) assert.equal(next(cause), '', cause);
+  assert.equal(next('timeout', { notes: [] }), RUN_CAUSES.timeout.again, '공유하지 않는 세션');
+  assert.equal(next('timeout', { actions: [{ id: 'resume' }] }), RUN_CAUSES.timeout.next, '이어갈 수 있으면 그대로 권한다');
+  assert.equal(next('user_action'), RUN_CAUSES.user_action.again, '답은 공유하는 동안에도 보낼 수 있다');
+  assert.equal(next('permission_tests', { state: 'unverified', files }), '바뀐 내용을 직접 확인하세요.');
+  assert.match(next('permission_full', undefined, { remote: true }), /Mac에서 허용/u);
+});
+
 // 바꿔 달라는 요청에 답변만 했거나, 커밋했다는데 커밋이 없는 것처럼 서버가 알리는 말은 카드가 없으면 어디에도 보이지 않습니다.
 test('바꾼 파일이 없어도 서버가 남긴 안내가 있으면 카드를 두고, 지난 실행에서도 남긴다', t => {
   installDom(t);
