@@ -84,6 +84,8 @@ export const RUN_CAUSES = {
 export const PAGE_CAUSES = {
   // 서버는 permission_full로 보냅니다. 거절한 요청의 까닭을 보고 causeInfo가 나눕니다.
   request_closed: { title: '허용할 수 없는 요청이 있어 멈췄습니다', next: '설정을 바꿔도 허용되지 않습니다. 이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '설정을 바꿔도 허용되지 않습니다. 이 요청 없이 진행해 달라고 보내세요.', always: true },
+  // 이것도 서버는 permission_full로 보냅니다. 도구를 어디에서 연결하는지는 화면마다 달라 카드가 덧붙입니다.
+  tool_missing: { title: '연결하지 않은 도구가 필요해 멈췄습니다', next: '이어서 진행하면 이 요청은 빼고 남은 작업을 합니다.', again: '이 요청 없이 진행해 달라고 보내세요.', always: true },
   // 보류된 실행의 마지막 답변에 질문이 남아 있을 때입니다.
   question: { title: '답변이 필요합니다', next: '답은 입력창에 적어 보내세요.', always: true },
   // 요청한 커밋만 남은 실행입니다. 서버는 답을 받아야 하는 실행과 같은 user_action으로 보내지만 실행은 완료(done)로 적습니다.
@@ -188,13 +190,17 @@ export function needsLook(room) {
 
 // 일은 끝났고 확인만 남은 결과입니다. 까닭을 몰라도 '마치지 못했다'고 하면 상태 말(완료 · 미확인)과 어긋납니다.
 const unproven = { title: '결과를 확인하지 못했습니다', next: lookText };
-// 세션의 권한을 모두 켜도 허용되지 않는 요청의 까닭입니다. 나머지(사용자의 거절, 꺼진 권한, 작업 폴더 밖 등)는 권한을 켜면 달라집니다.
-const closedReasons = new Set(['forbidden', 'hidden', 'network', 'too_long', 'invisible', 'unreadable', 'lookup', 'read_only', 'question', 'connector']);
-// refused는 그 실행이 허용하지 않은 요청(run.refusedRequests)입니다. 권한을 켜서 풀리는 것이 하나도 없으면 권한이 없다는 말은 사실이 아닙니다.
-// status는 그 실행의 상태(run.status)입니다.
-export function causeInfo(outcome, refused, status) {
-  if (outcome?.cause === 'user_action' && outcome.state === 'blocked' && status === 'done') return PAGE_CAUSES.commit_left;
-  if (outcome?.cause === 'permission_full' && refused?.length && refused.every(({ reason }) => closedReasons.has(reason))) return PAGE_CAUSES.request_closed;
+// 세션의 권한을 모두 켜도 허용되지 않는 요청의 까닭입니다. 나머지(사용자의 거절, 꺼진 권한 등)는 권한을 켜면 달라집니다.
+const closedReasons = new Set(['forbidden', 'hidden', 'network', 'too_long', 'invisible', 'unreadable', 'lookup', 'read_only', 'question']);
+// 전체 권한을 켠 에이전트는 묻지 않고 하는 일입니다. 안티그래비티와 따로 둔 작업 사본(run.worktree)에는 그 권한이 적용되지 않아 켜도 같은 자리에서 거절됩니다.
+const wideReasons = new Set(['outside', 'file_outside', 'linked', 'moved', 'extra_access', 'too_many']);
+const isClosed = ({ agent, reason }, run) => closedReasons.has(reason) || wideReasons.has(reason) && Boolean(agent === 'anti' || run.worktree);
+// run은 그 실행입니다. 허용하지 않은 요청(refusedRequests)에 권한을 켜서 풀리는 것이 하나도 없으면 권한이 없다는 말은 사실이 아닙니다.
+export function causeInfo(outcome, run = {}) {
+  if (outcome?.cause === 'user_action' && outcome.state === 'blocked' && run.status === 'done') return PAGE_CAUSES.commit_left;
+  const refused = outcome?.cause === 'permission_full' && run.refusedRequests || [];
+  const unconnected = refused.filter(({ reason }) => reason === 'connector');
+  if (refused.length && refused.every(row => unconnected.includes(row) || isClosed(row, run))) return unconnected.length ? PAGE_CAUSES.tool_missing : PAGE_CAUSES.request_closed;
   const cause = RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);
   return cause === RUN_CAUSES.unknown && outcome.state === 'unverified' ? unproven : cause;
 }
