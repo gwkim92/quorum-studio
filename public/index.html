@@ -486,9 +486,11 @@
         <section class="changes-view" id="studio-run-detail" aria-labelledby="changes-title" hidden>
           <div class="changes-bar">
             <button type="button" class="icon-button" id="studio-run-back" aria-label="실행 기록 목록으로" title="실행 기록 목록으로"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13 8H3.5M7.5 4 3.5 8l4 4"/></svg></button>
-            <h2 id="changes-title" tabindex="-1"></h2>
-            <span id="changes-counts" class="changes-counts"></span>
-            <span id="changes-state" class="changes-state" role="status" hidden></span>
+            <div class="changes-heading">
+              <h2 id="changes-title" tabindex="-1"></h2>
+              <span id="changes-counts" class="changes-counts"></span>
+              <span id="changes-state" class="changes-state" role="status" hidden></span>
+            </div>
             <div id="changes-actions" class="changes-actions"></div>
             <button type="button" class="icon-button" id="changes-expand" aria-label="크게 보기" title="크게 보기" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9.75 2.75h3.5v3.5M13.25 2.75 9 7M6.25 13.25h-3.5v-3.5M2.75 13.25 7 9"/></svg></button>
             <button type="button" class="icon-button" id="changes-more" popovertarget="changes-menu" aria-label="변경 보기 메뉴"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>

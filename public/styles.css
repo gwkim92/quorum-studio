@@ -2103,6 +2103,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .changes-bar, .changes-scope-row { flex: none; display: flex; align-items: center; min-width: 0; }
 .changes-bar { gap: var(--space-2); min-height: 44px; padding: 0 12px 0 8px; }
+.changes-heading { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .changes-bar h2 { flex: none; font-size: var(--font-md); font-weight: 600; white-space: nowrap; }
 .changes-bar h2:focus-visible { outline-offset: 2px; border-radius: var(--radius-sm); }
 .changes-counts { flex: none; display: inline-flex; gap: 6px; }
@@ -2113,7 +2114,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-actions > * + .primary { margin-inline-start: 8px; }
 #changes-more { display: none; }
 .changes-error { flex: none; margin: 0; padding: 0 16px 8px; }
-.changes-scope-row { gap: var(--space-1); min-height: 36px; padding: 0 12px 0 8px; border-bottom: 1px solid var(--line); }
+.changes-scope-row { gap: var(--space-1); min-height: 36px; padding: 4px 12px 4px 8px; border-bottom: 1px solid var(--line); }
 .changes-scopes { flex: 1; display: flex; gap: var(--space-1); min-width: 0; }
 .changes-scope-row > .text-toggle { margin: 0; color: var(--muted); font-size: var(--font-sm); white-space: nowrap; }
 .changes-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; container: changes / size; scrollbar-color: var(--line-strong) transparent; }
@@ -2127,7 +2128,8 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .request-text:has(> .is-clamped.studio-run-request) > .text-toggle { margin-left: 0; }
 
 /* 파일 목록: 많으면 셋만 먼저 보이고, 칸이 넓으면 왼쪽 열에 모두 둡니다. 적으면 휴대폰에서만 한 줄로 접어 둡니다. */
-.changes-files { padding-block: var(--space-1); border-bottom: 1px solid var(--line); }
+.changes-files { padding-block: var(--space-1); }
+.changes-files.has-many + .changes-diffs { border-top: 1px solid var(--line); }
 .changes-files:not(.has-many), #changes-files-toggle { display: none; }
 .changes-files > ul { display: grid; margin: 0; padding: 0; list-style: none; }
 .changes-files li { min-width: 0; }
@@ -2146,10 +2148,10 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .file-path-dir { flex: 0 1 auto; color: var(--muted); font-size: var(--font-xs); font-weight: 400; }
 @container changes (min-width: 820px) {
   .changes-columns:has(> .changes-files.has-many) { display: grid; grid-template-columns: var(--files-w) minmax(0, 1fr); }
-  .changes-files { position: sticky; top: 0; align-self: start; max-height: 100cqh; overflow: auto; border-bottom: 0; }
+  .changes-files { position: sticky; top: 0; align-self: start; max-height: 100cqh; overflow: auto; }
   .changes-files.has-many > ul > li:nth-child(n) { display: block; }
   .changes-files :is(#changes-files-rest, .file-label) { display: none; }
-  .changes-files.has-many + .changes-diffs { min-height: 100cqh; border-inline-start: 1px solid var(--line); }
+  .changes-files.has-many + .changes-diffs { min-height: 100cqh; border-top: 0; border-inline-start: 1px solid var(--line); }
 }
 
 /* 파일 하나: 머리는 그 파일을 읽는 동안 위에 붙어 있습니다. */
@@ -4665,6 +4667,7 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
   #changes-more { display: inline-grid; }
   .changes-actions > * + .primary { margin-inline-start: 0; }
   .changes-files, .changes-files:not(.has-many) { display: block; padding-block: 0; }
+  .changes-files + .changes-diffs { border-top: 1px solid var(--line); }
   #changes-files-toggle { display: flex; width: 100%; min-height: var(--touch-h); padding: 0 16px; border: 0; background: transparent; color: var(--body); font-size: var(--font-sm); font-weight: 500; }
   #changes-files-toggle[aria-expanded="true"]::before { transform: translateY(-2px) rotate(45deg); }
   .changes-files:not(.is-open) > ul, .changes-files > #changes-files-rest { display: none; }
