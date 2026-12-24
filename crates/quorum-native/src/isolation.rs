@@ -19,7 +19,7 @@ pub(crate) use parallel::{changes, clean_fork, combine, fork, separate};
 use quorum_process::child;
 pub(crate) use registered::{available, registered, sibling_merge};
 pub use removal::cleanup;
-pub(crate) use removal::{cleanup_again, discard, forget};
+pub(crate) use removal::{cleanup_again, discard, forget, staying};
 use serde_json::{Value, json};
 use std::{
     fs,

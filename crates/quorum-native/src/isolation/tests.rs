@@ -313,6 +313,22 @@ async fn what_a_parallel_copy_may_not_pass_on_stays_there_by_name() {
     assert_eq!(kept.await, (UNIQUE, json!([".env"])));
 }
 #[tokio::test]
+async fn an_ignored_file_of_a_parallel_copy_is_named_as_well() {
+    let repo = Repo::new().await;
+    let (parent, _) = repo.start().await;
+    let mut children = [fork(&repo.root, &repo.data, &parent).await.unwrap()];
+    let copy = resume(&repo.root, &repo.data, &children[0]).await.unwrap();
+    fs::write(copy.join("shared"), "agent\n").unwrap();
+    fs::write(copy.join("ignored"), "agent\n").unwrap();
+    combine(&repo.root, &repo.data, &parent, &mut children)
+        .await
+        .unwrap();
+    let stayed = json!([{"path":"ignored","ignored":true}]);
+    assert_eq!(children[0]["stayed"], stayed);
+    let kept = repo.refusal(clean_fork(&repo.root, &repo.data, &children[0]));
+    assert_eq!(kept.await, (UNIQUE, json!(["ignored"])));
+}
+#[tokio::test]
 async fn a_part_that_does_not_fit_stays_out_as_a_whole_and_is_kept() {
     let repo = Repo::new().await;
     let (parent, path) = repo.start().await;

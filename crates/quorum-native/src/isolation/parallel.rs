@@ -52,7 +52,9 @@ pub(crate) async fn combine(
             continue;
         }
         next = merged.settled()?.to_owned();
-        record["stayed"] = json!(result.left_out);
+        let mut stayed = result.left_out;
+        stayed.extend(removal::ignored(data, record).await);
+        record["stayed"] = json!(stayed);
         record["integrated"] = json!(true);
     }
     if arrival::renew(git, data, &current, &next).await? {

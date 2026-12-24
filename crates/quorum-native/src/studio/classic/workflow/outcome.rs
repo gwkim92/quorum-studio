@@ -8,7 +8,10 @@ use super::{
 };
 use crate::{
     source,
-    studio::{classic::integrations, dispatch::facts::MISSING},
+    studio::{
+        classic::integrations,
+        dispatch::{copies::beyond, facts::MISSING},
+    },
 };
 use std::path::Path;
 
@@ -758,7 +761,7 @@ pub(super) fn undone(room: &Value, n: &Value, path: &Value) -> bool {
 // what was taken back since, and are all there is for older records.
 fn files(room: &Value, n: &Value, out: &Value) -> Value {
     let facts = &n["facts"];
-    let hidden = facts["hidden"].as_u64().unwrap_or_default();
+    let hidden = beyond::hidden(n);
     let (gone, mut list): (Vec<Value>, Vec<Value>) = rows(&facts["files"])
         .iter()
         .cloned()
@@ -884,6 +887,7 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
     if let Some(note) = unlisted(n) {
         verdict.notes.insert(0, note);
     }
+    verdict.notes.splice(0..0, beyond::notes(n));
     if let Some(note) = commit::note(room, n, verdict.state) {
         verdict.notes.insert(0, note.into());
     }
