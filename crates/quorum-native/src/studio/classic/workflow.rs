@@ -379,10 +379,7 @@ fn project_run(room: &Value, n: &Value) -> Value {
             .collect();
         out["changes"] = json!({"kind":"git","files":files,"preexisting":n["preexisting"].as_u64().map_or_else(||json!("미확인"),Value::from)});
     }
-    if let Some(path) = n["worktree"]["path"]
-        .as_str()
-        .filter(|_| n["status"] != "done" || n["merge"]["retained"] == true)
-    {
+    if let Some(path) = own_copy(n) {
         out["worktree"] = json!(path);
     }
     if n["selectedWorktree"].is_string() {
@@ -390,9 +387,17 @@ fn project_run(room: &Value, n: &Value) -> Value {
     }
     if n["mergedChanges"].is_object() {
         out["changes"] = n["mergedChanges"].clone();
+        outcome::drop_undone(&outcome::undone(room, &n["batch"]), &mut out);
     }
     outcome::attach(room, n, &mut out);
     out
+}
+
+/// Where the result of a run is as long as it is not in the project. After
+/// that, a folder that could not be removed yet says nothing any more.
+pub(super) fn own_copy(n: &Value) -> Option<&str> {
+    let left = n["status"] != "done" && !n["merge"]["head"].is_string();
+    n["worktree"]["path"].as_str().filter(|_| left)
 }
 
 pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {

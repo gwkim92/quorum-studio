@@ -10,7 +10,7 @@ use crate::{
     source,
     studio::{classic::integrations, dispatch::facts::MISSING, kept},
 };
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 const OPEN: usize = 8;
 const NOTES: usize = 5;
@@ -763,24 +763,85 @@ fn proof(n: &Value) -> Option<Verdict> {
     })
 }
 
-/// The user took back what this run did to the file.
-pub(super) fn undone(room: &Value, n: &Value, path: &Value) -> bool {
-    rows(&room["nativeCheckpoints"])
-        .iter()
-        .filter(|c| n["batch"].is_string() && c["batch"] == n["batch"])
-        .flat_map(|c| rows(&c["changes"]))
-        .any(|f| f["path"] == *path && f["undone"] == true)
+/// The files that the user took back from a run and its earlier attempts.
+pub(super) struct Undone<'a>(HashSet<&'a str>);
+
+impl Undone<'_> {
+    pub(super) fn has(&self, path: &Value) -> bool {
+        path.as_str().is_some_and(|path| self.0.contains(path))
+    }
 }
 
-// The facts count lines and know committed files. The projected changes know
-// what was taken back since, and are all there is for older records.
+pub(super) fn undone<'a>(room: &'a Value, batch: &Value) -> Undone<'a> {
+    let changes = rows(&room["nativeCheckpoints"])
+        .iter()
+        .filter(|c| batch.is_string() && c["batch"] == *batch)
+        .flat_map(|c| rows(&c["changes"]));
+    let (back, there): (Vec<_>, Vec<_>) = changes.partition(|f| f["undone"] == true);
+    let path = |f: &&'a Value| f["path"].as_str();
+    let mut back: HashSet<_> = back.iter().filter_map(path).collect();
+    // A later attempt has changed these once more.
+    for again in there.iter().filter_map(path) {
+        back.remove(again);
+    }
+    Undone(back)
+}
+
+/// Leave out of a list of changes what was taken back since. Without a rest
+/// there is no list. Returns how many files that were.
+pub(super) fn drop_undone(back: &Undone, out: &mut Value) -> usize {
+    let list = out.pointer_mut("/changes/files");
+    let Some(files) = list.and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    let all = files.len();
+    files.retain(|f| !back.has(&f["path"]));
+    let (left, gone) = (files.len(), all - files.len());
+    if let Some(run) = out.as_object_mut().filter(|_| left == 0 && gone > 0) {
+        run.shift_remove("changes");
+    }
+    gone
+}
+
+/// The same for the result of an earlier run, as it was put away.
+pub(super) fn settle_files(room: &Value, entry: &mut Value) {
+    let back = undone(room, &entry["lineageId"]);
+    let gone = drop_undone(&back, entry);
+    let files = entry.pointer_mut("/outcome/files");
+    let Some(files) = files.filter(|files| gone > 0 && files.is_object()) else {
+        return;
+    };
+    let (out, list): (Vec<Value>, Vec<Value>) = rows(&files["list"])
+        .iter()
+        .cloned()
+        .partition(|f| back.has(&f["path"]));
+    let count = files["count"].as_u64().unwrap_or_default() as usize;
+    let count = list.len().max(count.saturating_sub(gone));
+    if count == 0 && files["hidden"].as_u64().unwrap_or_default() == 0 {
+        *files = Value::Null;
+        return;
+    }
+    for key in ["added", "removed"] {
+        // The list is short, so it may lack the numbers of a file.
+        let each: Option<Vec<_>> = out.iter().map(|f| f[key].as_u64()).collect();
+        let less = each.filter(|each| each.len() == gone);
+        let left = files[key].as_u64().zip(less);
+        files[key] = json!(left.map(|(all, less)| all.saturating_sub(less.iter().sum())));
+    }
+    files["count"] = json!(count);
+    files["list"] = json!(list);
+}
+
+// The facts count lines and know committed files. The projected changes leave
+// out what was taken back since, and are all there is for older records.
 fn files(room: &Value, n: &Value, out: &Value) -> Value {
     let facts = &n["facts"];
     let hidden = facts["hidden"].as_u64().unwrap_or_default();
+    let back = undone(room, &n["batch"]);
     let (gone, mut list): (Vec<Value>, Vec<Value>) = rows(&facts["files"])
         .iter()
         .cloned()
-        .partition(|f| undone(room, n, &f["path"]));
+        .partition(|f| back.has(&f["path"]));
     for file in rows(&out["changes"]["files"]) {
         if !list.iter().any(|f| f["path"] == file["path"]) {
             let status = match file["after"].as_str().unwrap_or_default() {
@@ -796,16 +857,20 @@ fn files(room: &Value, n: &Value, out: &Value) -> Value {
     }
     // The facts counted every file and list only a part of a long list. No
     // number is known about a file that only the changes name.
+    let known = facts["count"].as_u64().unwrap_or_default() as usize;
+    let unlisted = known.saturating_sub(rows(&facts["files"]).len());
+    let further = unlisted.min(back.0.len().saturating_sub(gone.len()));
     let sum = |files: &[Value], key: &str| {
         let known = files.iter().filter_map(|f| f[key].as_u64());
         known.reduce(|a, b| a + b)
     };
     let total = |key: &str| match facts[key].as_u64() {
+        _ if further > 0 => None,
         Some(all) => Some(all.saturating_sub(sum(&gone, key).unwrap_or_default())),
         None => sum(&list, key),
     };
-    let known = facts["count"].as_u64().unwrap_or_default() as usize;
-    let count = list.len().max(known.saturating_sub(gone.len()));
+    let count = known.saturating_sub(gone.len() + further);
+    let count = list.len().max(count);
     let (added, removed) = (total("added"), total("removed"));
     list.truncate(FILES);
     json!({"count":count,"added":added,"removed":removed,"hidden":hidden,"list":list})

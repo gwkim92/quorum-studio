@@ -3,7 +3,7 @@
 //! button never leads to a refusal the host could have foreseen.
 use super::super::recovery;
 use super::*;
-use crate::studio::dispatch;
+use crate::studio::{dispatch, kept};
 
 /// Work that ended without a result the user can rely on.
 pub(in crate::studio::classic) fn needs_user(state: &str) -> bool {
@@ -78,6 +78,7 @@ pub(in crate::studio::classic) fn settle_archived(room: &Value, open: &Value, en
     if !entry["outcome"].is_object() {
         return;
     }
+    outcome::settle_files(room, entry);
     if entry["id"] == open["id"] {
         entry["outcome"] = open["outcome"].clone();
         return;
@@ -173,7 +174,7 @@ pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Va
         menu(state, cause).to_vec()
     };
     // Its own copy keeps this room busy until the user decides about it.
-    if n["isolated"] == true && n["worktree"].is_object() && n["status"] != "done" {
+    if n["isolated"] == true && kept::unfinished(n) {
         ids.extend(["keep_copy", "discard_copy"]);
     }
     let settled = matches!(state, "done" | "accepted" | "stopped");
@@ -290,19 +291,24 @@ fn changed_since(s: &Studio, room: &Value, n: &Value) -> bool {
             .flat_map(|c| rows(&c["changes"]))
             .filter(|f| f["undone"] != true);
         let merged = merged(r)
+            .into_iter()
             .filter(|(at, _)| at.as_str().is_none_or(|at| at > last))
-            .flat_map(|(_, changes)| rows(&changes["files"]));
+            .map(|(_, file)| file);
         edited
             .chain(merged)
             .any(|f| f["path"].as_str().is_some_and(|path| paths.contains(path)))
     })
 }
 
-/// When the runs of a session ended that brought a private copy into the
-/// project, and what they changed. They leave no undo record.
-fn merged(room: &Value) -> impl Iterator<Item = (&Value, &Value)> {
+/// The files that the runs of a session brought into the project from a
+/// private copy, and when that run ended. Older ones left no undo record.
+fn merged(room: &Value) -> Vec<(&Value, &Value)> {
     let n = &room["nativeRun"];
-    let latest = (n["merge"]["changed"] == true).then(|| (&n["endedAt"], &n["mergedChanges"]));
+    let back = outcome::undone(room, &n["batch"]);
+    let latest = rows(&n["mergedChanges"]["files"])
+        .iter()
+        .filter(|f| n["merge"]["changed"] == true && !back.has(&f["path"]))
+        .map(|f| (&n["endedAt"], f));
     let recorded = |batch: &Value| {
         rows(&room["nativeCheckpoints"])
             .iter()
@@ -310,9 +316,12 @@ fn merged(room: &Value) -> impl Iterator<Item = (&Value, &Value)> {
     };
     let earlier = rows(&room["history"])
         .iter()
-        .filter(move |run| run["status"] == "done" && !recorded(&run["lineageId"]))
-        .map(|run| (&run["endedAt"], &run["changes"]));
-    latest.into_iter().chain(earlier)
+        .filter(|run| run["status"] == "done" && !recorded(&run["lineageId"]))
+        .flat_map(|run| {
+            let files = rows(&run["changes"]["files"]).iter();
+            files.map(|f| (&run["endedAt"], f))
+        });
+    latest.chain(earlier).collect()
 }
 
 /// The step that ended the run, or the first one that never started.

@@ -590,6 +590,12 @@ async fn a_copy_that_another_session_merges_later_changes_the_files_too() {
         run["merge"]["changed"] = json!(false);
         run["mergedChanges"]["files"] = json!([]);
     }));
+    // What was merged and taken back again is as it was before.
+    assert!(other(&|room| {
+        room["nativeCheckpoints"] = record("b", late);
+        room["nativeCheckpoints"][0]["runId"] = json!("b1");
+        room["nativeCheckpoints"][0]["changes"][0]["undone"] = json!(true);
+    }));
     // An edit in the project itself counts until it is taken back.
     assert!(!other(&|room| {
         let run = &mut room["nativeRun"];

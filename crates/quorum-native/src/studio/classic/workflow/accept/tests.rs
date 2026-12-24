@@ -500,6 +500,117 @@ async fn a_copy_with_work_left_or_without_its_folder_is_not_ready_for_the_projec
     assert_eq!(lab.actions(), ["view_changes", "keep_copy", "discard_copy"]);
 }
 
+/// The reviewed copy, with these files besides the first one, is in the
+/// project by now.
+async fn landed(lab: &Lab, others: &[&str]) {
+    let copy = reviewed(lab);
+    for file in others {
+        std::fs::write(copy.join(file), "of the run\n").unwrap();
+    }
+    cut_off_on_the_way(lab, true);
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["worktree"]["reviewTree"] = run["facts"]["state"]["tree"].clone();
+    });
+    lab.on_copy("worktree-remerge").await.unwrap();
+    let run = lab.drive();
+    assert_eq!(run["status"], "done", "{run}");
+}
+
+/// The files of a run on its card and in the list of changes.
+fn files(run: &Value) -> Value {
+    let names = |list: &Value| -> Vec<Value> {
+        let rows = rows(list).iter();
+        rows.map(|file| file["path"].clone()).collect()
+    };
+    let shown = &run["outcome"]["files"];
+    json!({"count":shown["count"],"added":shown["added"],"list":names(&shown["list"]),
+        "changes":names(&run["changes"]["files"])})
+}
+
+#[tokio::test]
+async fn a_merged_copy_that_was_taken_back_leaves_nothing_to_decide() {
+    let lab = Lab::new();
+    landed(&lab, &[]).await;
+    let merged = lab.view()["run"].clone();
+    let one = json!({"count":1,"added":1,"list":["cart.js"],"changes":["cart.js"]});
+    assert_eq!(files(&merged), one);
+    let on_run = |redo: bool| json!({"runId":merged["id"],"redo":redo});
+    lab.on_files("rollback", on_run(false)).await.unwrap();
+    assert_eq!(text(&lab, "cart.js"), "before the run\n");
+    let run = lab.view()["run"].clone();
+    assert_eq!(run["outcome"]["state"], "reverted");
+    for left in [&run["outcome"]["files"], &run["changes"], &run["worktree"]] {
+        assert!(left.is_null(), "{left}");
+    }
+    assert!(lab.actions().is_empty(), "{:?}", lab.actions());
+    // It can come back, and then it counts again.
+    lab.on_files("rollback", on_run(true)).await.unwrap();
+    assert_eq!(text(&lab, "cart.js"), "of the run\n");
+    let run = lab.view()["run"].clone();
+    assert_eq!(run["outcome"]["state"], "done");
+    assert_eq!(files(&run), one);
+}
+
+#[tokio::test]
+async fn a_file_that_was_taken_back_is_not_a_change_of_the_run_any_more() {
+    // Its folder can be left over after the result is in the project.
+    for retained in [false, true] {
+        let lab = Lab::new();
+        landed(&lab, &["pay.js", "tax.js"]).await;
+        lab.edit(|room, _| room["nativeRun"]["merge"]["retained"] = json!(retained));
+        let run = lab.view()["run"].clone();
+        assert_eq!(files(&run)["count"], 3);
+        assert!(run["worktree"].is_null(), "{}", run["worktree"]);
+        let undo = async |file: &str| {
+            let body = json!({"runId":run["id"],"files":[file]});
+            lab.on_files("rollback", body).await.unwrap();
+        };
+        undo("cart.js").await;
+        let two = json!({"count":2,"added":2,"list":["pay.js","tax.js"],
+            "changes":["pay.js","tax.js"]});
+        let now = lab.view()["run"].clone();
+        assert_eq!(now["outcome"]["state"], "done");
+        assert_eq!(files(&now), two);
+        // The same later, when the session has gone on.
+        lab.answer();
+        let earlier = || {
+            let view = lab.view();
+            let mut entries = rows(&view["history"]).iter();
+            entries.find(|entry| entry["id"] == run["id"]).cloned()
+        };
+        assert_eq!(files(&earlier().unwrap()), two);
+        undo("pay.js").await;
+        let last = json!({"count":1,"added":1,"list":["tax.js"],"changes":["tax.js"]});
+        assert_eq!(files(&earlier().unwrap()), last);
+        undo("tax.js").await;
+        let entry = earlier().unwrap();
+        assert_eq!(entry["outcome"]["state"], "reverted");
+        assert!(entry["outcome"]["files"].is_null() && entry["changes"].is_null());
+        assert_eq!(entry["outcome"]["actions"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn a_result_that_was_given_up_has_no_place_any_more() {
+    let lab = Lab::new();
+    reviewed(&lab);
+    let id = lab.run()["id"].clone();
+    let place = |lab: &Lab| {
+        let view = lab.view();
+        let mut entries = rows(&view["history"]).iter();
+        let entry = entries.find(|entry| entry["id"] == id).unwrap();
+        (entry["copy"].clone(), entry["worktree"].clone())
+    };
+    lab.on_copy("worktree-keep").await.unwrap();
+    let (kept, path) = place(&lab);
+    assert_eq!(kept, "kept");
+    assert!(path.is_string(), "{path}");
+    let body = json!({"runId":id,"confirmed":true});
+    lab.on_files("worktree-discard", body).await.unwrap();
+    assert_eq!(place(&lab), (json!("discarded"), Value::Null));
+}
+
 #[tokio::test]
 async fn a_copy_that_was_changed_since_the_click_is_not_the_accepted_one() {
     let lab = Lab::new();

@@ -521,6 +521,15 @@ fn numbers_cover_all_files_or_are_missing() {
     room["nativeCheckpoints"] = json!([{"batch":"batch","runId":"run","changes":[
         {"path":"a.js","undone":true},{"path":"b.js","undone":false}]}]);
     assert_eq!(files(&room, &[]), json!([399, 894, 2]));
+    // One that the facts only counted was taken back too. Nobody knows how
+    // long it was.
+    room["nativeCheckpoints"][0]["changes"][1] = json!({"path":"c.js","undone":true});
+    assert_eq!(files(&room, &["d.js"]), json!([398, null, null]));
+    // A later attempt has changed a file again.
+    room["nativeCheckpoints"] = json!([
+        {"batch":"batch","runId":"run","changes":[{"path":"a.js","undone":false}]},
+        {"batch":"batch","runId":"first","changes":[{"path":"a.js","undone":true}]}]);
+    assert_eq!(files(&room, &["a.js"]), json!([400, 900, 3]));
     // An interrupted run has names only.
     room["nativeRun"]["facts"] = Value::Null;
     assert_eq!(files(&room, &["b.js"]), json!([1, null, null]));

@@ -203,11 +203,16 @@ impl Lab {
     }
 
     /// A click on a private copy, for example to bring it into the project
-    /// once more. Its answer is the last thing that this future waits for, so
-    /// the driver of a started run has had no turn yet.
+    /// once more.
     pub(super) async fn on_copy(&self, action: &str) -> Result<Value> {
-        let entries = self.projects.entries().unwrap();
         let body = json!({"runId":self.run()["id"],"confirmed":true});
+        self.on_files(action, body).await
+    }
+
+    /// A click on the files of a run. Its answer is the last thing that this
+    /// future waits for, so the driver of a started run has had no turn yet.
+    pub(super) async fn on_files(&self, action: &str, body: Value) -> Result<Value> {
+        let entries = self.projects.entries().unwrap();
         let call = self.call(&entries[0], action, &body);
         let result = devtools::route(&call).await.unwrap();
         self.halt();
