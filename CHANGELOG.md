@@ -27,7 +27,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Approval-Gated External Web Browsing**: Extended `quorum_browser_open` to support public `http://`/`https://` origins behind user approval cards while strictly isolating external pages from loopback/private-IP SSRF targets (`shouldAllowBrowserRequest`, `lib/browser-control.js`, `lib/screen-capture.js`).
 - **Mid-Turn Steering, Git Checkpoints & Worktree Merge**: Added mid-turn user steering with automatic single-turn follow-up and chat badges (`POST /api/rooms/:id/steer`), pre-write Git checkpoints with pruning, deletion restoration, and one-click rollback (`lib/git-checkpoints.js`, `POST /api/rooms/:id/rollback`), and conflict-checked worktree merge (`GET/POST /api/rooms/:id/worktree-merge`).
 
+### Changed
+- **Deletions with full access** — An agent with full access deletes or moves files without a card only if the command has a closed, simple form and every place in it lies in the project or in a temporary folder. `rm`, `rmdir`, `unlink`, `mv`, `git rm`, `git mv`, `git clean` and `find -delete` have such a form. What follows the last deletion runs as before (`rm -rf dist && npm run build`), and a commit message, a search or a file written in the command itself is no deletion because it mentions one. Every other command with a sign of a deletion or a move waits for a card each time.
+- **Cards with the permission for tests** — Claude Code with only the permission for tests now also shows a card for a deletion or a move that is not simple or leaves the project. It used to carry out or refuse such a command by itself.
+- **One reason instead of a row of refused commands** — If Claude Code cannot reach the host, or the settings of a computer keep Codex from asking, the run ends at once and says what to do.
+
 ### Fixed
+- **Text typed in parts** — A deletion that Codex types into a running program in several requests is judged as the whole line.
+- **Requests of an unknown Codex conversation** — Such a request is declined and recorded. It no longer ends the run.
 - **Full-Repository Symbol Search & Diagnostics**: Raised file enumeration limits in `lib/code-intel.js` (`listProjectFiles(..., { limit: 400 })`) so projects with more than 15 files are indexed and checked completely.
 - **Non-Overlapping Daemon URL Probing & Ref Pruning**: Replaced interval-based daemon URL checks with sequential `setTimeout` polling and pruned older `refs/quorum/checkpoints/*` refs automatically.
 - **Computer Use Read-Only Concurrency & Timeouts**: Read-only `quorum_computer_screen` and `quorum_computer_app(list)` no longer queue behind pending `requestApproval` cards, client aborts cancel via `res.on('close')`, and MCP/Codex tool timeouts are raised to `300s` (`lib/computer-use.js`, `lib/quorum-mcp.js`, `lib/providers.js`).
