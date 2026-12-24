@@ -2,7 +2,7 @@
 //! count: a commit, a staged file or another branch in between never hides
 //! which files the step changed.
 use super::{
-    listing::{Listing, compare, git, names},
+    listing::{Listing, git, names},
     marks::{Mark, Stat},
     *,
 };
@@ -191,14 +191,13 @@ async fn edited(project: &Path) -> Result<Vec<u8>> {
         "diff",
         "--name-only",
         "-z",
-        "--no-ext-diff",
         "--no-renames",
         "--ignore-submodules=all",
         "HEAD",
         "--",
         ".",
     ];
-    compare(project, &args).await
+    git(project, &args).await
 }
 
 // Some file systems keep the time of a change a few milliseconds behind.

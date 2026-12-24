@@ -1,6 +1,7 @@
 //! What a copy starts with, how its result reaches the project and what
 //! happens when both sides moved on.
 use super::*;
+use crate::git_call::tests::Trap;
 
 pub(super) fn put(root: &Path, name: &str, text: impl AsRef<[u8]>) {
     let path = root.join(name);
@@ -518,32 +519,20 @@ async fn a_file_saved_in_the_last_moment_stops_the_whole_write() {
 
 #[tokio::test]
 async fn a_repository_inside_is_named_and_its_settings_start_nothing() {
-    let repo = Repo::new().await;
-    let source = Git::new(&repo.root);
-    for name in ["linked", "loose"] {
-        let inner = repo.root.join(name);
-        put(&inner, "file", "inner\n");
-        let git = Git::new(&inner);
-        git.run(&["init", "-q"]).await.unwrap();
-        put(&inner, ".gitattributes", "* filter=probe\n");
-        commit_all(&inner).await;
-        let program = format!("touch '{}/ran'; cat", repo.data.display());
-        for key in ["filter.probe.clean", "core.fsmonitor"] {
-            git.run(&["config", key, &program]).await.unwrap();
-        }
+    let (repo, trap) = (Repo::new().await, Trap::new());
+    let inside = ["linked/deep", "linked", "loose"].map(|name| repo.root.join(name));
+    for dir in &inside {
+        fs::create_dir_all(dir).unwrap();
+        Trap::mark_files(dir);
+        git_call::tests::repository(dir);
     }
-    let entry = Git::new(&repo.root.join("linked"))
-        .oid("HEAD")
-        .await
-        .unwrap();
-    let entry = format!("160000,{entry},linked");
-    source
-        .run(&["update-index", "--add", "--cacheinfo", &entry])
-        .await
-        .unwrap();
-    source.run(&["commit", "-qm", "inner"]).await.unwrap();
-    put(&repo.root, "linked/file", "changed\n");
-    put(&repo.root, "loose/file", "changed\n");
+    git_call::tests::run(&repo.root, &["add", "linked"]);
+    git_call::tests::run(&repo.root, &["commit", "-qm", "inner"]);
+    for dir in &inside {
+        trap.arm(dir);
+        // The same size: Git has to read the file to tell.
+        put(dir, "lib.txt", "two\n");
+    }
     let (mut record, path) = repo.start().await;
     let mut left_out = names(&record["leftOut"]);
     left_out.sort_unstable();
@@ -551,8 +540,29 @@ async fn a_repository_inside_is_named_and_its_settings_start_nothing() {
     assert_eq!(record["leftOut"][0]["reason"], "repository");
     put(&path, "shared", "agent\n");
     repo.deliver(&mut record).await;
-    assert_eq!(repo.read("loose/file"), "changed\n");
-    assert!(!repo.data.join("ran").exists());
+    cleanup(&repo.root, &repo.data, &record).await.unwrap();
+
+    // An agent can put one with settings of its own into the copy.
+    let (mut record, path) = repo.start().await;
+    let place = path.join("linked");
+    Trap::mark_files(&place);
+    git_call::tests::repository(&place);
+    trap.arm(&place);
+    put(&place, "lib.txt", "two\n");
+    put(&path, "shared", "again\n");
+    repo.deliver(&mut record).await;
+    let kept = cleanup(&repo.root, &repo.data, &record);
+    assert_eq!(repo.refusal(kept).await, (UNIQUE, json!(["linked"])));
+    let folder = repo.data.join("recovery/set");
+    fs::create_dir_all(&folder).unwrap();
+    discard(&repo.root, &repo.data, &record, &folder, "result")
+        .await
+        .unwrap();
+    let kept = fs::read_to_string(folder.join("result/linked/lib.txt"));
+    assert_eq!(kept.unwrap(), "two\n");
+    assert_eq!(repo.read("shared"), "again\n");
+    assert_eq!(repo.read("linked/deep/lib.txt"), "two\n");
+    assert_eq!(trap.sprung(), None);
 }
 
 // A copy has an empty folder in the place of such a repository, and Git says

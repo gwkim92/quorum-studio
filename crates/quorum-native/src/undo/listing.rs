@@ -41,55 +41,20 @@ pub(super) async fn git(folder: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// Options that keep Git from starting the filter programs of a project, such
-/// as Git LFS. Compared without its program, a file that Git has to read
-/// counts as changed: rather one name too many than a program nobody asked for.
-pub(crate) async fn unfiltered(project: &Path) -> Result<Vec<String>> {
-    let settings = git(project, &["config", "--name-only", "--list", "-z"]).await?;
-    let mut drivers = BTreeSet::new();
-    for key in settings.split(|byte| *byte == 0) {
-        if !key.to_ascii_lowercase().starts_with(b"filter.") {
-            continue;
-        }
-        let key = std::str::from_utf8(key).map_err(|_| IO)?;
-        let (driver, _) = key.rsplit_once('.').ok_or(IO)?;
-        // An option ends the name at the first of these.
-        if driver.contains('=') {
-            return Err(IO);
-        }
-        drivers.insert(driver);
-    }
-    let settings = |driver| {
-        ["clean=", "smudge=", "process=", "required=false"]
-            .into_iter()
-            .flat_map(move |setting| ["-c".to_owned(), format!("{driver}.{setting}")])
-    };
-    Ok(drivers.into_iter().flat_map(settings).collect())
-}
-
-/// Like `git`, for commands that look into the files on the disk.
-pub(crate) async fn compare(project: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let options = unfiltered(project).await?;
-    let options = options.iter().map(String::as_str);
-    git(
-        project,
-        &options.chain(args.iter().copied()).collect::<Vec<_>>(),
-    )
-    .await
-}
-
-/// How many files and new folders differ from the last commit.
+/// How many files, new folders and repositories inside the project differ from
+/// the last commit.
 pub(crate) async fn unsaved(project: &Path) -> Result<usize> {
     let args = [
         "status",
         "--porcelain=v1",
         "--no-renames",
-        "--ignore-submodules=dirty",
+        "--ignore-submodules=all",
         "-z",
         "--",
         ".",
     ];
-    Ok(names(&compare(project, &args).await?).count())
+    let inside = devtools::changed_inside(project).await?.len();
+    Ok(names(&git(project, &args).await?).count() + inside)
 }
 
 pub(super) fn names(list: &[u8]) -> impl Iterator<Item = Cow<'_, str>> {

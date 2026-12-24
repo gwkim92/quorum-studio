@@ -8,7 +8,7 @@ use super::{
     git::{self, GIT, git, valid_ref},
     json, save,
 };
-use crate::{accounts, refusal, tools};
+use crate::{accounts, git_call, refusal, tools};
 use quorum_process::child;
 use std::{path::Path, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
@@ -19,7 +19,11 @@ pub(super) async fn exec(
     args: &[&str],
     error: &'static str,
 ) -> Result<String> {
-    let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let args = if Path::new(cmd.as_std().get_program()).ends_with("git") {
+        git_call::complete(args)
+    } else {
+        args.iter().map(|s| s.to_string()).collect()
+    };
     let child::AgentChild {
         stdin,
         stdout,

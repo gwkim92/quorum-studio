@@ -122,20 +122,25 @@ pub(super) async fn inspect(shared: &Shared, id: &str, body: &Value) -> Result<V
     }
     let mut counts = BTreeMap::<String, u32>::new();
     for path in roots {
-        let args = [
-            "status",
-            "--porcelain=v1",
-            "--no-renames",
-            "--ignore-submodules=dirty",
-            "-z",
-            "--untracked-files=all",
-            "--",
-            ".",
-        ];
-        let Ok(out) = crate::undo::compare(&path, &args).await else {
+        let Ok((out, truncated)) = crate::tools::git_bytes(
+            &path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "--no-renames",
+                "-z",
+                "--untracked-files=all",
+                "--",
+                ".",
+            ],
+            512 * 1024,
+        )
+        .await
+        else {
             incomplete = true;
             continue;
         };
+        incomplete |= truncated;
         for line in out.split(|b| *b == 0).filter(|line| line.len() > 3) {
             let Ok(name) = std::str::from_utf8(&line[3..]) else {
                 incomplete = true;

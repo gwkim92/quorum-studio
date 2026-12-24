@@ -468,7 +468,7 @@ pub(crate) fn unfamiliar(path: &str) -> bool {
         .filter(|folder| hidden(folder))
         .any(|folder| !FOLDERS.contains(folder) && !runs(folder))
         || name.strip_prefix('.').is_some_and(|bare| !known(bare))
-        || personal && parts.iter().any(|part| hidden(part))
+        || personal && parts.iter().any(hidden)
 }
 
 fn generated(folders: &[&str], name: &str) -> Option<Reason> {

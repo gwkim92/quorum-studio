@@ -18,7 +18,7 @@ struct Link {
 
 /// Every one that differs from the commit the project refers to, or about
 /// which Git gives no trustworthy answer.
-pub(super) async fn changed(root: &Path) -> Result<Vec<String>> {
+pub(crate) async fn changed(root: &Path) -> Result<Vec<String>> {
     let mut open = links(root, "").await?;
     let (mut changed, mut asked) = (Vec::new(), 0);
     while let Some(link) = open.pop() {
@@ -36,6 +36,21 @@ pub(super) async fn changed(root: &Path) -> Result<Vec<String>> {
     changed.sort();
     changed.dedup();
     Ok(changed)
+}
+
+/// The same as lines below a `git status` or a `git diff` of the project, which
+/// say nothing about the files in there.
+pub(crate) async fn text(root: &Path, diff: bool) -> Vec<u8> {
+    let Ok(folders) = changed(root).await else {
+        return "\n안에 있는 다른 Git 저장소는 확인하지 못했습니다.\n".into();
+    };
+    let line = |folder: String| match diff {
+        true => format!(
+            "\n{folder}/ 안에 있는 다른 Git 저장소가 바뀌었습니다. 내용은 그 저장소에서 확인하세요.\n"
+        ),
+        false => format!(" M {folder}/\n"),
+    };
+    folders.into_iter().map(line).collect::<String>().into()
 }
 
 async fn links(root: &Path, folder: &str) -> Result<Vec<Link>> {
@@ -65,12 +80,6 @@ async fn clean(root: &Path, link: &Link) -> Option<Vec<Link>> {
         return Some(Vec::new());
     }
     if !super::own_repository(&dir).await {
-        return None;
-    }
-    let settings = ["config", "--name-only", "--list", "-z"];
-    let settings = git(&dir, &settings).await.ok()?.to_ascii_lowercase();
-    // Comparing files would start the programs behind these settings.
-    if settings.split('\0').any(|key| key.starts_with("filter.")) {
         return None;
     }
     let head = git(&dir, &["rev-parse", "HEAD"]);
@@ -159,12 +168,20 @@ mod tests {
         save(&root);
         assert!(changed(&root).await.unwrap().is_empty());
 
-        // The program behind such a setting is never started, so nobody can
-        // tell whether the files changed.
+        // The program behind such a setting is never started. Compared without
+        // it, only a file that really differs counts.
         let mark = base.join("started");
         let program = format!("touch '{}'; cat", mark.display());
         run(&common, &["config", "filter.x.clean", &program]);
+        assert!(changed(&root).await.unwrap().is_empty());
         fs::write(common.join(".gitattributes"), "* filter=x\n").unwrap();
+        assert_eq!(changed(&root).await.unwrap(), ["libs/common"]);
+        save(&common);
+        save(&root);
+        let _ = fs::remove_file(&mark);
+        assert!(changed(&root).await.unwrap().is_empty());
+        // The same size: Git has to read the file to tell.
+        fs::write(common.join("lib.js"), "LIB\n").unwrap();
         assert_eq!(changed(&root).await.unwrap(), ["libs/common"]);
         assert!(!mark.exists());
     }

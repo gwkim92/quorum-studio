@@ -15,6 +15,7 @@ pub(crate) use github_merge::{
 };
 pub(crate) use github_read::{fetch_branch, repository_status};
 pub(crate) use github_read::{valid_branch, valid_oid};
+pub(crate) use nested::{changed as changed_inside, text as inside};
 pub(crate) use publish::{publish_topic, push_topic};
 
 pub(crate) async fn github_origin(project: &std::path::Path) -> Result<String> {

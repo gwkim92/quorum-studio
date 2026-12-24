@@ -182,19 +182,21 @@ impl Topic<'_> {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_ALLOW_PROTOCOL", "")
             .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .args([
-                "-c",
-                "core.fsmonitor=false",
-                "hook",
-                "run",
-                "--ignore-missing",
-            ])
-            .arg(format!("--to-stdin={}", input.to_str().ok_or(HOOK_ERROR)?));
+            .env("GIT_NO_REPLACE_OBJECTS", "1");
+        let input = format!("--to-stdin={}", input.to_str().ok_or(HOOK_ERROR)?);
         exec(
             checkout,
             cmd,
-            &["pre-push", "--", "origin", &url],
+            &[
+                "hook",
+                "run",
+                "--ignore-missing",
+                &input,
+                "pre-push",
+                "--",
+                "origin",
+                &url,
+            ],
             HOOK_ERROR,
         )
         .await?;

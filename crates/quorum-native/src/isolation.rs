@@ -10,7 +10,7 @@ mod landing;
 mod parallel;
 mod registered;
 mod removal;
-use crate::{Result, refusal, tools, undo::Earlier};
+use crate::{Result, git_call, refusal, tools, undo::Earlier};
 pub(crate) use arrival::{Landing, unwind};
 use capture::{Capture, Owner};
 pub use landing::merge;
@@ -113,26 +113,17 @@ impl<'a> Git<'a> {
                 ("GIT_COMMITTER_EMAIL", "quorum@localhost"),
             ])
             .args([
-                "--no-pager",
                 "--no-optional-locks",
                 "-c",
                 "core.hooksPath=/dev/null",
                 "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.untrackedCache=false",
-                "-c",
                 "core.splitIndex=false",
-                "-c",
-                "submodule.recurse=false",
                 "-c",
                 "gc.auto=0",
                 "-c",
                 "maintenance.auto=false",
                 "-c",
                 "merge.autoStash=false",
-                "-c",
-                "core.quotePath=false",
             ]);
         // check-ignore rejects literal pathspec magic even for a fixed path.
         if args.first() != Some(&"check-ignore") {
@@ -146,23 +137,16 @@ impl<'a> Git<'a> {
             cmd.env("GIT_AUTHOR_DATE", &date)
                 .env("GIT_COMMITTER_DATE", &date);
         }
-        let args: Vec<_> = args.iter().map(|a| a.to_string()).collect();
+        let cmd_name = args[..args.len().min(4)].join(" ");
         let child::AgentChild {
             stdin,
             stdout,
             mut stderr,
             mut guard,
-        } = match child::spawn_command(cmd, &args, self.cwd) {
+        } = match child::spawn_command(cmd, &git_call::complete(args), self.cwd) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!(
-                    "quorum-native isolation: spawn git {} failed: {e}",
-                    args.iter()
-                        .take(4)
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                );
+                eprintln!("quorum-native isolation: spawn git {cmd_name} failed: {e}");
                 return Err(FAILED);
             }
         };
@@ -171,12 +155,6 @@ impl<'a> Git<'a> {
         let mut err_buf = vec![];
         let mut source = stdout.take(LIMIT + 1);
         let mut sink = tokio::io::sink();
-        let cmd_name = args
-            .iter()
-            .take(4)
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" ");
         let result = timeout(limit, async {
             tokio::try_join!(guard.leader(), source.read_to_end(&mut out), async {
                 (&mut stderr).take(4096).read_to_end(&mut err_buf).await?;
@@ -259,8 +237,6 @@ impl<'a> Git<'a> {
             _ => Err(FAILED),
         }
     }
-    /// Never enters a repository inside the project: its own settings could
-    /// start a program.
     async fn status(self, untracked: &str, ignored: bool) -> Result<String> {
         self.run(&[
             "status",
@@ -268,7 +244,6 @@ impl<'a> Git<'a> {
             "-z",
             "--no-renames",
             &format!("--untracked-files={untracked}"),
-            "--ignore-submodules=dirty",
             // Names the ignored folder itself, not a parent that holds only it.
             if ignored {
                 "--ignored=matching"

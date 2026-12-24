@@ -1,7 +1,7 @@
 // Files that are easy to overlook: those in a repository inside the project,
 // settings that run by themselves, and secrets.
 import assert from 'node:assert/strict';
-import {existsSync, mkdirSync} from 'node:fs';
+import {existsSync, mkdirSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import test from 'node:test';
 import {studio} from './rust-classic-sessions-fixture.mjs';
@@ -47,6 +47,58 @@ test('edits inside another repository are listed, can be undone and never stay o
   assert.equal(s.text('libs/common/lib.js'),'lib\n');
   assert.equal(inside('status','--porcelain'),'');
   assert.deepEqual(left(await s.api(path + 'git-workflow')),[]);
+});
+
+test('no look at a project starts a program that a repository inside it names', async t => {
+  const s = await studio(t);
+  s.git('config','user.name','Fixture');
+  s.git('config','user.email','local@example.invalid');
+  const mark = join(s.home,'started');
+  const program = join(s.home,'program');
+  writeFileSync(program,`#!/bin/sh\necho started >> '${mark}'\nexec cat\n`,{mode:0o700});
+  mkdirSync(s.root + '/libs/common/deep',{recursive:true});
+  const save = (...args) => s.git(...args,'-c','user.name=Fixture','-c','user.email=local@example.invalid','commit','-qm','save');
+  for (const folder of ['libs/common/deep','libs/common','.']) {
+    const inside = ['-C',folder];
+    if (folder !== '.') s.git(...inside,'init','-q','--initial-branch=main');
+    s.put(folder + '/.gitattributes','lib.js filter=x diff=x\n');
+    s.put(folder + '/lib.js','one\n');
+    s.git(...inside,'add','.');
+    save(...inside);
+    if (folder === '.') continue;
+    for (const key of ['filter.x.clean','filter.x.smudge','core.fsmonitor','diff.external','diff.x.textconv']) {
+      s.git(...inside,'config',key,program);
+    }
+    s.git(...inside,'config','diff.submodule','diff');
+  }
+  s.git('checkout','-q','-b','topic');
+  // The same size: Git has to read such a file to tell.
+  s.put('libs/common/lib.js','two\n');
+  s.put('libs/common/deep/lib.js','two\n');
+  const id = await s.room('공용 코드');
+  const path = 'rooms/' + id + '/';
+  const folders = async () => (await s.api(path + 'git-workflow')).leftOut.map(file => file.path);
+  assert.deepEqual(await folders(),['libs/common/']);
+  await s.api(path + 'git-info');
+
+  // A run in the project, its commit and the way back. The commit stays: the
+  // one before it refers to a repository inside.
+  s.job('alpha',{'shared.txt':'alpha\n'});
+  const {run} = await s.settled(id,await s.ask(id,'alpha'));
+  assert.equal(run.status,'done',run.error);
+  await s.api(path + 'diff?path=shared.txt');
+  await s.api(path + 'git-commit',{body:{message:'작업 저장'}});
+  const whole = {runId:run.id,confirmed:true,confirmedHead:s.git('rev-parse','HEAD').trim()};
+  assert.equal((await s.api(path + 'rollback',{body:whole,status:409})).code,'UNDO_GIT_CHANGED');
+  await s.api(path + 'rollback',{body:{runId:run.id,confirmed:true,files:['shared.txt']}});
+  // And one in a copy.
+  s.job('beta',{'beta.txt':'beta\n'});
+  const beta = await s.settled(id,await s.ask(id,'beta',{isolate:true}));
+  assert.equal(beta.run.status,'done',beta.run.error);
+  assert.equal(s.text('beta.txt'),'beta\n');
+  assert.deepEqual(await folders(),['libs/common/']);
+  assert.equal(s.text('libs/common/deep/lib.js'),'two\n');
+  assert.equal(existsSync(mark),false);
 });
 
 test('a reviewer hears which changed files run by themselves and which hold secrets', async t => {

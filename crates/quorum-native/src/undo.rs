@@ -17,7 +17,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use exchange::{Exchange, Trouble};
 pub(crate) use keep::Keeper;
 pub(crate) use lines::Lines;
-pub(crate) use listing::{compare, unfiltered, unsaved};
+pub(crate) use listing::unsaved;
 use nix::{
     dir::Dir,
     errno::Errno,

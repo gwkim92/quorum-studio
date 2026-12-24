@@ -10,6 +10,7 @@ mod custom;
 mod desktop;
 mod document;
 mod file_rule;
+mod git_call;
 mod install;
 mod installed;
 mod installed_auth;

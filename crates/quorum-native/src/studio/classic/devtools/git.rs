@@ -15,6 +15,7 @@ use std::path::Path;
 pub(super) const GIT: &str = "GIT";
 const LIMIT: u64 = 4 * 1024 * 1024;
 
+/// Complete on its own: the commands of a reviewer start with these as well.
 pub(super) const OPTIONS: &[&str] = &[
     "--literal-pathspecs",
     "--no-optional-locks",
