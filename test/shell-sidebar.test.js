@@ -217,3 +217,19 @@ test('호스트가 직접 여는 화면이 넘기는 것은 공용 모듈이 모
   renderRooms();
   assert.equal(drawn, 2);
 });
+
+test('app.js는 화면 모듈이 받는 것을 빠짐없이 건넨다', () => {
+  // 빠뜨려도 오류가 나지 않습니다. 기본값으로 돌거나 아무 일도 하지 않아, 읽기 전용 표시 같은 것이 소리 없이 사라집니다.
+  const onlyOnHostPage = ['renderOtherProjects'];
+  const read = file => readFileSync(new URL('../public/' + file, import.meta.url), 'utf8'), app = read('app.js'), checked = [];
+  for (const [, names, file] of app.matchAll(/^import \{([^}]*)\} from '\.\/([\w-]+\.js)';/gm)) {
+    for (const name of names.match(/\b(?:create\w+Controller|connect\w+)\b/g) || []) {
+      const module = read(file), accepts = module.indexOf(`export function ${name}({`), call = app.indexOf(name + '({');
+      if (accepts < 0 || call < 0) continue;
+      const given = [...namesIn(app, call), ...onlyOnHostPage];
+      assert.deepEqual(namesIn(module, accepts).filter(item => !given.includes(item)), [], `${file} ${name}`);
+      checked.push(name);
+    }
+  }
+  assert.ok(checked.length > 15, checked.join(', '));
+});
