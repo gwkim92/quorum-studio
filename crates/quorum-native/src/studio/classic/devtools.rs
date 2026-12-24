@@ -9,6 +9,8 @@ mod diagnostics;
 mod git;
 mod github_merge;
 mod github_read;
+#[cfg(test)]
+mod lab;
 mod nested;
 pub(crate) use github_merge::{
     Topic, inspect_merge, inspect_status as inspect_merge_status, merge_topic,
@@ -535,7 +537,10 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        lab::{Lab, commit, write},
+        *,
+    };
     use crate::{accounts::Accounts, projects::Projects};
 
     #[tokio::test]
@@ -612,75 +617,36 @@ mod tests {
 
     #[tokio::test]
     async fn a_result_in_a_private_copy_shows_what_the_run_changed() {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().canonicalize().unwrap().join("project");
-        std::fs::create_dir(&project).unwrap();
-        let write = |place: &std::path::Path, files: &[(&str, &str)]| {
-            for (name, text) in files {
-                std::fs::write(place.join(name), text).unwrap();
-            }
-        };
-        let who = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
         let start = [
             ("a.txt", "one\n"),
             ("gone.txt", "one\n"),
             (".npmrc", "x=1\n"),
         ];
-        write(&project, &start);
-        git::git(&project, &["init", "-q", "-b", "main"])
-            .await
-            .unwrap();
-        for args in [&["add", "."][..], &["commit", "-qm", "start"]] {
-            let args = [&who, args].concat();
-            git::git(&project, &args).await.unwrap();
-        }
+        let lab = Lab::new(&start).await;
         // The user's own change was there before the run.
-        write(&project, &[("a.txt", "one\nmine\n")]);
-        let state = root.path().join("state");
-        let projects = Projects::from_args(&state, vec![project.clone()], true, None).unwrap();
-        let entry = projects.resolve(None).unwrap();
-        let data = entry.app.lock().unwrap().file.parent().unwrap().to_owned();
+        lab.write(&[("a.txt", "one\nmine\n")]);
         let id = uuid::Uuid::new_v4().to_string();
-        let tree = crate::isolation::prepare(&project, &data, &id)
-            .await
-            .unwrap();
+        let data = lab.data();
+        let tree = crate::isolation::prepare(&lab.project, &data, &id);
+        let tree = tree.await.unwrap();
         let copy = std::path::PathBuf::from(tree["path"].as_str().unwrap());
-        write(
-            &copy,
-            &[("a.txt", "one\nmine\nagent\n"), ("new.txt", "agent\n")],
-        );
+        let made = [("a.txt", "one\nmine\nagent\n"), ("new.txt", "agent\n")];
+        write(&copy, &made);
         write(&copy, &[(".env", "TOKEN=1\n"), (".npmrc", "x=2\n")]);
         std::fs::remove_file(copy.join("gone.txt")).unwrap();
-        entry.app.lock().unwrap().data["rooms"] = json!([{"id":"r","name":"R","workspace":project,
-            "messages":[],"tasks":[],"history":[],"nativeRun":{"id":"run","batch":id,"isolated":true,
-                "status":"done","worktree":tree,"steps":[]}}]);
-        let accounts = Accounts::default();
+        lab.run(
+            json!({"id":"run","batch":id,"isolated":true,"status":"done","worktree":tree,
+            "steps":[]}),
+        );
+        let place = copy.to_str().unwrap();
         let look = async |path: &str, place: &str| {
             let query = format!("path={path}&runId=run&worktree={place}");
-            let c = Call {
-                owner: "test",
-                method: "GET",
-                path: "/api/rooms/r/diff",
-                query: &query,
-                room: "r",
-                action: "diff",
-                range: "",
-                body: &Value::Null,
-                projects: &projects,
-                entry: &entry,
-                accounts: &accounts,
-                root: root.path(),
-            };
-            route(&c).await.unwrap()
+            lab.get("diff", &query).await
         };
-        let place = copy.to_str().unwrap();
         for committed in [false, true] {
             if committed {
                 // An agent can commit in its copy. It is the same result.
-                for args in [&["add", "-A"][..], &["commit", "-qm", "own"]] {
-                    let args = [&who, args].concat();
-                    git::git(&copy, &args).await.unwrap();
-                }
+                commit(&copy).await;
             }
             let found = look("a.txt", place).await.unwrap();
             let text = found["content"].as_str().unwrap();
@@ -703,7 +669,8 @@ mod tests {
         // Nothing here can be taken back from the project.
         let found = look("a.txt", place).await.unwrap();
         assert!(found["runId"].is_null());
-        assert_eq!(look("a.txt", "").await, Err("UNDO_NO_RECORD"));
-        assert_eq!(look("a.txt", "/elsewhere").await, Err("UNDO_NO_RECORD"));
+        for place in ["", "/elsewhere"] {
+            assert_eq!(look("a.txt", place).await, Err("UNDO_NO_RECORD"));
+        }
     }
 }

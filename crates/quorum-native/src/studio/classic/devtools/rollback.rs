@@ -653,11 +653,10 @@ impl Work {
             self.records[i]["changes"][j]["undone"] = json!(!self.redo);
         }
         let (out, text) = self.report(&done);
-        let restored =
-            self.step || !changes(&self.records).any(|change| pending(change) && agents(change));
         let (records, redo) = (&self.records, self.redo);
         let saved = super::save_room(&self.app, &self.room, out, Some(&text), |r| {
             done.sign(r);
+            let restored = self.step || self.taken_back(&r["nativeRun"]);
             mark(r, records, &cells, redo, restored)?;
             if let (Some(head), false) = (&self.confirmed, redo) {
                 workflow::commit::taken_back(r, head);
@@ -674,6 +673,22 @@ impl Work {
         }
         done.take_back().await?;
         saved
+    }
+
+    /// Whether nothing of the run is left. A file that nobody claims can be the
+    /// user's own, so it does not count beside those of the agent. But a script
+    /// of the agent can have made it as well: what a review found stays open as
+    /// long as the user only picks files and one of them is left.
+    fn taken_back(&self, run: &Value) -> bool {
+        let all = || changes(&self.records);
+        if !all().any(pending) {
+            return true;
+        }
+        let before = run.get("rollback").filter(|saved| saved.is_object());
+        let open = before.unwrap_or(run)["error"] == "REVIEW_BLOCKED";
+        all().any(agents)
+            && !all().any(|change| pending(change) && agents(change))
+            && !(open && self.chosen.is_some())
     }
 
     fn report(&self, done: &Applied) -> (Value, String) {
@@ -802,7 +817,7 @@ pub(crate) fn settle(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::lab::Lab, *};
 
     fn record(id: &str, batch: &str, changes: Value) -> Value {
         json!({"id":id,"batch":batch,"index":0,"changes":changes})
@@ -876,6 +891,60 @@ mod tests {
         assert_eq!(run["status"], "done");
         settle(&mut run, &[("r/1".into(), 1)], true, false).unwrap();
         assert_eq!(run, before);
+    }
+
+    #[tokio::test]
+    async fn one_file_taken_back_does_not_take_back_the_run() {
+        // The files that the agent's tools name. A script made the others.
+        let cases = [
+            (&[][..], "a.txt", "REVIEW_BLOCKED"),
+            (&[], "a.txt", ""),
+            (&["a.txt"], "a.txt", "REVIEW_BLOCKED"),
+        ];
+        for (named, picked, error) in cases {
+            let lab = Lab::new(&[("a.txt", "one\n"), ("b.txt", "one\n")]).await;
+            let status = if error.is_empty() { "done" } else { "failed" };
+            let error = Some(error).filter(|error| !error.is_empty());
+            let run = json!({"id":"run","batch":"b","classic":true,"write":true,"status":status,
+                "error":error,"steps":[{"role":"work","write":true,"status":"done"}]});
+            lab.run(run.clone());
+            let files = ["a.txt", "b.txt", "c.txt"];
+            lab.step(&files.map(|path| (path, "agent\n")), named).await;
+            let undo = |files: &[&str]| json!({"runId":"run","files":files});
+            lab.post("rollback", undo(&[picked])).await.unwrap();
+            let now = lab.room()["nativeRun"].take();
+            assert_eq!(
+                (&now["status"], &now["error"]),
+                (&run["status"], &run["error"]),
+                "{named:?}"
+            );
+            // Nothing of the run is left.
+            lab.post("rollback", undo(&["b.txt", "c.txt"]))
+                .await
+                .unwrap();
+            assert_eq!(lab.room()["nativeRun"]["error"], "RESTORED");
+            let redo = json!({"runId":"run","files":["c.txt"],"redo":true});
+            lab.post("rollback", redo).await.unwrap();
+            let now = lab.room()["nativeRun"].take();
+            assert_eq!(now["status"], run["status"], "{named:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_is_taken_back_although_a_file_of_the_user_stays() {
+        // Nothing waits for an answer, so what is left may be the user's own.
+        for (status, error) in [("done", Value::Null), ("stopped", json!("STOPPED"))] {
+            let lab = Lab::new(&[("a.txt", "one\n"), ("mine.md", "one\n")]).await;
+            lab.run(
+                json!({"id":"run","batch":"b","classic":true,"write":true,"status":status,
+                "error":error,"steps":[{"role":"work","write":true,"status":"done"}]}),
+            );
+            lab.step(&[("a.txt", "agent\n"), ("mine.md", "two\n")], &["a.txt"])
+                .await;
+            let undo = json!({"runId":"run","files":["a.txt"]});
+            lab.post("rollback", undo).await.unwrap();
+            assert_eq!(lab.room()["nativeRun"]["error"], "RESTORED", "{status}");
+        }
     }
 
     #[test]
