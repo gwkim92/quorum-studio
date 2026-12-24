@@ -111,20 +111,17 @@ impl Row {
     }
 }
 
-/// Hides the lines that could hold a secret. A value can stand below its name,
-/// so each side is read the way it stood in the file.
+/// The value of a secret can stand below its name, so each side of a diff is
+/// read the way it stood in the file.
 fn without_secrets(diff: &str) -> String {
     let mut lines: Vec<_> = diff.lines().map(str::to_owned).collect();
     for other in ['+', '-'] {
         let side = lines.iter_mut().filter(|line| !line.starts_with(other));
-        let side: Vec<_> = side.collect();
-        let text = side.iter().map(|line| line.get(1..).unwrap_or_default());
-        let (shown, _) = source::hide_credentials(&text.collect::<Vec<_>>().join("\n"));
-        for (line, shown) in side.into_iter().zip(shown.lines()) {
-            if shown == source::HIDDEN {
-                line.truncate(1);
-                line.push_str(source::HIDDEN);
-            }
+        let side: Vec<_> = side.filter(|line| line.is_char_boundary(1)).collect();
+        let text: Vec<_> = side.iter().map(|line| &line[1..]).collect();
+        let shown = source::hide_values(&text.join("\n"));
+        for (line, shown) in side.into_iter().zip(shown.split('\n')) {
+            line.replace_range(1.., shown);
         }
     }
     lines.join("\n")
@@ -298,15 +295,14 @@ fn excerpt(before: &str, after: &str) -> Option<String> {
         start + usize::from(!new.is_empty()),
         new.len()
     );
-    for (sign, lines, text) in [('-', old, before), ('+', new, after)] {
+    for (sign, count, text) in [('-', old.len(), before), ('+', new.len(), after)] {
         // The name of a secret can stand above the changed lines.
-        let (shown, _) = source::hide_credentials(text);
-        for (line, shown) in lines.iter().zip(shown.split('\n').skip(start)) {
+        let text = source::hide_values(text);
+        for line in text.split_inclusive('\n').skip(start).take(count) {
             patch.push(sign);
-            patch.push_str(shown);
-            patch.push('\n');
+            patch.push_str(line);
             if !line.ends_with('\n') {
-                patch.push_str("\\ No newline at end of file\n");
+                patch.push_str("\n\\ No newline at end of file\n");
             }
         }
     }

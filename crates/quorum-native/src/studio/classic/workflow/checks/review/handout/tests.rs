@@ -149,7 +149,7 @@ async fn what_nobody_can_read_or_needs_to_read_is_named_only() {
     let (own, _) = lists(&handout(&run(&head, json!(changed)), &root, &Versions::new()).await);
     for row in rows(&own) {
         let expected = match row["path"].as_str() {
-            Some("env.js") => json!("@@ -0,0 +1,2 @@\n+a\n+[redacted]"),
+            Some("env.js") => json!("@@ -0,0 +1,2 @@\n+a\n+const token = \"[redacted]\""),
             _ => Value::Null,
         };
         assert_eq!(row["diff"], expected, "{row}");
@@ -197,12 +197,13 @@ async fn a_secret_that_changed_below_its_name_is_not_shown() {
     fs::write(root.join("cart.js"), &new).unwrap();
     let row = json!([{"path":"cart.js","status":"M"}]);
     let from_git = handout(&run(&head, row), &root, &Versions::new()).await;
-    let around = "@@ -1,4 +1,4 @@\n one\n api_key=\n-[redacted]\n+[redacted]\n two";
+    let hidden = "-    \"[redacted]\"\n+    \"[redacted]\"";
+    let around = format!("@@ -1,4 +1,4 @@\n one\n api_key=\n{hidden}\n two");
     assert_eq!(lists(&from_git).0[0]["diff"], around);
     // Between two attempts only the changed lines are known.
     let versions = Versions::from([("cart.js".to_owned(), (old, new))]);
     let between = handout(&run("", json!([])), &root, &versions).await;
-    let changed = "@@ -3,1 +3,1 @@\n-[redacted]\n+[redacted]";
+    let changed = format!("@@ -3,1 +3,1 @@\n{hidden}");
     assert_eq!(lists(&between).0[0]["diff"], changed);
 }
 

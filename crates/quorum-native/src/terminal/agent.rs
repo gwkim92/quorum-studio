@@ -492,8 +492,8 @@ pub(crate) async fn read_bounded(
 /// What an agent and the user may read of an output, and whether a part of it
 /// is left out. A secret can begin in that part, so it has to be hidden first.
 fn readable(bytes: &[u8]) -> (String, bool) {
-    let (text, _) = crate::source::hide_credentials(&String::from_utf8_lossy(bytes));
-    let mut output = text.into_bytes();
+    let text = crate::source::hide_values(&String::from_utf8_lossy(bytes));
+    let mut output = text.trim_end().as_bytes().to_vec();
     let long = leave_out_middle(&mut output);
     (String::from_utf8_lossy(&output).into_owned(), long)
 }
