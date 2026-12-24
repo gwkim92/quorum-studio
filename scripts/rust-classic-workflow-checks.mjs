@@ -1023,10 +1023,11 @@ test('ship retries a failed check and an explicit FIX, runs approved hooks and r
   writeFileSync(join(workspace,'.quorum','hooks.json'), JSON.stringify({
     postEdit:['npm run lint','npm run lint && exit 1'], preVerify:['npm run typecheck'], postRun:['npm run check']
   }));
-  // The host also runs the check before the first edit, where it passes.
+  // The host also runs the check before the first edit, where it passes. Its
+  // mark is a log, because the host repeats a check while files are saved.
   writeFileSync(join(home,'npm'), String.raw`#!/bin/sh
 printf '%s\n' "$*" >> checks.log
-if [ "$*" = test ] && [ -f changes.log ] && [ ! -f first ]; then printf '1' > first; exit 1; fi
+if [ "$*" = test ] && [ -f changes.log ] && [ ! -f first.log ]; then printf '1' > first.log; exit 1; fi
 exit 0
 `, {mode:0o700});
   writeFileSync(join(home,'claude'), String.raw`#!/bin/sh

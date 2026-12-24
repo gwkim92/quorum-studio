@@ -117,7 +117,9 @@ test('source edits block publication and a clean retry merges without replaying 
 });
 
 test('review drift requires another independent review, and an unsafe checkout never falls back to direct edits',async t=>{
-  const {put,clear,api,text,run,base,ids:[id],calls}=await fixture(t);
+  const {dir,put,clear,api,text,run,base,ids:[id],calls}=await fixture(t);
+  const record=()=>JSON.parse(readFileSync(join(dir,'data','native-rooms.json'),'utf8'));
+  const proof=()=>record().rooms.find(r=>r.id===id).nativeRun.proof;
   put('project/local-file');
   await ask(api,id,'verify');
   assert.equal((await final(api,id)).run.error,'WORKTREE_DIRTY');
@@ -126,8 +128,8 @@ test('review drift requires another independent review, and an unsafe checkout n
   const {runId}=await ask(api,id,'verify');
   const {run:blocked}=await final(api,id);
   assert.equal(blocked.error,'REVIEW_BLOCKED');
-  assert.equal(blocked.proof.cause,'source_changed');
-  assert.match(blocked.proof.detail,/shared\.txt/u);
+  assert.equal(proof().cause,'source_changed');
+  assert.match(proof().detail,/shared\.txt/u);
   assert.equal(run('rev-parse','HEAD'),base);
   assert.equal(calls('verify').length,4);
   // A test may leave a new file behind. That only costs a second review.
@@ -135,7 +137,7 @@ test('review drift requires another independent review, and an unsafe checkout n
   await api(name(id)+'retry',{runId,...grant});
   const {run:done}=await final(api,id);
   assert.equal(done.status,'done',done.error);
-  assert.ok(done.proof.notes.some(note=>note.includes('extra.txt')));
+  assert.ok(proof().notes.some(note=>note.includes('extra.txt')));
   for(const file of ['shared.txt','extra.txt'])assert.equal(text(file),'// changed during review\n');
   assert.deepEqual(calls('verify').map(c=>c.role),['plan','inspect','write','review','review','review']);
 });
