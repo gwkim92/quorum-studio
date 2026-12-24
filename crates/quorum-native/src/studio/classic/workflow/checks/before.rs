@@ -167,6 +167,9 @@ pub(crate) struct Compared {
     // The check from before the run is another command. It may never have run
     // the tests of this one.
     elsewhere: bool,
+    /// At least as many tests ran as before. Without this, nobody knows whether
+    /// a changed script still starts the same ones.
+    pub(crate) counted: bool,
     pub(crate) old_failures: Names,
     pub(crate) old_skips: Names,
     new_failures: Names,
@@ -257,6 +260,7 @@ impl Before {
         let due = self.broken.clone().with(&self.asked);
         let mut seen = Compared {
             elsewhere: !same,
+            counted: (1..=now.total).contains(&self.results.total),
             ..Compared::default()
         };
         match self.failures(&now, same, &due, &mut seen) {

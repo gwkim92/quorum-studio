@@ -1652,6 +1652,11 @@ impl ReviewProofs {
         text: &str,
         live: &[PathBuf],
     ) -> Result<ProofView> {
+        // The project was busy when the review began.
+        let unread = |view: &ProofView| !view.lost.unread.is_empty();
+        if self.state.lock().is_ok_and(|view| unread(&view)) {
+            self.miss(project).await;
+        }
         let mut view = self.state.lock().map_err(|_| "STATE")?.clone();
         view.folders = super::report::declared(text)
             .filter_map(|name| Some((name.clone(), self.folder(project, &name)?)))

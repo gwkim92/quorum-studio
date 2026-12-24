@@ -2,7 +2,7 @@
 //! proof, and what the project's own check says about the result.
 use super::measure::OwnCheck;
 use super::*;
-use workflow::{Hindrance, Offer, Recalled, Unrun, Witness};
+use workflow::{Hindrance, Offer, Recalled, Unrun, Witness, quoted};
 
 const READS_ONLY: &str = "실행해야만 확인할 수 있는 검사는 status를 not_run, basis를 command로 하고 recheckCommand에 실행할 명령을 적으세요. 실행하지 못한 것은 결함이 아닙니다. 코드로 확인할 수 있는 항목은 직접 읽고 inspection으로 판정하세요.";
 const NO_PAGE: &str = "이번 검토에서는 화면을 열 수 없습니다. 화면에서만 확인할 수 있는 항목은 status를 not_run, basis를 inspection으로 하고, 코드에서 확인한 내용을 evidence에 적으세요. 화면을 보지 못한 것은 결함이 아닙니다.";
@@ -179,10 +179,11 @@ impl Attempt<'_> {
                 return Ok(());
             }
         }
+        let shown = quoted(command);
         prompt.push_str(&match hindrance {
-            None => format!("\n이 프로젝트의 테스트 명령은 {command}입니다."),
+            None => format!("\n이 프로젝트의 테스트 명령은 {shown}입니다."),
             Some(Hindrance { reason, .. }) => {
-                format!("\n호스트에는 프로젝트 검사({command})의 결과가 없습니다. {reason}")
+                format!("\n호스트에는 프로젝트 검사({shown})의 결과가 없습니다. {reason}")
             }
         });
         if workflow::only_documents(run) {
@@ -210,6 +211,7 @@ impl Attempt<'_> {
             return None;
         }
         if let Some(command) = self.left_to_the_writer().await {
+            let command = quoted(&command);
             prompt.push_str(&format!("\n프로젝트 검사({command})를 직접 실행할 때는 파이프나 다른 명령을 붙이지 말고 그대로 실행하세요. 마지막 수정 뒤에 통과한 결과만 검토의 근거로 쓸 수 있습니다."));
         }
         let witness = Witness::new(run, self.project, source.began_with());

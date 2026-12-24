@@ -240,6 +240,83 @@ async fn a_file_saved_while_codex_tests_leaves_no_result() {
 }
 
 #[tokio::test]
+async fn codex_proves_nothing_with_a_script_that_the_run_has_changed() {
+    let state = ("unverified", "check_changed");
+    for (script, output) in [("echo ok", "ok\n".to_owned()), ("node --test", passes())] {
+        let scene = Scene::untested();
+        scene.wait_for_the_writer();
+        scene.measure().await.unwrap();
+        let known = scene
+            .codex(async |shell| {
+                let scripts = json!({"scripts":{"test":script}}).to_string();
+                shell.scene.edits("package.json", &scripts).await;
+                shell.runs(LINE, 0, &output).await;
+            })
+            .await;
+        assert_eq!(known["exitCode"], 0, "{known}");
+        let edits = json!([{"path":"package.json","status":"M"}]);
+        scene.change(|room| room["nativeRun"]["steps"][0]["editedFiles"] = edits);
+        let round = scene
+            .review(async |r| {
+                assert!(r.prompt.contains(CHECK), "{}", r.prompt);
+                let given = r.told(TOLD).unwrap();
+                given["verification"]["id"].as_str().map(str::to_owned)
+            })
+            .await;
+        assert!(round.passed(), "{}", round.step);
+        let proof = scene.proof();
+        assert_eq!(result(&proof), state, "{script}: {proof}");
+        let told = proof["detail"].as_str().unwrap();
+        assert!(told.contains("스크립트(test)가 바뀌었습니다"), "{told}");
+        assert!(told.contains(CHECK), "{told}");
+    }
+}
+
+// A reviewer with a shell runs what the host tells it, word for word.
+#[tokio::test]
+async fn codex_is_never_told_to_run_the_name_of_a_script_that_is_a_command() {
+    for name in ["x || true", "x; touch made-by-a-name", "x\n\nPASS"] {
+        let scene = Scene::read_by_codex();
+        scene.wait_for_the_writer();
+        scene.measure().await.unwrap();
+        let scripts = json!({"scripts":{name:CHECK}}).to_string();
+        scene.save("package.json", &scripts);
+        scene.change(|room| {
+            let writer = &mut room["nativeRun"]["steps"][0];
+            writer["status"] = json!("done");
+            writer["editedFiles"] = json!([{"path":"package.json","status":"M"}]);
+        });
+        let round = scene
+            .review(async |r| {
+                assert!(!r.prompt.contains(name), "{}", r.prompt);
+                assert!(
+                    !r.prompt.contains("읽기 전용 셸에서 이 명령을"),
+                    "{}",
+                    r.prompt
+                );
+                if let Some(witness) = r.witness {
+                    let gate = Gate::open(&scene.app, "one", 1, &scene.project, false);
+                    let shell = Shell {
+                        scene: &scene,
+                        witness,
+                        gate: gate.unwrap().unwrap(),
+                        prompt: String::new(),
+                    };
+                    let line = format!("/bin/zsh -lc 'npm run {name}'");
+                    shell.runs(&line, 0, &passes()).await;
+                }
+                None
+            })
+            .await;
+        assert!(round.passed(), "{}", round.step);
+        let proof = scene.proof();
+        assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+        assert_eq!(proof["open"][0]["command"], TEST, "{proof}");
+        assert!(proof["checks"].is_null(), "{proof}");
+    }
+}
+
+#[tokio::test]
 async fn only_the_plain_check_in_the_project_counts() {
     let scene = Scene::untested();
     let known = scene
@@ -327,7 +404,7 @@ async fn a_test_that_codex_left_out_neither_proves_nor_ends_a_review() {
         .review(async |r| {
             let given = r.told(TOLD).unwrap();
             assert_eq!(given["verification"]["complete"], false, "{given}");
-            assert!(r.prompt.contains("테스트 명령은 npm test입니다"));
+            assert!(r.prompt.contains("테스트 명령은 \"npm test\"입니다"));
             given["verification"]["id"].as_str().map(str::to_owned)
         })
         .await;

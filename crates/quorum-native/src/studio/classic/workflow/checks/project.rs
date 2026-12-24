@@ -47,6 +47,27 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
     result
 }
 
+/// Tell the user which script the run has changed behind this result. A pass
+/// without tests to count beside those from before proves nothing then.
+pub(crate) async fn note_change(
+    run: &Value,
+    project: &Path,
+    compared: Option<&Compared>,
+    result: &mut Value,
+) {
+    let command = result["command"].as_str().unwrap_or_default().to_owned();
+    let Some(before) = declared::Expected::of(run) else {
+        return;
+    };
+    let Some(told) = before.told_of_change(&command, project).await else {
+        return;
+    };
+    let mut notes = rows(&result["notes"]).to_vec();
+    notes.push(json!(told));
+    result["notes"] = json!(notes);
+    result["changedScript"] = json!(!compared.is_some_and(|compared| compared.counted));
+}
+
 /// What kept a check from running to its end.
 #[derive(Clone)]
 pub(crate) struct Hindrance {
@@ -152,17 +173,19 @@ fn duration(seconds: u64) -> String {
 /// else the one of the project. The run can have given it another name.
 pub(crate) async fn known_check(run: &Value, project: &Path) -> Option<String> {
     if let Some(command) = run["verifyCommand"].as_str() {
-        return Some(command.to_owned());
+        return Some(command.to_owned()).filter(|command| verification_command(command));
     }
     current_test(run, project).await
 }
 
 /// The tests of the project, also if this run gave their command another name.
+/// Only what the host itself could run is a check of the project.
 pub(crate) async fn current_test(run: &Value, project: &Path) -> Option<String> {
-    match project_test(project).await {
+    let command = match project_test(project).await {
         Some(command) => Some(command),
         None => declared::moved_check(run, project).await,
-    }
+    };
+    command.filter(|command| verification_command(command))
 }
 
 /// The error of a command whose script is not there, so that nothing of the
@@ -193,10 +216,24 @@ pub(crate) async fn lacks_script(project: &Path, command: &str) -> bool {
     lacks.await.unwrap_or(false)
 }
 
+/// Whether a script with this name can be a check. The files of a project can
+/// hold any other text there, also a second command or an instruction.
+pub(super) fn plain_name(name: &str) -> bool {
+    let known = |c: char| c.is_ascii_alphanumeric() || ":_.-".contains(c);
+    (1..=64).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name.chars().all(known)
+}
+
 /// The program and the script that it starts in this folder. An option in front
-/// of the script's own ones can choose another place.
+/// of the script's own ones can choose another place, and a second command says
+/// nothing about the script.
 pub(super) fn script_of(command: &str) -> Option<(&str, &str)> {
-    let mut words = command.split_whitespace();
+    let joins = |c: char| c.is_control() || "|&;<>()$`\\\"'".contains(c);
+    if command.contains(joins) {
+        return None;
+    }
+    let mut words = command.split(' ').filter(|word| !word.is_empty());
     let program = words.next()?;
     let runs_scripts = matches!(program, "npm" | "pnpm" | "yarn" | "bun");
     let name = match words.next().filter(|_| runs_scripts)? {
@@ -206,7 +243,7 @@ pub(super) fn script_of(command: &str) -> Option<(&str, &str)> {
     };
     let options = |word: &str| word.starts_with('-');
     let other = options(name) || words.take_while(|word| *word != "--").any(options);
-    (!other && name != "env").then_some((program, name))
+    (!other && name != "env" && plain_name(name)).then_some((program, name))
 }
 
 /// Whether the command starts the tests that the package names.
@@ -214,7 +251,7 @@ pub(super) fn starts_tests(command: &str) -> bool {
     script_of(command).is_some_and(|(_, name)| name == "test")
 }
 
-fn is_script(script: &Value) -> bool {
+pub(super) fn is_script(script: &Value) -> bool {
     let text = script.as_str().unwrap_or_default().trim();
     !text.is_empty() && !text.contains("no test specified")
 }
@@ -226,21 +263,6 @@ pub(super) async fn project_test(project: &Path) -> Option<String> {
     let read = move || Ok(declared_tests(&root).into_iter().next());
     let command = super::super::super::project_read(read);
     command.await.ok().flatten().map(str::to_owned)
-}
-
-/// The names of the scripts in package.json that do something, each with a
-/// digest of what it does.
-pub(super) fn runnable_scripts(root: &Path) -> impl Iterator<Item = (String, String)> {
-    let manifest = rooms::read_entry(root, "package.json");
-    let manifest = manifest.and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    let scripts = manifest.and_then(|manifest| manifest["scripts"].as_object().cloned());
-    let scripts = scripts.into_iter().flatten();
-    let scripts = scripts.filter(|(_, script)| is_script(script));
-    scripts.map(|(name, script)| {
-        let text = script.as_str().unwrap_or_default().trim();
-        let digest = format!("{:x}", Sha256::digest(text));
-        (name, digest[..16].to_owned())
-    })
 }
 
 /// The commands for the tests that the files of a project declare, one for each
@@ -268,9 +290,12 @@ pub(super) fn declared_tests(root: &Path) -> Vec<&'static str> {
             has("build.gradle") || has("build.gradle.kts"),
             "gradle test",
         ),
-        (has_target(read("Makefile"), 8), "make test"),
         (
-            has_target(read("justfile").or_else(|| read("Justfile")), 1),
+            has_target(read_recipes(root, "make"), "make", "test"),
+            "make test",
+        ),
+        (
+            has_target(read_recipes(root, "just"), "just", "test"),
             "just test",
         ),
     ];
@@ -332,19 +357,33 @@ fn node_test(manifest: &str, has: impl Fn(&str) -> bool) -> Option<&'static str>
     })
 }
 
-// A recipe of just can take parameters after its name, a line of make can name
-// several targets.
-fn has_target(text: Option<String>, names: usize) -> bool {
-    let text = text.unwrap_or_default();
-    text.lines()
-        .filter(|line| !line.starts_with([' ', '\t', '#']))
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(_, rest)| !rest.starts_with('='))
-        .any(|(line, _)| {
-            line.split_whitespace()
-                .take(names)
-                .any(|name| name == "test")
-        })
+/// The file with the recipes of make or just.
+pub(super) fn read_recipes(root: &Path, program: &str) -> Option<String> {
+    let read = |path: &str| rooms::read_entry(root, path);
+    match program {
+        "make" => read("Makefile"),
+        _ => read("justfile").or_else(|| read("Justfile")),
+    }
+}
+
+/// The lines below a recipe, or nothing if there is none with this name. A
+/// recipe of just can take parameters after its name, a line of make can name
+/// several targets.
+pub(super) fn recipe<'a>(text: &'a str, program: &str, name: &str) -> Option<Vec<&'a str>> {
+    let names = if program == "make" { 8 } else { 1 };
+    let mut lines = text.lines();
+    lines.find(|line| {
+        let rule = Some(line).filter(|line| !line.starts_with([' ', '\t', '#']));
+        let rule = rule.and_then(|line| line.split_once(':'));
+        rule.filter(|(_, rest)| !rest.starts_with('='))
+            .is_some_and(|(line, _)| line.split_whitespace().take(names).any(|own| own == name))
+    })?;
+    let below = lines.take_while(|line| line.starts_with([' ', '\t']));
+    Some(below.map(str::trim).collect())
+}
+
+fn has_target(text: Option<String>, program: &str, name: &str) -> bool {
+    text.is_some_and(|text| recipe(&text, program, name).is_some())
 }
 
 #[cfg(test)]
@@ -383,6 +422,55 @@ mod tests {
         let inside = root.join("web");
         fs::create_dir(&inside).unwrap();
         assert!(!lacks_script(&inside, "npm test").await);
+    }
+
+    #[test]
+    fn only_a_plain_name_can_be_a_script() {
+        for (name, plain) in [
+            ("test", true),
+            ("test:unit", true),
+            ("e2e.ci_1-a", true),
+            (&"x".repeat(64), true),
+            (&"x".repeat(65), false),
+            ("", false),
+            (":test", false),
+            ("--test", false),
+            ("x y", false),
+            ("x||true", false),
+            ("x;true", false),
+            ("x\ny", false),
+            ("$(x)", false),
+            ("테스트", false),
+        ] {
+            assert_eq!(plain_name(name), plain, "{name}");
+        }
+        for (command, script) in [
+            ("npm test", Some("test")),
+            ("npm run test:unit", Some("test:unit")),
+            ("npm run lint -- --fix", Some("lint")),
+            ("npm run x || true", None),
+            ("npm run x ; true", None),
+            ("npm run x; true", None),
+            ("npm test\ntrue", None),
+            ("npm run $(x)", None),
+        ] {
+            let found = script_of(command).map(|(_, name)| name);
+            assert_eq!(found, script, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_recipe_ends_at_the_next_line_without_space() {
+        let text = "a: b\n\techo a\ntest check: a\n\tone\n\ttwo\nbuild:\n\tthree\nx := test\n";
+        for (name, lines) in [
+            ("test", Some(vec!["one", "two"])),
+            ("check", Some(vec!["one", "two"])),
+            ("build", Some(vec!["three"])),
+            ("x", None),
+            ("echo", None),
+        ] {
+            assert_eq!(recipe(text, "make", name), lines, "{name}");
+        }
     }
 
     #[test]

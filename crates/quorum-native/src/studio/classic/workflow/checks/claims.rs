@@ -3,6 +3,7 @@
 //! the run broke. It is asked once. Then the measurement of the host counts. A
 //! finding always stays.
 use super::changes::{Edits, governs_checks};
+use super::declared::quoted;
 use super::receipts::ProofView;
 use super::tally::list;
 use super::verdict::{Basis, Check, Review};
@@ -130,7 +131,7 @@ pub(super) fn about_unnamed_results(report: &Review, proofs: &ProofView) -> Vec<
         let known: Vec<_> = proofs
             .passes(id)
             .into_iter()
-            .map(|(command, receipt)| format!("{command} → {receipt}"))
+            .map(|(command, receipt)| format!("{} → {receipt}", quoted(command)))
             .collect();
         (!known.is_empty()).then(|| {
             let known = known.join(", ");

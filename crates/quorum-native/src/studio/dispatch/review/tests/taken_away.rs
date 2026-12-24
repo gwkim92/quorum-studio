@@ -12,14 +12,14 @@ impl Scene {
     }
 
     /// The writer changes this file on top of cart.js.
-    fn changes(&self, name: &str, text: &str) {
+    pub(super) fn changes(&self, name: &str, text: &str) {
         self.write("two");
         self.save(name, text);
         let edits = json!([{"path":"cart.js","status":"M"},{"path":name,"status":"M"}]);
         self.change(|room| room["nativeRun"]["steps"][0]["editedFiles"] = edits);
     }
 
-    fn may_run_tests(&self, allowed: bool) {
+    pub(super) fn may_run_tests(&self, allowed: bool) {
         self.change(|room| {
             room["nativeClassicAccess"]["allowTestShell"] = json!(allowed);
             room["nativeRun"]["nativeAccess"]["allowTestShell"] = json!(allowed);
@@ -30,7 +30,7 @@ impl Scene {
         self.change(|room| room["nativeRun"]["text"] = json!(text));
     }
 
-    fn told(&self) -> String {
+    pub(super) fn told(&self) -> String {
         let proof = self.proof();
         proof["detail"].as_str().unwrap_or_default().to_owned()
     }
@@ -164,7 +164,10 @@ async fn a_defect_does_not_hide_that_the_tests_are_gone() {
     assert!(!round.passed(), "{}", round.step);
     let proof = scene.proof();
     assert_eq!(proof["status"], "failed", "{proof}");
-    assert!(notes(&proof).contains("작업 전에 있던"), "{proof}");
+    let open = proof["open"].as_array().unwrap().last().unwrap();
+    assert_eq!(open["command"], TEST, "{proof}");
+    let told = open["evidence"].as_str().unwrap();
+    assert!(told.contains("작업 전에 있던"), "{proof}");
 }
 
 #[tokio::test]
@@ -278,7 +281,8 @@ async fn a_test_script_with_another_name_is_run_as_the_same_check() {
         scene.changes("package.json", &scripts.to_string());
         let round = scene
             .review(async |r| {
-                assert!(r.prompt.contains("npm test → npm run test:unit"));
+                let told = "\"npm test\" → \"npm run test:unit\"";
+                assert!(r.prompt.contains(told), "{}", r.prompt);
                 assert_eq!(r.given().is_some(), allowed, "{}", r.prompt);
                 r.receipt()
             })

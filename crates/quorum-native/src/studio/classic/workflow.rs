@@ -85,11 +85,11 @@ pub(crate) use checks::{
     Recalled, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp, Target,
     Unrun, Witness, always_written, ask_reviewer, begin, browser_review, check_minutes,
     check_result, check_seconds, choose_limit, claims_pass, continues, current_test, data, declare,
-    governs_checks, hooks, judge, known_check, lacks_script, link_repair, look_again, note_writes,
-    only_documents, open_question, outdate_proof, output, project_check_passed, project_hooks,
-    prove_project_check, prove_review, quality_repair, question_answered, recall, remember,
-    restart_review, review_can_restart, review_diff, review_prompt, rules, targeted_review,
-    witnessed,
+    governs_checks, hooks, judge, known_check, lacks_script, link_repair, look_again, note_change,
+    note_writes, only_documents, open_question, outdate_proof, output, project_check_passed,
+    project_hooks, prove_project_check, prove_review, quality_repair, question_answered, quoted,
+    recall, remember, restart_review, review_can_restart, review_diff, review_prompt, rules,
+    targeted_review, witnessed,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome, secrets, verified_outcome};

@@ -707,7 +707,7 @@ fn passed_check(n: &Value) -> Option<String> {
     whole_command(check["command"].as_str()?).map(|command| format!("{command} 통과"))
 }
 
-const CAUSES: [&str; 25] = [
+const CAUSES: [&str; 26] = [
     "permission_tests",
     "permission_full",
     "unanswered",
@@ -716,6 +716,7 @@ const CAUSES: [&str; 25] = [
     "source_changed",
     "defect",
     "check_failed",
+    "check_changed",
     "browser_check",
     "quota",
     "login",

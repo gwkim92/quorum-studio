@@ -2,6 +2,7 @@
 use super::*;
 use std::fs;
 
+mod changed_script;
 mod handed_over;
 mod old_failures;
 mod surroundings;

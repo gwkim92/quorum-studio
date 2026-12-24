@@ -490,7 +490,8 @@ fn the_worst_result_counts_until_a_step_starts_again() {
 
 #[test]
 fn checks_that_nobody_could_look_for_stay_open_until_they_ran() {
-    let declared = |tests: Value| json!({"tests":tests,"scripts":{"test":"a"}});
+    let script = json!({"own":"a","all":"a","shown":"a"});
+    let declared = |tests: Value| json!({"tests":tests,"scripts":{"test":script}});
     let mut room = room();
     room["nativeRun"]["declaredBefore"] = declared(json!([TEST]));
     let report = report("PASS", [passed("a"), passed("b")]);
@@ -516,4 +517,34 @@ fn checks_that_nobody_could_look_for_stay_open_until_they_ran() {
     ran(&proofs, tap(&["합계"], &[], &[]));
     let proof = prove(&mut room, &report, &proofs.view_at("rev"));
     assert_eq!(result(&proof), ("verified", "none"));
+
+    // It says nothing about the other tests of the project.
+    let other = ["cargo test", "pytest"];
+    room["nativeRun"]["declaredBefore"] = declared(json!([other[0], TEST, other[1]]));
+    let proofs = with_tool(&room);
+    proofs.compare_declared(None);
+    ran(&proofs, tap(&["합계"], &[], &[]));
+    let proof = prove(&mut room, &report, &proofs.view_at("rev"));
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    let open = rows(&proof["open"]).iter().map(|open| &open["command"]);
+    assert_eq!(open.collect::<Vec<_>>(), other, "{proof}");
+}
+
+#[test]
+fn another_review_takes_back_only_what_it_has_proven() {
+    let mut run = room()["nativeRun"].take();
+    let other = "pytest";
+    let open = |command: &str| item("project-check", "check", "프로젝트 검사", "", command);
+    run["steps"][2]["proof"] = json!({"status":"unverified","cause":"tests_unavailable",
+        "open":[open(TEST),open(other)],"notes":[],"checks":null});
+    let mut second = run["steps"][2].clone();
+    second["proof"] = json!({"status":"verified","cause":null,"open":[],"notes":[],
+        "checks":{"command":TEST}});
+    run["steps"].as_array_mut().unwrap().push(second);
+    prove_project_check(&mut run);
+    assert_eq!(result(&run["proof"]), ("unverified", "tests_unavailable"));
+    let left = rows(&run["proof"]["open"])
+        .iter()
+        .map(|open| &open["command"]);
+    assert_eq!(left.collect::<Vec<_>>(), [other]);
 }

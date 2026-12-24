@@ -218,6 +218,7 @@ impl<'a> OwnCheck<'a> {
             record.compare(command, &rules, checked.exit, &checked.report)
         });
         let mut result = workflow::check_result(command, &checked, compared.as_ref());
+        workflow::note_change(run, project, compared.as_ref(), &mut result).await;
         result["revision"] = json!(state.map(SourceState::revision));
         Ok(Measured {
             result,
