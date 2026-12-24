@@ -116,6 +116,67 @@ test('카드가 필요 없는 실행: 진행 중, 질문, 답변만 한 실행, 
   assert.ok(runCard(run({ outcome: outcome({ commits: [{ sha: 'abcdef1234', subject: '할인 수정' }] }) })), '커밋한 완료');
 });
 
+// 바꿔 달라는 요청에 답변만 했거나, 커밋했다는데 커밋이 없는 것처럼 서버가 알리는 말은 카드가 없으면 어디에도 보이지 않습니다.
+test('바꾼 파일이 없어도 서버가 남긴 안내가 있으면 카드를 두고, 지난 실행에서도 남긴다', t => {
+  installDom(t);
+  for (const [state, note] of [['answered', '진행 방법을 정하지 못해 파일을 바꾸지 않고 답변만 했습니다.'], ['done', '커밋했다는 보고가 있지만 새 커밋이 없습니다.'], ['done', '커밋할 변경이 없었습니다.']]) {
+    for (const current of [true, false]) {
+      const { card } = mount(runCard(run({ outcome: outcome({ state, notes: [note] }) }), { current }));
+      assert.equal(card().textContent.trim(), RUN_STATES[state].word + note, note);
+    }
+  }
+});
+
+// .env처럼 앱이 내용을 저장하지 않는 파일만 바뀌면 목록은 비고 수(hidden)만 옵니다.
+test('내용을 보이지 않는 파일만 바뀌어도 카드에 적고, 그 밖의 파일과 섞어 세지 않는다', t => {
+  installDom(t);
+  const shown = value => {
+    const element = mount(runCard(run({ outcome: outcome({ files: value }) }), { current: true })).card();
+    return [element.querySelector('.run-card-files-summary').textContent, ...element.querySelector('.run-card-file-list').querySelectorAll('.field-hint').map(item => item.textContent)];
+  };
+  assert.deepEqual(shown({ count: 0, added: null, removed: null, hidden: 1, list: [] }), ['파일 1개', '내용을 보이지 않는 파일 1개']);
+  assert.deepEqual(shown({ ...files, hidden: 1 }), ['파일 3개+6−1', '내용을 보이지 않는 파일 1개']);
+  assert.deepEqual(shown({ ...files, count: 52, hidden: 3 }), ['파일 55개+6−1', '그 밖의 파일 50개', '내용을 보이지 않는 파일 3개']);
+  assert.equal(runCard(run({ outcome: outcome({ files: { count: 0, hidden: 0, list: [] } }) })), null);
+});
+
+test('되돌릴 수 없다는 말은 서버가 이미 했으면 되풀이하지 않는다', () => {
+  const only = { count: 0, added: null, removed: null, hidden: 1, list: [] };
+  const notes = given => runCard(run({ outcome: outcome({ files: only, notes: given }) }), { current: true }).notes;
+  assert.deepEqual(notes([]), ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.']);
+  assert.deepEqual(notes(['.env는 앱에서 되돌릴 수 없습니다.']), ['.env는 앱에서 되돌릴 수 없습니다.']);
+});
+
+// 무엇을 확인하지 못했는지 말하지 않는 항목입니다. 검토 보고가 없으면 요청과 '요청한 작업'만 목록에 남았습니다.
+test('내용이 없거나 요청을 그대로 되풀이하는 항목은 빼고, 까닭이 있으면 그 까닭을 적는다', () => {
+  const request = '할인 계산을 고쳐 줘';
+  const open = (items, asked = request) => runCard(run({ request: asked, outcome: outcome({ state: 'unverified', cause: 'report_incomplete', open: items }) }), { current: true }).open
+    .map(({ label, evidence, command }) => [label, evidence, command].filter(Boolean).join(' | '));
+  assert.deepEqual(open([{ label: '요청 내용: 할인 계산을 고쳐 줘', evidence: '', command: '' }, { label: '요청한 작업', evidence: '', command: '' }]), []);
+  assert.deepEqual(open([{ label: '요청한 작업', evidence: '테스트를 실행하지 못했습니다.', command: 'npm test' }, { label: '요청 내용: 할인 계산을 고쳐 줘', evidence: '테스트를 실행하지 못했습니다.', command: 'npm test' }]), ['테스트를 실행하지 못했습니다. | npm test'], '같은 까닭은 한 번만');
+  assert.deepEqual(open([{ label: '요청한 결과', evidence: '', command: 'npm test' }]), ['npm test']);
+  // 요청의 일부만 확인하지 못했으면 어느 부분인지가 내용입니다.
+  const both = '할인 계산을 고쳐 줘. 테스트도 돌려 줘.';
+  assert.deepEqual(open([{ label: '요청 내용: 테스트도 돌려 줘.' }], both), ['요청 내용: 테스트도 돌려 줘.']);
+  assert.deepEqual(open([{ label: '요청 내용: 할인 계산을 고쳐 줘.' }, { label: '요청 내용: 테스트도 돌려 줘.' }], both), []);
+  const long = '할인 계산을 '.repeat(40) + '고쳐 줘';
+  assert.deepEqual(open([{ label: '요청 내용: ' + long.slice(0, 190) + '…' }], long), [], '길어서 잘린 요청');
+  assert.deepEqual(open([{ label: '할인이 상품 금액에만 적용된다' }, { label: '내용을 표시할 수 없는 항목' }]), ['할인이 상품 금액에만 적용된다', '내용을 표시할 수 없는 항목']);
+});
+
+test('작업을 어떻게 나눴는지는 자세히 안에 적고, 그것만으로는 카드를 두지 않는다', t => {
+  installDom(t);
+  const split = '작업을 나누지 못해 요청 전체를 한 번에 진행했습니다.';
+  for (const value of [{ status: 'done', outcome: outcome({ files, notes: [split] }) }, { outcome: { ...unverified, notes: [split] } }]) {
+    const { card } = mount(runCard(run(value), { current: true }));
+    const inside = card().querySelector('.run-card-more');
+    assert.ok(inside.textContent.includes(split));
+    inside.remove();
+    assert.ok(!card().textContent.includes(split));
+  }
+  assert.equal(runCard(run({ outcome: outcome({ notes: [split] }) })), null);
+});
+
 test('완료한 실행도 변경 보기, 커밋, 되돌리기를 같은 카드에서 고른다', t => {
   installDom(t);
   const model = runCard(run({ outcome: outcome({ files, actions: [{ id: 'view_changes' }, { id: 'commit' }, { id: 'undo' }] }) }), { current: true });

@@ -104,10 +104,14 @@ const titles = { reverted: '이 실행이 바꾼 파일을 되돌렸습니다' }
 // 상태 말만으로 충분하거나 질문·계획·승인처럼 따로 그리는 상태입니다.
 const cardless = new Set(['idle', 'running', 'stopping', 'queued', 'approval', 'reply', 'plan']);
 
+// 서버는 내용을 보이지 않는 파일(.env 등)을 목록과 따로 세어(hidden) 보냅니다. 바뀐 파일의 수는 둘을 더한 것입니다.
+export const changedCount = files => (files?.count || 0) + (files?.hidden || 0);
+
 function filesView(files, state) {
-  if (!files?.count) return null;
+  const count = changedCount(files);
+  if (!count) return null;
   return {
-    title: (state === 'reverted' ? '되돌리지 않은 파일 ' : '파일 ') + files.count + '개', count: files.count, added: files.added ?? null, removed: files.removed ?? null, hidden: files.hidden || 0,
+    title: (state === 'reverted' ? '되돌리지 않은 파일 ' : '파일 ') + count + '개', count, added: files.added ?? null, removed: files.removed ?? null, hidden: files.hidden || 0,
     list: (files.list || []).map(file => ({ path: file.path, label: file.label || fileLabels[file.status] || fileLabels.M, added: file.added ?? null, removed: file.removed ?? null })),
   };
 }
@@ -161,14 +165,18 @@ function actionList(actions, agents) {
     .map(({ id, label, primary = false, confirm = false }) => ({ id, label, primary, confirm }));
 }
 
-// 되돌리기와 관련해 버튼만으로 알 수 없는 것을 적습니다.
-function undoNotes(run, state, files, { current, list }) {
+// 결과가 아니라 진행 과정을 말하는 안내입니다. 카드에는 두지 않고 자세히 안에 적습니다.
+const wayNotes = new Set(['작업을 나누지 못해 요청 전체를 한 번에 진행했습니다.']);
+
+// 되돌리기와 관련해 버튼만으로 알 수 없는 것을 적습니다. 서버가 되돌릴 수 없다고 이미 알렸으면(told) 되풀이하지 않습니다.
+function undoNotes(run, state, files, { current, list, told }) {
   if (state === 'reverted') return [];
   if (run.undo?.undone) return [`파일 ${run.undo.undone}개를 되돌렸습니다.`];
   // 따로 둔 작업 사본의 변경은 프로젝트를 아직 바꾸지 않았습니다.
   const untouched = run.worktree || state === 'merge_pending';
   const saved = run.undo || run.checkpoint || list.some(({ id }) => id === 'undo');
-  return current && run.outcome && files && !untouched && !saved ? ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.'] : [];
+  const known = told.some(text => text.includes('되돌릴 수 없'));
+  return current && run.outcome && files && !untouched && !saved && !known ? ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.'] : [];
 }
 
 // 고칠 점은 첫 문장이 제목으로, 전체가 근거로 옵니다. 같은 말을 두 번 적지 않게 근거에는 나머지만 남기고, 잘렸거나 낱말 중간에서 끝난 제목은 전체 문장으로 바꿉니다.
@@ -179,6 +187,37 @@ function openText({ label, evidence, command }) {
   const rest = text.slice(start.length);
   const whole = start === label && (!rest || /[.!?]$/u.test(label) || /^[\s.,:;!?]/u.test(rest));
   return whole ? { label, evidence: rest.replace(/^[\s.,:;!?]+/u, '').trim(), command } : { label: text, evidence: '', command };
+}
+
+// 서버는 확인한 기준이 없으면 '요청한 작업'이나 요청의 문장을 항목의 이름으로 보냅니다. 요청을 통째로 되풀이하는 이름은 무엇을 확인하지 못했는지 말하지 않습니다.
+// 요청의 일부만 남았으면 어느 부분인지가 내용이므로 그대로 둡니다.
+const namelessItems = new Set(['요청한 작업', '요청한 결과']);
+const askedLabel = '요청 내용: ';
+const inOneLine = text => String(text || '').replace(/\s+/gu, ' ').trim();
+function repeatsRequest(items, request) {
+  let left = inOneLine(request);
+  for (const { label } of items) {
+    const part = inOneLine(label.slice(askedLabel.length));
+    const start = part.replace(/…$/u, '');
+    const at = start ? left.indexOf(start) : -1;
+    if (at < 0) return false;
+    const after = left.slice(at + start.length);
+    // 잘린 이름은 그 문장의 끝까지 말한 것으로 봅니다.
+    left = left.slice(0, at) + (start === part ? after : after.replace(/^[^.!?]*/u, ''));
+  }
+  return items.length > 0 && !/[\p{L}\p{N}]/u.test(left);
+}
+
+// 확인하지 못한 항목입니다. 이름이 말하는 것이 없으면 까닭이나 명령으로 부르고, 그것도 없으면 뺍니다.
+export function openList({ outcome, request } = {}) {
+  const items = (outcome?.open || []).filter(item => item.label);
+  const asked = items.filter(({ label }) => label.startsWith(askedLabel));
+  const nameless = new Set([...items.filter(({ label }) => namelessItems.has(label)), ...(repeatsRequest(asked, request) ? asked : [])]);
+  const seen = new Set();
+  return items.map(item => (nameless.has(item) ? { label: item.evidence || '', evidence: '', command: item.command } : openText(item))).filter(item => {
+    const key = JSON.stringify([item.label, item.evidence, item.command || '']);
+    return (item.label || item.command) && !seen.has(key) && seen.add(key);
+  });
 }
 
 // 이어갈 버튼이 없는데 이어서 진행하라고 하면 할 수 없는 일을 시키게 됩니다.
@@ -200,15 +239,16 @@ export function runCard(run, { current = false, actions, committable = true, age
   if (cardless.has(state) || run.copy === 'discarded') return null;
   const outcome = run.outcome || legacyOutcome(run, reported);
   const files = filesView(outcome.files, state);
-  const facts = Boolean(files || outcome.commits?.length || run.undo?.undone);
+  const told = (outcome.notes || []).filter(text => !wayNotes.has(text));
+  const facts = Boolean(files || outcome.commits?.length || run.undo?.undone || told.length);
   const settle = canSettle ? settleActions(run, { autoResume, heldJobs }) : [];
   const { list: allowed, macText } = reachable([...offered(run, { current, actions, committable, saved, enable }), ...settle], run, remote);
   const list = actionList(allowed, agents);
-  if (state === 'done' && !facts || state === 'answered' && !(current && list.length)) return null;
+  if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
   const cause = outcome.cause === 'stopped_user' ? null : causeInfo({ cause: outcome.cause, state });
   // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
   const reasons = [outcome.detail, outcome.cause === 'unknown' ? reported : ''];
-  const open = (outcome.open || []).filter(item => item.label).map(openText);
+  const open = openList(run);
   const title = titles[state] || cause?.title || '';
   const primary = list.some(action => action.primary);
   const advice = current && !primary ? nextText(cause, list, remote) || (state === 'stopped' && files ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '') : '';
@@ -220,11 +260,12 @@ export function runCard(run, { current = false, actions, committable = true, age
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
     notes: [
       resetText(outcome.resetAt, autoResume), heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',
-      ...(outcome.notes || []), ...undoNotes(run, state, files, { current, list }),
+      ...told, ...undoNotes(run, state, files, { current, list, told }),
     ].filter(Boolean),
     actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
     refused: (run.refusedRequests || []).map(({ request, text }) => ({ label: text, command: request })).filter(item => item.label),
     code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
+    way: (outcome.notes || []).filter(text => wayNotes.has(text)).join(' '),
   };
 }
 
@@ -265,7 +306,7 @@ export function createRunCards({ node, button, act }) {
 
   function openItem(item) {
     const li = node('li', 'run-card-item');
-    li.append(node('span', 'run-card-item-label', item.label));
+    if (item.label) li.append(node('span', 'run-card-item-label', item.label));
     if (item.evidence) li.append(node('span', 'run-card-evidence', item.evidence));
     if (item.command) li.append(node('code', 'run-card-command', item.command));
     return li;
@@ -301,7 +342,7 @@ export function createRunCards({ node, button, act }) {
     }
     const rest = files.count - files.list.length - files.hidden;
     if (rest > 0) list.append(node('li', 'field-hint', `그 밖의 파일 ${rest}개`));
-    if (files.hidden) list.append(node('li', 'field-hint', `이름을 보이지 않는 파일 ${files.hidden}개`));
+    if (files.hidden) list.append(node('li', 'field-hint', `내용을 보이지 않는 파일 ${files.hidden}개`));
     details.append(list);
     return details;
   }
@@ -328,7 +369,7 @@ export function createRunCards({ node, button, act }) {
 
   function more(model) {
     const details = disclosure(model, 'more', 'run-card-more', node('summary', 'disclosure', '자세히'));
-    const rows = [['코드', model.code], ['에이전트', model.people], ['작업 위치', model.copy ? '작업 사본' : '프로젝트 폴더']].filter(([, value]) => value);
+    const rows = [['코드', model.code], ['에이전트', model.people], ['작업 위치', model.copy ? '작업 사본' : '프로젝트 폴더'], ['진행 방식', model.way]].filter(([, value]) => value);
     const list = node('dl', 'run-card-meta');
     for (const [name, value] of rows) list.append(node('dt', '', name), node('dd', '', value));
     details.append(list);
@@ -423,7 +464,7 @@ export function createRunCards({ node, button, act }) {
     const error = node('p', 'form-error run-card-error');
     error.setAttribute('role', 'alert');
     const parts = [head, model.detail && node('p', 'run-card-detail', model.detail), ...openItems(model), fileList(model), factList(model),
-      model.next && node('p', 'run-card-next', model.next), actions, error, model.boxed || model.code || model.refused.length ? more(model) : null];
+      model.next && node('p', 'run-card-next', model.next), actions, error, model.boxed || model.code || model.way || model.refused.length ? more(model) : null];
     card.append(...parts.filter(Boolean));
     return card;
   }
