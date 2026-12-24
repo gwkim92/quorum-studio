@@ -80,6 +80,8 @@ pub struct Studio {
     revision: u64,
     pub(crate) updates: Arc<crate::projects::Updates>,
     fault: bool,
+    /// By session: edits that ended while nothing could be saved.
+    unsaved_edits: Vec<(String, dispatch::copies::Edits)>,
     last_saved: Option<std::time::SystemTime>,
     recovery: Arc<tokio::sync::Semaphore>,
     folders: admission::Folders,
@@ -365,6 +367,7 @@ impl Studio {
             revision: 1,
             updates: Default::default(),
             fault: false,
+            unsaved_edits: Vec::new(),
             last_saved: None,
             recovery: Arc::new(tokio::sync::Semaphore::new(1)),
             folders: Default::default(),

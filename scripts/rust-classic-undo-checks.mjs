@@ -1,9 +1,11 @@
 // What a run changed, and the way back from it, in projects that make that
 // hard. Only the provider is scripted; Git, files and room state are real.
 import assert from 'node:assert/strict';
-import {chmodSync, mkdirSync, readdirSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {chmodSync, mkdirSync, readdirSync, renameSync, rmdirSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {studio} from './rust-classic-sessions-fixture.mjs';
 
 const plan = (s, id, runId) => s.api('rooms/' + id + '/rollback?runId=' + runId);
@@ -69,6 +71,38 @@ test('an undo of everything stops at a later commit, a chosen file goes back', a
   await undo(s,id,run.id,{files:['shared.txt']});
   assert.equal(s.text('shared.txt'),'one\ntwo\nthree\nfour\nfive\n');
   assert.equal(s.text('page.txt'),'agent\n');
+});
+
+test('edits that ended while nothing could be saved can be undone later', async t => {
+  const s = await studio(t);
+  const store = join(s.dir,'projects',createHash('sha256').update(s.root).digest('hex'));
+  const records = join(store,'native-rooms.json');
+  const undos = () => readdirSync(store).filter(name => name.startsWith('undo-')).length;
+  const other = await s.room('다른 세션');
+  for (const [job, before] of [['alpha',0],['beta',1]]) {
+    const id = await s.room(job);
+    s.job(job,{'shared.txt':job + '\n'});
+    s.hold(job);
+    const runId = await s.ask(id,job);
+    await s.ready(job);
+    renameSync(records,records + '.held');
+    mkdirSync(records);
+    if (job === 'alpha') s.release(job);
+    // The agent is still at work when this stops everything.
+    else await s.api('rooms/' + other + '/rename',{body:{name:'새 이름'},status:503});
+    await s.until(() => undos() > before);
+    await s.until(async () => (await s.api('storage')).health === 'error');
+    await delay(200);
+    rmdirSync(records);
+    renameSync(records + '.held',records);
+
+    const {run} = await s.settled(id,runId);
+    assert.deepEqual([run.status,run.error],['stopped','SAVE_FAILED']);
+    assert.deepEqual(names(await plan(s,id,runId)),['shared.txt'],job);
+    await undo(s,id,runId);
+    assert.equal(s.text('shared.txt'),'one\ntwo\nthree\nfour\nfive\n');
+    assert.equal((await s.api('storage')).health,'ok');
+  }
 });
 
 test('a run without a way back says so once and names its files', async t => {

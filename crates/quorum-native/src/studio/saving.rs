@@ -65,9 +65,15 @@ impl Studio {
     }
 
     pub(super) fn commit(&mut self, mut next: Value) -> Result<()> {
+        let mut expired = Vec::new();
         if self.fault {
             self.storage.verify_retry()?;
             self.settle_ended(&mut next)?;
+            for (id, edits) in &self.unsaved_edits {
+                if let Ok(room) = find(&mut next, id) {
+                    expired.extend(edits.enter(room)?);
+                }
+            }
         }
         classic::media::settle(&mut next);
         let previous = std::mem::replace(&mut self.data, next);
@@ -75,6 +81,8 @@ impl Studio {
             self.data = previous;
             return Err(e);
         }
+        self.unsaved_edits.clear();
+        dispatch::copies::discard(&self.file, expired);
         self.transcripts = Default::default();
         Ok(())
     }

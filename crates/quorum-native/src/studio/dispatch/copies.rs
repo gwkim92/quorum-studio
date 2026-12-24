@@ -321,7 +321,7 @@ pub(super) async fn no_way_back(project: &Path, touched: &undo::Touched) -> Opti
 }
 
 /// The same sentence is enough once in a session.
-pub(super) fn note_once(room: &mut Value, text: &str) -> Result<()> {
+fn note_once(room: &mut Value, text: &str) -> Result<()> {
     let messages = room["messages"].as_array().ok_or("INVALID_STORE")?;
     if messages.iter().any(|row| row["text"] == text) {
         return Ok(());
@@ -345,9 +345,59 @@ pub(super) fn repeat(room: &mut Value, index: usize) -> Result<()> {
     note(room, &refusal::sentence(&text, &vec![("paths", files)]))
 }
 
+/// What a step changed in the project when it ended.
+pub(in crate::studio) struct Edits {
+    pub(super) run: Value,
+    pub(super) index: usize,
+    pub(super) agent: Value,
+    pub(super) record: Result<Value>,
+    /// For the user, if nothing in the app takes the edits back.
+    pub(super) note: Option<String>,
+}
+
+impl Edits {
+    /// The files are as they are, also while nothing can be saved. The next
+    /// save that works brings this along.
+    pub(super) fn save(self, shared: &Shared, id: &str) -> Result<()> {
+        let mut s = shared.lock().map_err(|_| "STATE")?;
+        let mut room = s.draft_room(id)?;
+        let expired = self.enter(&mut room)?;
+        let saved = s.commit_room(id, room);
+        if saved.is_ok() {
+            discard(&s.file, expired);
+        } else if s.fault {
+            s.unsaved_edits.push((id.to_owned(), self));
+        }
+        saved
+    }
+
+    /// Returns the records that made room for this one.
+    pub(in crate::studio) fn enter(&self, room: &mut Value) -> Result<Vec<Uuid>> {
+        if room["nativeRun"]["id"] != self.run {
+            return Ok(Vec::new());
+        }
+        if let Some(text) = &self.note {
+            note_once(room, text)?;
+        }
+        let (state, expired) = match &self.record {
+            Ok(record) => checkpoint(room, record.clone(), self.index, self.agent.clone())?,
+            Err(reason) => (json!(reason), Vec::new()),
+        };
+        room["nativeRun"]["steps"][self.index]["undo"] = state;
+        Ok(expired)
+    }
+}
+
+/// No saved record needs these any more.
+pub(in crate::studio) fn discard(store: &Path, expired: Vec<Uuid>) {
+    for id in expired {
+        let _ = fs::remove_file(store.with_file_name(format!("undo-{id}.json")));
+    }
+}
+
 /// Attach the record of what a step changed. Returns whether it is complete
 /// and the records that made room for it.
-pub(super) fn checkpoint(
+fn checkpoint(
     room: &mut Value,
     mut record: Value,
     index: usize,

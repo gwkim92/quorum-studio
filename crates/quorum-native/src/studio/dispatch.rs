@@ -1284,6 +1284,7 @@ impl Attempt<'_> {
             id,
             project,
             index,
+            run,
             write,
             agent,
             ..
@@ -1293,28 +1294,19 @@ impl Attempt<'_> {
         };
         let place = moved::place(shared, project).await;
         let snapshot = undo::finish(before, project, &place, store, touched).await;
-        let missing = match &snapshot {
+        let note = match &snapshot {
             Err(_) => copies::no_way_back(project, touched).await,
             Ok(_) => None,
         };
-        let (unchanged, expired) = update(shared, id, |room| {
-            if let Some(text) = missing {
-                copies::note_once(room, &text)?;
-            }
-            let (state, unchanged, expired) = match snapshot {
-                Ok((record, unchanged)) => {
-                    let (state, expired) = copies::checkpoint(room, record, index, json!(agent))?;
-                    (state, unchanged, expired)
-                }
-                Err(reason) => (json!(reason), false, Vec::new()),
-            };
-            room["nativeRun"]["steps"][index]["undo"] = state;
-            Ok((unchanged, expired))
-        })?;
-        for id in expired {
-            let _ = fs::remove_file(store.with_file_name(format!("undo-{id}.json")));
-        }
-
+        let unchanged = matches!(snapshot, Ok((_, true)));
+        let edits = copies::Edits {
+            run: run["id"].clone(),
+            index,
+            agent: json!(agent),
+            record: snapshot.map(|(record, _)| record),
+            note,
+        };
+        edits.save(shared, id)?;
         Ok(unchanged)
     }
 
