@@ -727,7 +727,7 @@ async fn only_a_passed_review_or_the_click_lets_a_private_copy_in() {
             run["status"] = json!("running");
             run["error"] = Value::Null;
             run["worktree"]["reviewTree"] = run["facts"]["state"]["tree"].clone();
-            if accepted != "" {
+            if !accepted.is_empty() {
                 run["accepted"] = json!({"code":null,"runId":accepted});
             }
         });
