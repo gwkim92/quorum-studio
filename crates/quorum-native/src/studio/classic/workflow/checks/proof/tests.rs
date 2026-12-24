@@ -91,6 +91,32 @@ fn a_pass_shows_what_the_host_counted() {
 }
 
 #[test]
+fn a_pass_without_counts_names_its_command() {
+    let mut room = room();
+    let proofs = with_tool(&room);
+    let receipt = ran(&proofs, json!({"format":"opaque"}));
+    let mut row = command("b", "passed", "검사 통과");
+    row["verificationId"] = receipt;
+    let report = report("PASS", [passed("a"), row]);
+    let proof = prove(&mut room, &report, &proofs.view_at("rev"));
+    assert_eq!(result(&proof), ("verified", "none"));
+    assert_eq!(proof["checks"], Value::Null);
+    assert_eq!(proof["notes"], json!(["npm test 통과"]));
+
+    // The host ran another one afterwards, a type check for example.
+    let run = &mut room["nativeRun"];
+    run["verification"] = json!({"runId":"run","command":"npm run check","ok":true,
+        "status":"passed","exitCode":0});
+    prove_project_check(run);
+    assert_eq!(result(&run["proof"]), ("verified", "none"));
+    let notes = json!(["npm test 통과", "npm run check 통과"]);
+    assert_eq!(run["proof"]["notes"], notes);
+    run["verification"]["command"] = json!("npm run check -- --token=q8Zk2LmN4pRtVx7");
+    prove_project_check(run);
+    assert_eq!(run["proof"]["notes"], json!(["npm test 통과"]));
+}
+
+#[test]
 fn defects_and_failed_checks_are_failures() {
     let mut room = room();
     let text = "store.rs:10 중복 저장됩니다. 같은 주문을 두 번 보내면 두 건이 남습니다.";

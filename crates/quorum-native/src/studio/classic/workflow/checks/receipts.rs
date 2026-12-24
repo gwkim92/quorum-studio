@@ -720,6 +720,17 @@ impl ProofView {
             .map(|([_, _, command], last)| (command.as_str(), &last.tally))
     }
 
+    /// The commands that passed without a word about tests, a type check for
+    /// example.
+    pub(super) fn silent_passes(&self) -> impl Iterator<Item = &str> {
+        let suites = self.receipts.iter().map(|receipt| &receipt.suite);
+        let silent = suites.filter(|suite| {
+            let last = self.executions.get(&self.slot(suite));
+            last.is_some_and(|last| last.tally.total() == 0)
+        });
+        silent.map(|suite| suite.command.as_str())
+    }
+
     /// The results that keep this check open.
     pub(super) fn open_results(&self, check: &str) -> impl Iterator<Item = &Tally> {
         self.pending

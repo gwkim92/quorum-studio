@@ -126,6 +126,15 @@ fn tests(command: &str, tally: &Tally) -> Value {
         "failed":tally.failed.unwrap_or(0),"skipped":tally.skipped.unwrap_or(0),"source":source})
 }
 
+/// Without counts only the commands tell what was checked.
+fn passes<'a>(commands: impl Iterator<Item = &'a str>) -> Option<String> {
+    let commands: BTreeSet<_> = commands
+        .map(whole)
+        .filter(|text| !text.is_empty())
+        .collect();
+    (!commands.is_empty()).then(|| format!("{} 통과", list(&commands, 3)))
+}
+
 // The result that says most: a failure before a pass, and then the largest one.
 fn main_result<'a>(
     results: impl Iterator<Item = (&'a str, &'a Tally)>,
@@ -394,6 +403,9 @@ impl Review<'_> {
         let checks = main_result(self.proofs.results()).map(|(cmd, tally)| tests(cmd, tally));
         let mut notes = self.notes();
         if matches!(self.judgement.outcome, ReviewOutcome::Pass) {
+            if checks.is_none() {
+                notes.splice(0..0, passes(self.proofs.silent_passes()));
+            }
             notes.extend(self.untested());
             return json!({"status":"verified","cause":null,"detail":null,"open":[],
                 "notes":notes,"checks":checks});
@@ -506,9 +518,13 @@ fn project_check(run: &Value) -> Option<Value> {
     let summary = tally.summary();
     let evidence = check["detail"].as_str().unwrap_or(&summary);
     let open = cause.map(|_| item("project-check", "check", "프로젝트 검사", evidence, command));
+    let checks = (tally.total() > 0).then(|| tests(command, &tally));
+    let silent = (cause.is_none() && checks.is_none()).then_some(command);
+    let passed = passes(silent.into_iter()).map(Value::from);
+    let notes: Vec<_> = passed.iter().chain(rows(&check["notes"])).collect();
     Some(
-        json!({"status":state,"cause":cause,"detail":null,"open":open.into_iter().collect::<Vec<_>>(),
-        "notes":rows(&check["notes"]),"checks":(tally.total() > 0).then(|| tests(command, &tally))}),
+        json!({"status":state,"cause":cause,"detail":null,"open":open.as_slice(),
+        "notes":notes,"checks":checks}),
     )
 }
 
