@@ -34,7 +34,7 @@ test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파
   installDom(t);
   const { card } = mount(runCard(run({ outcome: unverified }), { current: true }));
   const text = card().textContent;
-  for (const part of ['완료 · 미확인', RUN_CAUSES.permission_tests.title, '할인이 상품 금액에만 적용된다', '확인하지 못했습니다', '파일 2개', '+6', '−1', '12개 통과 · 1개 건너뜀', '예전부터 실패하던 검사 2건']) {
+  for (const part of ['완료 · 검증 안 됨', RUN_CAUSES.permission_tests.title, '할인이 상품 금액에만 적용된다', '확인하지 못했습니다', '파일 2개', '+6', '−1', '12개 통과 · 1개 건너뜀', '예전부터 실패하던 검사 2건']) {
     assert.ok(text.includes(part), part);
   }
   assert.equal(card().querySelectorAll('.run-card-actions .primary').length, 1, '기본 버튼은 하나');
@@ -63,7 +63,7 @@ test('제목과 같은 까닭은 마침표만 달라도 되풀이하지 않는�
   assert.equal(detail('작업 폴더를 찾지 못했습니다.'), '작업 폴더를 찾지 못했습니다.');
 });
 
-// F8: '완료 · 미확인' 옆에 '작업을 마치지 못했습니다'라고 적으면 서로 다른 말이 됩니다.
+// F8: '완료 · 검증 안 됨' 옆에 '작업을 마치지 못했습니다'라고 적으면 서로 다른 말이 됩니다.
 test('일은 끝났고 확인만 남은 결과에는 마치지 못했다고 하지 않는다', () => {
   const card = extra => runCard(run(extra), { current: true });
   const host = card({ status: 'error', outcome: outcome({ state: 'unverified', cause: 'unknown', code: 'EMPTY_RESPONSE' }) });

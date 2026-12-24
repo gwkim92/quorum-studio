@@ -68,10 +68,10 @@ test('작업 상태도 같은 이름표에서 읽는다', () => {
   assert.equal(runStatusLabels.stopped, RUN_STATES.stopped.word);
 });
 
-// 같은 것을 가리키는 옛말입니다. 앞은 화면에 쓰는 말, 뒤는 쓰지 않는 말입니다.
+// 같은 것을 가리키는 옛말입니다. 앞은 화면에 쓰는 말, 뒤는 쓰지 않는 말입니다. '검증 안 됨'은 끝난 일의 상태 이름이고, 에이전트가 하는 일은 검토입니다.
 const retired = {
   에이전트: /참여자|담당자/u, 세션: /채팅방|워크스페이스|현재 방/u, 작업: /(선행|남은|완료한|보류된|이) 단계|단계 완료|하위 작업|과제/u,
-  검토: /리뷰|검증/u, '변경 내용': /\bDiff\b|작업 트리/u, '테스트·빌드 실행': /테스트 셸/u, '전체 권한': /'전체 접근'/u,
+  검토: /리뷰|검증(?! 안 됨)/u, '변경 내용': /\bDiff\b|작업 트리/u, '테스트·빌드 실행': /테스트 셸/u, '전체 권한': /'전체 접근'/u,
   'Mac에서 직접 실행': /호스트|Mac 실행/u, Quorum: /쿠우룸/u, '프로젝트 폴더': /작업 폴더/u, '이어서 지시': /후속 지시/u,
 };
 const appSource = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -123,7 +123,7 @@ test('사이드바는 실패를 연 뒤에도 실패로 보이고, 확인할 세
   for (const state of ['needs_fix', 'unverified', 'blocked', 'merge_pending', 'interrupted']) {
     const value = { id: 'b', name: '환불', status: 'done', state, attention: 'review' };
     const line = sidebarRow(value);
-    assert.match(line.textContent, new RegExp(RUN_STATES[state].word, 'u'), state);
+    assert.match(line.textContent, new RegExp(RUN_STATES[state].short || RUN_STATES[state].word, 'u'), state);
     const [item] = collectNeedsYouItems([value]);
     assert.equal(item.kind, state);
   }

@@ -51,6 +51,8 @@ test('한 줄의 그림과 색은 실행 상태 낱말표를 따르고, 실패�
   assert.deepEqual(drawn('done'), ['done', 'good']);
   assert.match(row('failed').textContent, /실패/, '색을 못 보는 사람에게도 상태를 읽어 준다');
   assert.match(row('failed').title, /세션 failed.*실패/s);
+  const { row: line } = sidebar([room('unsure', { status: 'done', state: 'unverified', attention: 'verify' })]);
+  assert.equal(line('unsure').textContent, '세션 unsure검증 안 됨', '짧은 말을 보이면 긴 말을 한 번 더 읽지 않는다');
 });
 
 test('다른 세션 때문에 목록을 다시 그려도 누르던 줄과 프로젝트 버튼은 같은 버튼이다', () => {

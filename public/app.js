@@ -52,7 +52,7 @@ import {
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
+import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { createRunCards, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
@@ -2835,7 +2835,7 @@ function renderWorkflowInfo(scope) {
       r.tokens != null && quantity.format(r.tokens) + ' 토큰', r.remaining != null && '잔여 ' + formatRemaining(r.remaining, quantity)].filter(Boolean).join(' · '))));
   const labels = {decision:'결정', failure:'문제', result:'결과'};
   section('프로젝트 장기 기록 · ' + journal.length, journal.map(row =>
-    [runDateSeconds(row.at), labels[row.kind], row.title, row.detail, row.count > 1 && row.count + '회'].filter(Boolean).join(' · ')));
+    [runDateSeconds(row.at), labels[row.kind], row.title, renamed(row.detail), row.count > 1 && row.count + '회'].filter(Boolean).join(' · ')));
   workflowInfo.hidden = !sections.length;
   workflowInfo.replaceChildren(...sections);
 }
@@ -4036,7 +4036,7 @@ function briefOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const line = item => (typeof item === 'string' ? item.trim() : '');
   const list = items => (Array.isArray(items) ? items.map(line).filter(Boolean).slice(0, 5) : []);
-  const brief = { goal: unquoted(line(value.goal)), done: list(value.done), next: list(value.next), blocked: list(value.blocked), updatedAt: value.updatedAt };
+  const brief = { goal: unquoted(line(value.goal)), done: list(value.done), next: list(value.next), blocked: list(value.blocked).map(renamed), updatedAt: value.updatedAt };
   return brief.goal || brief.done.length || brief.next.length || brief.blocked.length ? brief : null;
 }
 

@@ -2,7 +2,7 @@
 // 사이드바, 대화, 작업 패널, 기록, 알림, 탭 제목이 모두 이 파일의 결과만 씁니다.
 // 서버가 보낸 단계 값(stage)과 오류 코드는 그대로 두고, 사람이 읽는 말은 여기서만 정합니다.
 
-// tone: live(진행 중) · good(완료) · attention(사용자가 볼 것) · danger(실패) · quiet(그 밖)
+// tone: live(진행 중) · good(완료) · attention(사용자가 볼 것) · danger(실패) · quiet(그 밖). short는 자리가 좁은 목록의 말입니다.
 export const RUN_STATES = {
   running: { word: '진행 중', tone: 'live', icon: 'running' },
   stopping: { word: '멈추는 중', tone: 'live', icon: 'running' },
@@ -13,7 +13,7 @@ export const RUN_STATES = {
   needs_fix: { word: '고칠 것 있음', tone: 'attention', icon: 'review' },
   merge_pending: { word: '반영 대기', tone: 'attention', icon: 'review' },
   blocked: { word: '보류', tone: 'attention', icon: 'blocked' },
-  unverified: { word: '완료 · 미확인', tone: 'attention', icon: 'unverified' },
+  unverified: { word: '완료 · 검증 안 됨', short: '검증 안 됨', tone: 'attention', icon: 'unverified' },
   failed: { word: '실패', tone: 'danger', icon: 'failed' },
   stopped: { word: '중단함', tone: 'quiet', icon: 'stopped' },
   interrupted: { word: '끊김', tone: 'attention', icon: 'stopped' },
@@ -202,13 +202,16 @@ export const isUnread = (room, since) => room.seen === false && !room.demo
 // 목록 한 줄의 오른쪽 글입니다. 기다리는 세션은 언제인지보다 까닭이 먼저이고, 그때 시각(time)은 도움말(title)로 갑니다.
 // filtered면 확인할 세션만 보는 중이라 나머지 줄도 상태를 적습니다.
 export function sessionSide(room, { filtered = false, time = '' } = {}) {
-  const { word, tone } = stateInfo(sessionStateKey(room));
+  const { word, short = word, tone } = stateInfo(sessionStateKey(room));
   const open = isOpen(room);
-  const text = room.demo ? '데모' : (open || filtered) && word ? word : time;
-  return { text, title: [room.name, word, text === word ? time : ''].filter(Boolean).join(' · '), tone: open ? tone : 'quiet' };
+  const text = room.demo ? '데모' : (open || filtered) && word ? short : time;
+  return { text, title: [room.name, word, text === short ? time : ''].filter(Boolean).join(' · '), tone: open ? tone : 'quiet' };
 }
 
-// 일은 끝났고 확인만 남은 결과입니다. 까닭을 몰라도 '마치지 못했다'고 하면 상태 말(완료 · 미확인)과 어긋납니다.
+// '미확인'은 읽지 않았다는 말로도 읽혀 바꿨습니다. 호스트가 글로 적어 둔 예전 기록도 지금 말로 보입니다.
+export const renamed = text => String(text ?? '').replace(/^(구현 완료 · )?미확인(?= · |$)/u, '$1' + RUN_STATES.unverified.short);
+
+// 일은 끝났고 확인만 남은 결과입니다. 까닭을 몰라도 '마치지 못했다'고 하면 상태 말(완료 · 검증 안 됨)과 어긋납니다.
 const unproven = { title: '결과를 확인하지 못했습니다', next: lookText };
 // 세션의 권한을 모두 켜도 허용되지 않는 요청의 까닭입니다. 나머지(사용자의 거절, 꺼진 권한 등)는 권한을 켜면 달라집니다.
 const closedReasons = new Set(['forbidden', 'hidden', 'network', 'too_long', 'invisible', 'unreadable', 'lookup', 'read_only', 'question']);

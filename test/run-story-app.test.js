@@ -1460,7 +1460,7 @@ test('명령에만 여는 접근은 서버가 따로 보낸 값으로 명령 밖
   assert.deepEqual([label(long), label(long.slice(0, 1))], ['이 명령에만 허용 · 8개', '이 명령에만 허용'], '굴려야 보이는 것이 있는지 안다');
 });
 
-// '완료 · 미확인'이 상단 바, 결과 카드, 입력창 위에 한꺼번에 세 번 적혀 있었습니다.
+// '완료 · 검증 안 됨'이 상단 바, 결과 카드, 입력창 위에 한꺼번에 세 번 적혀 있었습니다.
 test('실행의 상태는 결과 카드가 말하고, 그 카드가 보이지 않을 때만 입력창 위에 카드로 가는 단추를 둔다', async t => {
   const document = installDom(t);
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -1491,12 +1491,12 @@ test('실행의 상태는 결과 카드가 말하고, 그 카드가 보이지 �
   assert.equal(draw(), '', '카드가 보이면 되풀이하지 않는다');
   assert.equal(line.textContent, '');
   place = box(720, 820);
-  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3결과 보기');
+  assert.equal(draw(), '완료 · 검증 안 됨 · 끝낸 작업 2/3결과 보기');
   assert.equal(jump.querySelector('.us-status-icon').getAttribute('data-icon'), states.RUN_STATES.unverified.icon);
   await context.showStatePlace();
   assert.deepEqual([moves, document.activeElement], [[[card, 'center']], card], '누르면 카드로 가고 초점도 옮긴다');
   place = box(680, 1080);
-  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3결과 보기', '가장자리만 걸친 카드에서는 상태를 읽을 수 없다');
+  assert.equal(draw(), '완료 · 검증 안 됨 · 끝낸 작업 2/3결과 보기', '가장자리만 걸친 카드에서는 상태를 읽을 수 없다');
   place = box(620, 1020);
   assert.equal(draw(), '', '카드의 첫 줄이 보이면 상태도 보인다');
   place = box(680, 1080);

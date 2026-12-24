@@ -364,11 +364,11 @@ export function createSidebarController({
   function renderSession(value) {
     const link = sessionLink(value.id);
     const key = sessionStateKey(value);
-    const { word, tone, icon } = stateInfo(key);
+    const { word, short = word, tone, icon } = stateInfo(key);
     const mail = value.mail?.unread || 0;
     const unread = isUnread(value, unreadSince);
     const side = sessionSide(value, { filtered: onlyWaiting, time: relativeAge(value.updatedAt) });
-    const spoken = [unread && '새 결과', word !== side.text && word].filter(Boolean).join(' · ');
+    const spoken = [unread && '새 결과', short !== side.text && word].filter(Boolean).join(' · ');
     link.dataset.tone = tone;
     link.title = side.title;
     link.classList.toggle('is-open', isOpen(value));
