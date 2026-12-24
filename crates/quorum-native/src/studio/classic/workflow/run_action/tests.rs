@@ -1077,6 +1077,49 @@ fn an_old_card_does_not_offer_an_unanswered_request_again() {
 }
 
 #[test]
+fn a_check_that_sharing_keeps_back_does_not_ask_for_a_permission() {
+    let ended = |shared: bool| {
+        let lab = Lab::new();
+        lab.edited(&["cart.js"]);
+        lab.commit();
+        lab.permit_tests();
+        lab.edit(|room, _| {
+            // The settings of the session have changed, or nothing has.
+            let now = if shared { "npm test" } else { "" };
+            room["verifyCommand"] = json!(now);
+            room["nativeClassicVerify"] = json!(now);
+            let run = &mut room["nativeRun"];
+            run["verifyCommand"] = json!("npm test");
+            run["status"] = json!("running");
+            run["error"] = Value::Null;
+            run["steps"][1]["status"] = json!("waiting");
+            run["steps"][1]["error"] = Value::Null;
+        });
+        if shared {
+            lab.share();
+        }
+        let run = lab.drive();
+        assert_eq!(run["status"], "failed", "{run}");
+        let result = lab.view()["run"]["outcome"].take();
+        assert_eq!(result["state"], "unverified");
+        (lab, run, result)
+    };
+    let (lab, run, result) = ended(true);
+    assert_eq!(run["error"], "ROOM_SHARED");
+    let reason = crate::errors::text("ROOM_SHARED");
+    assert_eq!(result["detail"], reason);
+    let said = rows(&lab.room()["messages"]).last().unwrap().clone();
+    assert!(said["text"].as_str().unwrap().contains(reason), "{said}");
+    assert_ne!(result["cause"], "permission_full");
+    lab.unshare();
+    assert!(lab.actions().contains(&"retry_review".to_owned()));
+    // A check that is not allowed any more still says so.
+    let (_, run, result) = ended(false);
+    assert_eq!(run["error"], "RETRY_GRANT");
+    assert_eq!(result["cause"], "permission_full");
+}
+
+#[test]
 fn an_agent_names_the_buttons_as_the_screen_does() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../public/run-state.js");
     let screen = std::fs::read_to_string(path).unwrap();
