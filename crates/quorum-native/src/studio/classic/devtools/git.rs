@@ -178,8 +178,12 @@ pub(super) async fn listed(root: &Path) -> Result<String> {
 
 /// The changed files, each looked at on the disk once.
 pub(super) async fn inspected<'a>(root: &Path, raw: &'a str) -> Result<Vec<Entry<'a>>> {
+    inspected_since(root, "HEAD", raw).await
+}
+
+async fn inspected_since<'a>(root: &Path, base: &str, raw: &'a str) -> Result<Vec<Entry<'a>>> {
     let paths = changes::rows(raw).map(|(_, path)| path);
-    let known = Known::read(root, "HEAD", paths).await?;
+    let known = Known::read(root, base, paths).await?;
     let found: Vec<_> = entries(raw, &known).collect();
     let (folder, text) = (root.to_owned(), raw.to_owned());
     let reasons: Vec<_> = super::super::project_read(move || {
@@ -454,6 +458,39 @@ pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
         [entry] if entry.path == path => *entry,
         _ => return Ok(no_diff(path, "unavailable")),
     };
+    let head = if git(root, &["rev-parse", "--verify", "HEAD"]).await.is_ok() {
+        "HEAD"
+    } else {
+        "--cached"
+    };
+    compared(root, entry, head).await
+}
+
+/// What a private copy made of a file since `base`, the commit it started
+/// from. An agent can commit there, so its last commit does not tell.
+pub(super) async fn diff_since(root: &Path, base: &str, path: &str) -> Result<Value> {
+    if !file_rule::readable(path, true) {
+        return Ok(no_diff(path, "denied"));
+    }
+    check(root).await?;
+    let earlier = git(root, &["ls-tree", "-z", base, "--", path]).await?;
+    let folder = |meta: std::fs::Metadata| meta.is_dir();
+    let raw = if earlier.is_empty() {
+        format!("?? {path}\0")
+    } else if earlier.contains(" blob ") && !root.join(path).symlink_metadata().is_ok_and(folder) {
+        format!(" M {path}\0")
+    } else {
+        return Ok(no_diff(path, "unavailable"));
+    };
+    match inspected_since(root, base, &raw).await?.as_slice() {
+        [entry] => compared(root, *entry, base).await,
+        _ => Ok(no_diff(path, "unavailable")),
+    }
+}
+
+/// The file as it is now beside its version in `base`.
+async fn compared(root: &Path, entry: Entry<'_>, base: &str) -> Result<Value> {
+    let path = entry.path;
     if matches!(
         entry.reason,
         Some(Reason::Secret | Reason::Foreign | Reason::Special)
@@ -480,11 +517,6 @@ pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
         );
         ("new", raw, false)
     } else {
-        let head = if git(root, &["rev-parse", "--verify", "HEAD"]).await.is_ok() {
-            "HEAD"
-        } else {
-            "--cached"
-        };
         let (data, truncated) = bytes(
             root,
             &[
@@ -494,7 +526,7 @@ pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
                 "--no-color",
                 "--no-renames",
                 "--ignore-submodules=all",
-                head,
+                base,
                 "--",
                 path,
             ],

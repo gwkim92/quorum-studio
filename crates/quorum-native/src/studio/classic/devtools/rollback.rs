@@ -359,12 +359,15 @@ pub(super) async fn diff(c: &Call<'_>, project: &Path, store: &Path, path: &str)
             Ok::<_, &'static str>(plan.into_iter().find(|file| file.path == path))
         }
     };
-    let (file, redo) = match undone(false).await? {
-        Some(file) => (file, false),
-        None => {
-            let file = undone(true).await?;
-            (file.ok_or_else(|| not_by_this_run(path))?, true)
-        }
+    let (file, redo) = if let Some(file) = undone(false).await? {
+        (file, false)
+    } else if let Some(file) = undone(true).await? {
+        (file, true)
+    } else {
+        // A result that waits in its private copy has no record yet.
+        let copy = private_copy(c, project, store, &c.param("worktree")).await?;
+        let (copy, base) = copy.ok_or_else(|| not_by_this_run(path))?;
+        return git::diff_since(&copy, &base, path).await;
     };
     let root = checkout(c, project, store, &records).await?;
     let mut out = match file.diff() {
