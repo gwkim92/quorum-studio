@@ -8,8 +8,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fixture} from './rust-classic-fixture.mjs';
 
 // A request names its job. `<job>.json` holds one set of files per editing
-// turn. An editor waits before its first change while `start-<job>` exists,
-// and stays busy after it while `hold-<job>` exists.
+// turn: a text, null for a file to remove, or {run, text} for one that a
+// command changes without naming it. An editor waits before its first change
+// while `start-<job>` exists, and stays busy after it while `hold-<job>` exists.
 async function provider() {
   const fs = require('node:fs');
   const args = process.argv.slice(2);
@@ -33,10 +34,11 @@ async function provider() {
     const files = queue.shift() ?? {};
     fs.writeFileSync(at(job + '.json'), JSON.stringify(queue));
     for (const [name, content] of Object.entries(files)) {
-      emit({type:'assistant', message:{content:[{type:'tool_use', name:'Write', input:{file_path:name}}]}});
+      const tool = content?.run ? {name:'Bash', input:{command:content.run}} : {name:'Write', input:{file_path:name}};
+      emit({type:'assistant', message:{content:[{type:'tool_use', ...tool}]}});
       if (content === null) { fs.rmSync(name); continue; }
       fs.mkdirSync(require('node:path').dirname(name), {recursive:true});
-      fs.writeFileSync(name, content);
+      fs.writeFileSync(name, content.text ?? content);
     }
     fs.writeFileSync(at(job + '.ready'), '');
   }

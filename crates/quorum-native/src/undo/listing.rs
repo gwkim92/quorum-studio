@@ -76,8 +76,9 @@ pub(super) struct Named {
 #[derive(Default)]
 pub(super) struct Listing {
     pub(super) files: Vec<Named>,
-    /// Folders end with a slash.
-    pub(super) ignored: Vec<String>,
+    /// Folders end with a slash. The number says where the name within their
+    /// own repository begins.
+    pub(super) ignored: Vec<(String, usize)>,
     /// Repositories that Git does not list, or only by rules from elsewhere.
     pub(super) closed: Vec<String>,
     /// Other worktrees of the project. Whoever works there has separate files.
@@ -158,8 +159,9 @@ impl Listing {
             file.known = known.has(&file.path);
         }
         self.files.append(&mut files);
-        self.ignored
-            .extend(names(&ignored).map(|name| within(&name)));
+        let start = within("").len();
+        let ignored = names(&ignored).map(|name| (within(&name), start));
+        self.ignored.extend(ignored);
         Ok(repositories)
     }
 }

@@ -31,6 +31,28 @@ test('a project with a filter program that is not installed keeps its change lis
   assert.equal(s.text('shared.txt'),'one\ntwo\nthree\nfour\nfive\n');
 });
 
+test('a run names the ignored files that its commands changed', async t => {
+  const s = await studio(t);
+  s.put('.gitignore','*.local.json\nlocal/\n*.log\n');
+  s.git('add','.');
+  s.git('-c','user.name=Fixture','-c','user.email=local@example.invalid','commit','-qm','ignored');
+  s.put('mine.local.json','mine\n');
+  const id = await s.room('설정 정리');
+  const quiet = {run:'npm run prepare',text:'agent\n'};
+  s.job('alpha',{'shared.txt':'agent\n','mine.local.json':quiet,'local/deep/new.json':quiet,'server.log':quiet});
+  const {run} = await s.settled(id,await s.ask(id,'alpha'));
+  assert.equal(run.status,'done',run.error);
+  const list = await plan(s,id,run.id);
+  assert.deepEqual(names(list),['shared.txt']);
+  assert.equal(list.partial,true);
+  assert.deepEqual(list.unrecorded.map(file => file.path + ': ' + file.label),
+    ['local/deep/new.json: Git이 무시하는 파일','mine.local.json: Git이 무시하는 파일']);
+  await undo(s,id,run.id);
+  assert.equal(s.text('shared.txt'),'one\ntwo\nthree\nfour\nfive\n');
+  const {messages} = await s.api('rooms/' + id);
+  assert.match(messages.at(-1).text,/이전 내용을 저장하지 못한 파일 2개는 되돌리지 못했습니다/u);
+});
+
 test('a run without a way back says so once and names its files', async t => {
   const s = await studio(t,{repository:false});
   const id = await s.room('메모 정리');

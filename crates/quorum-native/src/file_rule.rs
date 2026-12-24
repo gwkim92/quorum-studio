@@ -552,6 +552,73 @@ fn generated(folders: &[&str], name: &str) -> Option<Reason> {
     }
 }
 
+/// A program writes it again: packages, build results, caches and logs. These
+/// names only say so much about what Git ignores. A folder ends with a slash.
+pub(crate) fn remade(path: &str) -> bool {
+    const FOLDERS: &[&str] = &[
+        ".angular",
+        ".astro",
+        ".bundle",
+        ".docusaurus",
+        ".eggs",
+        ".expo",
+        ".godot",
+        ".hypothesis",
+        ".idea",
+        ".ipynb_checkpoints",
+        ".serverless",
+        ".stack-work",
+        ".vite",
+        ".vs",
+        "_build",
+        "_site",
+        "bin",
+        "carthage",
+        "cmakefiles",
+        "deps",
+        "elm-stuff",
+        "htmlcov",
+        "log",
+        "logs",
+        "obj",
+        "out",
+        "playwright-report",
+        "pods",
+        "storybook-static",
+        "temp",
+        "test-results",
+        "tmp",
+        "vendor",
+    ];
+    const ENDINGS: &[&str] = &[
+        "cache",
+        ".class",
+        ".log",
+        ".o",
+        ".obj",
+        ".pid",
+        ".pyc",
+        ".swp",
+        ".tmp",
+        ".tsbuildinfo",
+    ];
+    // Unity keeps what it imports in a folder with exactly this name.
+    let imported = path.split('/').rev().skip(1).any(|part| part == "Library");
+    let path = path.to_ascii_lowercase();
+    let mut folders: Vec<_> = path.split('/').collect();
+    let name = folders.pop().unwrap_or_default();
+    let own = |folder: &&str| {
+        FOLDERS.contains(folder) || folder.ends_with("cache") || folder.starts_with(OWN)
+    };
+    imported
+        || folders.iter().any(own)
+        || ENDINGS.iter().any(|end| name.ends_with(end))
+        || matches!(
+            generated(&folders, name),
+            Some(Reason::Packages | Reason::Output | Reason::System)
+        )
+}
+
 // These run or steer something by themselves: CI, hooks, editor tasks and the
 // agents' own settings. They are ordinary files, but deserve a look.
 fn automation(folders: &[&str], name: &str) -> bool {
@@ -818,6 +885,40 @@ mod tests {
         for path in ["infra/dev.tfvars", "infra/dev.auto.tfvars.json"] {
             assert_eq!(reason(path, false), Some(Reason::Secret), "{path}");
             assert_eq!(reason(path, true), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn programs_write_these_again_and_nobody_misses_them() {
+        for path in [
+            "node_modules/",
+            "web/dist/",
+            "tmp/",
+            "Library/",
+            "Library/Artifacts/a.info",
+            ".idea/workspace.xml",
+            "web/.eslintcache",
+            ".webpack-cache/",
+            "logs/2026.txt",
+            "server.LOG",
+            ".DS_Store",
+            ".quorum-1/a",
+        ] {
+            assert!(remade(path), "{path}");
+        }
+        for path in [
+            "local/",
+            "library/book.txt",
+            "Library",
+            "notes.txt",
+            "tmp",
+            "config.local.json",
+            "dev.sqlite",
+            "data/",
+            ".env",
+            "docs/logs.md",
+        ] {
+            assert!(!remade(path), "{path}");
         }
     }
 

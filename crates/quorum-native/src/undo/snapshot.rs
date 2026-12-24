@@ -6,7 +6,10 @@ use super::{
     marks::{Mark, Stat},
     *,
 };
-use crate::file_rule::{self, Known, Reason};
+use crate::{
+    file_rule::{self, Known, Reason},
+    projects::folder_key,
+};
 use std::{
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -84,6 +87,12 @@ pub struct Snapshot {
     /// Ignored entries. A secret among them keeps its metadata, because an
     /// overwritten `.env` is a loss that Git will not show.
     ignored: BTreeMap<String, Option<Stat>>,
+    /// Every other ignored file that no program writes again. Commands change
+    /// such files too, and so may the user's own programs. That is why they do
+    /// not count for `unchanged`.
+    aside: BTreeMap<String, Stat>,
+    /// Ignored folders with too many of these.
+    unseen: BTreeSet<String>,
     /// Files that differ from the commit, including new ones.
     edited: BTreeSet<String>,
     /// Files that the commit has, as far as the file rule asks for that.
@@ -109,6 +118,30 @@ impl Snapshot {
             && self.ignored == after.ignored
     }
 
+    /// Remembers an ignored file, or every file of an ignored folder that is
+    /// not `remade`.
+    fn look_at(
+        &mut self,
+        project: &Path,
+        name: &str,
+        remade: impl Fn(&str) -> bool,
+        budget: &mut usize,
+    ) {
+        let Some(folder) = name.strip_suffix('/') else {
+            let stat = Stat::read(project, name);
+            self.aside.extend(stat.map(|stat| (name.to_owned(), stat)));
+            return;
+        };
+        // The project itself can be in a folder that Git ignores.
+        let inner = if folder == "." { "" } else { folder };
+        match Stat::inside(project, inner, budget, remade) {
+            Some(files) => self.aside.extend(files),
+            None => {
+                self.unseen.insert(folder.to_owned());
+            }
+        }
+    }
+
     fn covers(&self, name: &str) -> bool {
         above(name).any(|path| self.ignored.contains_key(path))
     }
@@ -121,6 +154,7 @@ impl Snapshot {
             .keys()
             .chain(skipped.map(|(name, _)| name))
             .chain(ignored.map(|(name, _)| name))
+            .chain(self.aside.keys())
     }
 
     /// Why a file is not part of the snapshot.
@@ -218,6 +252,8 @@ fn read_all(project: &Path, position: Position, listing: Listing) -> Snapshot {
         files: BTreeMap::new(),
         skipped: BTreeMap::new(),
         ignored: BTreeMap::new(),
+        aside: BTreeMap::new(),
+        unseen: BTreeSet::new(),
         // A commit of the project says nothing about these.
         edited: listed
             .iter()
@@ -263,10 +299,14 @@ fn read_all(project: &Path, position: Position, listing: Listing) -> Snapshot {
         let reason = Reason::Repository;
         taken.skipped.insert(folder, Skipped { reason, mark });
     }
-    for name in listing.ignored {
+    for (name, start) in listing.ignored {
         let stat = (!name.ends_with('/') && !file_rule::readable(&name, false))
             .then(|| Stat::read(project, &name))
             .flatten();
+        let remade = |path: &str| file_rule::remade(&path[start..]);
+        if stat.is_none() && !remade(&name) {
+            taken.look_at(project, &name, remade, &mut outside);
+        }
         let name = name.trim_end_matches('/').to_owned();
         taken.ignored.insert(name, stat);
     }
@@ -377,6 +417,7 @@ pub async fn finish(
     let history = History::between(project, &before.position, &after.position).await;
     let (project, store) = (project.to_owned(), store.to_owned());
     let touched = touched.paths(named);
+    let data = data_folder(named, &store);
     tokio::task::spawn_blocking(move || {
         let step = Step {
             project: &project,
@@ -384,6 +425,7 @@ pub async fn finish(
             after: &after,
             history: &history,
             touched: &touched,
+            data: data.as_deref(),
         };
         let unchanged = before.unchanged(&after);
         Ok((step.record(&store)?, unchanged))
@@ -392,12 +434,23 @@ pub async fn finish(
     .map_err(|_| IO)?
 }
 
+/// The folder of this app, if it is in the project. Every run writes there.
+fn data_folder(project: &Path, store: &Path) -> Option<String> {
+    let own = store.parent()?;
+    let shared = own.ends_with(Path::new("projects").join(folder_key(project)));
+    let data = if shared { own.ancestors().nth(2)? } else { own };
+    let data = data.canonicalize().ok()?;
+    let inner = data.strip_prefix(project).ok()?.to_str()?;
+    (!inner.is_empty()).then(|| format!("{inner}/"))
+}
+
 struct Step<'a> {
     project: &'a Path,
     before: &'a Snapshot,
     after: &'a Snapshot,
     history: &'a History,
     touched: &'a touched::Paths,
+    data: Option<&'a str>,
 }
 
 impl Step<'_> {
@@ -466,8 +519,34 @@ impl Step<'_> {
                 found.push((name.clone(), Reason::Secret));
             }
         }
-        found.extend(self.reported());
+        let named: BTreeSet<_> = found.iter().map(|(name, _)| name.clone()).collect();
+        let more = self.ignored().into_iter().chain(self.reported());
+        found.extend(more.filter(|(name, _)| !named.contains(name)));
         found
+    }
+
+    /// Ignored files that are not as they were, and folders of which nobody can
+    /// tell. Git shows none of them, whoever changed them.
+    fn ignored(&self) -> Vec<(String, Reason)> {
+        let (before, after) = (self.before, self.after);
+        let names: BTreeSet<_> = before.aside.keys().chain(after.aside.keys()).collect();
+        let changed = names.into_iter().filter(|name| {
+            match (before.aside.get(*name), after.aside.get(*name)) {
+                (Some(old), Some(new)) => old != new,
+                // It is gone, or Git shows it by now.
+                (Some(old), None) => Stat::read(self.project, name).as_ref() != Some(old),
+                // It is new, or Git has not ignored it before.
+                (None, new) => new.is_some_and(|new| new.changed >= before.begun),
+            }
+        });
+        changed
+            .chain(before.unseen.union(&after.unseen))
+            .filter(|name| {
+                let own = |data| format!("{name}/").starts_with(data);
+                !self.data.is_some_and(own)
+            })
+            .map(|name| (name.clone(), after.absence(name)))
+            .collect()
     }
 
     /// Files that the agent's tools wrote where the project's Git does not

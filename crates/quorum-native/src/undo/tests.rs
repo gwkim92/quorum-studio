@@ -769,9 +769,166 @@ async fn an_ignored_file_that_a_tool_changed_is_named() {
         })
         .await;
     assert!(names(&record["changes"]).is_empty());
-    let left_out = names(&record["unrecorded"]).join(" ").to_lowercase();
-    assert_eq!(left_out, "local.json cache/state.json");
+    assert_eq!(
+        names(&record["unrecorded"]),
+        ["cache/state.json", "local.json"]
+    );
     assert_eq!(record["groups"][0]["label"], "Git이 무시하는 파일");
+}
+
+/// A command changes files that no tool names, and Git does not show these.
+#[tokio::test]
+async fn ignored_files_that_a_command_changed_are_named() {
+    let repo = Repo::committed(&[
+        ("a.js", "a\n"),
+        (
+            ".gitignore",
+            "local/\n*.local.json\nnotes.txt\nstate.db\n*.log\ntmp/\nnode_modules/\n",
+        ),
+    ]);
+    for path in [
+        "local/deep/old.json",
+        "local/gone.json",
+        "local/same.json",
+        "local/secrets/key",
+        "local/node_modules/a.js",
+        "local/copy/a.js",
+        "gone.local.json",
+        "same.local.json",
+        "notes.txt",
+        "state.db",
+        "server.log",
+        "tmp/page.html",
+        "node_modules/a.js",
+        "kept/changed.txt",
+        "kept/same.txt",
+    ] {
+        repo.write(path, "mine\n");
+    }
+    // Whoever works in there has a history to look at.
+    repo.git_in("local/copy", &["init", "-q"]);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let work = |repo: &Repo| {
+        for path in [
+            "a.js",
+            "local/deep/old.json",
+            "local/new/x.txt",
+            "local/secrets/key",
+            "local/node_modules/a.js",
+            "local/copy/a.js",
+            "new.local.json",
+            "notes.txt",
+            "state.db",
+            "server.log",
+            "tmp/page.html",
+            "node_modules/a.js",
+            "kept/changed.txt",
+        ] {
+            repo.write(path, "agent\n");
+        }
+        for path in ["local/gone.json", "gone.local.json"] {
+            fs::remove_file(repo.root.join(path)).unwrap();
+        }
+        // From now on Git ignores a folder of which nothing was known.
+        repo.write(".git/info/exclude", "kept/\n");
+    };
+    let record = repo.step(&["a.js"], work).await;
+    assert_eq!(names(&record["changes"]), ["a.js"]);
+    let reasons: Vec<_> = record["unrecorded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["reason"].as_str().unwrap(),
+                row["path"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("secret", "local/secrets/key"),
+            ("data", "state.db"),
+            ("ignored", "gone.local.json"),
+            ("ignored", "kept/changed.txt"),
+            ("ignored", "local/deep/old.json"),
+            ("ignored", "local/gone.json"),
+            ("ignored", "local/new/x.txt"),
+            ("ignored", "new.local.json"),
+            ("ignored", "notes.txt"),
+        ]
+    );
+    assert_eq!(record["skipped"], 9);
+    // Nothing else happened to them, so the next step says nothing.
+    assert_eq!(repo.step(&["a.js"], |_| {}).await["skipped"], 0);
+}
+
+#[tokio::test]
+async fn new_files_that_rules_from_elsewhere_hide_are_named() {
+    let repo = Repo::committed(&[("src/a.js", "a\n")]);
+    repo.nest("vendor/lib");
+    repo.write("vendor/lib/.git/info/exclude", "new.js\n");
+    let rules = repo.root.with_file_name("rules");
+    fs::write(&rules, "*.gen.js\n").unwrap();
+    repo.git(&["config", "core.excludesFile", rules.to_str().unwrap()]);
+    let work = |repo: &Repo| {
+        for path in ["src/new.js", "src/b.gen.js", "vendor/lib/new.js"] {
+            repo.write(path, "agent\n");
+        }
+    };
+    let record = repo.step(&[], work).await;
+    assert_eq!(names(&record["changes"]), ["src/new.js"]);
+    assert_eq!(
+        names(&record["unrecorded"]),
+        ["src/b.gen.js", "vendor/lib/new.js"]
+    );
+}
+
+#[tokio::test]
+async fn a_project_in_an_ignored_folder_names_what_changed() {
+    let mut repo = Repo::committed(&[(".gitignore", "play/\n")]);
+    repo.write("play/deep/old.js", "mine\n");
+    repo.write("play/same.js", "mine\n");
+    repo.root.push("play");
+    let work = |repo: &Repo| repo.write("deep/old.js", "agent\n");
+    let record = repo.step(&[], work).await;
+    assert_eq!(names(&record["unrecorded"]), ["deep/old.js"]);
+}
+
+/// Somebody who works on this app can keep its folder in the project.
+#[tokio::test]
+async fn the_folder_of_the_app_itself_is_not_a_change_of_the_step() {
+    let mut repo = Repo::committed(&[(".gitignore", ".data/\n.data-old/\n")]);
+    let key = crate::projects::folder_key(&repo.root);
+    for folder in [".data".to_owned(), format!(".data/projects/{key}")] {
+        repo.store = repo.root.join(folder).join("rooms.json");
+        repo.write(".data/quorum.sqlite", "one\n");
+        repo.write(".data/projects/other/rooms.json", "one\n");
+        fs::create_dir_all(repo.store.parent().unwrap()).unwrap();
+        let work = |repo: &Repo| {
+            repo.write(".data/quorum.sqlite", "two or three\n");
+            repo.write(".data/projects/other/rooms.json", "two or three\n");
+            repo.write(".data-old/notes.txt", "agent\n");
+        };
+        let record = repo.step(&[], work).await;
+        assert_eq!(names(&record["unrecorded"]), [".data-old/notes.txt"]);
+        fs::remove_dir_all(repo.root.join(".data-old")).unwrap();
+    }
+}
+
+#[test]
+fn a_folder_with_too_many_files_is_not_half_known() {
+    let repo = Repo::new();
+    for path in ["a/1", "a/b/2", "a/tmp/3", "a/tmp/4"] {
+        repo.write(path, "x");
+    }
+    let look = |mut budget: usize| {
+        let files = marks::Stat::inside(&repo.root, "a", &mut budget, |path| path == "a/tmp/");
+        files.map(|files| files.into_iter().map(|(name, _)| name).collect::<Vec<_>>())
+    };
+    assert_eq!(look(4).unwrap(), ["a/1", "a/b/2"]);
+    assert_eq!(look(3), None);
 }
 
 #[test]

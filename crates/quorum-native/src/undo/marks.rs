@@ -43,6 +43,31 @@ impl Stat {
         self.kind == SFlag::S_IFDIR
     }
 
+    /// The files in a folder by name, without what `apart` names. A repository
+    /// in there has a history of its own and stays out too. None as in `walk`.
+    pub(super) fn inside(
+        project: &Path,
+        folder: &str,
+        budget: &mut usize,
+        apart: impl Fn(&str) -> bool,
+    ) -> Option<Vec<(String, Self)>> {
+        let repository = |path: &str| Self::read(project, &format!("{path}/.git")).is_some();
+        let mut found = Vec::new();
+        if !repository(folder) {
+            walk(project, folder, budget, |path, stat| match stat {
+                Some(stat) if stat.folder() => !apart(&format!("{path}/")) && !repository(path),
+                Some(stat) => {
+                    if !apart(path) {
+                        found.push((path.to_owned(), stat));
+                    }
+                    false
+                }
+                None => false,
+            })?;
+        }
+        Some(found)
+    }
+
     fn update(&self, hash: &mut Sha256) {
         let (dev, ino, mode) = self.place;
         hash.update(dev.to_le_bytes());
@@ -71,29 +96,17 @@ impl Mark {
         Stat::read(project, path).map(Self::File)
     }
 
-    /// Everything in a folder except for Git's own data. None when `budget`
-    /// entries are not enough or a part of it cannot be opened. Then nobody
-    /// can tell whether it changed.
+    /// Everything in a folder, or None as in `walk`.
     pub(super) fn folder(project: &Path, path: &str, budget: &mut usize) -> Option<Self> {
         let mut hash = Sha256::new();
-        let mut folders = vec![path.to_owned()];
-        while let Some(folder) = folders.pop() {
-            let (dir, names) = entries(project, &folder)?;
-            for name in names {
-                *budget = budget.checked_sub(1)?;
-                let path = format!("{folder}/{name}");
-                hash.update(&path);
-                hash.update([0]);
-                let Ok(st) = fstatat(&dir, name.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW) else {
-                    continue;
-                };
-                let stat = Stat::from(st);
+        walk(project, path, budget, |path, stat| {
+            hash.update(path);
+            hash.update([0]);
+            stat.is_some_and(|stat| {
                 stat.update(&mut hash);
-                if stat.folder() {
-                    folders.push(path);
-                }
-            }
-        }
+                stat.folder()
+            })
+        })?;
         Some(Self::Folder(hash.finalize().into()))
     }
 
@@ -105,9 +118,42 @@ impl Mark {
     }
 }
 
+/// Goes through a folder except for Git's own data. `each` says whether to go
+/// into a folder in there. None when `budget` entries are not enough or a part
+/// cannot be opened. Then nobody can tell whether something changed.
+fn walk(
+    project: &Path,
+    folder: &str,
+    budget: &mut usize,
+    mut each: impl FnMut(&str, Option<Stat>) -> bool,
+) -> Option<()> {
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let (dir, names) = entries(project, &folder)?;
+        for name in names {
+            *budget = budget.checked_sub(1)?;
+            let stat = fstatat(&dir, name.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW);
+            let path = match folder.as_str() {
+                "" => name,
+                folder => format!("{folder}/{name}"),
+            };
+            if each(&path, stat.ok().map(Stat::from)) {
+                folders.push(path);
+            }
+        }
+    }
+    Some(())
+}
+
+/// An empty name is the project itself.
 fn entries(project: &Path, folder: &str) -> Option<(Dir, Vec<String>)> {
-    let (parent, name) = parent_no_links(project, folder).ok()?;
-    let mut dir = Dir::openat(&parent, name, directory_flags(), Mode::empty()).ok()?;
+    let mut dir = if folder.is_empty() {
+        Dir::open(project, directory_flags(), Mode::empty())
+    } else {
+        let (parent, name) = parent_no_links(project, folder).ok()?;
+        Dir::openat(&parent, name, directory_flags(), Mode::empty())
+    }
+    .ok()?;
     let mut names = dir
         .iter()
         .map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
