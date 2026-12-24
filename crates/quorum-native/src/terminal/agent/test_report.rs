@@ -260,7 +260,16 @@ impl Report {
         if names.as_object().is_some_and(|names| !names.is_empty()) {
             value["names"] = names;
         }
+        if self.unnamed.total() == 0 && !silent {
+            value["every"] = self.every();
+        }
         Some(value)
+    }
+
+    /// Every test by its name, also where a name stands for several of them.
+    /// They only show whether a test is still there.
+    fn every(&self) -> Value {
+        json!({"passed":self.passed,"skipped":self.skipped,"failed":self.failed})
     }
 }
 

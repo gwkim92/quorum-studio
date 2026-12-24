@@ -91,32 +91,56 @@ pub(crate) fn remember(
     room["checkResults"] = json!(kept[extra..]);
 }
 
-/// Keep the measurement for the whole run, whatever its later attempts find.
-/// What a run broke that nobody confirmed is not old for the next one.
+/// Keep the measurement for the whole run, whatever its later attempts find. A
+/// failure is only an old one beside a measurement that somebody confirmed, so
+/// after a run without a proof the one from before that run stays in its place.
 pub(crate) fn begin(room: &mut Value, mut before: Before) {
     let wish = Wish::of(&room["nativeRun"]);
     before.expect(&wish);
-    let last = &room["testsBefore"];
-    let earlier: Option<Before> = serde_json::from_value(last["before"].clone()).ok();
-    let open = unfinished(room, &last["batch"]).is_some();
-    if let Some(earlier) = earlier.filter(|earlier| open && earlier.command == before.command) {
-        before.broken = Due::opened(&earlier.results, &before.results).with(&earlier.broken);
-        if wish.continues {
-            before.asked = before.asked.with(&earlier.asked);
+    let record = &mut room["checksBefore"];
+    let mut confirmed = before.clone();
+    if record["declared"]["open"] == true {
+        let earlier: Option<Before> = serde_json::from_value(record["before"].take()).ok();
+        match earlier.filter(|earlier| earlier.command == before.command) {
+            Some(earlier) => {
+                before.broken =
+                    Due::opened(&earlier.results, &before.results).with(&earlier.broken);
+                before.results.named.clone_from(&earlier.results.named);
+                if wish.continues {
+                    before.asked = before.asked.with(&earlier.asked);
+                }
+                confirmed = Before {
+                    asked: before.asked.clone(),
+                    ..earlier
+                };
+            }
+            None => {
+                before.broken = Due::everything();
+                before.results.named = None;
+                confirmed = before.clone();
+            }
         }
     }
-    let run = &mut room["nativeRun"];
-    run["testsBefore"] = json!(before);
-    room["testsBefore"] = json!({"batch":run["batch"],"before":before});
+    record["before"] = json!(confirmed);
+    room["nativeRun"]["testsBefore"] = json!(before);
 }
 
-/// The last attempt of a run, if nobody has confirmed what it did.
-pub(in super::super) fn unfinished<'a>(room: &'a Value, batch: &Value) -> Option<&'a Value> {
+/// Whether the last run of this record left something that nobody has proven or
+/// accepted, and the files that it changed.
+pub(in super::super) fn unproven(room: &Value, last: &Value) -> (bool, Vec<String>) {
     let mut attempts = rows(&room["history"]).iter().rev();
-    let last = attempts.find(|run| run["lineageId"] == *batch)?;
-    let confirmed = match last["outcome"]["state"].as_str() {
-        Some(state) => matches!(state, "done" | "accepted" | "answered" | "reverted"),
-        None => last["status"] == "done",
+    let run = attempts.find(|run| run["lineageId"] == last["batch"]);
+    let Some(run) = run else {
+        return (last.is_object(), Vec::new());
     };
-    (!confirmed).then_some(last)
+    let files = rows(&run["changes"]["files"]).iter();
+    let files: Vec<_> = files.filter_map(|file| file["path"].as_str()).collect();
+    let still = last["declared"]["open"] == true;
+    let open = match run["outcome"]["state"].as_str() {
+        Some("accepted") => false,
+        Some("reverted") => still,
+        Some("done" | "merge_pending") if last["proven"] == true => still,
+        _ => still || !files.is_empty(),
+    };
+    (open, files.into_iter().map(str::to_owned).collect())
 }

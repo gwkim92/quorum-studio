@@ -488,46 +488,33 @@ fn the_worst_result_counts_until_a_step_starts_again() {
     assert!(run["proof"].is_null() && run["steps"][2]["proof"].is_null());
 }
 
-#[test]
-fn checks_that_nobody_could_look_for_stay_open_until_they_ran() {
-    let script = json!({"own":"a","all":"a","shown":"a"});
-    let declared = |tests: Value| json!({"tests":tests,"scripts":{"test":script}});
+#[tokio::test]
+async fn a_manifest_that_nobody_could_read_keeps_the_result_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let write = |text: &str| std::fs::write(root.join("package.json"), text).unwrap();
+    let manifest = json!({"scripts":{"test":"node --test"}}).to_string();
+    write(&manifest);
     let mut room = room();
-    room["nativeRun"]["declaredBefore"] = declared(json!([TEST]));
+    room["nativeRun"]["declaredBefore"] = json!(declared::Declared::read(&root).await);
     let report = report("PASS", [passed("a"), passed("b")]);
     let proofs = with_tool(&room);
-    // The project was too slow or closed when the review began.
-    let lost = proofs.compare_declared(None);
-    assert!(lost.told_to_reviewers().unwrap().contains(TEST));
+    write("half of a manife");
+    let lost = proofs.miss(&root).await;
+    let told = lost.told_to_reviewers().unwrap();
+    assert!(told.contains("package.json"), "{told}");
     let proof = prove(&mut room, &report, &proofs.view_at("rev"));
     assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
-    assert_eq!(proof["open"][0]["command"], TEST);
-    assert!(proof["detail"].as_str().unwrap().contains("읽지 못해"));
+    assert!(proof["detail"].as_str().unwrap().contains("package.json"));
 
     // Somebody could read it in the next turn.
-    let now = serde_json::from_value(declared(json!([TEST]))).unwrap();
-    let lost = proofs.compare_declared(Some(&now));
+    write(&manifest);
+    let lost = proofs.miss(&root).await;
     assert_eq!(lost.told_to_reviewers(), None);
     let proof = prove(&mut room, &report, &proofs.view_at("rev"));
     assert_eq!(result(&proof), ("verified", "none"));
-
-    // A result says that it is there.
-    let proofs = with_tool(&room);
-    proofs.compare_declared(None);
-    ran(&proofs, tap(&["합계"], &[], &[]));
-    let proof = prove(&mut room, &report, &proofs.view_at("rev"));
-    assert_eq!(result(&proof), ("verified", "none"));
-
-    // It says nothing about the other tests of the project.
-    let other = ["cargo test", "pytest"];
-    room["nativeRun"]["declaredBefore"] = declared(json!([other[0], TEST, other[1]]));
-    let proofs = with_tool(&room);
-    proofs.compare_declared(None);
-    ran(&proofs, tap(&["합계"], &[], &[]));
-    let proof = prove(&mut room, &report, &proofs.view_at("rev"));
-    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
-    let open = rows(&proof["open"]).iter().map(|open| &open["command"]);
-    assert_eq!(open.collect::<Vec<_>>(), other, "{proof}");
+    let notes = rows(&proof["notes"]);
+    assert_eq!(notes, ["실행하지 않은 프로젝트 검사: npm test"]);
 }
 
 #[test]

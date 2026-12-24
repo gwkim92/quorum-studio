@@ -258,7 +258,11 @@ async fn codex_proves_nothing_with_a_script_that_the_run_has_changed() {
         scene.change(|room| room["nativeRun"]["steps"][0]["editedFiles"] = edits);
         let round = scene
             .review(async |r| {
-                assert!(r.prompt.contains(CHECK), "{}", r.prompt);
+                assert!(
+                    r.prompt.contains("정하는 파일이 바뀌었습니다"),
+                    "{}",
+                    r.prompt
+                );
                 let given = r.told(TOLD).unwrap();
                 given["verification"]["id"].as_str().map(str::to_owned)
             })
@@ -267,8 +271,7 @@ async fn codex_proves_nothing_with_a_script_that_the_run_has_changed() {
         let proof = scene.proof();
         assert_eq!(result(&proof), state, "{script}: {proof}");
         let told = proof["detail"].as_str().unwrap();
-        assert!(told.contains("스크립트(test)가 바뀌었습니다"), "{told}");
-        assert!(told.contains(CHECK), "{told}");
+        assert!(told.contains("바뀌었습니다: package.json"), "{told}");
     }
 }
 

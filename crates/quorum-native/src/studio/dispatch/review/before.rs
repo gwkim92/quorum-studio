@@ -7,22 +7,20 @@ use workflow::{Before, Declared, Recalled};
 // The first edit waits for this long at most.
 const SECONDS: u64 = 60;
 
-/// Only a run that edits and then gets a review can use the result, and only
-/// before anybody touched a file.
-fn due(run: &Value, starting: &[usize]) -> bool {
+/// Nobody has touched a file of this run, and that is what starts now.
+fn begins_to_edit(run: &Value, starting: &[usize]) -> bool {
     let steps = || run["steps"].as_array().into_iter().flatten();
     let edits = |step: &Value| step["role"] == "work" && step["write"] == true;
     run["classic"] == true
         && run["write"] == true
         && run["retry"] != true
-        && run["testsBefore"].is_null()
         && starting.iter().any(|&i| edits(&run["steps"][i]))
         && steps().all(|step| !edits(step) || step["editedFiles"].is_null())
-        && steps().any(|step| step["role"] == "review")
 }
 
-/// A check that cannot be measured leaves no result, and its later ones then
-/// speak for themselves. Only the user's stop ends the run.
+/// Only a run that gets a review can use the result. A check that cannot be
+/// measured leaves none, and its later ones then speak for themselves. Only the
+/// user's stop ends the run.
 pub(in super::super) async fn measure(
     shared: &Shared,
     id: &str,
@@ -31,22 +29,20 @@ pub(in super::super) async fn measure(
     project: &Path,
     rx: &watch::Receiver<bool>,
 ) -> Result<()> {
-    if !due(run, starting) {
+    if !begins_to_edit(run, starting) {
         return Ok(());
     }
-    let mut declared = None;
     if run["declaredBefore"].is_null() {
-        declared = Declared::read(project).await;
-        // The project was busy. Without this record nobody misses its tests.
-        if declared.is_none() {
-            declared = Declared::read(project).await;
-        }
-    }
-    if let Some(declared) = declared {
+        let declared = Declared::read(project).await;
         update(shared, id, |room| {
             workflow::declare(room, declared);
             Ok(())
         })?;
+    }
+    let mut steps = run["steps"].as_array().into_iter().flatten();
+    let reviewed = steps.any(|step| step["role"] == "review");
+    if !reviewed || run["testsBefore"].is_object() {
+        return Ok(());
     }
     let Some(own) = OwnCheck::allowed(shared, id, run, project, rx).await else {
         return Ok(());

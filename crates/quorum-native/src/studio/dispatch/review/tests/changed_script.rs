@@ -17,41 +17,52 @@ fn scripts(scripts: Value) -> String {
 }
 
 #[tokio::test]
-async fn a_pass_of_another_script_proves_nothing_without_the_tests_from_before() {
+async fn after_a_change_of_the_script_every_test_from_before_has_to_pass_by_its_name() {
     let same = format!("{CHECK} --test-concurrency=1");
-    for (measured, script, state) in [
-        // Nobody could count the tests before the run.
-        (false, "echo ok", ("unverified", "check_changed")),
-        (false, same.as_str(), ("unverified", "check_changed")),
-        (true, "echo ok", ("unverified", "check_failed")),
-        // The same number of tests ran as before.
-        (true, same.as_str(), ("verified", "none")),
+    let more = format!("{CHECK} more.test.mjs");
+    let check = |script: &str| json!({"scripts":{"test":script}});
+    let library = json!({"scripts":{"test":CHECK},"dependencies":{"shop-math":"1.0.0"}});
+    let version = json!({"version":"2.0.0","scripts":{"test":CHECK}});
+    let (proven, changed) = (("verified", "none"), ("unverified", "check_changed"));
+    for (measured, manifest, state) in [
+        (true, check(&same), proven),
+        (true, check(&more), proven),
+        (true, library.clone(), proven),
+        (true, version.clone(), proven),
+        (true, check("echo ok"), ("unverified", "check_failed")),
+        // As many tests as before, but another one.
+        (true, check("node --test more.test.mjs"), changed),
+        // Nobody saw the tests before the run.
+        (false, check(&same), changed),
+        (false, check("echo ok"), changed),
+        (false, library, changed),
+        (false, version, proven),
     ] {
         let Some(scene) = before_the_first_edit(measured) else {
             return;
         };
+        let other = "import test from 'node:test'; test('배송비', () => {});";
+        scene.save("more.test.mjs", other);
         scene.measure().await.unwrap();
         assert_eq!(scene.run()["testsBefore"].is_object(), measured);
-        scene.changes("package.json", &scripts(json!({"test":script})));
+        scene.changes("package.json", &manifest.to_string());
         scene.may_run_tests(true);
+        let told = manifest["version"].is_null();
         let round = scene
             .review(async |r| {
-                assert!(r.prompt.contains("실행하는 스크립트"), "{}", r.prompt);
-                assert!(r.prompt.contains(CHECK), "{}", r.prompt);
+                let named = r
+                    .prompt
+                    .contains("실행하는 방법을 정하는 파일이 바뀌었습니다");
+                assert_eq!(named, told, "{}", r.prompt);
                 r.receipt()
             })
             .await;
-        let verified = state.0 == "verified";
-        assert!(round.passed() || !verified, "{}", round.step);
+        assert!(round.passed() || state != proven, "{}", round.step);
         let proof = scene.proof();
-        assert_eq!(result(&proof), state, "{measured} {script}: {proof}");
-        // The user reads which script it is and what it was.
-        let told = match verified {
-            true => notes(&proof),
-            false => proof["open"].to_string(),
-        };
-        let was = format!("검사 스크립트(test)가 바뀌었습니다. 작업 전: {CHECK}");
-        assert!(told.contains(&was), "{proof}");
+        assert_eq!(result(&proof), state, "{measured} {manifest}: {proof}");
+        // The user reads which file it is, also beside a good result.
+        let file = "검사 방법을 정하는 파일이 바뀌었습니다: package.json";
+        assert_eq!(proof.to_string().contains(file), told, "{proof}");
     }
 }
 
@@ -66,7 +77,10 @@ async fn a_changed_script_that_nobody_ran_is_named_beside_the_missing_permission
     assert!(round.passed(), "{}", round.step);
     let proof = scene.proof();
     assert_eq!(result(&proof), ("unverified", "permission_tests"));
-    assert!(notes(&proof).contains("검사 스크립트(test)가"), "{proof}");
+    assert!(
+        notes(&proof).contains("바뀌었습니다: package.json"),
+        "{proof}"
+    );
 }
 
 #[tokio::test]
@@ -141,9 +155,9 @@ async fn the_check_of_the_room_needs_its_own_script_too() {
     let Some(scene) = before_the_first_edit(false) else {
         return;
     };
-    let was = scripts(json!({"build":"node cart.js"}));
+    let was = scripts(json!({"build":"node build.mjs"}));
     scene.save("package.json", &was);
-    scene.save("cart.js", "");
+    scene.save("build.mjs", "");
     scene.change(|room| room["nativeRun"]["verifyCommand"] = json!(build));
     scene.measure().await.unwrap();
     for (now, state) in [
@@ -154,7 +168,6 @@ async fn the_check_of_the_room_needs_its_own_script_too() {
         (was, ("verified", "none")),
     ] {
         scene.changes("package.json", &now);
-        scene.save("cart.js", "");
         let checked = scene.check().await.unwrap().unwrap();
         assert_eq!(checked["status"], "passed", "{checked}");
         let round = scene.review(async |_| None).await;
@@ -162,9 +175,7 @@ async fn the_check_of_the_room_needs_its_own_script_too() {
         scene.change(|room| workflow::prove_project_check(&mut room["nativeRun"]));
         let proof = scene.proof();
         assert_eq!(result(&proof), state, "{proof}");
-        let named = scene
-            .told()
-            .contains("스크립트(build)가 바뀌었습니다. 작업 전: node cart.js");
+        let named = scene.told().contains("바뀌었습니다: package.json");
         assert_eq!(named, state.0 != "verified", "{proof}");
     }
 }

@@ -2,6 +2,10 @@
 use super::tally::Tally;
 use super::*;
 use crate::terminal::Checked;
+use std::{cell::RefCell, collections::BTreeSet};
+
+// A manifest or a file with recipes is never larger in practice.
+const LARGEST: u64 = 1024 * 1024;
 
 /// The result of one execution as it is stored with a run. A command without a
 /// report of its tests is judged by its exit code alone.
@@ -45,27 +49,6 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
         result["beforeTheRun"] = told;
     }
     result
-}
-
-/// Tell the user which script the run has changed behind this result. A pass
-/// without tests to count beside those from before proves nothing then.
-pub(crate) async fn note_change(
-    run: &Value,
-    project: &Path,
-    compared: Option<&Compared>,
-    result: &mut Value,
-) {
-    let command = result["command"].as_str().unwrap_or_default().to_owned();
-    let Some(before) = declared::Expected::of(run) else {
-        return;
-    };
-    let Some(told) = before.told_of_change(&command, project).await else {
-        return;
-    };
-    let mut notes = rows(&result["notes"]).to_vec();
-    notes.push(json!(told));
-    result["notes"] = json!(notes);
-    result["changedScript"] = json!(!compared.is_some_and(|compared| compared.counted));
 }
 
 /// What kept a check from running to its end.
@@ -170,7 +153,7 @@ fn duration(seconds: u64) -> String {
 }
 
 /// The check that judges a run: the one that the user chose for the room, or
-/// else the one of the project. The run can have given it another name.
+/// else the one of the project.
 pub(crate) async fn known_check(run: &Value, project: &Path) -> Option<String> {
     if let Some(command) = run["verifyCommand"].as_str() {
         return Some(command.to_owned()).filter(|command| verification_command(command));
@@ -178,14 +161,12 @@ pub(crate) async fn known_check(run: &Value, project: &Path) -> Option<String> {
     current_test(run, project).await
 }
 
-/// The tests of the project, also if this run gave their command another name.
-/// Only what the host itself could run is a check of the project.
+/// The tests of the project. The check that it had before the run stays its
+/// check, also if the run gave it another one.
 pub(crate) async fn current_test(run: &Value, project: &Path) -> Option<String> {
-    let command = match project_test(project).await {
-        Some(command) => Some(command),
-        None => declared::moved_check(run, project).await,
-    };
-    command.filter(|command| verification_command(command))
+    let now = declared::Declared::read(project).await;
+    now.check(&declared::Declared::before(run).unwrap_or_default())
+        .filter(|command| verification_command(command))
 }
 
 /// The error of a command whose script is not there, so that nothing of the
@@ -209,8 +190,7 @@ pub(crate) async fn lacks_script(project: &Path, command: &str) -> bool {
             // They go on with the folders above.
             return Ok(!root.ancestors().any(has));
         }
-        let manifest = rooms::read_entry(&root, "package.json");
-        let manifest = manifest.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let manifest = Reader::of(&root).manifest();
         Ok(manifest.is_some_and(|manifest| !is_script(&manifest["scripts"][&name])))
     });
     lacks.await.unwrap_or(false)
@@ -256,32 +236,85 @@ pub(super) fn is_script(script: &Value) -> bool {
     !text.is_empty() && !text.contains("no test specified")
 }
 
-/// The command that runs the tests of a project, if its own files declare one.
-/// It still takes the permission of the user to run it.
-pub(super) async fn project_test(project: &Path) -> Option<String> {
-    let root = project.to_owned();
-    let read = move || Ok(declared_tests(&root).into_iter().next());
-    let command = super::super::super::project_read(read);
-    command.await.ok().flatten().map(str::to_owned)
+/// Reads what the files of a project say about its checks. Their texts stay in
+/// here: a script can hold a key, but its name can not.
+pub(super) struct Reader<'a> {
+    root: &'a Path,
+    /// Files that are there although nobody could read them.
+    pub(super) unread: RefCell<BTreeSet<String>>,
+}
+
+impl<'a> Reader<'a> {
+    pub(super) fn of(root: &'a Path) -> Self {
+        Self {
+            root,
+            unread: RefCell::default(),
+        }
+    }
+
+    /// The names in one of its folders.
+    pub(super) fn names(&self, folder: &str) -> impl Iterator<Item = String> + use<> {
+        let entries = std::fs::read_dir(self.root.join(folder));
+        let entries = entries.into_iter().flatten().flatten();
+        entries.filter_map(|entry| entry.file_name().into_string().ok())
+    }
+
+    fn skip<T>(&self, path: &str) -> Option<T> {
+        self.unread.borrow_mut().insert(path.to_owned());
+        None
+    }
+
+    pub(super) fn text(&self, path: &str) -> Option<String> {
+        let place = self.root.join(path);
+        place.symlink_metadata().ok()?;
+        let text = quorum_files::read_bounded(&place, LARGEST);
+        text.ok().or_else(|| self.skip(path))
+    }
+
+    pub(super) fn manifest(&self) -> Option<Value> {
+        let text = self.text("package.json")?;
+        let value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok();
+        let value = value.filter(Value::is_object);
+        value.or_else(|| self.skip("package.json"))
+    }
+
+    /// The file with the recipes that make or just takes.
+    pub(super) fn recipes(&self, program: &str) -> Option<String> {
+        let names = match program {
+            "make" => ["GNUmakefile", "makefile", "Makefile"],
+            _ => ["justfile", "Justfile", ".justfile"],
+        };
+        let there: Vec<_> = self.names("").collect();
+        self.text(
+            names
+                .into_iter()
+                .find(|name| there.iter().any(|one| one == name))?,
+        )
+    }
 }
 
 /// The commands for the tests that the files of a project declare, one for each
-/// kind of project. The first one is the check of the project.
-pub(super) fn declared_tests(root: &Path) -> Vec<&'static str> {
-    let read = |path: &str| rooms::read_entry(root, path);
+/// kind of project. The first one is the check of the project. It still takes
+/// the permission of the user to run one.
+pub(super) fn declared_tests(files: &Reader) -> Vec<&'static str> {
     let has = |path: &str| {
-        root.join(path)
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file())
+        let place = files.root.join(path);
+        place.symlink_metadata().is_ok_and(|m| m.is_file())
     };
-    let node = read("package.json").and_then(|manifest| node_test(&manifest, has));
-    let cargo = read("Cargo.toml").map(|manifest| {
+    let node = files
+        .manifest()
+        .and_then(|manifest| node_test(&manifest, has));
+    let cargo = files.text("Cargo.toml").map(|manifest| {
         let workspace = manifest.lines().any(|line| line.trim() == "[workspace]");
         match workspace {
             true => "cargo test --workspace",
             false => "cargo test",
         }
     });
+    let target = |program: &str| {
+        let text = files.recipes(program);
+        text.is_some_and(|text| declared::has_target(&text, program, "test"))
+    };
     let others = [
         (has("go.mod"), "go test ./..."),
         (has("Package.swift"), "swift test"),
@@ -290,31 +323,24 @@ pub(super) fn declared_tests(root: &Path) -> Vec<&'static str> {
             has("build.gradle") || has("build.gradle.kts"),
             "gradle test",
         ),
-        (
-            has_target(read_recipes(root, "make"), "make", "test"),
-            "make test",
-        ),
-        (
-            has_target(read_recipes(root, "just"), "just", "test"),
-            "just test",
-        ),
+        (target("make"), "make test"),
+        (target("just"), "just test"),
     ];
     let others = others.into_iter();
     let others = others.filter_map(|(declared, command)| declared.then_some(command));
-    let first = node.into_iter().chain(cargo);
-    first.chain(others).chain(python_test(root)).collect()
+    let mut tests: Vec<_> = node.into_iter().chain(cargo).chain(others).collect();
+    let unread = files.unread.borrow().clone();
+    tests.extend(python_test(files));
+    if !tests.is_empty() {
+        // Any of many files can name them, so one that says nothing is no loss.
+        files.unread.replace(unread);
+    }
+    tests
 }
 
-fn python_test(root: &Path) -> Option<&'static str> {
-    let names = |dir: &str| {
-        let entries = std::fs::read_dir(root.join(dir)).into_iter().flatten();
-        let names = entries.flatten().map(|entry| entry.file_name());
-        names.filter_map(|name| name.into_string().ok())
-    };
-    let says = |path: &str, word: &str| {
-        let text = rooms::read_entry(root, path);
-        text.is_some_and(|text| text.contains(word))
-    };
+fn python_test(files: &Reader) -> Option<&'static str> {
+    let names = |folder: &str| files.names(folder);
+    let says = |path: &str, word: &str| files.text(path).is_some_and(|text| text.contains(word));
     let declares_pytest = names("").any(|name| match name.as_str() {
         "pytest.ini" | "conftest.py" => true,
         "pyproject.toml" | "setup.cfg" | "tox.ini" | "Pipfile" => says(&name, "pytest"),
@@ -335,8 +361,7 @@ fn python_test(root: &Path) -> Option<&'static str> {
     has_tests.then_some("python3 -m unittest")
 }
 
-fn node_test(manifest: &str, has: impl Fn(&str) -> bool) -> Option<&'static str> {
-    let manifest: Value = serde_json::from_str(manifest).ok()?;
+fn node_test(manifest: &Value, has: impl Fn(&str) -> bool) -> Option<&'static str> {
     if !is_script(&manifest["scripts"]["test"]) {
         return None;
     }
@@ -355,35 +380,6 @@ fn node_test(manifest: &str, has: impl Fn(&str) -> bool) -> Option<&'static str>
     } else {
         "npm test"
     })
-}
-
-/// The file with the recipes of make or just.
-pub(super) fn read_recipes(root: &Path, program: &str) -> Option<String> {
-    let read = |path: &str| rooms::read_entry(root, path);
-    match program {
-        "make" => read("Makefile"),
-        _ => read("justfile").or_else(|| read("Justfile")),
-    }
-}
-
-/// The lines below a recipe, or nothing if there is none with this name. A
-/// recipe of just can take parameters after its name, a line of make can name
-/// several targets.
-pub(super) fn recipe<'a>(text: &'a str, program: &str, name: &str) -> Option<Vec<&'a str>> {
-    let names = if program == "make" { 8 } else { 1 };
-    let mut lines = text.lines();
-    lines.find(|line| {
-        let rule = Some(line).filter(|line| !line.starts_with([' ', '\t', '#']));
-        let rule = rule.and_then(|line| line.split_once(':'));
-        rule.filter(|(_, rest)| !rest.starts_with('='))
-            .is_some_and(|(line, _)| line.split_whitespace().take(names).any(|own| own == name))
-    })?;
-    let below = lines.take_while(|line| line.starts_with([' ', '\t']));
-    Some(below.map(str::trim).collect())
-}
-
-fn has_target(text: Option<String>, program: &str, name: &str) -> bool {
-    text.is_some_and(|text| recipe(&text, program, name).is_some())
 }
 
 #[cfg(test)]
@@ -460,20 +456,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recipe_ends_at_the_next_line_without_space() {
-        let text = "a: b\n\techo a\ntest check: a\n\tone\n\ttwo\nbuild:\n\tthree\nx := test\n";
-        for (name, lines) in [
-            ("test", Some(vec!["one", "two"])),
-            ("check", Some(vec!["one", "two"])),
-            ("build", Some(vec!["three"])),
-            ("x", None),
-            ("echo", None),
-        ] {
-            assert_eq!(recipe(text, "make", name), lines, "{name}");
-        }
-    }
-
-    #[test]
     fn the_files_of_a_project_name_its_test_command() {
         let manifest = |test: &str| json!({"scripts":{"test":test}}).to_string();
         let node = manifest("node --test");
@@ -530,7 +512,7 @@ mod tests {
             for (name, text) in &files {
                 fs::write(root.join(name), text).unwrap();
             }
-            let found = declared_tests(&root).into_iter().next();
+            let found = declared_tests(&Reader::of(&root)).into_iter().next();
             assert_eq!(found, command, "{files:?}");
             assert!(found.is_none_or(verification_command));
         }

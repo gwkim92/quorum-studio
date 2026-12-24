@@ -31,6 +31,7 @@ struct LooseCheck {
     status: Option<Value>,
     basis: Option<Value>,
     evidence: Option<Value>,
+    failed_before: Option<Value>,
     verification_id: Option<Value>,
     recheck_command: Option<Value>,
     recheck_cwd: Option<Value>,
@@ -60,6 +61,12 @@ fn described(text: &str) -> Option<String> {
         text.to_owned()
     };
     (!text.trim().is_empty()).then_some(text)
+}
+
+/// The names in a list, or nothing if it holds anything else.
+fn tests(value: Option<&Value>) -> Vec<String> {
+    let list = value.and_then(|list| serde_json::from_value(list.clone()).ok());
+    list.unwrap_or_default()
 }
 
 fn status(value: &Option<Value>) -> Option<&'static str> {
@@ -94,12 +101,20 @@ impl LooseCheck {
             recheck_command: plain(&self.recheck_command, COMMAND),
             recheck_cwd: plain(&self.recheck_cwd, FOLDER),
             evidence: word(&self.evidence).to_owned(),
+            failed_before: tests(self.failed_before.as_ref()),
             verification_id: word(&self.verification_id).to_owned(),
         }
     }
 }
 
 impl LooseFinding {
+    fn tests(&self) -> Vec<String> {
+        match self {
+            Self::Text(_) => Vec::new(),
+            Self::Fields(fields) => tests(fields.get("failedBefore")),
+        }
+    }
+
     /// All that was written about the defect, in whichever field.
     fn text(&self) -> String {
         let fields = match self {
@@ -168,7 +183,7 @@ impl ReviewSpec {
             .findings
             .iter()
             .flatten()
-            .filter_map(|finding| described(&finding.text()))
+            .filter_map(|finding| Some((described(&finding.text())?, finding.tests())))
             .collect();
         let checks = self.rows(&loose, proofs, &mut findings, &mut problems);
         let mut message = word(&loose.message).to_owned();
@@ -194,9 +209,10 @@ impl ReviewSpec {
         }
         let findings = findings
             .into_iter()
-            .map(|evidence| Finding {
+            .map(|(evidence, failed_before)| Finding {
                 scope: self.scope.clone(),
                 evidence,
+                failed_before,
             })
             .collect();
         Some(Reading {
@@ -215,7 +231,7 @@ impl ReviewSpec {
         &self,
         loose: &Loose,
         proofs: &ProofView,
-        findings: &mut Vec<String>,
+        findings: &mut Vec<(String, Vec<String>)>,
         problems: &mut Vec<String>,
     ) -> Vec<Check> {
         let mut rows: Vec<Check> = Vec::new();
@@ -225,7 +241,7 @@ impl ReviewSpec {
             let status = status(&raw.status);
             if !self.ids.iter().any(|known| known == id) {
                 if status == Some("failed") {
-                    findings.extend(described(word(&raw.evidence)));
+                    findings.extend(described(word(&raw.evidence)).map(|text| (text, Vec::new())));
                 }
                 unknown.push(bounded(&json!(id), 60));
                 continue;
@@ -246,7 +262,7 @@ impl ReviewSpec {
                 row
             };
             if spare.status == "failed" && spare.evidence != kept.evidence {
-                findings.extend(described(&spare.evidence));
+                findings.extend(described(&spare.evidence).map(|text| (text, Vec::new())));
             }
         }
         for row in &mut rows {

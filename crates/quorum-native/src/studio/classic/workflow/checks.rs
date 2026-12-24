@@ -163,7 +163,7 @@ mod limit;
 pub(crate) use limit::{check_minutes, check_seconds, choose_limit};
 mod project;
 pub(crate) use project::{
-    Hindrance, NO_SCRIPT, check_result, current_test, known_check, lacks_script, note_change,
+    Hindrance, NO_SCRIPT, check_result, current_test, known_check, lacks_script,
 };
 mod proof;
 pub(crate) use proof::{outdate_proof, prove_project_check, prove_review};

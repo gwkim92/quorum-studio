@@ -322,7 +322,6 @@ fn every_start_of_git_and_every_look_at_the_files_is_known() {
         "tools.rs diff status",
         "undo/listing.rs status",
         "undo/snapshot.rs diff",
-        "undo/verification/history.rs diff status",
         // Builds a project for tests.
         "undo/verification/inner.rs add",
     ];

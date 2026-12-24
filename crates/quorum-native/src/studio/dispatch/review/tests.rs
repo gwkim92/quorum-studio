@@ -65,9 +65,10 @@ impl Scene {
             stop,
             rx,
         };
-        for name in ["cart.js", "api.js", "README.md", "package.json"] {
+        for name in ["cart.js", "api.js", "README.md"] {
             scene.save(name, "one");
         }
+        scene.save("package.json", "{}");
         scene
     }
 
@@ -341,7 +342,8 @@ async fn files_that_others_save_start_the_review_over_once() {
     let work = async |r: &Reviewer<'_>| {
         r.scene.save("README.md", &uuid());
         r.scene.save("cart.test.mjs", &uuid());
-        r.scene.save("package.json", &uuid());
+        let manifest = json!({"version":uuid()}).to_string();
+        r.scene.save("package.json", &manifest);
         None
     };
     let first = scene.review(work).await;

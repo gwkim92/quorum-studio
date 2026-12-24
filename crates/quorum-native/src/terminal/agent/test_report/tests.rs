@@ -70,10 +70,18 @@ ok 2 - status
 ";
 
 /// The result of one text, or nothing if it has none or a damaged one.
-fn parse(text: &str) -> Option<Value> {
+fn read(text: &str) -> Option<Value> {
     let mut report = Report::default();
     report.read(text);
     report.value().filter(|value| *value != incomplete())
+}
+
+fn parse(text: &str) -> Option<Value> {
+    let mut value = read(text)?;
+    if let Some(fields) = value.as_object_mut() {
+        fields.shift_remove("every");
+    }
+    Some(value)
 }
 
 fn totals(passed: usize, skipped: usize, failed: usize) -> Value {
@@ -346,6 +354,17 @@ fn tests_without_a_name_of_their_own_still_count() {
     );
     let report = parse(&large).unwrap();
     assert_eq!(report["passed"].as_array().unwrap().len(), many);
+}
+
+// Whoever only asks if a test is still there needs all of them.
+#[test]
+fn numbers_come_with_every_name_if_each_test_has_one() {
+    let twice = TAP.replace("서버 연결", r"reads \#tag");
+    let both = json!({"passed":["reads #tag"],"skipped":["reads #tag"],"failed":[]});
+    assert_eq!(read(&twice).unwrap()["every"], both);
+    assert!(read(TAP).unwrap()["every"].is_null());
+    let some = format!("{TAP}\n      Tests  3 passed (3)\n");
+    assert!(read(&some).unwrap()["every"].is_null());
 }
 
 #[test]

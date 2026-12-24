@@ -245,6 +245,7 @@ impl Events {
         } else {
             let mut value = cases.clone();
             value["format"] = json!("node-events");
+            value["every"] = report.every();
             value
         };
         value["cases"] = cases;

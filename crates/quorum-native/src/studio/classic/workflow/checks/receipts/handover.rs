@@ -193,38 +193,28 @@ impl ReviewProofs {
 
     /// Look for the checks that the project had before the run.
     pub(crate) async fn miss(&self, project: &Path) -> Lost {
-        match self.expected.is_some() {
-            true => self.compare_declared(Declared::read(project).await.as_ref()),
-            false => Lost::default(),
-        }
-    }
-
-    /// None if nobody could read what the project names now.
-    pub(in super::super) fn compare_declared(&self, now: Option<&Declared>) -> Lost {
-        let expected = self.expected.as_ref();
-        let found = expected.map_or_else(Lost::default, |before| before.lost(now));
+        let found = self.expected.look(project).await;
         if let Ok(mut view) = self.state.lock() {
-            view.lost.update(now, &found);
+            view.lost.update(found.clone());
         }
         found
     }
 
-    /// The reviewer asked for a script that is not there. None if it was not
-    /// there before the run either. Otherwise its result stays open, unless the
-    /// user wanted it to go.
-    pub(crate) fn misses(&self, target: &Target, command: &str) -> Option<Lost> {
-        let before = self.expected.as_ref().filter(|_| target.cwd.is_empty());
-        let mut lost = before?.missed(command)?;
-        if let Ok(mut view) = self.state.lock() {
-            let next = view.lost.replaced.get(command).cloned();
-            if let Some(next) = next {
-                lost = Lost::default();
-                lost.replaced.insert(command.to_owned(), next);
-            } else {
-                view.lost.add(&lost);
-            }
+    /// The reviewer asked for a script that is not there. Nothing if it was not
+    /// there before the run either. Otherwise its result stays open.
+    pub(crate) fn misses(&self, target: &Target, command: &str) -> Option<String> {
+        if !target.cwd.is_empty() || !self.expected.missed(command) {
+            return None;
         }
-        Some(lost)
+        let missing = BTreeSet::from([command.to_owned()]);
+        let lost = Lost {
+            missing,
+            ..Lost::default()
+        };
+        if let Ok(mut view) = self.state.lock() {
+            view.lost.missing.insert(command.to_owned());
+        }
+        lost.told_to_reviewers()
     }
 
     /// The reviewer has a tool that runs commands.

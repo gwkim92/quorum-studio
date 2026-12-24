@@ -10,8 +10,8 @@ use std::{
 mod edits;
 mod kinds;
 pub(super) use edits::Edits;
-pub(super) use kinds::holds_tests;
 pub(crate) use kinds::{data, governs_checks, output};
+pub(super) use kinds::{holds_tests, machinery};
 
 // Nobody reads a longer list, and a run of that size can be anywhere.
 const RECORDED: usize = 1000;

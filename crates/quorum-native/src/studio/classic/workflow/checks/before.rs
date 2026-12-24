@@ -9,18 +9,18 @@ use crate::undo::SourceState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-mod removal;
 mod room;
 #[cfg(test)]
 mod tests;
 mod wish;
-pub(super) use removal::Removal;
-pub(super) use room::unfinished;
+pub(super) use room::unproven;
 pub(crate) use room::{Recalled, begin, recall, remember};
-pub(super) use wish::Wish;
+use wish::Wish;
 
 // Nobody reads a longer list, so a result with more names is not compared.
 const NAMED: usize = 200;
+// Every test of a check, each with a digest of its name.
+const TESTS: usize = 4000;
 const SHOWN: usize = 12;
 
 type Names = BTreeSet<String>;
@@ -40,6 +40,29 @@ struct Results {
     skipped: u64,
     failing: Option<Names>,
     skipping: Option<Names>,
+    /// Every test by the digest of its name, in order and without a space.
+    #[serde(default)]
+    named: Option<String>,
+}
+
+/// The digests of these tests in order, or nothing if one has no name.
+fn digests(report: &Value, keys: &[&str]) -> Option<Vec<String>> {
+    let every = &report["every"];
+    let plain = matches!(report["format"].as_str(), Some("tap" | "libtest" | "go"));
+    let names = if every.is_object() { every } else { report };
+    if !every.is_object() && !plain {
+        return None;
+    }
+    let names = keys.iter().flat_map(|key| rows(&names[*key]));
+    let names = names
+        .filter_map(Value::as_str)
+        .filter(|name| !is_file(name));
+    // An example in a comment is named after its line, which every edit moves.
+    let own = names.map(|name| name.split(" (line ").next().unwrap_or(name));
+    let digest = |name| format!("{:x}", Sha256::digest(name))[..8].to_owned();
+    let mut digests: Vec<_> = own.map(digest).collect();
+    digests.sort_unstable();
+    Some(digests)
 }
 
 impl Results {
@@ -63,7 +86,23 @@ impl Results {
             skipped,
             failing: named("failed"),
             skipping: named("skipped"),
+            named: digests(report, &kinds)
+                .filter(|names| (1..=TESTS).contains(&names.len()))
+                .map(|names| names.concat()),
         }
+    }
+
+    /// Whether each of these tests is in this report by its name and passed.
+    fn all_pass_in(&self, report: &Value) -> bool {
+        let Some((was, now)) = self.named.as_ref().zip(digests(report, &["passed"])) else {
+            return false;
+        };
+        let mut now = now.iter();
+        let was: Vec<_> = was.as_bytes().chunks(8).collect();
+        !was.is_empty()
+            && was
+                .iter()
+                .all(|name| now.any(|one| one.as_bytes() == *name))
     }
 
     fn green(&self) -> bool {
@@ -93,6 +132,19 @@ struct Due {
 }
 
 impl Due {
+    fn everything() -> Self {
+        Self {
+            passing: true,
+            running: true,
+            tests: Names::new(),
+        }
+    }
+
+    /// Whether this test may still be what it was before.
+    fn spares(&self, name: &String) -> bool {
+        !self.passing && !self.tests.contains(name)
+    }
+
     fn asked(wish: &Wish, results: &Results) -> Self {
         let open = results.failing.iter().chain(&results.skipping).flatten();
         let named = open.filter(|name| wish.mentions(name));
@@ -141,7 +193,7 @@ pub(crate) struct Before {
     // The user set this check or names it in the request.
     #[serde(skip)]
     chosen: bool,
-    // The files with tests that the run deleted although nobody asked for that.
+    // The files with tests that the run deleted.
     #[serde(skip)]
     deleted: Names,
 }
@@ -167,9 +219,9 @@ pub(crate) struct Compared {
     // The check from before the run is another command. It may never have run
     // the tests of this one.
     elsewhere: bool,
-    /// At least as many tests ran as before. Without this, nobody knows whether
-    /// a changed script still starts the same ones.
-    pub(crate) counted: bool,
+    /// Every test that the host saw before the run is there by its name and
+    /// passes.
+    pub(crate) named: bool,
     pub(crate) old_failures: Names,
     pub(crate) old_skips: Names,
     new_failures: Names,
@@ -235,7 +287,6 @@ impl Before {
         before.chosen = run["verifyCommand"].is_string() || wish.names(&before.command);
         let edits = Edits::of(run).files.into_iter();
         let deleted = edits.filter(|(path, status)| *status == "D" && holds_tests(path));
-        let deleted = deleted.filter(|_| !wish.removing);
         before.deleted = deleted.map(|(path, _)| known_as(&path)).collect();
         Some(before)
     }
@@ -260,7 +311,7 @@ impl Before {
         let due = self.broken.clone().with(&self.asked);
         let mut seen = Compared {
             elsewhere: !same,
-            counted: (1..=now.total).contains(&self.results.total),
+            named: self.results.all_pass_in(report),
             ..Compared::default()
         };
         match self.failures(&now, same, &due, &mut seen) {
@@ -296,9 +347,7 @@ impl Before {
             return Failures::Old;
         }
         if let (1.., Some(is), Some(was)) = (now.failed, &now.failing, &before.failing) {
-            let (still, old) = (is & was)
-                .into_iter()
-                .partition(|name| due.passing || due.tests.contains(name));
+            let (still, old) = (is & was).into_iter().partition(|name| !due.spares(name));
             seen.new_failures = is - was;
             seen.still_failing = still;
             seen.old_failures = old;
@@ -553,17 +602,22 @@ fn shown(names: &Names) -> Value {
     plain.take(SHOWN).cloned().collect()
 }
 
-/// The reviewer learns which tests were open before the first edit.
+/// The reviewer learns which tests were open before the first edit. Its report
+/// can name those that failed, exactly as they stand here.
 pub(super) fn prompt(run: &Value, prompt: &mut String) {
     let Some(before) = Before::of(run) else {
         return;
     };
     let results = &before.results;
+    let due = before.broken.clone().with(&before.asked);
+    let spared = |names: &Option<Names>| {
+        let names = names.iter().flatten().filter(|name| due.spares(name));
+        shown(&names.cloned().collect())
+    };
     let known = json!({"command":before.command,"passed":results.passed,
         "failed":results.failed,"skipped":results.skipped,
-        "failing":results.failing.as_ref().map(shown),
-        "skipping":results.skipping.as_ref().map(shown)});
+        "failedBefore":spared(&results.failing),"skippedBefore":spared(&results.skipping)});
     prompt.push_str(&format!(
-        "\n[작업 전 검사 · 호스트 기록]\n{known}\n참고 자료입니다. 작업 전에도 실패하던 테스트는 이번 요청이 고쳐야 할 때만 결함으로 적으세요. 검사 결과의 verification.beforeTheRun은 이 기록과 비교한 설명입니다. verification.complete가 true이면 실패하거나 건너뛴 테스트가 남아 있어도 그 id로 통과를 보고할 수 있습니다.",
+        "\n[작업 전 검사 · 호스트 기록]\n{known}\n참고 자료입니다. 검사 결과의 verification.beforeTheRun은 이 기록과 비교한 설명입니다. verification.complete가 true이면 실패하거나 건너뛴 테스트가 남아 있어도 그 id로 통과를 보고할 수 있습니다. 작업 전에도 실패하던 테스트는 이번 요청이 고쳐야 할 때만 결함으로 적고 그 항목의 failedBefore는 비워 두세요. 이번 작업과 무관한 기존 실패를 failed나 findings로 적을 때는 그 항목의 failedBefore에 위 failedBefore의 테스트 이름을 그대로 넣으세요. 호스트는 설명을 읽지 않고 이 필드로만 구분합니다.",
     ));
 }

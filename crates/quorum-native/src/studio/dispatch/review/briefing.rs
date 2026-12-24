@@ -165,7 +165,7 @@ impl Attempt<'_> {
         reports.proofs.note_unrun(unrun.clone());
         let Unrun { command, hindrance } = &unrun;
         if command.is_empty() {
-            if lost.explains() {
+            if lost.told_to_reviewers().is_some() {
                 return Ok(());
             }
             let reason = hindrance.as_ref().map_or("", |known| &known.reason);

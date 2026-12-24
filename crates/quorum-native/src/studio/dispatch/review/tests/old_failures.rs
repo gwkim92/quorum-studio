@@ -195,175 +195,127 @@ async fn a_reviewer_cannot_prove_a_check_that_the_run_broke() {
     }
 }
 
+const OLD: &str = "오래된 실패 (cart.test.mjs)";
+
+/// A reviewer that ran the check and names these tests as failures from before
+/// the run, with this evidence.
+async fn blames(r: &Reviewer<'_>, verdict: &str, names: &[&str], evidence: &str) -> Value {
+    r.runs(CHECK).await;
+    let mut report = report(verdict, "failed", "command", "");
+    report["checks"][0]["evidence"] = json!(evidence);
+    report["checks"][0]["failedBefore"] = json!(names);
+    report
+}
+
+// The words beside the names can say anything.
 #[tokio::test]
-async fn a_reviewer_is_asked_once_about_a_failure_from_before_the_run() {
+async fn an_old_failure_is_one_only_by_the_names_of_its_tests() {
     let Some(scene) = Scene::mixed(false) else {
         return;
     };
     scene.measure().await.unwrap();
     scene.write("two");
-    let old = "오래된 실패 테스트가 cart.test.mjs:2에서 실패합니다.";
-    let defect = "api.js:3에서 배송비에도 할인이 적용됩니다.";
-    let edited = "cart.js의 합계가 틀립니다.";
-    let cleared = "오래된 실패는 cart.js 변경과 무관하며 작업 전부터 실패했습니다.";
-    let library = "오래된 실패 (node:internal/assert/utils.js:281)";
-    for (verdict, evidence, stays) in [
-        ("BLOCKED", old, false),
-        ("BLOCKED", cleared, false),
-        ("FIX", old, false),
-        ("FIX", cleared, false),
-        ("BLOCKED", library, true),
-        ("BLOCKED", defect, true),
-        ("BLOCKED", edited, true),
-        ("FIX", defect, true),
-        ("FIX", edited, true),
-    ] {
-        let blames = async |r: &Reviewer<'_>| {
-            r.runs(CHECK).await;
-            let mut report = report(verdict, "failed", "command", "");
-            report["checks"][0]["evidence"] = json!(evidence);
-            report
-        };
-        let first = scene.reported(blames).await;
-        assert!(first.goes_on && !first.passed(), "{}", first.step);
-        let question = first.step["reportQuestion"]["problems"].to_string();
-        assert!(question.contains("오래된 실패"), "{question}");
-        let second = scene.reported(blames).await;
-        let proof = scene.proof();
-        if stays {
-            assert!(!second.passed(), "{verdict} {evidence} {}", second.step);
-            assert_eq!(proof["status"], "failed");
-            assert_eq!(proof["cause"], "defect", "{proof}");
-            assert_eq!(proof["open"][0]["evidence"], evidence);
-        } else {
-            // The measurement counts, and the user reads what the reviewer said.
-            assert!(second.passed(), "{}", second.step);
-            assert_eq!(proof["status"], "verified");
-            assert!(notes(&proof).contains(evidence), "{proof}");
-        }
-        scene.change(|room| {
-            let step = room["nativeRun"]["steps"][1].as_object_mut().unwrap();
-            step.shift_remove("reportQuestion");
-        });
-    }
-}
+    let said = "오래된 실패 테스트가 cart.test.mjs:2에서 실패합니다.";
+    let round = scene
+        .reported(async |r| {
+            assert!(r.prompt.contains(OLD), "{}", r.prompt);
+            assert!(r.prompt.contains("failedBefore"), "{}", r.prompt);
+            blames(r, "FIX", &[OLD], said).await
+        })
+        .await;
+    // Nobody asks and nobody repairs. The user reads what the reviewer said.
+    assert!(round.passed(), "{}", round.step);
+    let proof = scene.proof();
+    assert_eq!(proof["status"], "verified", "{proof}");
+    assert!(notes(&proof).contains(said), "{proof}");
 
-// The words of a reviewer never turn its failure into a pass if they can name
-// anything else.
-#[tokio::test]
-async fn a_defect_beside_an_old_failure_stays_open_whatever_words_it_uses() {
-    let old =
-        "오래된 실패 테스트가 실패합니다. cart.js 변경과는 무관하며 작업 전부터 실패했습니다.";
-    for (evidence, message) in [
-        (
-            "cart.js:3 returns a wrong total, unrelated to the failing test.",
-            "",
-        ),
-        (
-            "cart.js:3 drops the pre-existing rounding, so every total is off by one.",
-            "",
-        ),
-        (
-            "cart.js:3에서 기존부터 쓰던 반올림을 빼먹어 합계가 1원씩 틀립니다.",
-            "",
-        ),
-        (
-            "cart.js:3의 합계가 틀립니다(실패한 테스트와는 무관한 새 결함입니다).",
-            "",
-        ),
-        ("합계가 배송비까지 할인합니다. 요구한 결과가 아닙니다.", ""),
-        (
-            "오래된 실패 테스트가 실패하고 합계가 배송비까지 할인합니다.",
-            "",
-        ),
-        (old, "합계가 배송비까지 할인합니다."),
-    ] {
+    let unrelated = [
+        said,
+        "오래된 실패는 cart.js 변경과 무관하며 작업 전부터 실패했습니다.",
+        "이번 실패는 '오래된 실패' 테스트와 무관합니다.",
+        "This failure is unrelated to the old test 오래된 실패.",
+        "오래된 실패 failed before and the change in cart.js fails.",
+        "오래된 실패 was failing before, and this change is failing.",
+    ];
+    let nameless = unrelated.map(|text| (vec![], text));
+    let others = [
+        // The last one is not in the list of the host.
+        (vec!["오래된 실패"], said),
+        (vec!["할인 (cart.test.mjs)"], said),
+        (vec![OLD, "할인 (cart.test.mjs)"], said),
+    ];
+    for (names, evidence) in nameless.into_iter().chain(others) {
         for verdict in ["BLOCKED", "FIX"] {
             let Some(scene) = Scene::mixed(false) else {
                 return;
             };
             scene.measure().await.unwrap();
             scene.write("two");
-            let blames = async |r: &Reviewer<'_>| {
-                r.runs(CHECK).await;
-                let mut report = report(verdict, "failed", "command", "");
-                report["checks"][0]["evidence"] = json!(evidence);
-                report["message"] = json!(format!("결함이 있습니다. {message}"));
-                report
-            };
-            let first = scene.reported(blames).await;
+            let answer = async |r: &Reviewer<'_>| blames(r, verdict, &names, evidence).await;
+            let first = scene.reported(answer).await;
             assert!(first.goes_on && !first.passed(), "{}", first.step);
-            let second = scene.reported(blames).await;
+            let question = first.step["reportQuestion"]["problems"].to_string();
+            assert!(question.contains("오래된 실패"), "{question}");
+            // It stays with it, so it means a defect.
+            let second = scene.reported(answer).await;
             assert!(!second.passed(), "{verdict} {evidence}: {}", second.step);
-            // Nobody repairs an old failure, whatever the message says.
-            let repairs = verdict == "FIX" && evidence != old;
-            assert_eq!(second.wants_repairs(), repairs, "{}", second.step);
-            assert!(!second.goes_on, "{}", second.step);
+            assert_eq!(second.wants_repairs(), verdict == "FIX", "{}", second.step);
             let proof = scene.proof();
             assert_eq!(proof["status"], "failed", "{proof}");
-            let said = proof["open"][0]["evidence"].as_str().unwrap();
-            assert!(evidence.starts_with(said.trim_end_matches('…')), "{proof}");
+            assert_eq!(proof["cause"], "defect", "{proof}");
+            assert_eq!(proof["open"][0]["evidence"], evidence);
         }
     }
 }
 
 #[tokio::test]
-async fn old_failures_among_the_findings_are_asked_about_once_and_never_repaired() {
-    let old = "오래된 실패 테스트가 작업 전부터 실패했습니다.";
-    let defect = "cart.js:1 배송비에도 할인이 적용됩니다.";
+async fn a_finding_about_an_old_failure_names_it_too() {
+    let old = json!({"scope":"work","evidence":"작업 전부터 실패했습니다.","failedBefore":[OLD]});
+    let defect = json!({"scope":"work","evidence":"cart.js:1 배송비에도 할인이 적용됩니다.",
+        "failedBefore":[]});
+    let mut unnamed = old.clone();
+    unnamed["failedBefore"] = json!([]);
     for (status, findings, repairs) in [
-        ("failed", vec![old], false),
-        ("passed", vec![old], false),
-        ("failed", vec![old, defect], true),
+        ("failed", json!([old]), false),
+        ("passed", json!([old]), false),
+        ("failed", json!([old, defect]), true),
+        ("passed", json!([defect]), true),
+        ("passed", json!([unnamed]), true),
     ] {
         let Some(scene) = Scene::mixed(false) else {
             return;
         };
         scene.measure().await.unwrap();
         scene.write("two");
-        let blames = async |r: &Reviewer<'_>| {
-            let result = r.runs(CHECK).await;
-            let id = result["verification"]["id"].as_str().unwrap();
-            let mut report = report("FIX", status, "command", id);
-            report["checks"][0]["evidence"] = json!(old);
-            let findings = findings.iter();
-            let findings = findings.map(|text| json!({"scope":"work","evidence":text}));
-            report["findings"] = findings.collect();
-            report
-        };
-        let first = scene.reported(blames).await;
-        // A real defect is repaired without a question.
-        assert_eq!(first.wants_repairs(), repairs, "{}", first.step);
-        if repairs {
-            continue;
-        }
-        assert!(first.goes_on && !first.passed(), "{}", first.step);
-        let question = first.step["reportQuestion"]["problems"].to_string();
-        assert!(question.contains("작업 전에도 실패"), "{question}");
-        let second = scene.reported(blames).await;
-        assert!(second.passed(), "{}", second.step);
+        let round = scene
+            .reported(async |r| {
+                let result = r.runs(CHECK).await;
+                let id = result["verification"]["id"].as_str().unwrap();
+                let mut report = report("FIX", status, "command", id);
+                report["checks"][0]["failedBefore"] = json!([OLD]);
+                report["findings"] = findings.clone();
+                report
+            })
+            .await;
+        assert_eq!(round.wants_repairs(), repairs, "{findings} {}", round.step);
+        assert_eq!(round.passed(), !repairs, "{findings} {}", round.step);
         let proof = scene.proof();
-        assert_eq!(proof["status"], "verified", "{proof}");
-        assert!(notes(&proof).contains(old), "{proof}");
+        let state = if repairs { "failed" } else { "verified" };
+        assert_eq!(proof["status"], state, "{proof}");
     }
 }
 
 // The host has another failure than the one that the reviewer names.
 #[tokio::test]
-async fn a_new_failure_is_never_overruled_with_an_old_one() {
+async fn a_new_failure_is_never_passed_off_as_an_old_one() {
     let Some(scene) = Scene::mixed(false) else {
         return;
     };
     scene.measure().await.unwrap();
     scene.write("broken");
-    let blames = async |r: &Reviewer<'_>| {
-        r.runs(CHECK).await;
-        let mut report = report("BLOCKED", "failed", "command", "");
-        report["checks"][0]["evidence"] = json!("오래된 실패 테스트가 실패합니다.");
-        report
-    };
-    for _ in 0..3 {
-        let round = scene.reported(blames).await;
+    for verdict in ["BLOCKED", "FIX", "BLOCKED"] {
+        let answer = async |r: &Reviewer<'_>| blames(r, verdict, &[OLD], "작업 전 실패").await;
+        let round = scene.reported(answer).await;
         assert!(!round.passed(), "{}", round.step);
         if !round.goes_on {
             break;
@@ -397,15 +349,12 @@ async fn a_check_that_never_passed_says_the_same_to_everybody() {
 #[tokio::test]
 async fn tests_that_a_run_takes_away_are_named() {
     const OTHER: &str = "import test from 'node:test'; test('배송비', () => {});";
-    for (text, left, passes) in [
-        ("할인 계산을 고쳐 줘", None, false),
-        ("할인 계산을 고쳐 줘", Some("cart.test.mjs"), false),
-        ("할인 계산을 고쳐 줘", Some("fee.test.mjs"), false),
-        (
-            "쓰지 않는 할인 기능을 삭제해 줘",
-            Some("fee.test.mjs"),
-            true,
-        ),
+    // Nobody lets them go with the words of a request.
+    for (text, left) in [
+        ("할인 계산을 고쳐 줘", None),
+        ("할인 계산을 고쳐 줘", Some("cart.test.mjs")),
+        ("할인 계산을 고쳐 줘", Some("fee.test.mjs")),
+        ("쓰지 않는 할인 기능을 삭제해 줘", Some("fee.test.mjs")),
     ] {
         let Some(scene) = Scene::mixed(false) else {
             return;
@@ -435,11 +384,7 @@ async fn tests_that_a_run_takes_away_are_named() {
             false => round,
         };
         let proof = scene.proof();
-        assert_eq!(round.passed(), passes, "{left:?} {proof} {}", round.step);
-        if passes {
-            assert!(notes(&proof).contains("1개 줄었습니다"), "{proof}");
-            continue;
-        }
+        assert!(!round.passed(), "{left:?} {proof} {}", round.step);
         assert_eq!(proof["status"], "unverified", "{left:?} {proof}");
         let open = proof["open"][0]["evidence"].as_str().unwrap();
         let told = match left {

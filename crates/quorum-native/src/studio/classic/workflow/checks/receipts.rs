@@ -7,7 +7,7 @@ mod coverage;
 mod handover;
 mod progress;
 use super::before::{self, Before, Compared, Standing};
-use super::declared::{Declared, Expected, Lost};
+use super::declared::{Expected, Lost};
 use super::tally::Tally;
 use super::*;
 use crate::{
@@ -34,7 +34,7 @@ pub(crate) struct ReviewProofs {
     pub(crate) linked_roots: Vec<PathBuf>,
     ground: Ground,
     before: Option<Before>,
-    expected: Option<Expected>,
+    expected: Expected,
 }
 
 /// What a result is bound to. All files that count decide whether it still
@@ -423,6 +423,26 @@ impl ProofView {
                 .all(|(_, tally)| ended(tally) && (old(tally) || green(tally)))
     }
 
+    /// The tests that failed before the run and still do, if the host has seen
+    /// no other failure.
+    pub(super) fn old_failures(&self) -> BTreeSet<&str> {
+        let results = self.results().filter(|_| self.only_old_failures());
+        let tests = results.flat_map(|(_, tally)| &tally.compared.old_failures);
+        tests.map(String::as_str).collect()
+    }
+
+    /// A result on the files as they are now has every test from before the run
+    /// by its name, and each of them passed.
+    pub(super) fn all_named(&self) -> bool {
+        let now = self.primary.revision.as_ref();
+        let current = |last: &Execution| last.after.as_ref().map(|after| &after.revision) == now;
+        let mut last = self.executions.iter();
+        !self.invalid
+            && last.any(|([_, cwd, _], last)| {
+                cwd.is_empty() && last.tally.compared.named && current(last)
+            })
+    }
+
     /// The files among these that the reviewer changed through a command.
     pub(crate) fn edited(&self, code: &BTreeSet<String>) -> BTreeSet<String> {
         if self.blind {
@@ -443,14 +463,18 @@ impl ProofView {
     }
 
     // A correction needs results of its own. But some files still move by
-    // themselves, and the project's own check still has nothing to say.
+    // themselves, the project's own check still has nothing to say, and every
+    // test from before the run has still passed.
     fn take_over(&mut self, earlier: Self) {
         self.noise = earlier.noise;
         self.unrun = earlier.unrun;
         self.lost = earlier.lost;
-        let idle = |last: &Execution| last.tally.compared.standing == Standing::Idle;
+        let kept = |last: &Execution| {
+            let compared = &last.tally.compared;
+            compared.named || compared.standing == Standing::Idle
+        };
         let known = earlier.executions.into_iter();
-        self.executions.extend(known.filter(|(_, last)| idle(last)));
+        self.executions.extend(known.filter(|(_, last)| kept(last)));
     }
 
     /// The tests of the project, if the host did not run them.

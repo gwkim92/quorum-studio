@@ -81,6 +81,59 @@ const SETUP: &[&str] = &[
 // For example vite.config.ts, karma.conf.js and jest.setup.js.
 const SETUP_MARKS: &[&str] = &[".config.", ".conf.", ".setup.", ".workspace."];
 
+// Files that decide how the check of a project starts its tests.
+const MACHINERY: &[&str] = &[
+    "package.json",
+    ".npmrc",
+    ".pnpmfile.cjs",
+    "pnpm-workspace.yaml",
+    "lerna.json",
+    "nx.json",
+    "turbo.json",
+    "bunfig.toml",
+    "deno.json",
+    "gnumakefile",
+    "makefile",
+    "justfile",
+    ".justfile",
+    "cargo.toml",
+    "go.mod",
+    "go.work",
+    "package.swift",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "gradle.properties",
+    "pytest.ini",
+    "conftest.py",
+    "tox.ini",
+    "setup.cfg",
+    "pyproject.toml",
+    "noxfile.py",
+    "rakefile",
+    ".rspec",
+];
+
+// Each has a file with settings, for example .mocharc.yml or vite.config.ts.
+const RUNNERS: &[&str] = &[
+    "jest",
+    "vitest",
+    "vite",
+    "karma",
+    "mocha",
+    "playwright",
+    "cypress",
+    "ava",
+    "jasmine",
+    "nyc",
+    "c8",
+    "tap",
+    "web-test-runner",
+    "phpunit",
+];
+
 // Agents read these as rules of the project.
 const RULES: &[&str] = &["agents.md", "claude.md", "gemini.md", "skill.md"];
 
@@ -224,6 +277,26 @@ pub(crate) fn governs_checks(path: &str) -> bool {
         || name.file.starts_with('.') && name.file.contains("rc")
 }
 
+/// A file of the closed kind that can make a check pass without its tests:
+/// manifests, recipes, shell files and the settings of known test programs.
+pub(in super::super) fn machinery(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let name = Name::of(&path);
+    let bare = name.file.trim_start_matches('.');
+    let settings = |runner: &&str| {
+        let marks = ["rc", ".config", ".conf", ".setup", ".workspace"];
+        bare.strip_prefix(*runner).is_some_and(|rest| {
+            marks.iter().any(|mark| rest.starts_with(mark))
+                || [".json", ".opts", ".xml", ".xml.dist"].contains(&rest)
+        })
+    };
+    MACHINERY.contains(&name.file)
+        || name.file.starts_with(".yarnrc")
+        || matches!(name.kind, "mk" | "sh" | "bash" | "zsh")
+        || name.folders.last() == Some(&".cargo")
+        || RUNNERS.iter().any(settings)
+}
+
 /// A file with tests, and not the data beside them.
 pub(in super::super) fn holds_tests(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
@@ -349,6 +422,49 @@ mod tests {
             "data.json",
         ] {
             assert!(!incidental(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn some_files_decide_how_the_tests_start() {
+        for path in [
+            "package.json",
+            "web/package.json",
+            ".npmrc",
+            ".yarnrc.yml",
+            ".yarnrc",
+            ".pnpmfile.cjs",
+            "pnpm-workspace.yaml",
+            "GNUmakefile",
+            "makefile",
+            "Makefile",
+            "rules.mk",
+            "justfile",
+            "Justfile",
+            ".justfile",
+            "tools/run.sh",
+            "tools/run.bash",
+            "tools/run.zsh",
+            ".mocharc.yml",
+            "vitest.config.ts",
+            "web/jest.config.js",
+            "playwright.config.ts",
+            "pytest.ini",
+            ".cargo/config.toml",
+        ] {
+            assert!(machinery(path), "{path}");
+        }
+        for path in [
+            "src/cart.js",
+            "test/cart.test.js",
+            "test/tap.js",
+            "src/vite.ts",
+            "package-lock.json",
+            "README.md",
+            "src/config.js",
+            "make.js",
+        ] {
+            assert!(!machinery(path), "{path}");
         }
     }
 

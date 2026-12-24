@@ -270,7 +270,7 @@ fn a_red_check_does_not_turn_green_by_losing_its_tests() {
 }
 
 #[test]
-fn tests_that_the_run_deleted_are_named_unless_somebody_asked_for_that() {
+fn tests_that_the_run_deleted_are_named_whatever_somebody_asked_for() {
     let record = measured(&totals(9, 0, 0));
     let compared = |text: &str, path: &str, passed: u64| {
         let run = json!({"text":text,"recordsEdits":true,"testsBefore":record,
@@ -278,16 +278,16 @@ fn tests_that_the_run_deleted_are_named_unless_somebody_asked_for_that() {
                 {"path":path,"status":"D"},{"path":"src/cart.js","status":"M"}]}]});
         compare(&Before::of(&run).unwrap(), &totals(passed, 0, 0))
     };
-    let seen = compared("할인을 고쳐 줘", "test/fee.test.js", 7);
-    assert_eq!(seen.standing, Standing::Open);
-    assert!(seen.reason().unwrap().ends_with(": test/fee.test.js"));
+    for text in ["할인을 고쳐 줘", "배송비 기능을 지워 줘", "Remove the fee"] {
+        let seen = compared(text, "test/fee.test.js", 7);
+        assert_eq!(seen.standing, Standing::Open, "{text}");
+        assert!(seen.reason().unwrap().ends_with(": test/fee.test.js"));
+    }
     for (text, path, passed) in [
         // They are somewhere else now.
         ("할인을 고쳐 줘", "test/fee.test.js", 9),
         ("할인을 고쳐 줘", "src/fee.js", 7),
         ("할인을 고쳐 줘", "test/data/fee.json", 7),
-        ("배송비 기능을 지워 줘", "test/fee.test.js", 7),
-        ("Remove the fee", "test/fee.test.js", 7),
     ] {
         let seen = compared(text, path, passed);
         assert_eq!(seen.standing, Standing::Plain, "{text} {path}");
@@ -360,33 +360,92 @@ fn room(batch: &str) -> Value {
     json!({"nativeRun":{"id":batch,"batch":batch,"text":"할인 계산을 고쳐 줘"},"history":[]})
 }
 
-// The room begins another run after the last one ended like this.
-fn next(room: &mut Value, state: &str, text: &str, report: &Value) -> Compared {
+// The first edit of a run, with what the host measured before it, if it could.
+fn first_edit(room: &mut Value, report: Option<&Value>) {
+    declared::declare(room, declared::Declared::default());
+    if let Some(report) = report {
+        begin(room, measured(report));
+    }
+}
+
+fn starts_after(room: &mut Value, state: &str, text: &str) {
     let last = room["nativeRun"]["batch"].clone();
     let batch = format!("after {}", last.as_str().unwrap());
-    room["history"] = json!([{"id":last,"lineageId":last,"outcome":{"state":state}}]);
+    room["history"] = json!([{"id":last,"lineageId":last,"outcome":{"state":state},
+        "changes":{"files":[{"path":"cart.js"}]}}]);
     room["nativeRun"] = json!({"id":batch,"batch":batch,"text":text});
-    begin(room, measured(report));
+}
+
+// The room begins another run after the last one ended like this.
+fn next(room: &mut Value, state: &str, text: &str, report: &Value) -> Compared {
+    starts_after(room, state, text);
+    first_edit(room, Some(report));
     compare(&Before::of(&room["nativeRun"]).unwrap(), report)
 }
 
 #[test]
 fn a_failure_of_a_run_that_nobody_confirmed_stays_its_failure() {
-    let mut room = room("first");
-    begin(&mut room, measured(&tap(&["adds", "works"], &["old"], &[])));
-    // The first run broke a test and stopped there.
     let broken = tap(&["adds"], &["old", "works"], &[]);
-    for state in ["needs_fix", "stopped"] {
-        let mut room = room.clone();
-        // Another unfinished run in between changes nothing.
-        for _ in 0..2 {
+    let green = tap(&["adds", "old", "works"], &[], &[]);
+    let first = tap(&["adds", "works"], &["old"], &[]);
+    // The first run broke a test and stopped there.
+    let states = ["needs_fix", "stopped", "unverified", "failed", "done"];
+    for (state, measured) in states
+        .iter()
+        .flat_map(|state| [(state, true), (state, false)])
+    {
+        let mut room = room("first");
+        first_edit(&mut room, Some(&first).filter(|_| measured));
+        let due = match measured {
+            true => "아직 실패하는 테스트: works",
+            // Nobody can say which of them is an old one.
+            false => "아직 실패하는 테스트: old, works",
+        };
+        // Other unproven runs in between change nothing, measured or not.
+        for between in [true, false, true] {
+            if !between {
+                starts_after(&mut room, state, "배송비를 바꿔 줘");
+                first_edit(&mut room, None);
+            }
             let seen = next(&mut room, state, "배송비를 바꿔 줘", &broken);
-            assert_eq!(seen.standing, Standing::Plain, "{state}");
-            assert_eq!(seen.reason().unwrap(), "아직 실패하는 테스트: works");
+            assert_eq!(seen.standing, Standing::Plain, "{state} {measured}");
+            assert_eq!(seen.reason().unwrap(), due, "{state} {measured}");
         }
-        // The user took over the result as it is.
-        let seen = next(&mut room, "accepted", "배송비를 바꿔 줘", &broken);
-        assert_eq!(seen.standing, Standing::Excused);
+        // Everything passes now, but nobody has proven the run yet.
+        assert_eq!(next(&mut room, state, "", &green).standing, Standing::Plain);
+        let seen = next(&mut room, state, "", &broken);
+        assert_eq!(seen.reason().unwrap(), due, "{state} {measured}");
+        // A proof or the user closes that.
+        let mut proven = room.clone();
+        proven["checksBefore"]["proven"] = json!(true);
+        proven["checksBefore"]["declared"]["open"] = json!(false);
+        for (mut room, state) in [(room, "accepted"), (proven, "done")] {
+            let seen = next(&mut room, state, "배송비를 바꿔 줘", &broken);
+            assert_eq!(seen.standing, Standing::Excused, "{state} {measured}");
+        }
+    }
+}
+
+#[test]
+fn a_run_without_a_change_or_a_result_of_the_check_closes_nothing() {
+    let (green, broken) = (tap(&["works"], &[], &[]), tap(&[], &["works"], &[]));
+    for (open, files, proven, excused) in [
+        // It has changed nothing.
+        (false, json!([]), false, true),
+        (true, json!([]), false, false),
+        // Proven, but not by the check of the project.
+        (true, json!([{"path":"cart.js"}]), true, false),
+        (false, json!([{"path":"cart.js"}]), true, true),
+    ] {
+        let mut room = room("first");
+        first_edit(&mut room, Some(&green));
+        room["checksBefore"]["declared"]["open"] = json!(open);
+        room["checksBefore"]["proven"] = json!(proven);
+        starts_after(&mut room, "done", "배송비를 바꿔 줘");
+        room["history"][0]["changes"]["files"] = files;
+        first_edit(&mut room, Some(&broken));
+        let seen = compare(&Before::of(&room["nativeRun"]).unwrap(), &broken);
+        assert_eq!(seen.still_failing.is_empty(), excused, "{open} {proven}");
     }
 }
 
@@ -395,7 +454,7 @@ fn an_unfinished_request_is_only_due_if_the_user_goes_on_with_it() {
     let red = tap(&["adds"], &["rounds the total", "old"], &[]);
     let mut room = room("first");
     room["nativeRun"]["text"] = json!("rounds the total 실패를 고쳐 줘");
-    begin(&mut room, measured(&red));
+    first_edit(&mut room, Some(&red));
     let mut other = room.clone();
     let seen = next(&mut room, "needs_fix", "이어서 해 줘", &red);
     assert_eq!(
@@ -404,6 +463,50 @@ fn an_unfinished_request_is_only_due_if_the_user_goes_on_with_it() {
     );
     let seen = next(&mut other, "needs_fix", "배송비를 바꿔 줘", &red);
     assert_eq!(seen.standing, Standing::Excused);
+}
+
+#[test]
+fn every_test_from_before_has_to_pass_by_its_name() {
+    let was = tap(&["adds", "adds", "rounds"], &[], &[]);
+    let named = |was: &Value, is: &Value| compare(&measured(was), is).named;
+    assert!(named(&was, &was));
+    assert!(named(
+        &was,
+        &tap(&["rounds", "adds", "new", "adds"], &[], &[])
+    ));
+    for is in [
+        tap(&["adds", "rounds", "new"], &[], &[]),
+        tap(&["adds", "adds"], &["rounds"], &[]),
+        tap(&["adds", "adds"], &[], &["rounds"]),
+        totals(3, 0, 0),
+    ] {
+        assert!(!named(&was, &is), "{is}");
+    }
+    // A test that did not pass before has to pass, too.
+    let red = tap(&["adds"], &["old"], &["later"]);
+    assert!(!named(&red, &red));
+    assert!(named(&red, &tap(&["adds", "old", "later"], &[], &[])));
+    // Without names nobody can say that, and no test is no proof either.
+    assert!(!named(&totals(3, 0, 0), &totals(3, 0, 0)));
+    assert!(!named(&tap(&[], &[], &[]), &was));
+    assert!(!named(&tap(&["test/cart.test.js"], &[], &[]), &was));
+    // Some reports only have the names beside their numbers.
+    let every = |names: &[&str]| {
+        json!({"format":"summary","counts":{"passed":names.len(),"skipped":0,"failed":0},
+            "every":{"passed":names,"skipped":[],"failed":[]}})
+    };
+    assert!(named(&every(&["a", "b"]), &every(&["b", "a"])));
+    assert!(!named(&every(&["a", "b"]), &every(&["a", "a"])));
+    // The line of an example in a comment moves with every edit.
+    let docs = |line: u64| tap(&[&format!("src/lib.rs - add (line {line})")], &[], &[]);
+    assert!(named(&docs(3), &docs(9)));
+    let many: Vec<_> = (0..=TESTS).map(|i| i.to_string()).collect();
+    let many = tap(
+        &many.iter().map(String::as_str).collect::<Vec<_>>(),
+        &[],
+        &[],
+    );
+    assert!(!named(&many, &many));
 }
 
 #[test]

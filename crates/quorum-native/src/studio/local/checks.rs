@@ -179,8 +179,7 @@ impl Checks<'_> {
     fn not_there(&self, target: &Target, command: &str) -> Value {
         let hindrance = workflow::Hindrance::of(command, workflow::NO_SCRIPT, 0);
         let reason = hindrance.map(|known| known.reason).unwrap_or_default();
-        let lost = self.proofs.misses(target, command);
-        let judged = lost.and_then(|lost| lost.told_to_reviewers());
+        let judged = self.proofs.misses(target, command);
         let judged = judged.unwrap_or_else(|| {
             "테스트가 없는 것은 결함이 아닙니다. 코드로 확인할 수 있는 항목은 직접 읽고 inspection으로 판정하세요.".into()
         });

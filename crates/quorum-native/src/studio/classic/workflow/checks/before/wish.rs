@@ -1,6 +1,6 @@
 //! What the user said about the tests. A failure that somebody wants to see
-//! fixed is part of the work. A wrong guess only makes the run stricter.
-use super::removal::{Removal, forbids};
+//! fixed is part of the work. Nothing in here makes a run less strict than it is
+//! without a word about tests.
 use super::*;
 
 const CHECKS: &[&str] = &[
@@ -23,17 +23,6 @@ const RESULTS: &[&str] = &[
 ];
 const REPAIRS: &[&str] = &["고쳐", "고치", "수정", "해결", "fix", "repair"];
 const OMISSIONS: &[&str] = &["건너뛰", "건너뛴", "스킵", "skip", "skipped", "skips"];
-const REMOVALS: &[&str] = &[
-    "삭제", "제거", "지우", "지워", "없애", "delete", "deletes", "remove", "removes", "drop",
-];
-const TESTS: &[&str] = &["테스트", "test", "tests", "spec", "specs"];
-// In front of an English verb: this must not happen.
-const FORBID_BEFORE: &[&str] = &["not", "don", "never", "without"];
-// One command takes the place of another one.
-const CHANGES: &[&str] = &[
-    "대신", "바꿔", "바꾸", "변경", "교체", "대체", "옮겨", "옮기", "rename", "replace", "switch",
-    "migrate", "move", "instead",
-];
 // The user knows about it and wants it to stay as it is.
 const IGNORED: &[&str] = &[
     "무시",
@@ -60,7 +49,7 @@ const CONTINUED: &[&str] = &[
 ];
 
 #[derive(Clone, Default)]
-pub(in super::super) struct Wish {
+pub(super) struct Wish {
     text: String,
     /// The user only wants the rest of the last request.
     pub(super) continues: bool,
@@ -68,10 +57,6 @@ pub(in super::super) struct Wish {
     pub(super) passing: bool,
     /// The skipped tests have to run.
     pub(super) running: bool,
-    /// Something has to go, and its tests go with it.
-    pub(super) removing: bool,
-    /// The tests and scripts that have to go.
-    pub(in super::super) removal: Removal,
 }
 
 // Korean joins nouns and attaches its particles to a word, also to an English
@@ -96,7 +81,7 @@ fn sentences(text: &str) -> impl Iterator<Item = Vec<&str>> {
 impl Wish {
     /// Only the words of the user count: the request and the notes during the
     /// run, never the plan of an agent.
-    pub(in super::super) fn of(run: &Value) -> Self {
+    pub(super) fn of(run: &Value) -> Self {
         let notes = rows(&run["steps"])
             .iter()
             .flat_map(|step| rows(&step["steering"]));
@@ -115,75 +100,28 @@ impl Wish {
 
     pub(super) fn read(text: &str) -> Self {
         let text = text.to_lowercase();
-        let mut wish = Self {
-            removal: Removal::read(&text),
-            ..Self::default()
-        };
-        let mut keeping = false;
+        let mut wish = Self::default();
         for words in sentences(&text) {
             let has = |list| words.iter().any(|word| is_one_of(word, list));
-            let (removes, forbidden) = removals(&words);
-            wish.removing |= removes;
-            keeping |= forbidden && has(TESTS);
             if !has(CHECKS) || has(IGNORED) {
                 continue;
             }
             wish.passing |= has(RESULTS) || asks_for_repair(&words);
             wish.running |= has(OMISSIONS);
         }
-        wish.removing &= !keeping;
         wish.text = text;
         wish
     }
 
     /// The request names this command, with or without its options.
-    pub(in super::super) fn names(&self, command: &str) -> bool {
-        self.around(command).next().is_some()
-    }
-
-    // The text in front of this command and behind it, wherever it is named.
-    fn around(&self, command: &str) -> impl Iterator<Item = (&str, &str)> {
+    pub(super) fn names(&self, command: &str) -> bool {
         let words = command.split(' ');
-        let name: Vec<_> = words
-            .take_while(|word| !word.starts_with(['-', '.']))
-            .collect();
-        let name = name.join(" ").to_lowercase();
-        let places: Vec<_> = match name.as_str() {
-            "" => Vec::new(),
-            name => self.text.match_indices(name).map(|(at, _)| at).collect(),
-        };
-        let parts = places
-            .into_iter()
-            .map(move |at| (&self.text[..at], &self.text[at + name.len()..]));
+        let name = words.take_while(|word| !word.starts_with(['-', '.']));
+        let name = name.collect::<Vec<_>>().join(" ").to_lowercase();
+        let mut places = self.text.match_indices(&name);
         // "cargo test" is no "go test".
-        parts.filter(|(before, _)| !before.ends_with(|c: char| c.is_ascii_alphanumeric()))
-    }
-
-    /// The user wants another command instead of this one.
-    pub(in super::super) fn leaves(&self, command: &str) -> bool {
-        let changes = |text: &str| CHANGES.iter().any(|word| text.contains(word));
-        self.around(command).any(|(before, behind)| {
-            let sentence = behind.split(['\n', '.', '!', '?']).next();
-            let sentence = sentence.unwrap_or_default();
-            let object = ["를", "을", "에서", " 대신", " to ", " with "]
-                .iter()
-                .any(|sign| behind.starts_with(sign));
-            object && (changes(sentence) || changes(last_words(before)))
-                || before.ends_with("instead of ")
-        })
-    }
-
-    /// The user wants this script to have that name.
-    pub(in super::super) fn renames(&self, old: &str, new: &str) -> bool {
-        let part = |c: char| c.is_ascii_alphanumeric() || ":-_./".contains(c);
-        let says = |name: &str| {
-            let name = name.to_lowercase();
-            let mut words = self.text.split(|c: char| !part(c));
-            words.any(|word| word.trim_end_matches(['.', ':']) == name)
-        };
-        CHANGES.iter().any(|word| self.text.contains(word))
-            && says(new)
-            && (says(old) || old == "test" && self.text.contains("테스트"))
+        let whole = |at| !self.text[..at].ends_with(|c: char| c.is_ascii_alphanumeric());
+        !name.is_empty() && places.any(|(at, _)| whole(at))
     }
 
     /// The request names this test or its file.
@@ -217,33 +155,6 @@ fn asks_for_repair(words: &[&str]) -> bool {
         };
         is_one_of(word, REPAIRS) && near.iter().any(|word| is_one_of(word, CHECKS))
     })
-}
-
-fn last_words(text: &str) -> &str {
-    let words = text.trim_end().rmatch_indices(' ');
-    words.take(2).last().map_or(text, |(at, _)| &text[at..])
-}
-
-/// Whether something has to go, and whether something must not. "테스트는 지우지
-/// 마" and "never delete a test" are the opposite of a request.
-fn removals(words: &[&str]) -> (bool, bool) {
-    let (mut asked, mut forbidden) = (false, false);
-    for (i, word) in words.iter().enumerate() {
-        let (before, behind) = (&words[..i], &words[i + 1..]);
-        // "drag and drop", "a drop-down"
-        let gesture = *word == "drop"
-            && (before.ends_with(&["drag", "and"]) || behind.first() == Some(&"down"));
-        if !is_one_of(word, REMOVALS) || gesture {
-            continue;
-        }
-        let near = &before[before.len().saturating_sub(3)..];
-        let denied = near.iter().any(|word| FORBID_BEFORE.contains(word));
-        match denied || forbids(word, behind) {
-            true => forbidden = true,
-            false => asked = true,
-        }
-    }
-    (asked, forbidden)
 }
 
 #[cfg(test)]
@@ -280,30 +191,6 @@ mod tests {
         assert!(Wish::read("건너뛴 테스트를 다시 켜 줘").running);
         assert!(Wish::read("run the skipped tests again").running);
         assert!(!Wish::read("테스트 하나는 건너뛰어도 상관없어").running);
-    }
-
-    #[test]
-    fn tests_only_go_with_something_that_the_user_wants_to_go() {
-        for (text, removing) in [
-            ("할인 버튼을 삭제해 줘", true),
-            ("할인 버튼과 그 테스트를 지워 줘", true),
-            ("Remove the old tests", true),
-            ("쓰지 않는 테스트를 삭제해 줘", true),
-            ("Do not touch the header but delete the old test", true),
-            ("할인을 고쳐 줘. 테스트는 지우지 마", false),
-            ("테스트를 삭제하지 말고 고쳐 주세요", false),
-            ("테스트를 없애지 않으면 좋겠어", false),
-            ("테스트 삭제는 하지 마세요", false),
-            ("Don't delete any tests", false),
-            ("할인을 고쳐 줘", false),
-            ("Fix the drag and drop of the cart", false),
-            ("Fix the drop-down", false),
-            // The tests have to stay, whatever else goes.
-            ("배너를 제거하되 테스트는 지우지 마", false),
-            ("Delete the button, but never remove its tests", false),
-        ] {
-            assert_eq!(Wish::read(text).removing, removing, "{text}");
-        }
     }
 
     #[test]
