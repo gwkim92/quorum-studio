@@ -567,7 +567,11 @@ test('project verification preserves completed work on incomplete reports and ne
     }[status];
     assert.deepEqual([room.run.outcome.state, room.run.outcome.code], [state, code]);
     const calls = providerCalls(home);
-    assert.doesNotMatch(JSON.stringify([room, board, calls]), /PRIVATE_(CASE|REASON|LOG)/u);
+    const output = /PRIVATE_(CASE|REASON|LOG)/u;
+    assert.doesNotMatch(JSON.stringify([room, board]), output);
+    // Only the agent that repairs a failed check reads how its output ends.
+    const told = calls.filter(call => output.test(JSON.stringify(call)));
+    assert.deepEqual(told, status === 'failed' ? calls.filter(c => c.stage === 'write').slice(1) : []);
     if (ok) assert.deepEqual(calls.map(c => c.stage), ['write', 'review']);
     else if (status === 'not_run') assert.deepEqual(calls.map(c => c.stage), ['write']);
     else assert.ok(calls.filter(c => c.stage === 'write').length > 1);
