@@ -142,7 +142,12 @@ pub(super) fn selection<'a>(
         let entry = entries
             .iter()
             .find(|entry| entry.path == path)
-            .ok_or_else(|| refusal::file("STALE_RUN", path))?;
+            .ok_or_else(|| {
+                let text = format!(
+                    "선택한 파일에 커밋할 변경이 없습니다. 변경 목록을 새로고침한 뒤 다시 선택하세요. 해당 파일: {path}"
+                );
+                refusal::explain(refusal::file("STALE_RUN", path), text)
+            })?;
         if taken.iter().all(|other| other.path != path) {
             taken.push(*entry);
         }

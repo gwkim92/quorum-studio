@@ -43,6 +43,7 @@ mod typecheck;
 use super::{Call, rooms};
 use crate::{
     Result,
+    projects::folder,
     studio::{
         Studio,
         admission::{Obstacle, Place},
@@ -417,9 +418,7 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
         )
     };
     let project = super::project_read(move || {
-        if project.canonicalize().ok().as_ref() != Some(&project) {
-            return Err("PROJECT");
-        }
+        folder::require(&project)?;
         Ok(project)
     })
     .await?;

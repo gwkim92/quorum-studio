@@ -139,7 +139,7 @@ impl Studio {
                     self.stop_all();
                     self.changed();
                 }
-                Err(e)
+                Err(if e == "ENOSPC" { e } else { "SAVE_FAILED" })
             }
         }
     }

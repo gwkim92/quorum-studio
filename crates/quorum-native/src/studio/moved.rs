@@ -147,13 +147,11 @@ pub(crate) fn carry_over(dir: &Path, from: &Path, to: &Path) -> Result<()> {
 /// Without its folder a run would only report a missing CLI.
 pub(super) async fn folder_ready(shared: &Shared, project: &Path) -> Result<()> {
     let root = project.to_owned();
-    let problem = classic::project_read(move || Ok(folder::check(&root).err())).await?;
+    let (problem, answer) =
+        classic::project_read(move || Ok((folder::check(&root).err(), folder::require(&root))))
+            .await?;
     shared.lock().map_err(|_| "STATE")?.note_folder(problem);
-    match problem {
-        None => Ok(()),
-        Some(folder::Problem::Permission) => Err("PROJECT_ACCESS"),
-        Some(_) => Err("PROJECT_FOLDER"),
-    }
+    answer
 }
 
 /// A folder can be renamed or unplugged while a run works in it. Whatever

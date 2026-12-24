@@ -84,6 +84,14 @@ pub(crate) fn check(root: &Path) -> std::result::Result<(), Problem> {
     access(root, AccessFlags::R_OK | AccessFlags::X_OK).map_err(|_| Problem::Permission)
 }
 
+/// For a request that needs the folder.
+pub(crate) fn require(root: &Path) -> crate::Result<()> {
+    check(root).map_err(|problem| match problem {
+        Problem::Permission => "PROJECT_ACCESS",
+        _ => "PROJECT_FOLDER",
+    })
+}
+
 fn mark(meta: &Metadata) -> Option<String> {
     let born = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
     meta.is_dir()

@@ -102,6 +102,18 @@ async fn identity(root: &Path, key: &str) -> Result<String> {
     Ok(value)
 }
 
+/// A commit without a branch would be lost with the next switch.
+async fn current_branch(root: &Path) -> Result<String> {
+    let name = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await;
+    name.map_err(|code| match code {
+        git::GIT => refusal::explain(
+            code,
+            "선택된 브랜치가 없어 커밋하지 않았습니다. 브랜치를 만들거나 선택한 뒤 다시 커밋하세요.".into(),
+        ),
+        code => code,
+    })
+}
+
 /// `turn` keeps others out of the project until the commit is made or taken
 /// back, even if nobody waits for the answer any more.
 pub(super) async fn commit(c: &Call<'_>, root: PathBuf, turn: Place) -> Result<Value> {
@@ -114,7 +126,7 @@ pub(super) async fn commit(c: &Call<'_>, root: PathBuf, turn: Place) -> Result<V
     git::check(&root).await?;
     let (status, branch, name, email) = tokio::try_join!(
         git::raw_status(&root),
-        git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        current_branch(&root),
         identity(&root, "user.name"),
         identity(&root, "user.email")
     )?;

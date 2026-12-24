@@ -331,6 +331,9 @@ fn describe(
 /// The change of one file as the run left it. Beside a restore button this
 /// is exactly what the button takes back.
 pub(super) async fn diff(c: &Call<'_>, project: &Path, store: &Path, path: &str) -> Result<Value> {
+    if !file_rule::readable(path, true) {
+        return Ok(git::no_diff(path, "denied"));
+    }
     let id = c.param("runId");
     let records = read(c, |r| Ok(records_of(r, &id)))?;
     let undone = |redo: bool| {
@@ -342,7 +345,10 @@ pub(super) async fn diff(c: &Call<'_>, project: &Path, store: &Path, path: &str)
     };
     let (file, redo) = match undone(false).await? {
         Some(file) => (file, false),
-        None => (undone(true).await?.ok_or(NO_RECORD)?, true),
+        None => {
+            let file = undone(true).await?;
+            (file.ok_or_else(|| not_by_this_run(path))?, true)
+        }
     };
     let root = checkout(c, project, store, &records).await?;
     let mut out = match file.diff() {
@@ -358,6 +364,13 @@ pub(super) async fn diff(c: &Call<'_>, project: &Path, store: &Path, path: &str)
     out["undone"] = json!(redo);
     out["changedSince"] = json!(file.changed_since(&root));
     Ok(out)
+}
+
+fn not_by_this_run(path: &str) -> &'static str {
+    let text = format!(
+        "이 실행이 이 파일을 바꾼 기록이 없습니다. 지금 파일의 변경은 변경 목록에서 확인하세요. 해당 파일: {path}"
+    );
+    refusal::explain(refusal::file(NO_RECORD, path), text)
 }
 
 pub(super) async fn rollback(

@@ -7,12 +7,14 @@ use super::{
 };
 use crate::{
     file_rule::{self, Known, Reason},
+    projects::folder,
     refusal, tools, undo,
 };
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::Path};
 
 pub(super) const GIT: &str = "GIT";
+const NOT_THE_ROOT: &str = "GIT_ROOT_REQUIRED";
 const LIMIT: u64 = 4 * 1024 * 1024;
 
 /// Complete on its own: the commands of a reviewer start with these as well.
@@ -61,16 +63,21 @@ pub(super) async fn git(root: &Path, args: &[&str]) -> Result<String> {
 
 pub(super) async fn check(root: &Path) -> Result<()> {
     let checkout = root.to_owned();
-    super::super::project_read(move || {
-        if checkout.canonicalize().ok().as_ref() != Some(&checkout) {
-            return Err("PROJECT");
-        }
-        check_registration(&checkout)
+    let (place, inside) = super::super::project_read(move || {
+        folder::require(&checkout)?;
+        let place = check_registration(&checkout);
+        let inside = checkout.ancestors().any(|dir| dir.join(".git").exists());
+        Ok((place, inside))
     })
     .await?;
+    if place == Err(NOT_THE_ROOT) && !inside {
+        let text = "Git 저장소가 아닌 폴더입니다. 저장소를 만들고 첫 커밋을 한 뒤 다시 시도하세요.";
+        refusal::explain(NOT_THE_ROOT, text.into());
+    }
+    place?;
     let top = git(root, &["rev-parse", "--show-toplevel"]).await?;
     if Path::new(&top) != root {
-        return Err("GIT_ROOT_REQUIRED");
+        return Err(NOT_THE_ROOT);
     }
     let keys = git(root, &["config", "--name-only", "--list", "-z"]).await?;
     for key in keys.split_terminator('\0') {
@@ -90,7 +97,12 @@ pub(super) async fn check(root: &Path) -> Result<()> {
                     | "core.gitproxy"
             )
         {
-            return Err("WORKTREE_UNSAFE");
+            // The address inside such a name can hold a login.
+            let name = if key.starts_with("url.") { "url" } else { &key };
+            let text = format!(
+                "이 저장소의 Git 설정은 앱에서 다룰 수 없습니다. 터미널에서 직접 진행하세요. 해당 설정: {name}"
+            );
+            return Err(refusal::explain("WORKTREE_UNSAFE", text));
         }
     }
     Ok(())
@@ -100,7 +112,7 @@ pub(super) async fn check(root: &Path) -> Result<()> {
 // index and refs of an unrelated repository. Require both worktree links.
 pub(super) fn check_registration(root: &Path) -> Result<()> {
     let marker = root.join(".git");
-    let meta = marker.symlink_metadata().map_err(|_| "GIT_ROOT_REQUIRED")?;
+    let meta = marker.symlink_metadata().map_err(|_| NOT_THE_ROOT)?;
     if meta.is_dir() {
         return Ok(());
     }
@@ -237,7 +249,7 @@ async fn digest(root: &Path, raw: &str) -> Result<Value> {
 pub(crate) async fn fingerprint(root: &Path) -> Result<Value> {
     match check(root).await {
         Ok(()) => digest(root, &raw_status(root).await?).await,
-        Err("GIT" | "CLI_MISSING" | "GIT_ROOT_REQUIRED") => {
+        Err(GIT | "CLI_MISSING" | NOT_THE_ROOT) => {
             Ok(json!({"isGit":false,"head":"","diffHash":""}))
         }
         Err(e) => Err(e),
@@ -295,7 +307,7 @@ pub(super) fn empty() -> Value {
 pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> Result<Value> {
     match check(root).await {
         Ok(()) => (),
-        Err("GIT" | "CLI_MISSING" | "GIT_ROOT_REQUIRED") => return Ok(empty()),
+        Err(GIT | "CLI_MISSING" | NOT_THE_ROOT) => return Ok(empty()),
         Err(e) => return Err(e),
     }
     let (raw, branch) = tokio::try_join!(raw_status(root), async {
