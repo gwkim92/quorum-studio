@@ -139,19 +139,20 @@ fn mcp_servers(chosen: bool, run: &Value) -> Value {
 
 pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
     let shared = &c.entry.app;
-    let (root, records) = {
+    let (root, related, records) = {
         let mut s = shared.lock().map_err(|_| "STATE")?;
-        let _ = room(&s, c.room)?;
+        let related = rooms::related_workspaces(room(&s, c.room)?, &s.project);
         if c.method == "POST" && c.body.get("alwaysHost").is_some() {
             return host_setting(&mut s, c.room, c.body);
         }
         if c.method == "POST" && c.body["watch"] == false {
             return watch::cancel(&mut s, c.room, &c.body["runId"]);
         }
-        (s.project(), s.file.parent().map(Path::to_owned))
+        let records = s.file.parent().map(Path::to_owned);
+        (s.project(), related, records)
     };
     let report = inspect(&root).await?;
-    let clis = Clis::look(root.clone(), records, c.accounts).await;
+    let clis = Clis::look(root.clone(), related, records, c.accounts).await;
     // A choice that has changed since is reported where it was made.
     let chosen = integrations::approved_mcp(c).is_ok_and(|choice| choice.is_some());
     let mut down = accounts::unavailable(c.accounts);

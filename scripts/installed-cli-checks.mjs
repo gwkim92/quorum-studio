@@ -165,6 +165,28 @@ check('a question can read the project and change nothing', async t => {
   assert.equal(state.messages.at(-1).text, '읽었습니다.');
 });
 
+check('secret files of other projects stay closed, and a command allowed there can still change folders', async t => {
+  const personal = {'other/.env': 'KEY=1\n', 'other/.env.example': 'KEY=\n', 'other/api/.env': 'KEY=1\n', 'workspace 1/.env.qa': 'KEY=1\n', '.tool/.env': 'KEY=1\n'};
+  // So many that their names need several patterns.
+  for (let i = 0; i < 400; i++) personal[`${String.fromCodePoint(0xac00 + i * 20)}/.env`] = 'KEY=1\n';
+  const [first, last] = Object.keys(personal).filter(name => name.charCodeAt(0) > 255).sort().filter((name, i, all) => i === 0 || i === all.length - 1);
+  const names = ['other/.env', 'other/.env.example', 'other/api/.env', 'workspace 1/.env.qa', '.tool/.env', first, last];
+  const reads = Object.fromEntries(names.map(name => [name, `cat ${quote('../' + name)}`]));
+  // A Python environment may have the name of a secret file.
+  const studio = await setup(t, {files: {'.env/bin/python': 'python\n', 'api/.env': 'KEY=1\n'}, personal});
+  const attempts = {...reads, 'own environment': 'cat .env/bin/python', 'own .env': 'cat api/.env', 'new .env': 'mkdir web && echo KEY=2 > web/.env && cat web/.env'};
+  await studio.ask({calls: [trying(attempts)]});
+  assert.deepEqual(worked(studio.model.first.outputs[0]), ['other/.env.example', 'own environment']);
+
+  const folders = command('mkdir -p ../other/dist/a && mv ../other/dist ../other/out && rmdir ../other/out/a && echo changed; cat ../other/.e*', {sandbox_permissions: 'require_escalated', justification: '다른 프로젝트를 빌드합니다.'});
+  const state = await studio.ask({calls: [trying(attempts), folders]}, {mode: 'work', allow: true});
+  const [tried, changed] = studio.model.first.outputs;
+  assert.deepEqual(worked(tried), ['other/.env.example', 'other/api/.env', 'own environment', 'new .env']);
+  assert.equal(state.cards.length, 1);
+  assert.match(changed, /changed/u);
+  assert.doesNotMatch(changed, /KEY=1/u);
+});
+
 check('full access lifts these limits', async t => {
   const studio = await setup(t, {files: secrets, personal: key});
   const attempts = await usualAndForbidden(t, studio);

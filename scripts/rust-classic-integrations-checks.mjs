@@ -604,6 +604,7 @@ function fakeCodex(home, work, read=passed, layers=null) {
       send({id,method:'item/commandExecution/requestApproval',params:{threadId,cwd:process.cwd(),
         command:"/bin/zsh -lc '"+command+"'",proposedExecpolicyAmendment:command.split(' '),...extra}});
     });
+    if(process.argv[2]==='login'){console.log('Logged in using ChatGPT');process.exit();}
     const work=${work}, read=${read};
     const layers=${JSON.stringify(layers)};
     // The options "-c mcp_servers.NAME={...}" and "--disable NAME".
@@ -619,12 +620,14 @@ function fakeCodex(home, work, read=passed, layers=null) {
       if(method==='initialize')send({id,result:layers?{userAgent:'codex/1'}:{}});
       if(method==='config/read')send({id,result:{layers:[{name:{type:'sessionFlags'},config:launch},...layers]}});
       if(method==='permissionProfile/list')send({id,result:{data:[]}});
+      if(method==='model/list'||method==='account/read')send({id,result:{}});
       if(method==='thread/start'||method==='thread/resume'){
         fs.appendFileSync(process.env.HOME+'/threads',JSON.stringify({...params,launch})+'\n');
         const files=params.config?.permissions?.[params.permissions]?.filesystem;
         write=(files?.[':workspace_roots']['.']||params.sandbox).endsWith('write');
         assert.equal(params.approvalPolicy==='on-request',write);
-        send({id,result:{thread:{id:threadId},activePermissionProfile:files?{id:params.permissions}:null}});
+        const taken=files&&!fs.existsSync(process.env.HOME+'/refuses-profiles');
+        send({id,result:{thread:{id:threadId},activePermissionProfile:taken?{id:params.permissions}:null}});
       }
       if(method==='turn/start'){
         if(!write)return finish(JSON.stringify(await read({send,threadId})));
@@ -705,6 +708,32 @@ test('Codex commands cannot open secret files or host records, and a room can sw
     assert.equal(filesystem[join(root,'.env.example')],undefined);
   }
   assert.deepEqual([...new Set(threads.map(thread=>thread.config.web_search))],[undefined,'disabled']);
+});
+
+test('the run environment does not say that files are hidden while Codex refuses to hide them', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,async()=>({message:'완료'}),passed,[]);
+  const {classic:api}=await f.start();
+  const path='rooms/'+(await newRoom(api,f.projects[0].root)).id;
+  const shown=async()=>{
+    const {agents,checks}=await api(path+'/preflight');
+    const {secretFiles,detail}=agents.find(agent=>agent.id==='codex');
+    assert.equal(/열지 못합니다/u.test(detail),secretFiles==='hidden',detail);
+    assert.equal(checks.some(check=>check.kind==='codex'),secretFiles==='visible');
+    return secretFiles;
+  };
+  assert.equal(await shown(),'unknown');
+  await api('connections?details=yes&agent=codex&refresh=yes');
+  assert.equal(await shown(),'hidden');
+  const refuses=join(f.home,'refuses-profiles');
+  for(const state of ['visible','hidden']){
+    if(state==='visible')writeFileSync(refuses,'');else rmSync(refuses);
+    const {runId}=await post(api,path+'/message',{mode:'discuss',text:'@코덱 확인해줘'},202);
+    const ended=await follow(api,path,runId,()=>assert.fail('No card expected'));
+    assert.equal(ended.run.status,'done',ended.run.error);
+    const told=ended.messages.at(-1).trace?.some(row=>row.label==='비밀 파일을 숨기지 못함')??false;
+    assert.deepEqual([await shown(),told],[state,state==='visible']);
+  }
 });
 
 // What Codex makes of its layers. A setting of the thread takes the place of the

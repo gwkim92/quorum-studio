@@ -4,13 +4,17 @@ use super::{Link, Options, Result, sandbox};
 use serde_json::{Map, Value, json};
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::Duration,
 };
 use tokio::time::timeout;
 
-pub(crate) const SHOWS_SECRETS: &str =
-    "이 Codex 버전은 .env 같은 비밀 파일을 숨기지 못합니다. Codex를 업데이트하세요.";
-const TOO_LARGE: &str = "파일이 너무 많아 깊은 폴더까지 확인하지 못했습니다. 그 안의 .env 같은 파일은 Codex가 열 수 있습니다. 더 작은 폴더를 프로젝트로 쓰면 모두 숨깁니다.";
+/// Codex has not taken over the profile of the last turn. The settings of an
+/// administrator can prevent it although the program knows profiles.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) const SHOWS_SECRETS: &str = "설치된 Codex로는 .env 같은 비밀 파일을 숨길 수 없습니다. Codex를 업데이트하거나 이 컴퓨터의 Codex 관리 설정을 확인하세요.";
+pub(crate) const TOO_LARGE: &str = "프로젝트에 파일이 너무 많아 깊은 폴더까지 확인하지 못했습니다. 그 안의 .env 같은 파일은 Codex가 열 수 있습니다. 더 작은 폴더를 프로젝트로 쓰면 모두 숨깁니다.";
 const NO_CARDS: &str = "이 컴퓨터의 Codex 관리 설정에 따라 승인 요청을 Codex가 대신 처리합니다. 사용자 확인 없이 권한이 넓어지지 않도록 이번 실행에서는 추가 권한을 요청하지 않습니다.";
 const FINER_REQUESTS: &str = "명령에 네트워크나 다른 폴더가 필요하면 sandbox_permissions를 with_additional_permissions로 정하고 additional_permissions에 필요한 항목만 적어 요청하세요. require_escalated로 허용받은 명령도 네트워크와 숨긴 파일은 사용할 수 없습니다.";
 
@@ -27,6 +31,11 @@ const HARMLESS: [&str; 8] = [
 ];
 // The name of one feature leaves the others as the launch options set them.
 const FINER: &str = "features.exec_permission_approvals";
+
+/// Whether the last turn could open the files that the host wanted to hide.
+pub(crate) fn hiding_was_refused() -> bool {
+    REFUSED.load(Relaxed)
+}
 
 fn changes_server(name: &str) -> String {
     format!(
@@ -313,6 +322,7 @@ impl Link {
             roots: scope.roots.clone(),
             project: self.registered.clone(),
             codex_home: codex_home.map_or_else(|| home.join(".codex"), Into::into),
+            tmpdir: std::env::var_os("TMPDIR").map(PathBuf::from),
             home,
             private,
             own: scope.own.clone(),
@@ -360,7 +370,9 @@ impl Link {
         }
         match started {
             Ok((id, reply)) => {
-                if !scope.hides_with(&reply) {
+                let hides = scope.hides_with(&reply);
+                REFUSED.store(!hides, Relaxed);
+                if !hides {
                     self.show_files(scope);
                 }
                 Ok((id, reply))
@@ -369,7 +381,9 @@ impl Link {
             Err("PROVIDER_ERROR") => {
                 self.options.failure.clear();
                 self.show_files(scope);
-                self.codex_thread(scope.apply(params)).await
+                let started = self.codex_thread(scope.apply(params)).await?;
+                REFUSED.store(true, Relaxed);
+                Ok(started)
             }
             Err(code) => Err(code),
         }
@@ -521,7 +535,7 @@ esac; done"#,
                 assert_eq!(sent(&requests, "thread/start").len(), starts);
                 assert_eq!(sent(&requests, "turn/start")[0]["sandboxPolicy"], policy);
                 let trace = gate.test_step()["trace"].to_string();
-                assert!(trace.contains("Codex를 업데이트하세요."), "{trace}");
+                assert!(trace.contains(SHOWS_SECRETS), "{trace}");
             }
         }
     }

@@ -3,24 +3,37 @@
 //! sandbox. A program sees that a hidden file exists but cannot open it.
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     path::{Path, PathBuf},
 };
 
 /// Usual names of files with secrets. A pattern cannot make an exception, so
 /// examples and templates are left out by naming only the others.
-const SECRET_NAMES: [&str; 10] = [
+const SECRET_NAMES: [&str; 23] = [
     ".env",
     ".envrc",
-    ".env.local",
+    ".env.*.local",
+    ".env.backup",
+    ".env.ci",
     ".env.dev",
     ".env.development",
-    ".env.test",
-    ".env.staging",
+    ".env.keys",
+    ".env.live",
+    ".env.local",
+    ".env.old",
+    ".env.preview",
+    ".env.private",
     ".env.prod",
     ".env.production",
-    ".env.*.local",
+    ".env.qa",
+    ".env.secret",
+    ".env.secrets",
+    ".env.stage",
+    ".env.staging",
+    ".env.test",
+    ".env.testing",
+    ".env.uat",
 ];
 const NPM_LOGIN: &str = ".npmrc";
 /// Keys and logins of other programs, below the home folder. The settings of
@@ -64,6 +77,8 @@ const SIBLINGS: usize = 4;
 const PATTERNS: bool = cfg!(target_os = "macos");
 /// Characters that Codex reads as a pattern in every path of a rule.
 const PATTERN_CHARS: [char; 6] = ['*', '?', '[', ']', '{', '}'];
+/// With a longer pattern the sandbox of macOS starts no command at all.
+const PATTERN_BYTES: usize = 900;
 
 /// A file that programs read secrets from. Shared examples are not secret.
 pub(crate) fn is_secret_file(name: &str) -> bool {
@@ -107,6 +122,8 @@ pub(super) struct Turn {
     /// Folders in which this host keeps its records.
     pub private: Vec<PathBuf>,
     pub codex_home: PathBuf,
+    /// Where the environment puts temporary files.
+    pub tmpdir: Option<PathBuf>,
     /// The `sandbox_workspace_write` table of the user.
     pub own: Value,
 }
@@ -116,94 +133,99 @@ impl Turn {
     /// wins over a wider one, and a denied pattern over both. The second value
     /// tells that a folder was too large to find every secret file in it.
     pub(super) fn filesystem(&self) -> (Value, bool) {
-        let mut rules = self.allowed();
-        let mut uses_yarn = false;
-        let mut may_miss = false;
-        for root in &self.roots {
-            let found = look_through(root);
-            uses_yarn |= found.yarn;
-            may_miss |= found.cut_short;
-            deny(&mut rules, grouped(found.secrets));
+        let found = look_through(&self.roots);
+        // One pattern for every folder would keep a writing turn from removing
+        // or renaming any of them, and it would hide a Python environment.
+        let everywhere = PATTERNS && !self.write && !found.folder;
+        let mut rules = self.allowed(everywhere);
+        if PATTERNS && !everywhere {
+            deny(&mut rules, self.elsewhere());
         }
-        deny(&mut rules, self.outside());
+        deny(&mut rules, grouped(found.secrets));
         for folder in &self.private {
             deny(&mut rules, self.beside(folder));
         }
         self.keep_codex_home(&mut rules);
-        // Yarn also stops when it cannot open the settings of npm.
         let logins = CREDENTIALS
             .iter()
-            .filter(|name| !(uses_yarn && **name == NPM_LOGIN))
+            .filter(|name| !(found.yarn && **name == NPM_LOGIN))
             .map(|name| self.home.join(name));
         let own = CODEX_LOGINS.iter().map(|name| self.codex_home.join(name));
         for path in logins.chain(own).filter(|path| path.exists()) {
             deny(&mut rules, both_ends(path).map(literal));
         }
-        // A read-only turn also hides the usual names in every folder.
-        (Value::Object(rules), may_miss && (self.write || !PATTERNS))
+        (Value::Object(rules), found.cut_short && !everywhere)
     }
 
-    fn allowed(&self) -> Map<String, Value> {
+    fn allowed(&self, everywhere: bool) -> Map<String, Value> {
         let mut rules = Map::new();
-        if self.write || !PATTERNS {
-            rules.insert(":root".into(), json!("read"));
+        if everywhere {
+            let names = format!("**/{}", secret_names());
+            rules.insert("/".into(), json!({".":"read",names.as_str():"deny"}));
         } else {
-            let mut everywhere = Map::from_iter([(".".to_owned(), json!("read"))]);
-            deny(
-                &mut everywhere,
-                self.names().map(|name| format!("**/{name}")),
-            );
-            rules.insert("/".into(), Value::Object(everywhere));
+            rules.insert(":root".into(), json!("read"));
         }
         let mut project = Map::from_iter(PROTECTED.map(|name| (name.to_owned(), json!("read"))));
         project.insert(".".into(), json!(if self.write { "write" } else { "read" }));
         rules.insert(":workspace_roots".into(), Value::Object(project));
-        if self.write {
-            for (key, excluded) in [
-                (":tmpdir", "exclude_tmpdir_env_var"),
-                (":slash_tmp", "exclude_slash_tmp"),
-            ] {
-                if self.own[excluded] != true {
-                    rules.insert(key.into(), json!("write"));
-                }
-            }
+        for (name, _) in self.temporary() {
+            rules.insert(name.into(), json!("write"));
         }
         rules
     }
 
-    /// A Python environment is a folder that may have such a name.
-    fn names(&self) -> impl Iterator<Item = &'static str> {
-        SECRET_NAMES
-            .into_iter()
-            .filter(|name| !self.roots.iter().any(|root| root.join(name).is_dir()))
+    /// The temporary folders in which commands may write, as Codex names them.
+    fn temporary(&self) -> impl Iterator<Item = (&'static str, Option<PathBuf>)> {
+        [
+            (":tmpdir", "exclude_tmpdir_env_var", self.tmpdir.clone()),
+            (":slash_tmp", "exclude_slash_tmp", Some("/tmp".into())),
+        ]
+        .into_iter()
+        .filter(|(_, excluded, _)| self.write && self.own[excluded] != true)
+        .map(|(name, _, folder)| (name, folder))
     }
 
-    /// Secret files outside the folders of a writing turn. A pattern also
-    /// forbids renaming every folder that could hold such a file, and build
-    /// tools rename folders all the time, so none may reach into them.
-    fn outside(&self) -> Vec<String> {
-        if !self.write || !PATTERNS {
-            return Vec::new();
-        }
-        let copied = self.roots.iter().all(|root| *root != self.project);
-        let mut folders = Vec::new();
-        for place in self.roots.iter().chain(copied.then_some(&self.project)) {
-            if self.private.iter().any(|folder| place.starts_with(folder)) {
+    /// Patterns for the usual names beside every folder on the way to the
+    /// project, and for the project itself if the turn has a private copy.
+    /// They reach into no folder of the turn. In a writing turn they end at the
+    /// top of the other folders: nothing that could hold a file of a pattern
+    /// can be removed or renamed, and what the user allows there has to work.
+    fn elsewhere(&self) -> Vec<String> {
+        let names = secret_names();
+        let below = if self.write { "" } else { "/**" };
+        let copied = self.write && !self.roots.contains(&self.project);
+        let places = self.roots.iter().chain(copied.then_some(&self.project));
+        let places: Vec<_> = places.map(|place| real(place)).collect();
+        let temporary = self.temporary().filter_map(|(_, folder)| folder);
+        let writable: Vec<_> = temporary.map(|folder| real(&folder)).collect();
+        let way: BTreeSet<_> = places.iter().flat_map(|p| p.ancestors().skip(1)).collect();
+        let mut patterns = Vec::new();
+        for folder in way {
+            let mut open = places.iter().chain(&writable);
+            if open.any(|place| folder.starts_with(place)) {
                 continue;
             }
-            let above = place.ancestors().skip(1).take(2);
-            folders.extend(
-                above
-                    .filter(|folder| folder.parent().is_some())
-                    .filter(|folder| !self.roots.iter().any(|root| folder.starts_with(root)))
-                    .map(|folder| format!("{}/*", literal(folder))),
-            );
+            let at = plain(folder.to_string_lossy().trim_end_matches('/'));
+            let next = places.iter().filter_map(|place| {
+                let rest = place.strip_prefix(folder).ok()?;
+                Some(rest.iter().next()?.to_string_lossy().to_lowercase())
+            });
+            let next: Vec<_> = next.collect();
+            let starts: BTreeSet<_> = folders_in(folder)
+                .filter(|name| !next.contains(&name.to_lowercase()))
+                .filter_map(|name| apart(&name, &next))
+                .collect();
+            let taken = translated(&format!("{at}/{{}}{below}/{names}"));
+            let others = lists(starts, PATTERN_BYTES.saturating_sub(taken));
+            patterns.push(format!("{at}/{names}"));
+            patterns.extend(others.map(|list| format!("{at}/{{{list}}}{below}/{names}")));
         }
-        folders.extend(copied.then(|| format!("{}/**", literal(&self.project))));
-        folders
-            .iter()
-            .flat_map(|folder| self.names().map(move |name| format!("{folder}/{name}")))
-            .collect()
+        if copied {
+            let project = real(&self.project);
+            patterns.push(format!("{}/**/{names}", plain(&project.to_string_lossy())));
+        }
+        patterns.retain(|pattern| translated(pattern) <= PATTERN_BYTES);
+        patterns
     }
 
     /// Hide a private folder. If a working copy lies inside it, hide what lies
@@ -222,7 +244,8 @@ impl Turn {
             .filter(|folder| !folder.ends_with("worktrees"))
             .flat_map(|folder| {
                 let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-                let records = PATTERNS.then(|| format!("{}/*.json", literal(folder)));
+                let records =
+                    PATTERNS.then(|| format!("{}/*.json", plain(&folder.to_string_lossy())));
                 entries
                     .map(|entry| entry.path())
                     .filter(|path| !root.starts_with(path))
@@ -250,10 +273,90 @@ fn deny(rules: &mut Map<String, Value>, paths: impl IntoIterator<Item = String>)
     }
 }
 
-/// A path to deny. The mark for any one character stands for the characters
-/// of a pattern. Codex blocks the whole folder if they are escaped.
+/// All usual names in one pattern.
+fn secret_names() -> String {
+    format!("{{{}}}", SECRET_NAMES.join(","))
+}
+
+/// A path to deny.
 fn literal(path: impl AsRef<Path>) -> String {
-    path.as_ref().to_string_lossy().replace(PATTERN_CHARS, "?")
+    let path = path.as_ref().to_string_lossy();
+    if path.contains(PATTERN_CHARS) {
+        plain(&path)
+    } else {
+        path.into_owned()
+    }
+}
+
+/// Text that stands for itself in a pattern. Codex cannot pass on every
+/// character, and it blocks the whole folder if one is escaped. The mark for
+/// any one character takes the place of all that are not known to work.
+fn plain(text: &str) -> String {
+    let stays = |c: char| !c.is_ascii() || c.is_ascii_alphanumeric() || " ._-+=@~/".contains(c);
+    text.chars()
+        .map(|c| if stays(c) { c } else { '?' })
+        .collect()
+}
+
+/// The length of a pattern once it is a regular expression.
+fn translated(pattern: &str) -> usize {
+    let length = |c: char| match c {
+        '*' | '?' => 5,
+        _ if c.is_alphanumeric() => c.len_utf8(),
+        _ => 2,
+    };
+    pattern.chars().map(length).sum()
+}
+
+/// The shortest start of a name that leads away from the names on the way, as
+/// a pattern. A few of them stand for any number of folders.
+fn apart(name: &str, way: &[String]) -> Option<String> {
+    let ends = name.char_indices().map(|(at, c)| at + c.len_utf8());
+    let starts = ends.map(|end| plain(&name[..end]) + "*");
+    starts
+        .chain([plain(name)])
+        .find(|start| !way.iter().any(|other| begins(other, start)))
+}
+
+/// Whether a name on the way has such a start. macOS ignores the letter case.
+fn begins(name: &str, start: &str) -> bool {
+    let mut letters = name.chars();
+    for mark in start.chars() {
+        match (mark, letters.next()) {
+            ('*', _) => return true,
+            (_, None) => return false,
+            ('?', _) => (),
+            (mark, Some(letter)) if mark.to_lowercase().eq(letter.to_lowercase()) => (),
+            _ => return false,
+        }
+    }
+    letters.next().is_none()
+}
+
+/// The starts as lists that each leave a pattern short enough.
+fn lists(starts: BTreeSet<String>, room: usize) -> impl Iterator<Item = String> {
+    let mut lists: Vec<String> = Vec::new();
+    for start in starts {
+        match lists.last_mut() {
+            Some(list) if translated(list) + translated(&start) + 2 <= room => {
+                list.push(',');
+                list.push_str(&start);
+            }
+            _ => lists.push(start),
+        }
+    }
+    lists.into_iter()
+}
+
+fn folders_in(folder: &Path) -> impl Iterator<Item = String> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+}
+
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
 /// The sandbox compares real paths, so a link needs a rule for its target too.
@@ -266,36 +369,66 @@ fn both_ends(path: PathBuf) -> impl Iterator<Item = PathBuf> {
 #[derive(Default)]
 struct Found {
     secrets: Vec<PathBuf>,
+    /// A folder has the name of a secret file, as a Python environment may.
+    folder: bool,
+    /// Yarn stops when it cannot open the settings of npm.
     yarn: bool,
     cut_short: bool,
 }
 
-/// Look level by level, so that the usual places are found first. Installed
-/// packages hold no secrets of the user.
-fn look_through(root: &Path) -> Found {
+fn look_through(roots: &[PathBuf]) -> Found {
     let mut found = Found::default();
-    let mut folders = VecDeque::from([root.to_owned()]);
-    let mut left = SCANNED;
-    while let Some(folder) = folders.pop_front() {
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-            let Some(next) = left.checked_sub(1) else {
-                found.cut_short = true;
-                return found;
-            };
-            left = next;
-            let name = entry.file_name();
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                if name != ".git" && name != "node_modules" {
-                    folders.push_back(entry.path());
+    for root in roots {
+        found.add(root);
+    }
+    found
+}
+
+impl Found {
+    /// Look level by level, so that the usual places are found first. Installed
+    /// packages hold no secrets of the user.
+    fn add(&mut self, root: &Path) {
+        let mut folders = VecDeque::from([root.to_owned()]);
+        let mut left = SCANNED;
+        while let Some(folder) = folders.pop_front() {
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                let Some(next) = left.checked_sub(1) else {
+                    self.cut_short = true;
+                    return;
+                };
+                left = next;
+                let name = entry.file_name();
+                let secret = is_secret_file(&name.to_string_lossy());
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    self.folder |= secret;
+                    if name != ".git" && name != "node_modules" {
+                        folders.push_back(entry.path());
+                    }
+                } else if secret {
+                    self.secrets.extend(both_ends(entry.path()));
+                } else if name == "yarn.lock" {
+                    self.yarn = true;
                 }
-            } else if is_secret_file(&name.to_string_lossy()) {
-                found.secrets.extend(both_ends(entry.path()));
-            } else if name == "yarn.lock" {
-                found.yarn = true;
             }
         }
     }
-    found
+}
+
+/// What stays open in these folders of a turn although it can be secret.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LeftOpen {
+    /// Files such as .env in deep folders of a large project.
+    pub deep: bool,
+    /// The login for npm in the home folder of the user.
+    pub npm_login: bool,
+}
+
+pub(crate) fn left_open(roots: &[PathBuf], home: &Path) -> LeftOpen {
+    let found = look_through(roots);
+    LeftOpen {
+        deep: found.cut_short,
+        npm_login: found.yarn && home.join(NPM_LOGIN).exists(),
+    }
 }
 
 fn grouped(files: Vec<PathBuf>) -> Vec<String> {
@@ -309,7 +442,8 @@ fn grouped(files: Vec<PathBuf>) -> Vec<String> {
         .into_iter()
         .flat_map(|(key, files)| match key {
             (Some(above), Some(name)) if PATTERNS && files.len() >= SIBLINGS => {
-                vec![format!("{}/*/{}", literal(above), literal(name))]
+                let (above, name) = (above.to_string_lossy(), name.to_string_lossy());
+                vec![format!("{}/*/{}", plain(&above), plain(&name))]
             }
             _ => files.iter().map(literal).collect(),
         })
@@ -349,12 +483,77 @@ mod tests {
                 home: self.root.clone(),
                 private: vec![self.root.join("data")],
                 codex_home: self.root.join(".codex"),
-                own: Value::Null,
+                tmpdir: None,
+                own: json!({"exclude_slash_tmp":true}),
             }
         }
         fn at(&self, path: &str) -> String {
             self.root.join(path).to_string_lossy().into_owned()
         }
+        /// The files that a command can open under these rules.
+        fn open<'a>(&self, rules: &Value, files: &[&'a str]) -> Vec<&'a str> {
+            let everywhere = rules["/"].as_object().into_iter().flatten();
+            let everywhere = everywhere.map(|(name, access)| (format!("/{name}"), access));
+            let rules = rules.as_object().unwrap().iter();
+            let rules = rules.map(|(name, access)| (name.clone(), access));
+            let denied = everywhere
+                .chain(rules)
+                .filter(|(_, access)| **access == "deny");
+            let denied: Vec<_> = denied.flat_map(|(rule, _)| spelled(&rule)).collect();
+            let hidden = |file: &Path| denied.iter().any(|rule| covers(rule, file));
+            let files = files.iter().copied();
+            files
+                .filter(|file| !self.root.join(file).ancestors().any(hidden))
+                .collect()
+        }
+    }
+
+    /// A pattern with a list, as one pattern for each of its entries.
+    fn spelled(rule: &str) -> Vec<String> {
+        let Some((before, rest)) = rule.split_once('{') else {
+            return vec![rule.to_owned()];
+        };
+        let (list, behind) = rest.split_once('}').unwrap();
+        let one = |entry| spelled(&format!("{before}{entry}{behind}"));
+        list.split(',').flat_map(one).collect()
+    }
+
+    fn covers(rule: &str, path: &Path) -> bool {
+        fn folders(rule: &[&str], path: &[&str]) -> bool {
+            match (rule, path) {
+                ([], []) => true,
+                (["**", rest @ ..], _) => {
+                    folders(rest, path) || !path.is_empty() && folders(rule, &path[1..])
+                }
+                ([mark, rest @ ..], [name, others @ ..]) => {
+                    letters(mark, name) && folders(rest, others)
+                }
+                _ => false,
+            }
+        }
+        fn letters(mark: &str, name: &str) -> bool {
+            let (mut marks, mut names) = (mark.chars(), name.chars());
+            match (marks.next(), names.next()) {
+                (None, None) => true,
+                (Some('*'), first) => {
+                    letters(marks.as_str(), name)
+                        || first.is_some() && letters(mark, names.as_str())
+                }
+                (Some(mark), Some(name)) => {
+                    let same = mark == '?' || mark.to_lowercase().eq(name.to_lowercase());
+                    same && letters(marks.as_str(), names.as_str())
+                }
+                _ => false,
+            }
+        }
+        let path = path.to_string_lossy();
+        let split = |text: &'_ str| text.split('/').map(str::to_owned).collect::<Vec<_>>();
+        let (rule, path) = (split(rule), split(&path));
+        let (rule, path): (Vec<_>, Vec<_>) = (
+            rule.iter().map(String::as_str).collect(),
+            path.iter().map(String::as_str).collect(),
+        );
+        folders(&rule, &path)
     }
 
     #[test]
@@ -411,10 +610,93 @@ mod tests {
                 .into_iter()
                 .any(|path| path.starts_with(&inside) && path.contains('*'))
         );
-        assert_eq!(
-            rules[home.at("code/*/.env")] == "deny",
-            cfg!(target_os = "macos")
-        );
+        // Nor may one hide what the turn itself creates.
+        let created = ["code/app/.env.local", "code/app/api/.env"];
+        assert_eq!(home.open(&rules, &created), created);
+    }
+
+    #[test]
+    fn the_usual_names_in_other_folders_are_hidden_as_far_as_a_turn_allows() {
+        let beside = [
+            ".hermes/.env",
+            "code/.env",
+            "code/.env.production",
+            "code/ap/.env",
+            "code/App 2/.env.qa",
+            "code/lib/.env",
+            "code/(lib) [2]/.env.my.local",
+            "\u{d55c}\u{ae00}/.envrc",
+        ];
+        let deeper = [
+            "code/lib/server/.env",
+            "work/client/api/.env",
+            "work/client/api/.env.staging",
+        ];
+        let usable = [
+            "code/lib/.env.example",
+            "code/lib/.env.production.example",
+            "code/lib/main.rs",
+            "code/app/main.rs",
+        ];
+        let home = Home::new(&[&beside[..], &deeper[..], &usable[..]].concat());
+        // A Python environment may have the name of a secret file.
+        for environment in [
+            "",
+            "code/app/.env/bin/python",
+            "code/app/api/.env/bin/python",
+        ] {
+            if !environment.is_empty() {
+                home.file(environment);
+            }
+            for write in [true, false] {
+                let (rules, may_miss) = home.turn(write, "code/app").filesystem();
+                assert!(!may_miss);
+                let seen = |files: &[&'static str]| home.open(&rules, files);
+                assert_eq!(seen(&usable), usable);
+                assert_eq!(seen(&beside).is_empty(), PATTERNS, "{:?}", seen(&beside));
+                assert_eq!(seen(&deeper).is_empty(), PATTERNS && !write);
+                if !environment.is_empty() {
+                    assert_eq!(seen(&[environment]), [environment]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_beside_the_way_is_named_by_its_first_letters() {
+        let way = ["app".to_owned(), "quorum-r4".to_owned()];
+        for (name, start) in [
+            ("lib", Some("l*")),
+            ("Apple", Some("Appl*")),
+            ("ap", Some("ap")),
+            ("quorum", Some("quorum")),
+            ("quorum-r41", Some("quorum-r41*")),
+            ("\u{ac00}", Some("\u{ac00}*")),
+            ("[slug]", Some("?s*")),
+            // Nothing tells this one apart from the project itself.
+            ("(p)", None),
+        ] {
+            assert_eq!(apart(name, &way).as_deref(), start, "{name}");
+        }
+        let starts: BTreeSet<_> = (0..300).map(|i| format!("folder-{i}*")).collect();
+        let lists: Vec<_> = lists(starts, 200).collect();
+        assert!(lists.len() > 1 && lists.iter().all(|list| translated(list) <= 200));
+        assert_eq!(lists.join(",").split(',').count(), 300);
+    }
+
+    #[test]
+    fn no_pattern_reaches_into_a_folder_for_temporary_files() {
+        let home = Home::new(&["tmp/app/a", "tmp/other/.env"]);
+        let mut turn = home.turn(true, "tmp/app");
+        let hides = |turn: &Turn| {
+            home.open(&turn.filesystem().0, &["tmp/other/.env"])
+                .is_empty()
+        };
+        assert_eq!(hides(&turn), PATTERNS);
+        turn.tmpdir = Some(home.root.join("tmp"));
+        assert!(!hides(&turn));
+        turn.own = json!({"exclude_slash_tmp":true,"exclude_tmpdir_env_var":true});
+        assert_eq!(hides(&turn), PATTERNS);
     }
 
     #[test]
@@ -423,10 +705,12 @@ mod tests {
         let (rules, _) = home.turn(false, "code/app").filesystem();
         assert!(!rules.to_string().contains("write"));
         assert_eq!(rules[home.at("code/app/.env.stage")], "deny");
-        if cfg!(target_os = "macos") {
+        if PATTERNS {
             assert_eq!(rules["/"]["."], "read");
-            assert_eq!(rules["/"]["**/.env"], "deny");
         }
+        // Also one that somebody else puts there during the turn.
+        let created = ["code/app/web/.env.local"];
+        assert_eq!(home.open(&rules, &created).is_empty(), PATTERNS);
     }
 
     #[test]
@@ -442,6 +726,7 @@ mod tests {
             "data/projects/key/worktrees/one/.env",
             "data/projects/key/worktrees/two/file",
             "code/app/deep/.env",
+            "code/lib/.env",
         ]);
         let mut turn = home.turn(true, copy);
         turn.codex_home = home.root.join("data/profiles/a");
@@ -459,14 +744,17 @@ mod tests {
             assert!(rules[home.at(open)].is_null(), "{open}");
         }
         assert_eq!(rules[home.at("data/profiles/a")], "read");
-        if cfg!(target_os = "macos") {
-            for hidden in ["data/*.json", "data/projects/key/*.json"] {
-                assert_eq!(rules[home.at(hidden)], "deny", "{hidden}");
-            }
-            assert_eq!(rules[home.at("code/app/**/.env")], "deny");
-        } else {
-            assert_eq!(rules[home.at("data/host.json")], "deny");
-        }
+        let secret = [
+            "data/host.json",
+            "data/projects/key/native-rooms.json",
+            "data/projects/other/native-rooms.json",
+        ];
+        assert!(home.open(&rules, &secret).is_empty());
+        // The project of the copy belongs to the turn.
+        let original = ["code/app/.env", "code/app/deep/.env", "code/lib/.env"];
+        assert_eq!(home.open(&rules, &original).is_empty(), PATTERNS);
+        let other_copy = ["data/projects/key/worktrees/two/file"];
+        assert_eq!(home.open(&rules, &other_copy), other_copy);
     }
 
     #[test]
@@ -502,6 +790,8 @@ mod tests {
         // A read-only turn also has a pattern for every folder.
         let (_, may_miss) = home.turn(false, "code/app").filesystem();
         assert_eq!(may_miss, !PATTERNS);
+        let roots = [home.root.join("code/app")];
+        assert!(left_open(&roots, &home.root).deep);
     }
 
     #[test]
@@ -521,21 +811,27 @@ mod tests {
     fn a_temporary_folder_that_the_user_closed_stays_closed() {
         let home = Home::new(&["code/app/a"]);
         let mut turn = home.turn(true, "code/app");
-        turn.own = json!({"exclude_slash_tmp":true});
-        let (rules, _) = turn.filesystem();
-        assert_eq!(rules[":tmpdir"], "write");
-        assert!(rules[":slash_tmp"].is_null());
+        for closed in [false, true] {
+            turn.own = json!({"exclude_slash_tmp":closed});
+            let (rules, _) = turn.filesystem();
+            assert_eq!(rules[":tmpdir"], "write");
+            assert_eq!(rules[":slash_tmp"].is_null(), closed);
+        }
     }
 
     #[test]
     fn a_yarn_project_keeps_the_npm_settings_that_yarn_needs() {
         let home = Home::new(&[".npmrc", "code/app/a"]);
         let settings = home.at(".npmrc");
+        let roots = [home.root.join("code/app")];
         let (rules, _) = home.turn(true, "code/app").filesystem();
         assert_eq!(rules[&settings], "deny");
+        assert_eq!(left_open(&roots, &home.root), LeftOpen::default());
         home.file("code/app/web/yarn.lock");
         let (rules, _) = home.turn(true, "code/app").filesystem();
         assert!(rules[&settings].is_null());
+        assert!(left_open(&roots, &home.root).npm_login);
+        assert!(!left_open(&roots, &home.root.join("code")).npm_login);
     }
 
     #[test]
@@ -546,17 +842,6 @@ mod tests {
         }
         for path in ["/x/.env.example".into(), home.join("code")] {
             assert!(!is_hidden(&path), "{path:?}");
-        }
-    }
-
-    #[test]
-    fn a_python_environment_named_like_a_secret_stays_readable() {
-        let home = Home::new(&["code/app/.env/bin/python"]);
-        for write in [true, false] {
-            let (rules, _) = home.turn(write, "code/app").filesystem();
-            assert!(rules[home.at("code/app/.env")].is_null());
-            assert!(rules[home.at("code/*/.env")].is_null());
-            assert!(rules["/"]["**/.env"].is_null());
         }
     }
 }

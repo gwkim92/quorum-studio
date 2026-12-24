@@ -14,13 +14,13 @@ use crate::{
     Result,
     studio::classic::integrations::{Extra, Refusal},
 };
-pub(crate) use codex_scope::SHOWS_SECRETS;
+pub(crate) use codex_scope::{SHOWS_SECRETS, TOO_LARGE, hiding_was_refused};
 pub(crate) use failure::{Failure, legacy_anti_notice};
 use quorum_process::child::{
     self,
     family::{Family, MARK},
 };
-pub(crate) use sandbox::{is_hidden, is_secret_file};
+pub(crate) use sandbox::{LeftOpen, is_hidden, is_secret_file, left_open};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,

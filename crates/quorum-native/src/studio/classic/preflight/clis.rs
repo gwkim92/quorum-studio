@@ -5,14 +5,25 @@ use super::super::{
     integrations::claude_settings::{self, State},
     project_read,
 };
-use crate::agent::SHOWS_SECRETS;
+use crate::agent::{LeftOpen, SHOWS_SECRETS, TOO_LARGE, hiding_was_refused, left_open};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const NAMED: usize = 3;
+/// As much as holds for every turn: a file that comes up later stays open to
+/// one that writes, and so do the deeper folders of other projects.
+const CODEX_HIDES: &str = "Codex의 명령으로는 이 프로젝트에 이미 있는 .env 파일과 ~/.ssh, ~/.aws 같은 로그인 정보를 열지 못합니다.";
+const OTHER_PROJECTS: &str = if cfg!(target_os = "macos") {
+    "다른 프로젝트의 .env 파일은 일부만 숨기므로 Codex가 열 수도 있습니다."
+} else {
+    "다른 프로젝트의 .env 파일은 숨기지 않으므로 Codex가 열 수 있습니다."
+};
+const NPM_LOGIN: &str = "Yarn이 읽어야 해서 ~/.npmrc는 숨기지 않습니다. 여기에 저장한 npm 로그인은 Codex가 읽을 수 있습니다.";
 
 pub(super) struct Clis {
     pub(super) codex_hides: Option<bool>,
+    /// What Codex can still open in this project, if that is known.
+    pub(super) left_open: Option<LeftOpen>,
     /// MCP servers in Codex's own settings and in those of the project.
     pub(super) codex_servers: Vec<String>,
     pub(super) claude_settings: State,
@@ -21,22 +32,28 @@ pub(super) struct Clis {
 impl Clis {
     pub(super) async fn look(
         project: PathBuf,
+        related: Vec<PathBuf>,
         records: Option<PathBuf>,
         accounts: &crate::accounts::Accounts,
     ) -> Self {
+        let roots: Vec<_> = std::iter::once(project.clone()).chain(related).collect();
         let read = project_read(move || {
             let settings = claude_settings::state(&project, records.as_deref());
             Ok((settings, project_servers(&project)))
         });
-        let (claude_settings, mut codex_servers) =
-            read.await.unwrap_or((State::Unreadable, Vec::new()));
+        // A large project takes longer than its settings.
+        let open = project_read(move || Ok(left_open(&roots, &crate::tools::home()?)));
+        let (read, open) = tokio::join!(read, open);
+        let (claude_settings, mut codex_servers) = read.unwrap_or((State::Unreadable, Vec::new()));
         let codex = accounts::codex_traits(accounts);
         let own = codex["ownServers"].as_array().into_iter().flatten();
         codex_servers.extend(own.filter_map(Value::as_str).map(str::to_owned));
         codex_servers.sort();
         codex_servers.dedup();
+        let hides = codex["hidesSecrets"].as_bool();
         Self {
-            codex_hides: codex["hidesSecrets"].as_bool(),
+            codex_hides: hides.map(|can| can && !hiding_was_refused()),
+            left_open: open.ok(),
             codex_servers,
             claude_settings,
         }
@@ -51,10 +68,10 @@ impl Clis {
             return;
         }
         let agent = agent.to_owned();
-        let (state, sentence) = secret_files(&agent, access, self.codex_hides);
+        let (state, sentence) = self.secret_files(&agent, access);
         let mut sentences = vec![row["detail"].as_str().unwrap_or_default().to_owned()];
-        sentences.push(sentence.to_owned());
-        if state == "hidden" {
+        sentences.push(sentence);
+        if matches!(state, "hidden" | "partly") {
             let by_hand = full_by_hand && access == "workspace";
             sentences.extend(exception(by_hand, row["testShell"] == true).map(str::to_owned));
         }
@@ -74,6 +91,28 @@ impl Clis {
             _ => (),
         }
         row["detail"] = json!(sentences.join(" "));
+    }
+
+    /// Whether an agent can open files such as .env, as a state and a sentence.
+    fn secret_files(&self, agent: &str, access: &str) -> (&'static str, String) {
+        let (state, sentence) = match (agent, access, self.codex_hides, self.left_open) {
+            ("anti", ..) => (
+                "unsupported",
+                "Antigravity에는 .env 같은 비밀 파일을 숨기는 설정을 적용하지 못합니다.",
+            ),
+            (_, "host", ..) => ("visible", ".env 같은 비밀 파일도 읽을 수 있습니다."),
+            ("claude", ..) => (
+                "hidden",
+                "읽기와 검색 도구로는 .env 같은 비밀 파일을 열지 못합니다.",
+            ),
+            (_, _, Some(false), _) => ("visible", SHOWS_SECRETS),
+            (_, _, Some(true), Some(open)) => return hidden_by_codex(open),
+            _ => (
+                "unknown",
+                "설치된 Codex가 .env 같은 비밀 파일을 숨길 수 있는지 아직 확인하지 못했습니다.",
+            ),
+        };
+        (state, sentence.to_owned())
     }
 
     fn servers_left_out(&self) -> Option<String> {
@@ -115,32 +154,20 @@ impl Clis {
     }
 }
 
-/// Whether an agent can open files such as .env, as a state and a sentence.
-fn secret_files(
-    agent: &str,
-    access: &str,
-    codex_hides: Option<bool>,
-) -> (&'static str, &'static str) {
-    match (agent, access, codex_hides) {
-        ("anti", ..) => (
-            "unsupported",
-            "Antigravity에는 .env 같은 비밀 파일을 숨기는 설정을 적용하지 못합니다.",
-        ),
-        (_, "host", _) => ("visible", ".env 같은 비밀 파일도 읽을 수 있습니다."),
-        ("claude", ..) => (
-            "hidden",
-            "읽기와 검색 도구로는 .env 같은 비밀 파일을 열지 못합니다.",
-        ),
-        (_, _, Some(true)) => (
-            "hidden",
-            "Codex의 명령으로는 .env, SSH 키, 클라우드 로그인 같은 비밀 파일을 열지 못합니다.",
-        ),
-        (_, _, Some(false)) => ("visible", SHOWS_SECRETS),
-        _ => (
-            "unknown",
-            "설치된 Codex가 .env 같은 비밀 파일을 숨길 수 있는지 아직 확인하지 못했습니다.",
-        ),
-    }
+/// The profile of Codex, as a state and as sentences.
+fn hidden_by_codex(open: LeftOpen) -> (&'static str, String) {
+    let exceptions = [
+        open.deep.then_some(TOO_LARGE),
+        open.npm_login.then_some(NPM_LOGIN),
+    ];
+    let exceptions: Vec<_> = exceptions.into_iter().flatten().collect();
+    let state = if exceptions.is_empty() {
+        "hidden"
+    } else {
+        "partly"
+    };
+    let sentences = [&[CODEX_HIDES, OTHER_PROJECTS], &exceptions[..]].concat();
+    (state, sentences.join(" "))
 }
 
 /// The rules hold for the agent's own tools and commands. Code of the project
@@ -194,6 +221,7 @@ mod tests {
     fn clis() -> Clis {
         Clis {
             codex_hides: Some(true),
+            left_open: Some(LeftOpen::default()),
             codex_servers: Vec::new(),
             claude_settings: State::Unused,
         }
@@ -276,6 +304,54 @@ mod tests {
             row(&clis(), "codex", "workspace", off, false)["webSearch"],
             false
         );
+    }
+
+    #[test]
+    fn the_run_environment_names_what_codex_can_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, home) = (dir.path().join("app"), dir.path().join("home"));
+        for path in [&project, &home] {
+            std::fs::create_dir(path).unwrap();
+        }
+        std::fs::write(home.join(".npmrc"), "x").unwrap();
+        let roots = [project.clone()];
+        let shown = |access: &str, tests: bool| {
+            let clis = Clis {
+                left_open: Some(left_open(&roots, &home)),
+                ..clis()
+            };
+            let room = json!({"allowTestShell":tests});
+            let row = row(&clis, "codex", access, room, false);
+            let detail = row["detail"].as_str().unwrap().to_owned();
+            (row["secretFiles"].clone(), detail)
+        };
+        for access in ["workspace", "readOnly"] {
+            let (state, detail) = shown(access, false);
+            assert_eq!(state, "hidden");
+            // Nothing is promised for a later file or for every other project.
+            assert!(detail.contains("이미 있는 .env 파일"), "{detail}");
+            assert!(detail.contains("다른 프로젝트의 .env 파일은"), "{detail}");
+            assert!(!detail.contains("~/.npmrc"), "{detail}");
+        }
+        std::fs::write(project.join("yarn.lock"), "").unwrap();
+        let (state, detail) = shown("workspace", true);
+        assert_eq!(state, "partly");
+        assert!(detail.contains("~/.npmrc는 숨기지 않습니다"), "{detail}");
+        assert!(detail.contains("허용한 테스트·빌드는 예외"), "{detail}");
+        // More files than a turn looks at in a test.
+        for i in 0..1_000 {
+            std::fs::write(project.join(i.to_string()), "").unwrap();
+        }
+        let (state, detail) = shown("workspace", false);
+        assert_eq!(state, "partly");
+        assert!(detail.contains(TOO_LARGE), "{detail}");
+
+        let clis = Clis {
+            left_open: None,
+            ..clis()
+        };
+        let row = row(&clis, "codex", "workspace", json!({}), false);
+        assert_eq!(row["secretFiles"], "unknown");
     }
 
     #[test]
