@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     source,
-    studio::{classic::integrations, dispatch::facts::MISSING},
+    studio::{classic::integrations, dispatch::facts::MISSING, kept},
 };
 use std::path::Path;
 
@@ -174,6 +174,7 @@ pub(super) fn verdict(room: &Value, n: &Value) -> Option<Verdict> {
     } else {
         match status {
             "done" => finished(room, n),
+            "stopped" if stopped_before_landing(n) => unmerged(code(n)),
             "stopped" => match n["error"].as_str() {
                 Some(code @ ("INTERRUPTED" | "SAVE_FAILED")) => {
                     failure("interrupted", &Value::Null, code)
@@ -237,10 +238,7 @@ fn proven(n: &Value) -> Verdict {
 
 fn unfinished(room: &Value, n: &Value) -> Verdict {
     let code = code(n);
-    if n["isolated"] == true
-        && (all_done(n) || n["accepted"].is_object())
-        && code != "REVIEW_BLOCKED"
-    {
+    if only_landing_left(n) && code != "REVIEW_BLOCKED" {
         return unmerged(code);
     }
     if failures::blocked(n) {
@@ -271,6 +269,17 @@ fn failure(state: &'static str, step: &Value, code: &str) -> Verdict {
     }
 }
 
+// The steps are done, or the user took the private copy as it was.
+fn only_landing_left(n: &Value) -> bool {
+    n["isolated"] == true && (all_done(n) || n["accepted"].is_object())
+}
+
+/// Stop or the end of the app came when only the way into the project was
+/// left. Its result still waits in the copy.
+pub(super) fn stopped_before_landing(n: &Value) -> bool {
+    n["status"] == "stopped" && only_landing_left(n) && kept::unfinished(n) && !gone(n)
+}
+
 // The reviewed result is kept in its own copy until the project takes it.
 fn unmerged(code: &str) -> Verdict {
     let state = if code == MISSING {
@@ -278,7 +287,16 @@ fn unmerged(code: &str) -> Verdict {
     } else {
         "merge_pending"
     };
-    failure(state, &Value::Null, code)
+    let verdict = failure(state, &Value::Null, code);
+    if !matches!(code, "STOPPED" | "INTERRUPTED") {
+        return verdict;
+    }
+    // The cause alone sounds as if the work were not finished.
+    let said = "작업은 마쳤지만 결과를 아직 프로젝트에 반영하지 않았습니다.";
+    Verdict {
+        detail: Some(said.into()),
+        ..verdict
+    }
 }
 
 fn held(room: &Value, n: &Value) -> Verdict {

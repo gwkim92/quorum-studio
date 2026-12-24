@@ -225,7 +225,18 @@ impl Lab {
     /// The real dispatcher carries out the current run. Nothing in it may be
     /// left for an agent.
     pub(super) fn drive(&self) -> Value {
-        let (stop, rx) = tokio::sync::watch::channel(false);
+        self.dispatch(false)
+    }
+
+    /// The current run ends before it goes on: the user has pressed stop, or
+    /// the host is about to exit.
+    pub(super) fn cut_off(&self, by_user: bool) -> Value {
+        self.edit(|room, _| room["nativeRun"]["stopping"] = json!(by_user));
+        self.dispatch(true)
+    }
+
+    fn dispatch(&self, ends: bool) -> Value {
+        let (stop, rx) = tokio::sync::watch::channel(ends);
         self.with(|s| {
             s.active.insert("r".into(), crate::studio::Live::new(stop));
         });

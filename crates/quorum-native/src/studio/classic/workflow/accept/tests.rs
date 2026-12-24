@@ -392,6 +392,114 @@ async fn an_accepted_copy_needs_no_review_for_a_second_try() {
     assert_eq!(text(&lab, "cart.js"), "of the run\n");
 }
 
+/// The private copy has passed its review and waits for its turn in the
+/// project. Returns where the copy is.
+fn reviewed(lab: &Lab) -> std::path::PathBuf {
+    let copy = apart(lab);
+    lab.edit(|room, _| {
+        room["tasks"][0]["workflowId"] = json!(BATCH);
+        let run = &mut room["nativeRun"];
+        run["batch"] = json!(BATCH);
+        run["worktree"]["reviewTree"] = run["facts"]["state"]["tree"].clone();
+        run["requirements"][0]["stepIds"] = json!(["edit"]);
+        let review = &mut run["steps"][1];
+        review["status"] = json!("done");
+        review["error"] = Value::Null;
+        review["reviewAccepted"] = json!(true);
+        review["requirementChecks"] = json!([{"id":"r1","status":"passed"}]);
+        // No CLI has this name, so none can start.
+        review["agent"] = json!("nobody");
+    });
+    copy
+}
+
+/// The run was on its way into the project when it was cut off.
+fn cut_off_on_the_way(lab: &Lab, by_user: bool) {
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["status"] = json!("running");
+        run["stage"] = json!("mergeWait");
+        run["error"] = Value::Null;
+    });
+    let run = lab.cut_off(by_user);
+    let code = ["INTERRUPTED", "STOPPED"][usize::from(by_user)];
+    assert_eq!(
+        (&run["status"], &run["error"]),
+        (&json!("stopped"), &json!(code))
+    );
+}
+
+#[tokio::test]
+async fn a_finished_copy_that_was_cut_off_still_gets_into_the_project() {
+    for (by_user, cause) in [(true, "stopped_user"), (false, "interrupted")] {
+        for ready in [reviewed, stuck] {
+            let lab = Lab::new();
+            ready(&lab);
+            cut_off_on_the_way(&lab, by_user);
+            let outcome = result(&lab);
+            assert_eq!(
+                (&outcome["state"], &outcome["cause"]),
+                (&json!("merge_pending"), &json!(cause))
+            );
+            let detail = outcome["detail"].as_str().unwrap_or_default();
+            assert!(
+                detail.contains("아직 프로젝트에 반영하지 않았습니다"),
+                "{detail}"
+            );
+            let shown = ["merge_retry", "view_changes", "keep_copy", "discard_copy"];
+            assert_eq!(lab.actions(), shown);
+            assert_eq!(outcome["actions"][0]["primary"], true);
+            assert_eq!(lab.view()["state"], "merge_pending");
+            lab.on_copy("worktree-remerge").await.unwrap();
+            let run = lab.drive();
+            assert_eq!(run["status"], "done", "{run}");
+            assert_eq!(text(&lab, "cart.js"), "of the run\n");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cut_off_merge_is_told_as_finished_work() {
+    for (by_user, said) in [
+        (true, "요청을 중단했습니다."),
+        (
+            false,
+            "작업은 마쳤지만 앱이 다시 시작되면서 결과를 프로젝트에 반영하지 못했습니다. 다시 반영하세요.",
+        ),
+    ] {
+        let lab = Lab::new();
+        reviewed(&lab);
+        cut_off_on_the_way(&lab, by_user);
+        let room = lab.room();
+        let row = room["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(row["text"], said);
+        assert_eq!(row["failure"]["kind"], "stopped");
+        // Whoever stopped it knows about it already.
+        assert!(!needs_review(&room));
+    }
+}
+
+#[tokio::test]
+async fn a_copy_with_work_left_or_without_its_folder_is_not_ready_for_the_project() {
+    let lab = Lab::new();
+    apart(&lab);
+    lab.edit(|room, _| {
+        room["nativeRun"]["status"] = json!("running");
+        room["nativeRun"]["steps"][1]["status"] = json!("running");
+    });
+    lab.cut_off(true);
+    assert_eq!(result(&lab)["state"], "stopped");
+    assert_eq!(lab.actions()[0], "resume");
+
+    let lab = Lab::new();
+    let copy = reviewed(&lab);
+    cut_off_on_the_way(&lab, false);
+    std::fs::rename(&copy, copy.with_extension("aside")).unwrap();
+    lab.show();
+    assert_eq!(result(&lab)["state"], "interrupted");
+    assert_eq!(lab.actions(), ["view_changes", "keep_copy", "discard_copy"]);
+}
+
 #[tokio::test]
 async fn a_copy_that_was_changed_since_the_click_is_not_the_accepted_one() {
     let lab = Lab::new();

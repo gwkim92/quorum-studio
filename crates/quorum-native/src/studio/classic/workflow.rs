@@ -226,13 +226,14 @@ pub(super) fn end_state<'a>(room: &Value, n: &'a Value) -> Option<&'a str> {
 }
 
 /// The work exists, but it is not proven, not right, or not merged or
-/// committed yet.
+/// committed yet. A run that was stopped is no news for the user.
 pub(super) fn needs_review(room: &Value) -> bool {
     let n = &room["nativeRun"];
-    outcome::verdict(room, n).is_some_and(|v| {
-        matches!(v.state, "unverified" | "needs_fix" | "merge_pending")
-            || v.state == "blocked" && n["status"] == "done"
-    })
+    n["status"] != "stopped"
+        && outcome::verdict(room, n).is_some_and(|v| {
+            matches!(v.state, "unverified" | "needs_fix" | "merge_pending")
+                || v.state == "blocked" && n["status"] == "done"
+        })
 }
 
 fn project_run(room: &Value, n: &Value) -> Value {
@@ -2390,7 +2391,12 @@ pub(crate) fn explain(
 ) -> (&'static str, &'static str, &'static str) {
     let cause = outcome::step_cause(room, n, code);
     let (kind, hint) = failures::details(code, st);
-    let text = failures::review_result(code, cause).unwrap_or(hint);
+    let landing = outcome::stopped_before_landing(n)
+        .then(|| failures::landing_result(code))
+        .flatten();
+    let text = landing
+        .or_else(|| failures::review_result(code, cause))
+        .unwrap_or(hint);
     (kind, cause, text)
 }
 
