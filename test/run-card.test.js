@@ -295,11 +295,11 @@ test('원격 접속에서는 Mac에서만 되는 동작을 빼고, 무엇을 Mac
   assert.deepEqual(says(kept, { current: false }), [['변경 보기'], ''], '빠진 것이 없으면 말도 없다');
 });
 
-test('원격 접속에서도 커밋과 파일을 골라 되돌리기는 두고, 실행 전체 되돌리기와 되돌리기 취소는 Mac에서 하게 한다', () => {
+test('원격 접속에서도 커밋과 파일을 골라 되돌리기, 되돌리기 취소는 두고, 실행 전체 되돌리기는 Mac에서 하게 한다', () => {
   const done = outcome({ files, actions: [{ id: 'view_changes' }, { id: 'commit' }, { id: 'undo' }] });
   const says = extra => { const model = runCard(run({ outcome: done, ...extra }), { current: true, remote: true }); return [labels(model), model.next]; };
   assert.deepEqual(says({ undo: { files: 2, undone: 0 } }), [['변경 보기', '커밋', '되돌리기'], '']);
-  assert.deepEqual(says({ undo: { files: 1, undone: 1 } }), [['변경 보기', '커밋', '되돌리기'], '되돌리기 취소는 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(says({ undo: { files: 1, undone: 1 } }), [['변경 보기', '커밋', '되돌리기', '되돌리기 취소'], '']);
   assert.deepEqual(says({}), [['변경 보기', '커밋'], '되돌리기는 Mac에서 할 수 있습니다.'], '파일별 기록이 없으면 실행 전체를 되돌린다');
   const old = runCard({ id: 'old', status: 'done', checkpoint: { id: 'c' }, changes: { kind: 'git', files: [{ path: 'a.js', after: ' M' }] } }, { current: true, remote: true, actions: [{ id: 'view_changes' }, { id: 'undo' }] });
   assert.deepEqual([labels(old), old.next], [['변경 보기'], '되돌리기는 Mac에서 할 수 있습니다.'], '결과를 보내지 않는 호스트');

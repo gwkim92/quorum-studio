@@ -145,7 +145,7 @@ function hostActions(outcome, enable) {
 
 // 짝지은 기기의 요청으로는 할 수 없는 동작입니다. 눌러도 Mac에 묻지 않고 거절됩니다.
 // 되돌리기는 파일별 기록(run.undo)이 없으면 실행 전체를 되돌리므로 그때만 뺍니다.
-const macOnly = new Set(['allow_tests_retry', 'enable_retry', 'settle', 'merge_retry', 'restore_copy', 'keep_copy', 'discard_copy', 'redo']);
+const macOnly = new Set(['allow_tests_retry', 'enable_retry', 'settle', 'merge_retry', 'restore_copy', 'keep_copy', 'discard_copy']);
 // 원격 접속(remote)에서 누를 수 있는 동작(list)과, 뺀 일을 Mac에서 할 수 있다고 알리는 문장(macText)으로 나눕니다.
 export function reachable(actions, run, remote) {
   const closed = ({ id }) => remote && (macOnly.has(id) || id === 'undo' && !run.undo);

@@ -52,7 +52,7 @@ import {
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, discardWarning, macWorkText, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
+import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { createRunCards, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
@@ -4149,16 +4149,14 @@ async function fileDiff(run, path) {
 }
 
 // 파일 하나를 되돌리는 버튼입니다. 무엇으로 돌아가는지 이름에 적고, 보이는 내용과 같은 기록이 있을 때만 냅니다.
-// 되돌리기 취소는 원격 접속에서 할 수 없으므로 거기서는 버튼 대신 안내(diffNote)를 둡니다.
 function fileRestore(run, result) {
-  if (!result.runId || result.changedSince || running() || sending || (studioPage && result.undone)) return undefined;
+  if (!result.runId || result.changedSince || running() || sending) return undefined;
   return result.undone ? { label: '되돌리기 취소', title: '이 파일을 이 실행의 결과로 다시 바꿉니다.' }
     : { label: '이 실행 전으로 되돌리기', title: '이 파일만 이 실행이 바꾸기 전 내용으로 되돌립니다.', undo: true };
 }
 
 function diffNote(run, result) {
   if (result.runId && result.changedSince) return `${result.undone ? '되돌린' : '실행이 끝난'} 뒤 다시 바뀐 파일이라 여기서 되돌릴 수 없습니다.`;
-  if (result.runId && result.undone && studioPage) return macWorkText(['redo']);
   if (run && !result.runId && result.kind !== 'missing') return '마지막 커밋과 비교한 내용입니다. 이 실행 전에 바꾼 내용도 함께 보일 수 있습니다.';
   return '';
 }

@@ -249,7 +249,7 @@ test('원격 접속의 변경 목록에도 Mac에서만 되는 버튼을 두지 
   };
   const run = { id: 'a', lineageId: 'a', status: 'done', checkpoint: { id: 'c' } };
   assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 0 } }), [false, ['되돌리기'], '']);
-  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 1 } }), [false, ['되돌리기'], '되돌리기 취소는 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 1 } }), [false, ['되돌리기', '되돌리기 취소'], '']);
   assert.deepEqual(panel(run), [false, [], '되돌리기는 Mac에서 할 수 있습니다.'], '실행 전체를 되돌리는 호스트');
   const saved = [{ id: 'w', runId: 'a', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy' }] }];
   assert.deepEqual(panel({ id: 'a', status: 'error', copy: 'kept', worktree: '/data/a' }, saved), [false, [], '반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
@@ -620,16 +620,19 @@ test('실행의 변경 내용은 그 실행의 기록에서 읽고, 되돌리기
   assert.equal(drawn().restore, undefined, '실행하는 동안에는 파일을 건드리지 않는다');
 });
 
-test('원격 접속에서 되돌린 파일을 열면 되돌리기 취소 대신 Mac에서 할 수 있다고 적는다', async t => {
+// 파일을 골라 되돌리는 요청과 그것을 취소하는 요청은 Mac에서 한 번 물은 뒤 받아들입니다.
+test('원격 접속에서도 파일 하나를 되돌리고 같은 자리에서 취소한다', async t => {
   let undone = false;
-  const { context, els, drawn } = diffApp(t, roomOf({ run: work() }), () => ({ path: 'src/cart.js', kind: 'diff', content: '+1', runId: 'a', undone, changedSince: false }));
+  const { context, calls, els, drawn } = diffApp(t, roomOf({ run: work() }), () => ({ path: 'src/cart.js', kind: 'diff', content: '+1', runId: 'a', undone, changedSince: false }));
   context.studioPage = true;
   const open = () => context.loadFileDiff(work({ undo: { files: 1, undone: 0 } }), 'src/cart.js', els.viewerEl, els.listEl);
   await open();
   assert.deepEqual([drawn().restore?.label, drawn().note], ['이 실행 전으로 되돌리기', '']);
   undone = true;
   await open();
-  assert.deepEqual([drawn().restore, drawn().note], [undefined, '되돌리기 취소는 Mac에서 할 수 있습니다.']);
+  assert.deepEqual([drawn().restore?.label, drawn().note], ['되돌리기 취소', '']);
+  await drawn().onRestore('src/cart.js');
+  assert.deepEqual(plain(calls.find(call => call[0] === 'restore')), ['restore', ['src/cart.js'], true]);
 });
 
 test('기록과 다른 내용을 보일 때는 되돌리기 버튼 없이 무엇과 비교했는지 적는다', async t => {
