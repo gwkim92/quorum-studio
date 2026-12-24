@@ -662,7 +662,7 @@ test('펼쳐 둔 변경 내용은 상태가 다시 와도 그대로이고, 되�
 test('Git 상태를 읽지 못하면 한 번 더 읽고, 그래도 안 되면 마지막 상태를 남긴다', async t => {
   let failures = 1;
   const known = { isGit: true, branch: 'main' };
-  const context = { room: { id: 'r', workspace: '/tmp/shop' }, gitInfo: known, gitRevision: 0, readGitInfo: (read, last) => readGitInfo(read, last, { pause: 1 }), projectMcpUi: { refresh() {} }, render() {}, route: id => '/api/rooms/' + id,
+  const context = { window: {}, room: { id: 'r', workspace: '/tmp/shop' }, gitInfo: known, gitRevision: 0, readGitInfo: (read, last) => readGitInfo(read, last, { pause: 1 }), projectMcpUi: { refresh() {} }, render() {}, route: id => '/api/rooms/' + id,
     api: async () => { if (failures-- > 0) throw Error('일시 오류'); return { isGit: true, branch: 'next' }; } };
   runInNewContext(part('async function fetchGitInfo(', 'async function selectRoom('), context);
   await context.fetchGitInfo('r');
@@ -671,6 +671,17 @@ test('Git 상태를 읽지 못하면 한 번 더 읽고, 그래도 안 되면 �
   failures = 2;
   await context.fetchGitInfo('r');
   assert.deepEqual(context.gitInfo, { ...known, unread: true });
+});
+
+// 목록을 바로 갈아 끼우면 본 표시가 사라지고, 그사이 끝난 세션의 소식도 나오지 않습니다.
+test('프로젝트를 옮기거나 세션을 복원한 뒤 다시 읽은 목록도 같은 규칙을 거친다', async () => {
+  const next = [{ id: 'r', workspace: '/tmp/shop' }], calls = [];
+  const context = { room: next[0], rooms: [], api: async () => next, byId: (items, id) => items.find(item => item.id === id),
+    replaceRooms(list) { context.rooms = list; calls.push('list'); }, renderRooms: () => calls.push('drawn past the rule'),
+    renderComposer: () => calls.push('composer'), selectRoom: () => calls.push('select'), openNextRoom: () => calls.push('next') };
+  runInNewContext(part('async function reloadSessions(', '// 열려 있던 세션이 없어지면'), context);
+  await context.reloadSessions();
+  assert.deepEqual(calls, ['list', 'composer']);
 });
 
 // ── 실행 중 화면 ──

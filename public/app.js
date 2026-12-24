@@ -5226,8 +5226,7 @@ async function fetchGitInfo(id) {
 async function reloadSessions() {
   const next = await api('/api/rooms').catch(() => null);
   if (!Array.isArray(next)) return;
-  rooms = next;
-  renderRooms();
+  replaceRooms(next);
   if (room && !byId(rooms, room.id)) await openNextRoom();
   else if (room && byId(rooms, room.id).workspace !== room.workspace) await selectRoom(room.id);
   else renderComposer();
