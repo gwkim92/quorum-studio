@@ -1281,13 +1281,21 @@ test('질문 뒤에 남은 실패도 그 카드에서 뺄 수 있고, 뺀 뒤에
   const work = { id: 'a', lineageId: 'a', status: 'error', outcome };
   const answer = { id: 'b', lineageId: 'b', status: 'done', outcome: { ...outcome, state: 'answered', cause: null, actions: [] } };
   const open = roomOf({ history: [work], run: answer, openRun: work, automations: [{ id: 'j', enabled: true }] });
-  const { context, calls } = appWith(t, open, { reply: () => ({ room: { ...open, acknowledgedOpenRunId: 'a' } }) });
+  let now = open;
+  const { context, calls } = appWith(t, open, { reply: () => ({ room: { ...now, acknowledgedOpenRunId: 'a' } }) });
   context.updateRoomSummary = () => {};
   assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*', 'settle']);
   await context.runCardAct({ id: 'settle' }, 'a', {});
   assert.deepEqual(plain(calls[0]), ['/api/rooms/r/ack-failure', { runId: 'a' }]);
-  assert.deepEqual(plain(calls[1]), ['toast', { title: '확인 필요에서 뺐습니다', body: '계속하려면 결과에서 이어서 진행을 누르세요.' }]);
+  assert.deepEqual(plain(calls[1]), ['toast', { title: '확인 필요에서 뺐습니다', body: '계속하려면 결과에서 ‘이어서 진행’ 버튼을 누르세요.' }]);
   assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*']);
+  assert.equal(context.runCardModels().get('a').boxed, false, '뺀 결과는 다른 결과처럼 보인다');
+  // 이어갈 버튼이 없는 결과를 뺄 때는 없는 버튼을 누르라고 하지 않습니다.
+  const plainWork = { ...work, outcome: { ...outcome, actions: [] } };
+  context.room = now = { ...open, history: [plainWork], openRun: plainWork };
+  calls.length = 0;
+  await context.runCardAct({ id: 'settle' }, 'a', {});
+  assert.equal(calls.find(([path]) => path === 'toast')[1].body, '계속하려면 요청을 다시 보내세요.');
 });
 
 // G05: 알림은 아무도 켜지 않으면 없는 것과 같습니다. 켜는 것은 늘 사용자의 누름이어야 합니다.
@@ -1462,7 +1470,7 @@ test('명령에만 여는 접근은 서버가 따로 보낸 값으로 명령 밖
   assert.deepEqual([label(long), label(long.slice(0, 1))], ['이 명령에만 허용 · 8개', '이 명령에만 허용'], '굴려야 보이는 것이 있는지 안다');
 });
 
-// '완료 · 미확인'이 상단 바, 결과 카드, 입력창 위에 한꺼번에 세 번 적혀 있었습니다.
+// '완료 · 검증 안 됨'이 상단 바, 결과 카드, 입력창 위에 한꺼번에 세 번 적혀 있었습니다.
 test('실행의 상태는 결과 카드가 말하고, 그 카드가 보이지 않을 때만 입력창 위에 카드로 가는 단추를 둔다', async t => {
   const document = installDom(t);
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -1493,12 +1501,12 @@ test('실행의 상태는 결과 카드가 말하고, 그 카드가 보이지 �
   assert.equal(draw(), '', '카드가 보이면 되풀이하지 않는다');
   assert.equal(line.textContent, '');
   place = box(720, 820);
-  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3결과 보기');
+  assert.equal(draw(), '완료 · 검증 안 됨 · 끝낸 작업 2/3결과 보기');
   assert.equal(jump.querySelector('.us-status-icon').getAttribute('data-icon'), states.RUN_STATES.unverified.icon);
   await context.showStatePlace();
   assert.deepEqual([moves, document.activeElement], [[[card, 'center']], card], '누르면 카드로 가고 초점도 옮긴다');
   place = box(680, 1080);
-  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3결과 보기', '가장자리만 걸친 카드에서는 상태를 읽을 수 없다');
+  assert.equal(draw(), '완료 · 검증 안 됨 · 끝낸 작업 2/3결과 보기', '가장자리만 걸친 카드에서는 상태를 읽을 수 없다');
   place = box(620, 1020);
   assert.equal(draw(), '', '카드의 첫 줄이 보이면 상태도 보인다');
   place = box(680, 1080);

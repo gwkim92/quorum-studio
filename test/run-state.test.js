@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, RUN_STATES, isOpen, isSettled, isUnread, needsLook, needsUser, runStateKey, sessionSide, sessionStateKey, stageText, stateInfo } from '../public/run-state.js';
+import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, RUN_STATES, isOpen, isSettled, isUnread, needsLook, needsUser, renamed, runStateKey, sessionSide, sessionStateKey, stageText, stateInfo } from '../public/run-state.js';
 
 test('실행 단계 값은 화면에 영어로 나오지 않는다', () => {
   assert.equal(stageText('work'), '작업 중');
@@ -106,12 +106,26 @@ test('읽지 않은 세션은 표시를 시작한 뒤에 끝났고 아직 열지
   assert.equal(isUnread({ status: 'done', seen: false, updatedAt: after }, null), false);
 });
 
+test('검증하지 못한 결과를 부르는 말은 한곳에서 정하고, 호스트가 적어 둔 예전 기록도 그 말로 보인다', () => {
+  const { word, short } = RUN_STATES.unverified;
+  assert.deepEqual([word, short], ['완료 · 검증 안 됨', '검증 안 됨']);
+  assert.equal(sessionSide({ state: 'unverified', status: 'done', attention: 'verify', name: '정산' }).text, short, '좁은 목록의 말');
+  assert.equal(renamed('구현 완료 · 미확인'), '구현 완료 · ' + short);
+  assert.equal(renamed('미확인 · 결과를 확인하지 못했습니다.'), short + ' · 결과를 확인하지 못했습니다.');
+  for (const text of ['미확인된 값이 있습니다', '모델 미확인', '구현 완료', '']) assert.equal(renamed(text), text);
+  assert.equal(renamed(undefined), '');
+  // 호스트는 화면의 파일을 읽지 못하므로 같은 말을 따로 갖고 있습니다.
+  const host = readFileSync(new URL('../crates/quorum-native/src/studio/classic/rooms.rs', import.meta.url), 'utf8');
+  assert.equal(host.match(/const UNCHECKED: &str = "([^"]*)";/u)?.[1], short);
+});
+
 test('기다리는 세션의 줄은 시각 대신 까닭을 말하고 시각은 도움말로 간다', () => {
   for (const row of openRows) {
     const side = sessionSide({ ...row, name: '정산', seen: true }, { time: '3시간' });
-    assert.equal(side.text, stateInfo(row.state).word);
-    assert.equal(side.title, `정산 · ${side.text} · 3시간`);
-    assert.equal(side.tone, stateInfo(row.state).tone);
+    const { word, short = word, tone } = stateInfo(row.state);
+    assert.equal(side.text, short);
+    assert.equal(side.title, `정산 · ${word} · 3시간`);
+    assert.equal(side.tone, tone);
   }
   const done = { state: 'done', status: 'done', name: '정산' };
   assert.deepEqual(sessionSide(done, { time: '3시간' }), { text: '3시간', title: '정산 · 완료', tone: 'quiet' });

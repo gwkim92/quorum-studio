@@ -32,6 +32,11 @@ const AGENTS: [&str; 3] = ["anti", "claude", "codex"];
 const LOCAL_PERMISSIONS: [&str; 3] = ["allowTestShell", "fullAccess", "computerUse"];
 const CLI_PERMISSIONS: [&str; 2] = ["allowTestShell", "fullAccess"];
 const INVALID: &str = "INVALID_INPUT";
+/// What the page calls finished work that no check has confirmed: the short
+/// word of `unverified` in public/run-state.js. Records keep it as text; the
+/// ones from before it was renamed say UNCHECKED_BEFORE.
+const UNCHECKED: &str = "검증 안 됨";
+const UNCHECKED_BEFORE: &str = "미확인";
 
 // Only the host's initial, empty general workspace calls this. No opening or
 // listing operation should seed a room or rewrite an imported conversation.
@@ -866,7 +871,7 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     let mut out = json!({"id":r["id"],"name":r["name"],"workspace":path,"demo":r["demo"]==true,
         "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
         "pendingPlan":pending_plan(r),"attention":attention,"state":state,"seen":seen,"settled":settled,
-        "updatedAt":at,"requestedAt":requested_at(r),"ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
+        "createdAt":r["createdAt"].as_str(),"updatedAt":at,"requestedAt":requested_at(r),"ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
     if open.is_object() {
         out["openRun"] = open;
     }
@@ -1638,6 +1643,7 @@ pub(crate) fn finish_memory(r: &mut Value) {
         .map(str::to_owned)
         .unwrap_or_else(now);
     let path = r["workspace"].as_str().unwrap_or_default().to_owned();
+    let unchecked = format!("구현 완료 · {UNCHECKED}");
     let mut observations = vec![];
     if !path.is_empty() {
         let mut record = json!({"workflowId":current["workflowId"],"workspace":path,"at":at,
@@ -1683,7 +1689,7 @@ pub(crate) fn finish_memory(r: &mut Value) {
                     if verified {
                         "검증 통과"
                     } else if current["outcome"]["state"] == "unverified" {
-                        "구현 완료 · 미확인"
+                        unchecked.as_str()
                     } else {
                         "구현 완료"
                     },
@@ -1721,7 +1727,9 @@ pub(crate) fn finish_memory(r: &mut Value) {
                 let matches = row["workspace"] == path
                     && row["kind"] == kind
                     && row["title"] == title
-                    && row["detail"] == detail;
+                    && row["detail"]
+                        .as_str()
+                        .is_some_and(|d| d.replace(UNCHECKED_BEFORE, UNCHECKED) == detail);
                 if matches {
                     count = row["count"].as_u64().unwrap_or_default().saturating_add(1);
                 }
@@ -3262,6 +3270,10 @@ mod tests {
         // That host keeps an ended run in both places.
         let mut room = json!({"id":"r","name":"R","messages":[],"tasks":[],"run":failed,"history":[earlier,failed]});
         assert_eq!(listed(&room), ("failed".into(), "error".into(), false));
+        // A paired device cannot read the list of projects and orders them by this.
+        assert!(summary(&s, &room)["createdAt"].is_null());
+        room["createdAt"] = json!("2026-01-01T00:00:00Z");
+        assert_eq!(summary(&s, &room)["createdAt"], room["createdAt"]);
         room["seenRunId"] = json!("b");
         assert_eq!(listed(&room), ("failed".into(), "error".into(), true));
         // A run of this host came after it and is not the current one any more.
@@ -3560,11 +3572,23 @@ mod tests {
         assert_eq!(r["handoffs"][0]["check"], "not_run");
         assert_eq!(r["projectJournal"][0]["count"], 1);
         assert!(!r["sessionMemory"].to_string().contains("private-content"));
+        // The same work again, this time unchecked, and a record of it with the old word.
+        r["projectJournal"][0]["detail"] = json!("구현 완료 · 미확인");
+        r["nativeRun"]["id"] = json!("again");
+        r["nativeRun"]["write"] = json!(true);
+        r["nativeRun"]["steps"][0]["role"] = json!("work");
+        r["nativeRun"]["steps"][0]["write"] = json!(true);
+        r["nativeRun"]["proof"] = json!({"status":"unverified"});
+        assert_eq!(run(&r)["outcome"]["state"], "unverified");
+        finish_memory(&mut r);
+        assert_eq!(r["projectJournal"].as_array().unwrap().len(), 1);
+        assert_eq!(r["projectJournal"][0]["detail"], "구현 완료 · 검증 안 됨");
+        assert_eq!(r["projectJournal"][0]["count"], 2);
         r["autoSessionMemory"] = json!(false);
         r["nativeRun"]["id"] = json!("next");
         finish_memory(&mut r);
-        assert_eq!(r["projectJournal"][0]["count"], 1);
-        assert_eq!(r["nativeClassicMemoryRun"], "r");
+        assert_eq!(r["projectJournal"][0]["count"], 2);
+        assert_eq!(r["nativeClassicMemoryRun"], "again");
     }
 
     #[tokio::test]
