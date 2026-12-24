@@ -396,6 +396,11 @@ fn projected(room: &Value, n: &Value, back: &outcome::Undone) -> Value {
             })
             .collect();
         out["changes"] = json!({"kind":"git","files":files,"preexisting":n["preexisting"].as_u64().map_or_else(||json!("미확인"),Value::from)});
+        // A commit takes the whole file, with what was in it before the run.
+        if let Some(before) = n["startFiles"].as_array() {
+            let own = |path: &&Value| path.as_str().is_some_and(|path| seen.contains(path));
+            out["changes"]["earlier"] = json!(before.iter().filter(own).collect::<Vec<_>>());
+        }
     }
     if let Some(path) = own_copy(n) {
         out["worktree"] = json!(path);

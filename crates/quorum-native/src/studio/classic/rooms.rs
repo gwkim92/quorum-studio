@@ -3685,6 +3685,26 @@ mod tests {
     }
 
     #[test]
+    fn a_run_names_its_files_that_had_changes_before_it() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut s = entries[1].app.lock().unwrap();
+        let mut earlier = |start: Value| {
+            s.data["rooms"] = json!([{"id":"r","name":"방","messages":[],"tasks":[],"history":[],
+                "nativeCheckpoints":[{"batch":"b","index":0,"changes":[
+                    {"path":"src/cart.js","kind":"modify"},{"path":"src/coupon.js","kind":"add"}]}],
+                "nativeRun":{"id":"last","classic":true,"batch":"b","status":"done","text":"요청",
+                    "steps":[],"startFiles":start}}]);
+            view(&s, "r").unwrap()["run"]["changes"]["earlier"].clone()
+        };
+        let start = json!(["docs/memo.md", "src/cart.js"]);
+        assert_eq!(earlier(start), json!(["src/cart.js"]));
+        assert_eq!(earlier(json!([])), json!([]));
+        // Nobody looked, or there were too many.
+        assert!(earlier(Value::Null).is_null());
+    }
+
+    #[test]
     fn latest_terminal_run_is_linkable_before_the_next_turn() {
         let (_tmp, p) = fixture();
         let entries = p.entries().unwrap();
