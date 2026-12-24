@@ -4520,10 +4520,12 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
   .mcp-permission-actions > :last-child:nth-child(3) { grid-column: 1 / -1; }
   .mcp-permission-actions button { min-height: var(--touch-h); }
 }
-/* 화면 알림: 상태 줄과 대화 사이에 끼어드는 한 줄입니다. 대화를 아래로 밀 뿐 덮지 않고, 폭과 가장자리는 입력창(.composer-area)과 같습니다. */
-.app-toast { position: relative; z-index: 2; display: flex; flex: none; align-items: flex-start; gap: var(--space-2); width: calc(100% - 48px); max-width: calc(var(--conversation-max, 780px) + 10px - 48px); margin: var(--space-2) auto 0; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--body); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
-/* 바로 아래의 대화가 잘린 글처럼 보이지 않게 흐립니다. */
-.app-toast::after { content: ""; position: absolute; inset: calc(100% + 1px) -1px auto; height: 16px; background: linear-gradient(to bottom, var(--paper), transparent); pointer-events: none; }
+/* 화면 알림: 머리 줄 바로 아래에 떠 있습니다. 자리를 차지하지 않아 나타나고 사라져도 대화가 움직이지 않고, 요약 띠가 쓰는 자리만 덮어
+   대화 끝의 버튼을 가리지 않습니다. 폭과 가장자리는 입력창(.composer-area)과 같습니다. */
+.app-toast-place { position: relative; z-index: 2; flex: none; height: 0; }
+/* 목록이나 패널이 대화를 덮은 동안에는 누를 수 없으므로 그 위로 나오지 않습니다. */
+:is(.show-inspector, .show-rooms) .app-toast-place { visibility: hidden; }
+.app-toast { position: absolute; inset: var(--space-2) 0 auto; display: flex; align-items: flex-start; gap: var(--space-2); width: calc(100% - 48px); max-width: calc(var(--conversation-max, 780px) + 10px - 48px); margin-inline: auto; padding: 5px var(--space-2) 5px var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-md); color: var(--body); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
 .app-toast-icon { margin-block: 6px; }
 .app-toast-body { display: flex; flex: 1; flex-wrap: wrap; gap: 0 var(--space-2); min-width: 0; margin-block: var(--space-1); }
 .app-toast-body strong { color: var(--ink); font-weight: 600; }
@@ -4533,6 +4535,8 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 }
 @media (max-width: 620px) {
   .app-toast { width: calc(100% - 24px); }
+  /* 알림이 두 줄이므로 옮겨 간 메시지가 그 아래에 놓이게 더 비웁니다. */
+  .conversation-stage > .conversation-scroll { scroll-padding-top: 80px; }
 }
 /* 결과 카드: 실행이 끝난 자리에 하나만 둡니다. 테두리는 사용자가 할 일이 남은 카드에만 있습니다. 왼쪽 끝은 답변 본문과 맞춥니다. */
 .run-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); margin-inline-start: 43px; color: var(--body); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }

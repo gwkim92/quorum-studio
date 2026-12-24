@@ -45,6 +45,7 @@ import {
   keepFocus, moveFocus, panelRoom, sessionName, watchPanelPlace,
 } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
+import { pressGuard } from './press-guard.js';
 import { createGitQuickbarController, readGitInfo } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
@@ -59,6 +60,9 @@ import {
 } from './uistacks-ui.js';
 
 const $ = id => document.getElementById(id);
+// 누르는 동안 화면이 바뀌어도 한 손짓은 한 가지 일만 합니다. 다른 처리보다 먼저 보도록 맨 앞에서 겁니다.
+const guard = pressGuard();
+guard.watch();
 // 이 Mac의 화면이 아직 연결되지 않았으면 공용 요청 함수가 401을 받는 순간 연결 창을 엽니다.
 if (!studioPage) createLocalAuthGate();
 // ⌘는 Apple 자판에만 있습니다. 다른 컴퓨터에서는 같은 일을 하는 Ctrl로 적습니다.
@@ -1307,7 +1311,8 @@ function runCardModels() {
   return models;
 }
 
-const runCards = createRunCards({ node, button, act: runCardAct });
+const chatMoved = () => guard.moved($('scroll'), { keep: true });
+const runCards = createRunCards({ node, button, act: runCardAct, moved: chatMoved });
 
 // 화면 안에서 여는 동작입니다. 나머지는 서버가 처리합니다.
 const cardViews = {
@@ -2035,8 +2040,8 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   });
   for (const card of element.querySelectorAll(':scope > .run-card')) {
     if (keepCards.has(card)) continue;
+    chatMoved();
     card.remove();
-    runCards.moved();
   }
   for (const [id, item] of cached) if (!keep.has(id)) item.remove();
   for (const [, group] of cachedGroups) if (!keepGroups.has(group)) group.remove();
@@ -5098,23 +5103,16 @@ let toastAction = null;
 let toastRoom = '';
 // 사용자를 기다리는 다른 세션의 알림이면 그 세션의 id입니다. 열거나 해결될 때까지 닫지 않습니다.
 let toastWaiting = '';
-// 알림은 상태 줄과 대화 사이의 한 줄로 끼어들어 대화를 아래로 밀어냅니다(대화 내용을 덮지 않습니다).
-// 줄이 생기고 없어질 때 대화의 아래쪽(마지막 메시지와 그 버튼)이 제자리에 남도록 스크롤 위치를 같은 만큼 옮깁니다.
-// 높이 차이를 더하지 않고 '맨 아래에서 떨어진 거리'를 지킵니다. 맨 아래에 있을 때는 브라우저가 이미 scrollTop을 줄여 주므로
-// 차이를 더하면 두 번 옮겨집니다.
-function keepChatBottom(change) {
-  const scroll = $('scroll');
-  const fromBottom = scroll ? scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight : 0;
-  change();
-  if (scroll) scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - fromBottom;
-  runCards.moved();
-}
+// 알림은 머리 줄 아래에 떠 있어 대화를 밀지 않습니다. 나타나면 그 자리에 있던 것 대신, 사라지면 그 밑에 있던 것이 눌리므로 그 자리에 바로 이어진 누름은 받지 않습니다.
 function hideAppToast() {
   clearTimeout(toastTimer);
   toastAction = null;
   toastRoom = toastWaiting = '';
   const el = $('app-toast');
-  if (!el.hidden) keepChatBottom(() => { el.hidden = true; });
+  if (el.hidden) return;
+  const under = el.getBoundingClientRect();
+  el.hidden = true;
+  for (const id of ['room-brief', 'scroll']) guard.moved($(id), { under });
 }
 // state는 세션의 상태(run-state.js)이고, 그 밖의 안내는 kind로 그림을 고릅니다. 기다리는 세션의 알림과 답이 필요한 안내(stay)는 스스로 닫히지 않습니다.
 function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'done', title = '', body = '', action = null, from = '', waiting = '', stay = Boolean(waiting) } = {}) {
@@ -5132,7 +5130,8 @@ function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'do
   const act = $('app-toast-view');
   act.hidden = !action;
   if (action) statusText(act, action.label);
-  if (el.hidden) keepChatBottom(() => { el.hidden = false; });
+  el.hidden = false;
+  guard.moved(el);
   if (!stay) toastTimer = setTimeout(hideAppToast, 7500);
 }
 $('app-toast-close').addEventListener('click', hideAppToast);
@@ -5513,8 +5512,10 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
       togglePanel(null);
       closeRoomDialogs();
     }
-    if (switchingRoom) room = selected;
-    else takeRoom(selected);
+    if (switchingRoom) {
+      room = selected;
+      guard.moved($('main'), { keep: true });
+    } else takeRoom(selected);
     if (!selected.demo) {
       const key = projectKeyForRoom(selected);
       if (collapsedProjects.delete(key)) saveCollapsedProjects();
@@ -6822,7 +6823,6 @@ $('skip-to-draft').onclick = () => {
   drawers.close();
   focusDraft();
 };
-runCards.guard($('messages'));
 createMessageKeys({
   list: $('messages'), scroll: $('scroll'),
   leave() { if (!document.querySelector(':popover-open')) focusDraft(); },
@@ -7696,10 +7696,15 @@ $('draft').addEventListener('paste', event => {
 
 for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-form'], ['split-task-draft', 'split-task-form'], ['create-request', 'create-form']]) {
   $(textareaId).addEventListener('keydown', event => {
-    if (textareaId === 'draft' && composerExtras.handleDraftKeydown(event)) return;
+    if (textareaId === 'draft' && composerExtras.handleDraftKeydown(event)) {
+      // 추천에서 고른 Enter가 이어지면 적다 만 글을 보냅니다.
+      if (event.key === 'Enter') guard.moved(event.currentTarget);
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      $(formId).requestSubmit();
+      // 누르고 있는 Enter는 한 번 누른 것입니다.
+      if (!event.repeat) $(formId).requestSubmit();
     }
   });
 }

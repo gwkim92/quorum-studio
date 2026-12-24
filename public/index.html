@@ -161,14 +161,16 @@
         <button class="primary" type="button" id="open-plan">계획으로 이동</button>
       </section>
       <p id="announcer" class="sr-only" role="status"></p>
-      <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden>
-        <div class="app-toast-body">
-          <strong id="app-toast-title"></strong>
-          <span id="app-toast-text"></span>
-        </div>
-        <div class="app-toast-actions">
-          <button type="button" id="app-toast-view" class="quiet-button" hidden>보기</button>
-          <button type="button" id="app-toast-close" class="quiet-button" aria-label="알림 닫기">닫기</button>
+      <div class="app-toast-place">
+        <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden>
+          <div class="app-toast-body">
+            <strong id="app-toast-title"></strong>
+            <span id="app-toast-text"></span>
+          </div>
+          <div class="app-toast-actions">
+            <button type="button" id="app-toast-view" class="quiet-button" hidden>보기</button>
+            <button type="button" id="app-toast-close" class="quiet-button" aria-label="알림 닫기">닫기</button>
+          </div>
         </div>
       </div>
       <!-- 상태 보드: 위로 지나간 마지막 요청을 대화의 맨 위에 한 줄(약 40px)로 겹쳐 보입니다. 나타나거나 펼쳐도 대화 위치를 바꾸지 않습니다. -->

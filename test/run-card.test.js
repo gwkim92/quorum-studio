@@ -634,42 +634,19 @@ test('초점이 있던 동작이 사라지면 다른 동작이 아니라 카드�
   assert.equal(document.activeElement, document.body, '카드 밖의 초점은 건드리지 않는다');
 });
 
-// ‘확인 필요에서 빼기’를 두 번 누르거나 Enter를 누르고 있으면, 그 자리에 온 ‘이어서 진행’이 눌려 실행이 시작됐습니다.
-test('카드나 알림이 바뀐 직후의 누름과 누르고 있는 키는 받지 않는다', async t => {
+// 카드를 놓거나 바꾸거나 되물으면 누르던 자리에 다른 버튼이 옵니다. 화면이 바로 이어진 누름을 막도록 알립니다(press-guard.js).
+test('카드가 놓이거나 바뀌거나 되물을 때마다 화면에 알린다', async t => {
   installDom(t);
-  let time = 0;
+  let moves = 0;
+  const cards = createRunCards({ node, button, act: async () => {}, moved: () => { moves++; } });
+  const model = extra => runCard(run({ outcome: outcome({ state: 'failed', cause: 'timeout', actions: [{ id: 'resume', primary: true }, { id: 'discard_copy' }] }) }), { current: true, ...extra });
+  const count = async change => { const before = moves; await change(); return moves - before; };
   const list = node('div');
   document.body.append(list);
-  const cards = createRunCards({ node, button, act: async () => {}, now: () => time });
-  cards.guard(list);
-  const model = extra => runCard(run({ outcome: outcome({ state: 'failed', cause: 'timeout', actions: [{ id: 'resume', primary: true }, { id: 'discard_copy' }] }) }), { current: true, ...extra });
-  list.append(cards.render(model({ canSettle: true })));
-  const taken = async (event = {}) => {
-    let stopped = 0;
-    await list.dispatch('click', { isTrusted: true, stopPropagation() { stopped += 1; }, ...event });
-    return !stopped;
-  };
-  assert.equal(await taken(), true, '카드가 처음 놓인 것은 옮긴 것이 아니다');
-  time = 1000;
-  cards.render(model());
-  time = 1499;
-  assert.deepEqual([await taken(), await taken({ isTrusted: false })], [false, true], '손이나 키로 누른 것만 막는다');
-  time = 1500;
-  assert.equal(await taken(), true);
-  cards.moved();
-  assert.equal(await taken(), false, '알림이 끼어들거나 빠져도 카드가 움직인다');
-  // 되묻는 줄도 누른 버튼의 자리에 다른 버튼을 둡니다.
-  time = 3000;
-  await press(list.querySelector('.run-card'), 'discard_copy');
-  assert.equal(await taken(), false);
-  const held = async (target, event) => {
-    let kept = true;
-    await list.dispatch('keydown', { target, preventDefault() { kept = false; }, ...event });
-    return kept;
-  };
-  const card = list.querySelector('.run-card');
-  assert.deepEqual([await held(card, { key: 'Enter', repeat: true }), await held(card, { key: ' ', repeat: true })], [false, false]);
-  assert.deepEqual([await held(card, { key: 'Enter' }), await held(card, { key: 'ArrowDown', repeat: true }), await held(list, { key: 'Enter', repeat: true })], [true, true, true]);
+  assert.equal(await count(() => list.append(cards.render(model({ canSettle: true })))), 1, '처음 놓일 때');
+  assert.equal(await count(() => cards.render(model({ canSettle: true }))), 0, '그대로면 알리지 않는다');
+  assert.equal(await count(() => cards.render(model())), 1);
+  assert.equal(await count(() => press(list.querySelector('.run-card'), 'discard_copy')), 1, '되묻는 줄');
 });
 
 test('처리하는 동안에는 되묻는 줄도 열지 않는다', async t => {

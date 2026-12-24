@@ -30,7 +30,7 @@ function appWith(t, room, extra = {}) {
     ...cards, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, calls, studioPage: false, document: globalThis.document,
     agentIds: ['codex', 'claude', 'anti'], sending: false, taskRetrying: false, acceptedRun: undefined, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
     retryable: new Set(['error', 'blocked', 'unverified', 'stopped']),
-    inlinePlanSelection, inlinePlanId: '', inlinePlanDrafts: new Map(),
+    inlinePlanSelection, inlinePlanId: '', inlinePlanDrafts: new Map(), guard: { moved() {} }, $: () => null,
     running: () => ['running', 'stopping'].includes(context.room.run?.status), awaitingRun: () => false,
     taskById: id => context.room.tasks?.find(task => task.id === id),
     enabledAgentIds: () => ['codex', 'claude', 'anti'], isAgentUnavailable: () => false, isAgentQuotaLimited: () => false,
@@ -1012,10 +1012,11 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
   const box = (top, bottom) => ({ top, bottom, height: bottom - top });
   const place = { latest: box(500, 600) };
   $('scroll').getBoundingClientRect = () => box(0, 700);
+  $('app-toast').getBoundingClientRect = () => ($('app-toast').hidden ? box(0, 0) : box(8, 40));
   const result = node('section', 'run-card');
   result.getBoundingClientRect = () => place.latest;
   $('messages').append(result);
-  const log = { sounds: [], notices: [], opened: [], calls: [], badges: [] };
+  const log = { sounds: [], notices: [], opened: [], calls: [], badges: [], moved: [] };
   const streams = [];
   class Stream {
     constructor(url) { this.url = url; this.on = {}; this.readyState = 1; streams.push(this); }
@@ -1044,7 +1045,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
     notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
     sessionMail: { sync() {} }, previewUi: null, codeUi: {}, storageUi: {}, fetchReputation() {}, fetchGitInfo() {}, handleServerVersion() {}, applyRoomDelta() {}, renderComposer() {},
-    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {}, moved() {} },
+    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} }, guard: { moved: (place, options) => log.moved.push([[...nodes].find(([, item]) => item === place)[0], options?.under?.height]) },
     ...extra.context,
   };
   runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('function updateRoomSummary(', '// 620px 이하의 사용자 말풍선은')
@@ -1089,9 +1090,11 @@ test('열지 않은 세션도 끝나거나 사용자를 기다리면 이름과 �
   assert.deepEqual(app.log.badges, [1]);
   app.stream.send('room-summary', sessionRow('other', { status: 'error', state: 'failed', attention: 'failed' }));
   assert.equal(app.log.sounds.length, 1, '같은 소식은 한 번만');
+  app.log.moved.length = 0;
   await app.press('app-toast-view');
   assert.deepEqual(app.log.opened.map(([id]) => id), ['other']);
   assert.equal(app.toast(), null);
+  assert.deepEqual(app.log.moved, [['room-brief', 32], ['scroll', 32]], '알림이 있던 자리만 바뀌었다고 알린다');
 });
 
 // 끝났다는 알림을 보고 사이드바에서 그 세션을 열었는데도 7.5초 동안 '열기'가 남아 있었습니다.

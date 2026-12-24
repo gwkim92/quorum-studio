@@ -338,28 +338,12 @@ export function runCard(run, { current = false, actions, committable = true, age
 // 그리기. act(action, runId, { agent })는 동작을 처리하는 Promise를 돌려주고, 실패하면 사람이 읽을 문구를 던집니다.
 
 const openLimit = 3;
-// 카드나 알림이 바뀌면 방금 누른 자리에 다른 버튼이 옵니다. 그 뒤 이만큼(ms)은 같은 손짓이 이어진 것으로 보고 누름을 받지 않습니다.
-const restTime = 500;
 
-export function createRunCards({ node, button, act, now = () => performance.now() }) {
+// moved는 카드를 놓거나 바꾸거나 되묻기 바로 전에 부릅니다. 그 자리에 있던 버튼이 다른 버튼이 되므로 화면이 바로 이어진 누름을 막습니다(press-guard.js).
+export function createRunCards({ node, button, act, moved = () => {} }) {
   const opened = new Set();
   const cards = new Map();
   const offline = new Set();
-  let movedAt = -Infinity;
-  const moved = () => { movedAt = now(); };
-
-  // 카드가 놓이는 목록에 겁니다. 카드가 통째로 사라지면 그 자리에는 카드가 아닌 것이 오므로 목록 전체를 봅니다.
-  function guard(list) {
-    list.addEventListener('click', event => {
-      if (!event.isTrusted || now() - movedAt >= restTime) return;
-      event.preventDefault();
-      event.stopPropagation();
-    }, true);
-    // 누르고 있는 Enter나 스페이스는 초점이 옮겨 간 곳에서 다시 누른 것이 됩니다.
-    list.addEventListener('keydown', event => {
-      if (event.repeat && ['Enter', ' '].includes(event.key) && event.target.closest('.run-card')) event.preventDefault();
-    });
-  }
 
   function disclosure(model, name, className, summary) {
     const id = model.runId + ':' + name;
@@ -475,16 +459,16 @@ export function createRunCards({ node, button, act, now = () => performance.now(
     const cancel = button('quiet-button', '취소', () => closeAsk(model, action, row));
     // 묻는 동안 카드가 새로 그려지면 초점은 이 질문을 연 버튼으로 갑니다.
     for (const item of [...choices, cancel]) item.dataset.action = action.id;
-    row.replaceChildren(node('span', 'run-card-ask', text), ...choices, cancel);
     moved();
+    row.replaceChildren(node('span', 'run-card-ask', text), ...choices, cancel);
     // 버릴지 물을 때는 취소에서 시작합니다. Enter를 길게 눌러도 질문을 읽기 전에 버리지 않습니다.
     (action.confirm ? cancel : choices[0]).focus();
   }
 
   function closeAsk(model, action, row) {
     const inside = row.contains(document.activeElement);
-    row.replaceChildren(...actionButtons(model));
     moved();
+    row.replaceChildren(...actionButtons(model));
     if (inside) focusPart(row.closest('.run-card'), action.id);
   }
 
@@ -565,10 +549,9 @@ export function createRunCards({ node, button, act, now = () => performance.now(
     const focused = before?.element.contains(document.activeElement) ? document.activeElement : null;
     const element = build(model);
     cards.set(model.runId, { signature, element });
-    if (before?.element.parentElement) {
-      before.element.replaceWith(element);
-      moved();
-    }
+    // 처음 놓는 카드도 그 자리에 있던 것(열던 목록의 줄, 진행 표시)을 밀어냅니다.
+    moved();
+    if (before?.element.parentElement) before.element.replaceWith(element);
     if (focused) focusPart(element, focused.dataset.action);
     return element;
   }
@@ -585,5 +568,5 @@ export function createRunCards({ node, button, act, now = () => performance.now(
     offline.clear();
   }
 
-  return { render, focus, online, moved, guard, clear: () => cards.clear() };
+  return { render, focus, online, clear: () => cards.clear() };
 }

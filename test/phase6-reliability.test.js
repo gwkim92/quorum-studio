@@ -601,19 +601,19 @@ test('화면 알림: 실행이 보류로 끝나면 완료가 아니라 보류와
   assert.equal(sessionNotice(previous, { ...next, run: { ...next.run, status: 'done', stage: '완료', taskIds: ['t2'] } }).body, '요청을 마쳤습니다.');
 });
 
-test('화면 다듬기: 알림은 상태 줄과 대화 사이의 한 줄로 끼어들어 대화를 덮지 않고, 입력창의 공용 앵커 이름(--composer)을 덮어쓰지 않는다', async () => {
+test('화면 다듬기: 알림은 머리 줄 아래에 떠서 대화를 밀지 않고, 입력창의 공용 앵커 이름(--composer)을 덮어쓰지 않는다', async () => {
   const { readFile } = await import('node:fs/promises');
   const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   // 도구·권한·gh 메뉴가 anchor(--composer …)로 자리를 잡으므로 입력창에 다른 anchor-name을 주면 안 된다.
   assert.doesNotMatch(css, /#composer \{[^}]*anchor-name/);
   assert.match(css, /\.composer \{\s*anchor-name: --composer;/);
-  // Phase 6 다듬기 3차: 고정 배치(대화 위에 겹침)를 버리고 흐름 안의 한 줄로 둔다.
-  const toast = css.slice(css.indexOf('.app-toast {'), css.indexOf('}', css.indexOf('.app-toast {')));
-  assert.match(toast, /position: relative;/);
-  assert.doesNotMatch(toast, /position: fixed/);
-  // 요약 띠는 바로 아래의 대화 위에 겹치므로, 알림은 그 위에 끼어듭니다.
-  assert.match(html, /id="app-toast"[\s\S]*id="room-brief"[^>]*>(?:(?!<section|<\/section>)[\s\S])*<\/section>\s*<div class="conversation-stage">/, '알림, 요약 띠, 대화 순서');
+  // 흐름 안의 한 줄로 두면 나타나고 사라질 때마다 대화가 움직여, 찾아간 메시지가 요약 띠 아래로 밀리고 누르던 버튼이 옮겨집니다.
+  const ruleOf = name => css.slice(css.indexOf(name + ' {'), css.indexOf('}', css.indexOf(name + ' {')));
+  assert.match(ruleOf('.app-toast-place'), /position: relative;[^}]*height: 0;/);
+  assert.match(ruleOf('.app-toast'), /position: absolute; inset: var\(--space-2\) 0 auto;/);
+  // 머리 줄 바로 아래, 요약 띠가 겹치는 자리에 뜹니다. 대화 끝의 버튼은 가리지 않습니다.
+  assert.match(html, /class="app-toast-place">\s*<div id="app-toast"[\s\S]*id="room-brief"[^>]*>(?:(?!<section|<\/section>)[\s\S])*<\/section>\s*<div class="conversation-stage">/, '알림, 요약 띠, 대화 순서');
   assert.match(html, /id="app-toast-view" class="quiet-button" hidden>보기</);
 });
 
