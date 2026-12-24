@@ -588,16 +588,17 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
   position: absolute;
   top: 0;
   left: 50%;
-  min-width: 16px;
+  min-width: 18px;
   margin-left: 2px;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: var(--radius-full);
   background: var(--surface-hover);
   color: var(--ink);
   box-shadow: 0 0 0 2px var(--paper);
   font-size: var(--font-xs);
   font-weight: 600;
-  line-height: 16px;
+  line-height: 18px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 .menu-count.is-new { background: var(--amber); color: var(--paper); }
