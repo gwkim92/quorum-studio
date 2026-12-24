@@ -10,24 +10,25 @@ const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8
 const rule = selector => css.match(new RegExp('(?:^|\\n)' + selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\{([^}]*)\\}'))?.[1] || '';
 const sidebarHtml = html.slice(html.indexOf('<aside class="sidebar"'), html.indexOf('</aside>'));
 
-function sidebar(rooms, { open = '', readOnly = [] } = {}) {
+function sidebar(rooms, { open = '', readOnly = [], projects = [], ...more } = {}) {
   const doc = fakeDocument();
   globalThis.document = doc;
   globalThis.CSS = { escape: value => value };
   for (const [tag, id] of [['nav', 'rooms'], ['button', 'needs-you-filter']]) doc.body.append(Object.assign(doc.createElement(tag), { id }));
-  const state = { rooms, open, opened: [] };
+  const state = { rooms, open, opened: [], projects, waiting: null };
   const collapsed = new Set();
   const controller = createSidebarController({
     $: doc.getElementById, node: doc.node, button: doc.button, openModal: dialog => dialog.showModal(), t: key => key,
     pathBase: path => path.split('/').at(-1), relativeAge: at => (at ? '3시간 전' : ''), agentIds: ['codex', 'claude', 'anti'],
     collapsedProjects: collapsed, saveCollapsedProjects() {}, projectKeyForRoom: room => room.workspace || '__general__',
     getRooms: () => state.rooms, getRoom: () => state.rooms.find(room => room.id === state.open), selectRoom: (...args) => state.opened.push(...args),
-    isReadOnlyProject: workspace => readOnly.includes(workspace),
+    isReadOnlyProject: workspace => readOnly.includes(workspace), getProjects: () => state.projects, onWaiting: told => { state.waiting = told; }, ...more,
   });
   controller.renderRooms();
   const row = id => doc.querySelector('[data-room-id="' + id + '"]');
   const shown = () => doc.getElementById('rooms').querySelectorAll('.room-link').map(link => link.dataset.roomId);
-  return { doc, state, controller, collapsed, row, shown, filter: doc.getElementById('needs-you-filter') };
+  const heads = () => doc.querySelectorAll('.project-name').map(name => name.textContent);
+  return { doc, state, controller, collapsed, row, shown, heads, list: doc.getElementById('rooms'), filter: doc.getElementById('needs-you-filter') };
 }
 
 const at = hour => `2026-12-20T${String(hour).padStart(2, '0')}:00:00Z`;
@@ -81,8 +82,9 @@ test('여러 세션이 함께 실행 중이면 소식이 올 때마다 줄이 �
   const { shown, controller } = sidebar([
     room('a', { status: 'running', updatedAt: at(2) }), room('b', { status: 'running', updatedAt: at(3) }), room('c', { updatedAt: at(8) }), room('d', { updatedAt: at(9) }),
   ]);
+  // 실행 중인 세션을 위로 모으던 규칙은 뺐습니다. 실행이 끝날 때마다 줄이 내려가 누르려던 줄이 달아났습니다.
   const order = shown();
-  assert.deepEqual(order.slice(2), ['d', 'c'], '쉬는 세션은 최근 것부터');
+  assert.deepEqual(order, ['d', 'c', 'b', 'a'], '요청한 때를 모르면 처음 본 때의 최근 것부터');
   controller.updateRoomSummary(room('a', { status: 'running', updatedAt: at(4) }));
   assert.deepEqual(shown(), order);
   controller.updateRoomSummary(room('b', { status: 'running', updatedAt: at(5) }));
@@ -97,7 +99,10 @@ test("'확인 필요' 거르기는 목록을 그 자리에서 줄이고, 이유�
   assert.equal(filter.hidden, false);
   assert.equal(filter.textContent, '확인 필요 2');
   assert.equal(filter.getAttribute('aria-pressed'), 'false');
-  assert.match(row('fail').textContent, /3시간 전/);
+  // 거르지 않아도 까닭을 적습니다. 예전에는 시각만 보여 무엇이 기다리는지 줄마다 열어 봐야 했습니다. 시각은 도움말로 갔습니다.
+  assert.match(row('fail').textContent, /실패/);
+  assert.match(row('fail').title, /3시간 전/);
+  assert.match(row('ok').textContent, /3시간 전/);
   collapsed.add('/work/pay');
   controller.renderRooms();
   filter.click();
@@ -116,24 +121,153 @@ test("'확인 필요' 거르기는 목록을 그 자리에서 줄이고, 이유�
   assert.equal(doc.querySelectorAll('.room-link').length, 4, '볼 일이 없어지면 전체 목록으로 돌아온다');
 });
 
-test("본 결과는 '확인 필요' 수에서 빠지지만 상태는 남고, 답할 것은 본 뒤에도 센다", () => {
+test("열어 본 결과도 정리할 때까지 '확인 필요'에 남고, 새로 볼 것이 없으면 단추만 조용해진다", () => {
   const results = [
     room('fail', { status: 'error', attention: 'failed' }), room('held', { status: 'blocked', attention: 'blocked' }),
     room('ask', { status: 'done', attention: 'reply' }), room('plan', { status: 'done', pendingPlan: true }),
   ];
   const { doc, row, filter, collapsed, controller, state } = sidebar(results);
   assert.equal(filter.textContent, '확인 필요 4');
+  assert.equal(filter.classList.contains('is-new'), true);
+  assert.equal(filter.title, '새로 확인할 세션 4개');
+  assert.deepEqual(state.waiting, { count: 4, fresh: 4 }, '메뉴 단추도 같은 수를 받는다');
   const mark = () => doc.querySelector('.project-toggle').querySelector('.us-status-icon');
   state.rooms = results.map(item => ({ ...item, seen: true }));
   controller.renderRooms();
-  assert.equal(filter.textContent, '확인 필요 2', '답변과 계획은 답할 때까지 남는다');
+  // 예전에는 여는 순간 수와 목록에서 빠져, 실패한 세션이 완료한 세션 사이에 묻혔습니다.
+  assert.equal(filter.textContent, '확인 필요 4');
+  assert.equal(filter.title, '새로 확인할 세션 2개, 남은 세션 2개', '답변과 계획은 답할 때까지 새로 볼 것이다');
   assert.equal(row('fail').dataset.tone, 'danger');
   assert.match(row('fail').textContent, /실패/);
-  state.rooms = [{ ...results[0], seen: true }, room('ok', { status: 'done' })];
+  state.rooms = results.slice(0, 2).map(item => ({ ...item, seen: true }));
+  controller.renderRooms();
+  assert.equal(filter.textContent, '확인 필요 2');
+  assert.equal(filter.classList.contains('is-new'), false);
+  assert.equal(filter.title, '확인을 마치지 않은 세션 2개');
+  state.rooms = [{ ...results[0], seen: true }, { ...results[1], seen: true, settled: true, attention: null }];
+  controller.renderRooms();
+  assert.equal(filter.textContent, '확인 필요 1', '정리한 세션만 빠진다');
+  assert.equal(row('held').classList.contains('is-open'), false);
+  assert.doesNotMatch(row('held').querySelector('.session-time').textContent, /보류/);
+  // 정리한 결과는 접은 프로젝트에도 남기지 않습니다. 해결할 일이 있다는 표시이기 때문입니다.
+  state.rooms = [{ ...results[0], seen: true, settled: true, attention: null }, room('ok', { status: 'done' })];
   collapsed.add('/work/shop');
   controller.renderRooms();
   assert.equal(filter.hidden, true);
-  assert.match(mark().className, /is-failed/, '접은 프로젝트에도 상태 그림은 남는다');
+  assert.equal(mark(), null);
+  state.rooms = [{ ...results[0], seen: true }, room('ok', { status: 'done' })];
+  controller.renderRooms();
+  assert.match(mark().className, /is-failed/, '열어 보기만 한 실패는 접은 프로젝트에도 남는다');
+});
+
+test('목록이 닫혀 있으면 여는 단추가 해결하지 않은 세션의 수를 말한다', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), start = app.indexOf('function renderMenuCount(');
+  const doc = fakeDocument();
+  const badge = Object.assign(doc.createElement('span'), { id: 'toggle-rooms-count', hidden: true }), menu = Object.assign(doc.createElement('button'), { id: 'toggle-rooms' });
+  menu.append(badge);
+  doc.body.append(menu);
+  const show = runPart(app.slice(start, app.indexOf('\n}\n', start) + 2), { $: doc.getElementById });
+  show({ count: 4, fresh: 1 });
+  assert.deepEqual([badge.hidden, badge.textContent, badge.classList.contains('is-new'), menu.getAttribute('aria-label')], [false, '4', true, '사이드바 열기, 확인 필요 4개']);
+  show({ count: 3, fresh: 0 });
+  assert.deepEqual([badge.textContent, badge.classList.contains('is-new')], ['3', false], '열어 보기만 한 세션은 수에 남고 색만 조용해진다');
+  show({ count: 0, fresh: 0 });
+  assert.deepEqual([badge.hidden, menu.getAttribute('aria-label')], [true, '사이드바 열기']);
+  assert.match(html, /<button[^>]*id="toggle-rooms"[^>]*>[\s\S]*?<span id="toggle-rooms-count" class="menu-count" aria-hidden="true" hidden><\/span><\/button>/, '수는 단추의 이름에 있으므로 두 번 읽지 않는다');
+  assert.match(rule('.menu-count'), /position: absolute;/, '수가 나타나도 옆의 것을 밀지 않는다');
+});
+
+test('끝난 뒤 열어 보지 않은 세션은 굵은 이름과 점으로 알리고, 점의 뜻을 글로도 읽어 준다', () => {
+  const since = at(5);
+  const { row, controller, state } = sidebar([
+    room('fresh', { status: 'done', seen: false, updatedAt: at(9) }), room('read', { status: 'done', seen: true, updatedAt: at(9) }),
+    room('old', { status: 'done', seen: false, updatedAt: at(1) }), room('busy', { status: 'running', seen: false, updatedAt: at(9) }), room('node', { status: 'done', updatedAt: at(9) }),
+  ], { unreadSince: since });
+  const marked = () => state.rooms.map(item => item.id).filter(id => row(id).classList.contains('is-unread'));
+  assert.deepEqual(marked(), ['fresh'], '표시를 시작하기 전에 끝난 것, 실행 중인 것, 본 것을 적지 않는 호스트의 것은 새것이 아니다');
+  assert.ok(row('fresh').querySelector('.unread-dot'));
+  assert.match(row('fresh').querySelector('.sr-only').textContent, /새 결과/);
+  assert.equal(row('read').classList.contains('is-read'), true);
+  assert.match(rule('.room-link:is(.is-open, .is-unread) .room-name'), /font-weight: 600;/);
+  controller.updateRoomSummary({ ...state.rooms.find(item => item.id === 'fresh'), seen: true });
+  assert.deepEqual(marked(), []);
+  assert.equal(row('fresh').querySelector('.unread-dot'), null);
+});
+
+test('세션의 자리는 사용자의 요청만 바꾸고, 실행이 시작하거나 끝나거나 읽어도 그대로다', () => {
+  const { shown, controller } = sidebar([
+    room('a', { requestedAt: at(3), updatedAt: at(3) }), room('b', { requestedAt: at(2), updatedAt: at(8) }), room('c', { requestedAt: at(1), updatedAt: at(9) }),
+  ]);
+  assert.deepEqual(shown(), ['a', 'b', 'c']);
+  for (const change of [{ status: 'running' }, { status: 'done', seen: false }, { status: 'done', seen: true }, { status: 'error', attention: 'failed', seen: false }]) {
+    controller.updateRoomSummary(room('c', { requestedAt: at(1), updatedAt: at(20), ...change }));
+    assert.deepEqual(shown(), ['a', 'b', 'c'], JSON.stringify(change));
+  }
+  controller.updateRoomSummary(room('c', { requestedAt: at(21), updatedAt: at(21), status: 'running' }));
+  assert.deepEqual(shown(), ['c', 'a', 'b']);
+});
+
+test('요청한 때를 보내지 않는 호스트에서는 실행을 시작할 때만 줄이 올라간다', () => {
+  const { shown, controller } = sidebar([room('a', { updatedAt: at(3) }), room('b', { updatedAt: at(2) })]);
+  controller.updateRoomSummary(room('b', { updatedAt: at(9), status: 'running' }));
+  assert.deepEqual(shown(), ['b', 'a']);
+  controller.updateRoomSummary(room('a', { updatedAt: at(10), status: 'done' }));
+  controller.updateRoomSummary(room('b', { updatedAt: at(11), status: 'done' }));
+  assert.deepEqual(shown(), ['b', 'a']);
+});
+
+test('프로젝트는 등록한 순서대로 있고, 세션이 없는 프로젝트도 새 세션을 만들 자리로 남는다', () => {
+  const saved = [];
+  const projects = [{ path: '/work/admin', name: 'admin', status: 'ready' }, { path: '/work/tokens', name: '디자인 토큰', status: 'ready' }, { path: '/work/shop', name: 'shop', status: 'ready' }, { path: '/gone', name: 'gone', status: 'missing' }, { path: '/app/general', name: 'general', general: true }];
+  const { doc, heads, controller, state } = sidebar([
+    room('s', { updatedAt: at(9) }), room('x', { workspace: '/work/other', updatedAt: at(8) }), room('free', { workspace: '', updatedAt: at(10) }), room('m', { workspace: '/work/admin', updatedAt: at(1) }),
+  ], { projects, saveProjectOrder: keys => saved.push(keys) });
+  const order = ['admin', '디자인 토큰', 'shop', 'gone', 'other', 'sidebar.generalGroup'];
+  assert.deepEqual(heads(), order);
+  controller.updateRoomSummary(room('x', { workspace: '/work/other', updatedAt: at(22), requestedAt: at(22) }));
+  assert.deepEqual(heads(), order, '새 소식이 온 프로젝트가 위로 올라가지 않는다');
+  const empty = doc.querySelectorAll('.room-link').filter(link => link.classList.contains('is-empty'));
+  assert.deepEqual(empty.map(link => [link.textContent, link.getAttribute('aria-label')]), [['새 세션', '새 세션 · 디자인 토큰']], '찾을 수 없는 폴더에는 만들 수 없다');
+  assert.deepEqual(state.opened, []);
+  // 다음에 화면을 열 때 등록한 목록이 늦게 와도 같은 차례로 그립니다.
+  assert.deepEqual(sidebar(state.rooms, { projectOrder: saved.at(-1) }).heads(), ['admin', 'shop', 'other', 'sidebar.generalGroup']);
+});
+
+test('목록을 가리키거나 키보드로 다니는 동안에는 글만 바꾸고, 떠난 뒤 잠깐 있다가 자리를 바꾼다', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { doc, shown, row, list, controller, state, filter } = sidebar([room('a', { requestedAt: at(3) }), room('b', { requestedAt: at(2) }), room('c', { requestedAt: at(1) })]);
+  list.dispatch('pointerenter');
+  controller.updateRoomSummary(room('c', { requestedAt: at(9), status: 'error', attention: 'failed' }));
+  assert.deepEqual(shown(), ['a', 'b', 'c']);
+  assert.match(row('c').textContent, /실패/, '상태는 바로 바뀐다');
+  list.dispatch('pointerleave');
+  t.mock.timers.tick(299);
+  assert.deepEqual(shown(), ['a', 'b', 'c']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(shown(), ['c', 'a', 'b']);
+  row('a').focus();
+  controller.updateRoomSummary(room('b', { requestedAt: at(10) }));
+  assert.deepEqual(shown(), ['c', 'a', 'b']);
+  // 방금 만들어 연 세션은 기다리지 않고, 지운 세션은 바로 사라집니다.
+  state.open = 'new';
+  controller.updateRoomSummary(room('new', { requestedAt: at(11) }));
+  assert.deepEqual(shown(), ['new', 'c', 'a', 'b']);
+  state.rooms = state.rooms.filter(item => item.id !== 'c');
+  controller.renderRooms();
+  assert.deepEqual(shown(), ['new', 'a', 'b']);
+  doc.activeElement = doc.body;
+  list.dispatch('focusout');
+  t.mock.timers.tick(300);
+  assert.deepEqual(shown(), ['new', 'b', 'a']);
+  // 거르는 동안 해결된 줄도 가리키는 동안은 남습니다. 거르기 단추를 누르면 기다리지 않습니다.
+  state.open = '';
+  controller.updateRoomSummary(room('a', { requestedAt: at(3), status: 'error', attention: 'failed' }));
+  controller.updateRoomSummary(room('b', { requestedAt: at(10), status: 'error', attention: 'failed' }));
+  list.dispatch('pointerenter');
+  filter.click();
+  assert.deepEqual(shown(), ['b', 'a']);
+  controller.updateRoomSummary(room('b', { requestedAt: at(10), status: 'done' }));
+  assert.deepEqual(shown(), ['b', 'a']);
 });
 
 test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메뉴는 같은 줄 모양이다', () => {
@@ -145,7 +279,9 @@ test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메�
   assert.match(sidebarHtml.slice(sidebarHtml.indexOf('class="rooms-header"')), /^class="rooms-header">[\s\S]*?id="needs-you-filter"[^>]*aria-pressed="false"[^>]*hidden/);
   assert.match(rule('.sidebar-row, .room-link, .project-toggle'), /min-height: var\(--row-h\);/);
   assert.doesNotMatch(rule('.room-link[aria-current="page"]'), /accent/, '고른 줄은 초록이 아니라 무채색이다');
-  assert.doesNotMatch(css, /\.room-link\[aria-current="page"\]::before/);
+  // 옅은 바탕만으로는(1.09:1) 고른 줄을 찾기 어려워 왼쪽 막대를 되살렸습니다. 굵기는 읽지 않음과 해결하지 않음의 것입니다.
+  assert.match(rule('.room-link[aria-current="page"]::before'), /width: 3px;[^}]*background: var\(--sidebar-ink\);/);
+  assert.doesNotMatch(rule('.room-link[aria-current="page"]'), /font-weight/);
 });
 
 test('접은 사이드바와 패널은 Tab으로 들어갈 수 없다', () => {

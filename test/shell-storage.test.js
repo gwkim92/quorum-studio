@@ -107,7 +107,8 @@ test('작업 사본을 모르는 호스트에서는 사본 묶음과 세션 복�
   assert.deepEqual($('storage-backups').querySelectorAll('a').map(link => link.textContent), ['내려받기', '내려받기']);
   assert.equal(ui.canRestore(), false);
   assert.match(app, /const undo = storageUi\.canRestore\(\) \? ' 삭제한 세션은 설정의 백업에서 복원할 수 있습니다\.' : '';/u, '복원할 수 있을 때만 그렇게 약속한다');
-  assert.match(app, /storageUi\.refreshStorage\(\)\.then\(\(\) => storageUi\.canRestore\(\) && projectsUi\.start\(\)\)/u);
+  // 목록은 이제 사이드바의 줄도 정하므로 보관 목록을 기다리지 않고 세션과 함께 묻습니다. 묻는 곳은 여전히 앱의 호스트뿐입니다.
+  assert.match(app, /const projectsRead = window\.quorumNativeClassic && !studioPage \? projectsUi\.start\(\) : Promise\.resolve\(\);/u);
 });
 
 const saved = { name: 'b2.json', sessions: [

@@ -82,7 +82,7 @@ function createForm(options) {
   const doc = fakeDocument();
   globalThis.document = doc;
   const make = (tag, id) => Object.assign(doc.createElement(tag), { id });
-  doc.body.append(...[['button', 'needs-you-filter'], ['h2', 'create-title'], ['div', 'create-project-picks'], ['p', 'create-error'], ['section', 'create-tests'], ['details', 'create-options'], ['dialog', 'create-dialog']].map(entry => make(...entry)));
+  doc.body.append(...[['nav', 'rooms'], ['button', 'needs-you-filter'], ['h2', 'create-title'], ['div', 'create-project-picks'], ['p', 'create-error'], ['section', 'create-tests'], ['details', 'create-options'], ['dialog', 'create-dialog']].map(entry => make(...entry)));
   const dialogForm = make('form', 'create-form');
   dialogForm.append(...['workspace', 'request', 'coordinator', 'ghAccount'].map(name => doc.element('input', { name })), doc.element('button', { type: 'submit' }));
   doc.body.append(dialogForm);

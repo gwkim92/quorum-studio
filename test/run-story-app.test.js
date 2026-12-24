@@ -786,7 +786,7 @@ test('첫 화면에서 프로젝트를 다시 열면 세션 목록을 다시 읽
   let next = [], welcome = true, calls = [];
   const context = { room: null, rooms: [], studioPage: false, canChooseFolder: true, api: async path => { calls.push(path); return next; }, byId: (items, id) => items.find(item => item.id === id),
     document: { body: { classList: { contains: name => welcome && name === 'no-session' } } }, createProjectListController: options => options,
-    $: null, node: null, button: null, openModal: null, togglePanel: null, statusText: null, pathBase: null,
+    $: null, node: null, button: null, openModal: null, togglePanel: null, statusText: null, pathBase: null, projects: [], roomsRead: false, renderRooms: () => calls.push('list'),
     replaceRooms(list) { context.rooms = list; }, renderComposer: () => calls.push('composer'), selectRoom: () => calls.push('select'), openNextRoom: () => calls.push('next') };
   runInNewContext(part('const onWelcome =', '// 열려 있던 세션이 없어지면') + part('const projectsUi = createProjectListController({', 'const remoteUi =') + '\nglobalThis.projectsUi = projectsUi;', context);
   const read = async projects => { calls = []; await context.projectsUi.onProjects(projects); return calls; };
@@ -798,6 +798,10 @@ test('첫 화면에서 프로젝트를 다시 열면 세션 목록을 다시 읽
   assert.deepEqual(await read([shop]), [], '열어 둔 세션이 그대로면 다시 읽지 않는다');
   Object.assign(context, { room: null, rooms: [] });
   assert.deepEqual(await read([shop]), [], '처음 목록을 읽는 동안에는 그 일이 고른 세션을 바꾸지 않는다');
+  // 사이드바는 세션이 없는 프로젝트도 보이므로, 세션을 읽은 뒤에는 목록이 바뀔 때마다 다시 그립니다.
+  context.roomsRead = true;
+  assert.deepEqual(await read([shop]), ['list']);
+  assert.equal(context.projects[0], shop);
 });
 
 // ── 실행 중 화면 ──
@@ -1173,6 +1177,20 @@ test('보고 있는 세션의 결과는 본 것으로만 한 번 적고, 창을 
   assert.doesNotMatch(app.context.document.title, /^\(/u);
 });
 
+test('앱을 켜며 저절로 열린 세션은 무엇이든 누른 뒤에 본 것으로 적는다', t => {
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')], context: { navigator: { userActivation: { hasBeenActive: false } } } });
+  app.context.window.removeEventListener = () => {};
+  app.stream.send('room', openSession({ run: { status: 'done' } }));
+  app.stream.send('room-summary', sessionRow('r', { status: 'done', state: 'done', seen: false }));
+  app.context.onfocus();
+  app.context.onpointerdown();
+  assert.deepEqual(app.log.calls, []);
+  app.context.navigator.userActivation.hasBeenActive = true;
+  app.context.onpointerup();
+  assert.deepEqual(plain(app.log.calls), [['/api/rooms/r/seen', { runId: 'a' }]], '끝난 답도 읽었다고 적는다');
+  assert.equal(app.context.rooms[0].seen, true);
+});
+
 test('본 결과를 적어 두지 않는 호스트에서는 이 화면에서만 빼고, 새로 끝난 실행은 다시 센다', t => {
   const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')] });
   app.stream.send('room', openSession({ run: { status: 'error' } }));
@@ -1191,7 +1209,8 @@ test('질문·계획·승인은 보는 것으로 끝나지 않고, 정리했다�
     const app = attentionApp(t, { room: openSession({ run: { status: 'done' } }), rooms: [sessionRow('r')] });
     app.stream.send('room-summary', sessionRow('r', { ...row, seen: false }));
     assert.match(app.context.document.title, /^\(1\) /u, row.state);
-    assert.deepEqual(app.log.calls, []);
+    // 읽지 않았다는 표시만 사라지도록, 답을 기다리는 실행도 이제 본 것으로 적습니다. 수에는 답할 때까지 남습니다.
+    assert.deepEqual(plain(app.log.calls), [['/api/rooms/r/seen', { runId: 'a' }]]);
   }
   assert.equal(app.match(/ack-failure/gu).length, 1);
   assert.match(part('async function settleRun(', '\n}'), /ack-failure/u);

@@ -35,7 +35,9 @@ test('볼 일이 있는 세션의 수는 본 결과와 정리한 결과를 빼�
     { id: 'o', status: 'stopped', state: 'interrupted', attention: null },
   ];
   assert.equal(waitingCount([...counted, ...quiet]), 7);
-  assert.deepEqual(collectNeedsYouItems([...counted, ...quiet]).map(item => item.id).sort(), ['a', 'b', 'c', 'd', 'e', 'k', 'l'], '제목의 수와 확인할 세션 목록은 늘 같은 세션을 센다');
+  // 제목의 수는 새로 볼 것만 셉니다. 목록은 열어 보기만 한 일(f, m, n)을 해결할 때까지 붙잡아 둡니다. 예전에는 보는 순간 목록에서도 사라졌습니다.
+  assert.deepEqual(collectNeedsYouItems([...counted, ...quiet]).map(item => item.id).sort(), ['a', 'b', 'c', 'd', 'e', 'f', 'k', 'l', 'm', 'n']);
+  assert.deepEqual(collectNeedsYouItems(quiet.map(item => ({ ...item, settled: true }))), []);
   assert.equal(waitingCount(), 0);
 });
 
