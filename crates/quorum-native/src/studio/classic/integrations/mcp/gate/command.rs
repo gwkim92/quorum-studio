@@ -1,6 +1,6 @@
 //! What a command would touch, as far as its text tells. Only a command that
 //! is plainly one program inside the working folder can be remembered.
-use super::Refusal;
+use super::{Kind, Refusal};
 use crate::agent::is_hidden;
 use crate::studio::classic::integrations::spelled_out;
 use crate::terminal::{
@@ -241,6 +241,21 @@ impl Extra {
         *self == Self::default()
     }
 
+    /// Whether this opens at least what `other` asks for. A command that is
+    /// allowed without naming any access can run outside of the sandbox, and
+    /// its request does not say so. It stands for none of the others, and none
+    /// of them for it.
+    fn holds(&self, other: &Self) -> bool {
+        let writes = |asked: &Place| holds(&self.write, asked);
+        self.is_empty() == other.is_empty()
+            && (self.network || !other.network)
+            && other.write.iter().all(writes)
+            && other
+                .read
+                .iter()
+                .all(|asked| writes(asked) || holds(&self.read, asked))
+    }
+
     fn places(&self) -> impl Iterator<Item = &Place> {
         self.read.iter().chain(&self.write)
     }
@@ -322,6 +337,13 @@ impl Extra {
     }
 }
 
+/// Whether a place is one of these or lies in one, by the real folders.
+fn holds(places: &[Place], asked: &Place) -> bool {
+    places
+        .iter()
+        .any(|place| asked.target.starts_with(&place.target))
+}
+
 fn below(access: &str, command: &str) -> String {
     format!("이 명령에만 허용: {access}\n{command}")
 }
@@ -342,6 +364,45 @@ fn network(value: &Value) -> Option<bool> {
         .iter()
         .all(|(key, value)| key == "enabled" && (value.is_boolean() || value.is_null()));
     known.then(|| value["enabled"] == true)
+}
+
+/// What a request names, and to which places that leads at this moment. None
+/// stands for something that nobody can resolve or show.
+pub(super) struct Seen {
+    pub(super) dirs: Option<Vec<PathBuf>>,
+    pub(super) extra: Option<Extra>,
+}
+
+impl Seen {
+    /// None if nobody can tell what the request was about.
+    pub(super) fn judged(self, kind: Kind, command: String) -> Option<Judged> {
+        let [dir] = <[PathBuf; 1]>::try_from(self.dirs?).ok()?;
+        Some(Judged {
+            kind,
+            command,
+            dir,
+            extra: self.extra?,
+        })
+    }
+}
+
+/// A request as the gate has judged it, with real folders and places.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Judged {
+    kind: Kind,
+    command: String,
+    dir: PathBuf,
+    extra: Extra,
+}
+
+impl Judged {
+    /// Whether a decision about this request was one about `other` as well.
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.command == other.command
+            && self.dir == other.dir
+            && self.extra.holds(&other.extra)
+    }
 }
 
 /// The folder in which a provider wants to run a command.
@@ -460,6 +521,68 @@ mod tests {
             ),
         ] {
             assert_eq!(Once::reason("npm test", &folder, &root), Some(reason));
+        }
+    }
+
+    #[test]
+    fn access_stands_for_another_one_only_if_it_opens_as_much() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let [one, two] = ["one", "two"].map(|name| root.join(name));
+        std::fs::create_dir(&one).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&one, &link).unwrap();
+        let extra = |network: bool, read: &[&PathBuf], write: &[&PathBuf]| {
+            let access = json!({"network":{"enabled":network},
+                "fileSystem":{"read":read,"write":write}});
+            Extra::parse(&access).unwrap()
+        };
+        let deep = one.join("deep");
+        for (answered, asked, holds) in [
+            (extra(false, &[], &[]), extra(false, &[], &[]), true),
+            // Nobody sees in the request which of these two opens more.
+            (extra(false, &[], &[]), extra(true, &[], &[]), false),
+            (extra(true, &[], &[&one]), extra(false, &[], &[]), false),
+            (extra(true, &[], &[&one]), extra(true, &[], &[]), true),
+            (extra(true, &[], &[]), extra(true, &[&one], &[]), false),
+            (extra(false, &[], &[&one]), extra(true, &[], &[&one]), false),
+            (
+                extra(false, &[], &[&one]),
+                extra(false, &[], &[&link]),
+                true,
+            ),
+            (
+                extra(false, &[], &[&one]),
+                extra(false, &[&deep], &[&deep]),
+                true,
+            ),
+            (
+                extra(false, &[], &[&deep]),
+                extra(false, &[], &[&one]),
+                false,
+            ),
+            (
+                extra(false, &[&one], &[]),
+                extra(false, &[&link, &deep], &[]),
+                true,
+            ),
+            (
+                extra(false, &[&one], &[]),
+                extra(false, &[], &[&one]),
+                false,
+            ),
+            (
+                extra(false, &[&one], &[&two]),
+                extra(false, &[&one, &two], &[&two]),
+                true,
+            ),
+            (
+                extra(false, &[], &[&two]),
+                extra(false, &[], &[&one, &two]),
+                false,
+            ),
+        ] {
+            assert_eq!(answered.holds(&asked), holds, "{answered:?} {asked:?}");
         }
     }
 

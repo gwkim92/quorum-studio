@@ -49,7 +49,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let ask = |id: u32, place: &Path| {
             json!({"method":"item/commandExecution/requestApproval","id":id,"params":{
-                "threadId":"t1","turnId":"now","command":"sh build.sh",
+                "threadId":"t1","turnId":"now","command":"sh build.sh","cwd":root.join("primary"),
                 "additionalPermissions":{"fileSystem":{"write":[place]}}}})
         };
         let rows = [ask(90, &link), ask(91, &link), ask(92, &real)];

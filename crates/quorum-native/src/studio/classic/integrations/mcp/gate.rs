@@ -18,7 +18,8 @@ use crate::{
 };
 use access::{Answer, Grant, Pending, Turn, eligible, room};
 pub(crate) use access::{ToolAccess, decide};
-use command::{Extra, Once, RunDir};
+pub(crate) use command::Judged;
+use command::{Extra, Once, RunDir, Seen};
 pub(crate) use held::{earlier_requests, offer_held, unanswered};
 use quorum_process::child::watchdog::TurnWatch;
 pub(crate) use refusal::Refusal;
@@ -149,6 +150,15 @@ impl<'a> Ask<'a> {
             _ => Allowed::Known("계속 허용한 명령 실행", String::new()),
         }
     }
+}
+
+/// What became of a request to run a command.
+pub(crate) struct Verdict {
+    /// None allows it.
+    pub(crate) refusal: Option<Refusal>,
+    /// The request as it was judged and shown. None if nobody can tell what it
+    /// was about, or if no other request can stand for it.
+    pub(crate) request: Option<Judged>,
 }
 
 enum Entry {
@@ -428,7 +438,8 @@ impl Gate {
         }))
     }
 
-    fn permitted_dir(&self, text: &str, related: &[PathBuf]) -> Option<PathBuf> {
+    /// The real folder behind a name that a provider gives.
+    fn real_dir(&self, text: &str) -> Option<PathBuf> {
         let path = Path::new(text);
         if path
             .components()
@@ -438,12 +449,38 @@ impl Gate {
         }
         // The folder of the step itself can have become a link by now.
         let dir = self.cwd.join(path).canonicalize().ok()?;
+        dir.is_dir().then_some(dir)
+    }
+    fn permits_dir(&self, dir: &Path, related: &[PathBuf]) -> bool {
         let mut roots = related.iter().chain([&self.cwd]);
-        (dir.is_dir() && roots.any(|root| dir.starts_with(root))).then_some(dir)
+        roots.any(|root| dir.starts_with(root))
+    }
+
+    /// Every folder that a request names. None if one of them leads nowhere.
+    fn named_dirs(&self, raw: &Value) -> Option<Vec<PathBuf>> {
+        let mut dirs = Vec::new();
+        for value in CWD_KEYS.iter().filter_map(|key| raw.get(*key)) {
+            if !value.is_null() {
+                dirs.push(self.real_dir(value.as_str()?)?);
+            }
+        }
+        dirs.dedup();
+        Some(dirs)
+    }
+
+    fn see(&self, raw: &Value, access: &Value) -> Seen {
+        Seen {
+            dirs: self.named_dirs(raw),
+            extra: Extra::parse(access),
+        }
     }
 
     /// The folder a provider names for a command, when this step may use it.
-    fn run_dir(&self, raw: &Value, command: &str) -> std::result::Result<RunDir, Refusal> {
+    fn run_dir(
+        &self,
+        command: &str,
+        dirs: Option<&[PathBuf]>,
+    ) -> std::result::Result<RunDir, Refusal> {
         let related = self.related_dirs().map_err(|_| self.unavailable())?;
         let plain = command.replace(['\'', '"', '\\'], "");
         if related.is_none()
@@ -456,39 +493,23 @@ impl Gate {
             return Err(Refusal::Outside);
         }
         let related = related.unwrap_or_default();
-        let mut found = Vec::new();
-        for value in CWD_KEYS.iter().filter_map(|key| raw.get(*key)) {
-            if value.is_null() {
-                continue;
-            }
-            let dir = value
-                .as_str()
-                .and_then(|text| self.permitted_dir(text, &related))
-                .ok_or(Refusal::Outside)?;
-            if !found.contains(&dir) {
-                found.push(dir);
-            }
-        }
-        Ok(match found.as_slice() {
+        let dirs = dirs
+            .filter(|dirs| dirs.iter().all(|dir| self.permits_dir(dir, &related)))
+            .ok_or(Refusal::Outside)?;
+        Ok(match dirs {
             [dir] if *dir == self.cwd => RunDir::Root,
             [dir] => RunDir::Other(dir.clone()),
             _ => RunDir::Unknown,
         })
     }
 
-    /// The request with the places to which its names lead at this moment, or
-    /// why nobody is asked about it.
-    fn look<'a>(
-        &self,
-        raw: &Value,
-        command: &'a str,
-        access: &Value,
-    ) -> std::result::Result<Ask<'a>, Refusal> {
-        let dir = self.run_dir(raw, command)?;
+    /// The request as the user can decide about it, or why nobody is asked.
+    fn look<'a>(&self, command: &'a str, seen: &Seen) -> std::result::Result<Ask<'a>, Refusal> {
+        let dir = self.run_dir(command, seen.dirs.as_deref())?;
         if command::is_forbidden(command) {
             return Err(command::why_forbidden(command));
         }
-        let extra = Extra::parse(access).ok_or(Refusal::ExtraAccess)?;
+        let extra = seen.extra.clone().ok_or(Refusal::ExtraAccess)?;
         if self.hides(&extra) {
             return Err(Refusal::Hidden);
         }
@@ -636,20 +657,39 @@ impl Gate {
             && crate::terminal::is_read_only_verify_command(command, &self.cwd)
     }
     /// Decide about a command of the provider's own shell and the access that
-    /// it wants on top of the sandbox. None allows it.
+    /// it wants on top of the sandbox.
     pub(crate) async fn command(
         &self,
         raw: &Value,
         command: &str,
         access: &Value,
-    ) -> Result<Option<Refusal>> {
+    ) -> Result<Verdict> {
         let command = crate::terminal::unwrap_shell(command);
+        let seen = self.see(raw, access);
+        let refusal = self.judge(raw, &command, access, &seen).await?;
+        // A hidden place stays closed, whatever is opened around it later.
+        let named = refusal != Some(Refusal::Hidden);
+        let request = seen.judged(Kind::Shell, command.into_owned());
+        Ok(Verdict {
+            refusal,
+            request: request.filter(|_| named),
+        })
+    }
+
+    /// Why this request is not carried out, by what it named at the start.
+    async fn judge(
+        &self,
+        raw: &Value,
+        command: &str,
+        access: &Value,
+        seen: &Seen,
+    ) -> Result<Option<Refusal>> {
         let blocked = |why| {
-            let plain = Extra::parse(access).is_some_and(|extra| extra.is_empty());
-            let tests = plain && self.needs_tests(&command);
+            let plain = seen.extra.as_ref().is_some_and(Extra::is_empty);
+            let tests = plain && self.needs_tests(command);
             Ok(Some(if tests { Refusal::TestsOff } else { why }))
         };
-        let ask = match self.look(raw, &command, access) {
+        let ask = match self.look(command, seen) {
             Ok(ask) => ask,
             Err(why @ (Refusal::PrivateCopy | Refusal::Unavailable)) => return blocked(why),
             Err(why) => return Ok(Some(why)),
@@ -663,7 +703,7 @@ impl Gate {
         };
         // The provider hears only yes or no and uses the names of its request,
         // whatever they lead to by then. A card can be open for minutes.
-        match self.look(raw, &command, access) {
+        match self.look(command, &self.see(raw, access)) {
             Ok(now) if now.is_still(&ask) => {}
             Err(why @ (Refusal::PrivateCopy | Refusal::Unavailable)) => return Ok(Some(why)),
             _ => return Ok(Some(Refusal::Moved)),

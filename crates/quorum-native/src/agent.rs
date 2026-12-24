@@ -12,8 +12,14 @@ mod place_tests;
 mod rows;
 mod sandbox;
 mod steer;
+mod undone;
+#[cfg(test)]
+mod undone_tests;
 mod usage;
-use crate::{Result, studio::classic::integrations::Refusal};
+use crate::{
+    Result,
+    studio::classic::integrations::{Judged, Refusal, Verdict},
+};
 pub(crate) use codex_scope::{SHOWS_SECRETS, TOO_LARGE, hiding_was_refused};
 pub(crate) use failure::{Failure, legacy_anti_notice};
 use quorum_process::child::{
@@ -258,8 +264,7 @@ struct Link {
     registered: PathBuf,
     // Wakes the record of started programs.
     tool: std::sync::Arc<Notify>,
-    // Requests that the host refused. Later stages may depend on them.
-    refused: Vec<String>,
+    undone: undone::Undone,
     // The reasons that Codex threads have heard in this turn.
     told: Vec<(String, String)>,
     notices: failure::Notices,
@@ -268,7 +273,8 @@ struct Link {
 enum CommandReply {
     Reply(Value),
     NotCommand,
-    Refused(Refusal),
+    /// With the request, if anybody can tell what it was about.
+    Refused(Refusal, Option<Judged>),
 }
 
 // Codex can attach more to a command than the command itself. The gate shows
@@ -386,7 +392,7 @@ impl Link {
             && self.is_own_thread(&p["threadId"])
         {
             if wants_network_rule(p) {
-                return Ok(CommandReply::Refused(Refusal::Network));
+                return Ok(CommandReply::Refused(Refusal::Network, None));
             }
             access = &p["additionalPermissions"];
             p
@@ -400,14 +406,18 @@ impl Link {
             Some(json!({"decision":"accept"}))
         };
         let (Some(gate), Some(accept)) = (self.options.gate.as_ref(), accept) else {
-            return Ok(CommandReply::Refused(Refusal::Unavailable));
+            return Ok(CommandReply::Refused(Refusal::Unavailable, None));
         };
         let Some(command) = activity::command(raw) else {
-            return Ok(CommandReply::Refused(Refusal::Unreadable));
+            return Ok(CommandReply::Refused(Refusal::Unreadable, None));
         };
-        Ok(match gate.command(raw, command, access).await? {
+        let Verdict { refusal, request } = gate.command(raw, command, access).await?;
+        if let (None | Some(Refusal::User), Some(request)) = (refusal, &request) {
+            self.undone.settle(self.asked_in(p), request);
+        }
+        Ok(match refusal {
             None => CommandReply::Reply(json!({"id":row["id"],"result":accept})),
-            Some(why) => CommandReply::Refused(why),
+            Some(why) => CommandReply::Refused(why, request),
         })
     }
 
@@ -503,11 +513,10 @@ impl Link {
                 }
                 let refusal = match self.command_permission(&row).await? {
                     CommandReply::Reply(reply) => {
-                        self.settle(&row["params"]);
                         self.send(reply).await?;
                         continue;
                     }
-                    CommandReply::Refused(why) => Some(why),
+                    CommandReply::Refused(why, request) => Some((why, request)),
                     CommandReply::NotCommand => None,
                 };
                 // A rejected tool call is not a failed turn. Let the current
@@ -543,7 +552,7 @@ impl Link {
     async fn refuse_acp(
         &mut self,
         row: &Value,
-        refusal: Option<Refusal>,
+        refusal: Option<(Refusal, Option<Judged>)>,
         read_only: bool,
     ) -> Result<()> {
         if row["method"] != "session/request_permission" {
@@ -571,7 +580,10 @@ impl Link {
         self.anti.denied |= !read_only;
         let (kind, why) = match call["kind"].as_str() {
             _ if call["name"] == "call_mcp_tool" => ("mcp", Refusal::Connector),
-            Some("execute") => ("shell", refusal.unwrap_or(Refusal::Unreadable)),
+            Some("execute") => {
+                let why = refusal.map_or(Refusal::Unreadable, |(why, _)| why);
+                ("shell", why)
+            }
             Some("fetch") => ("fetch", Refusal::Network),
             _ => ("tool", Refusal::Connector),
         };
@@ -587,12 +599,17 @@ impl Link {
         }
         // Later stages wait only for a refused tool of another kind.
         if !read_only && kind != "shell" {
-            self.refused.push(request);
+            self.undone.add(self.asked_in(params), None);
         }
         Ok(())
     }
 
-    async fn refuse_codex(&mut self, row: &Value, refusal: Option<Refusal>) -> Result<()> {
+    async fn refuse_codex(
+        &mut self,
+        row: &Value,
+        refusal: Option<(Refusal, Option<Judged>)>,
+    ) -> Result<()> {
+        let (refusal, judged) = refusal.unzip();
         let (result, why, kind) = match row["method"].as_str() {
             Some("item/commandExecution/requestApproval") => (
                 json!({"decision":"decline"}),
@@ -628,7 +645,6 @@ impl Link {
         }
         // The user answered a card. The agent works on with that answer.
         if why == Refusal::User {
-            self.settle(params);
             return self.send(reply).await;
         }
         let other = params.get("serverName").unwrap_or(&params["reason"]);
@@ -641,16 +657,15 @@ impl Link {
         }
         // A question without an answer leaves no work undone by the host.
         if why != Refusal::Question {
-            self.refused.push(request);
+            self.undone.add(self.asked_in(params), judged.flatten());
         }
         self.send(reply).await
     }
 
-    /// A request that was refused before can be decided after all, for example
-    /// because it now names the real place of a link.
-    fn settle(&mut self, params: &Value) {
-        let request = requested(params, &Value::Null);
-        self.refused.retain(|old| *old != request);
+    /// The conversation in which an agent made a request.
+    fn asked_in<'a>(&self, params: &'a Value) -> &'a str {
+        let key = if self.acp { "sessionId" } else { "threadId" };
+        params[key].as_str().unwrap_or_default()
     }
 
     fn fail(&self, failure: Failure) -> &'static str {
@@ -1204,7 +1219,7 @@ impl Link {
             if done {
                 let empty = answer.trim().is_empty() && !reported;
                 // The report is complete, but what was refused is still open.
-                if !self.refused.is_empty() && (empty || self.options.stop_after_refusal) {
+                if !self.undone.is_empty() && (empty || self.options.stop_after_refusal) {
                     return Err("PERMISSION_REQUIRED");
                 }
                 if empty {
@@ -1650,7 +1665,7 @@ async fn execute_once(
             .collect(),
         registered: registered.to_owned(),
         tool: tool.clone(),
-        refused: vec![],
+        undone: undone::Undone::default(),
         told: vec![],
         notices: Default::default(),
     };
@@ -1875,7 +1890,7 @@ mod transport_tests {
             images: vec![],
             registered: "/tmp".into(),
             tool: Default::default(),
-            refused: vec![],
+            undone: undone::Undone::default(),
             told: vec![],
             notices: Default::default(),
             options,
@@ -1925,10 +1940,10 @@ mod transport_tests {
         format!("'{}'", value.to_string().replace('\'', r"'\''"))
     }
 
-    const OPEN: &str = r#"read -r l; printf '%s\n' "$l" >&2; echo '{"id":1,"result":{}}'
+    pub(super) const OPEN: &str = r#"read -r l; printf '%s\n' "$l" >&2; echo '{"id":1,"result":{}}'
 read -r l; printf '%s\n' "$l" >&2; echo '{"id":2,"result":{"sessionId":"s1"}}'
 "#;
-    fn reply(id: u32, session: &str, text: Option<&str>) -> String {
+    pub(super) fn reply(id: u32, session: &str, text: Option<&str>) -> String {
         let chunk = text.map_or(String::new(), |t| {
             format!(
                 "printf '%s\\n' {}; ",

@@ -302,12 +302,13 @@ impl Gate {
             return Some(RunDir::Unknown);
         }
         let name = stored.as_str()?;
+        let dir = self.real_dir(name)?;
         if name == "." {
-            return (self.permitted_dir(name, &[])? == self.cwd).then_some(RunDir::Root);
+            return (dir == self.cwd).then_some(RunDir::Root);
         }
         let related = self.related_dirs().ok()?.unwrap_or_default();
-        let dir = self.permitted_dir(name, &related)?;
-        (dir == Path::new(name)).then_some(RunDir::Other(dir))
+        let same = dir == Path::new(name) && self.permits_dir(&dir, &related);
+        same.then_some(RunDir::Other(dir))
     }
 
     async fn offer(&self, held: &Value, ask: &Ask<'_>) -> Result<Outcome> {
