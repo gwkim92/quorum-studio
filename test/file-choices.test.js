@@ -99,6 +99,16 @@ test('커밋은 이 실행이 바꾼 파일만 골라 두고, 비밀 파일은 �
   assert.deepEqual(rows(commitChoices(found)).filter(([, checked]) => checked).map(([path]) => path), ['src/cart.js', 'notes.txt'], '실행 없이 부르면 보통 파일을 모두 고른다');
 });
 
+// 이름을 바꾼 파일은 새 파일만 골라지고 지운 파일은 '그 밖의 변경'에 까닭 없이 섞여, 반만 커밋한 것을 알 수 없었습니다.
+test('에이전트가 바꿨다는 기록이 없는 파일은 커밋 창에서도 까닭과 함께 따로 보이고 골라 두지 않는다', () => {
+  const found = { files: [{ path: 'docs/new.md', after: '??' }, { path: 'docs/old.md', after: ' D' }, { path: 'notes.txt', after: ' M' }] };
+  const choice = commitChoices(found, { paths: ['docs/new.md'], maybeMine: ['docs/old.md'] });
+  assert.deepEqual(choice.groups.map(({ title, files }) => [title, files.map(file => [file.path, file.checked])]), [
+    ['이 실행이 바꾼 파일', [['docs/new.md', true]]], ['내가 바꿨을 수 있는 파일', [['docs/old.md', false]]], ['그 밖의 변경', [['notes.txt', false]]],
+  ]);
+  assert.match(choice.groups[1].hint, /기록이 없어 골라 두지 않았습니다/u);
+});
+
 // 스테이징한 새 숨김 파일을 '변경 · 새 숨김 파일'이라고 적어, 이미 스테이징했다는 것도 새 파일이라는 것도 알 수 없었습니다.
 test('커밋할 파일의 줄은 스테이징한 파일이면 그렇다고 적고, 스테이징한 새 파일을 변경이라고 하지 않는다', () => {
   const label = extra => commitChoices({ leftOut: [{ path: '.tool/state.json', before: '', ...extra }] }).groups.flatMap(group => group.files)[0].label;

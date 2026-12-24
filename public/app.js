@@ -1461,11 +1461,11 @@ async function restoreRunFiles(run, files, { redo = false } = {}) {
   await fetchGitInfo(roomId);
 }
 
-// 이 실행이 바꾼 파일 가운데 직접 고쳤을 수 있는 파일은 빼고 돌려줍니다.
+// 이 실행이 바꾼 파일(paths)과, 그 가운데 직접 고쳤을 수 있는 파일(maybeMine)을 나눠 돌려줍니다.
 async function agentPaths(run) {
-  if (!run.undo?.maybeMine) return runPaths(run);
-  const mine = new Set((await undoRecord(run)).files.filter(file => file.maybeMine).map(file => file.path));
-  return runPaths(run).filter(path => !mine.has(path));
+  if (!run.undo?.maybeMine) return { paths: runPaths(run), maybeMine: [] };
+  const maybeMine = (await undoRecord(run)).files.filter(file => file.maybeMine).map(file => file.path);
+  return { paths: runPaths(run).filter(path => !maybeMine.includes(path)), maybeMine };
 }
 
 // 실행이 바꾼 파일을 미리 골라 커밋합니다. 바꾼 파일이 없는 실행(커밋만 요청한 답변)이나 실행 없이 부르면 커밋하지 않은 변경을 모두 고릅니다.
@@ -1477,7 +1477,7 @@ async function openCommit(run, opener) {
     await fetchGitInfo(roomId);
     throw Error('커밋할 변경이 없습니다.');
   }
-  const about = run && runPaths(run).length ? { paths: await agentPaths(run), tasks: finishedTitles(room, run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
+  const about = run && runPaths(run).length ? { ...await agentPaths(run), tasks: finishedTitles(room, run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
   pickFiles({ ...commitChoices(found, about), closed, async act({ files, message }) {
     const reply = await api(route(roomId) + '/git-commit', { message, files });
     takeRoom(reply.room);

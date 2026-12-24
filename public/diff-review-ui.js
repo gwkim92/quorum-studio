@@ -95,6 +95,9 @@ export function createDiffReviewController({ $, node, button, getRoomId, onApply
 // ---------------------------------------------------------------------------------------------
 // 되돌리거나 커밋할 파일 고르기
 
+// 실행 중에 바뀌었지만 에이전트가 바꿨다는 기록이 없는 파일입니다(셸로 지운 파일 따위). 되돌리기와 커밋 창이 같은 말로 따로 보입니다.
+const maybeMineGroup = files => ({ title: '내가 바꿨을 수 있는 파일', hint: '에이전트가 바꿨다는 기록이 없어 골라 두지 않았습니다.', files });
+
 const undoEffects = { add: '새 파일 · 되돌리면 삭제', delete: '지운 파일 · 되돌리면 복구' };
 const names = files => files.slice(0, 5).map(file => file.path).join(', ') + (files.length > 5 ? ` 외 ${files.length - 5}개` : '');
 
@@ -110,7 +113,7 @@ export function undoChoices({ files = [], unrecorded = [], commits = [], moved =
     lead: '고른 파일만 이 실행 전 내용으로 되돌립니다. 되돌린 뒤에도 ‘되돌리기 취소’로 다시 바꿀 수 있습니다.',
     groups: [
       { title: '이 실행이 바꾼 파일', files: left.filter(file => !file.maybeMine) },
-      { title: '내가 바꿨을 수 있는 파일', hint: '에이전트가 바꿨다는 기록이 없어 골라 두지 않았습니다.', files: left.filter(file => file.maybeMine) },
+      maybeMineGroup(left.filter(file => file.maybeMine)),
     ],
     notes: [
       unrecorded.length ? `이전 내용을 저장하지 못해 되돌릴 수 없는 파일: ${names(unrecorded)}` : '',
@@ -174,9 +177,10 @@ const commitLabel = file => [
   file.reason !== 'unfamiliar' && changeLabel(file), file.label, file.staged && file.reason !== 'staged' && '스테이징됨',
 ].filter(Boolean).join(' · ');
 
-// workflow: GET git-workflow의 응답, paths: 이 실행이 바꾼 파일(없으면 모두 고릅니다), earlier: 실행 전부터 커밋하지 않은 변경이 있었는지
-export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths, tasks, request, earlier = false } = {}) {
+// workflow: GET git-workflow의 응답, paths: 이 실행이 바꾼 파일(없으면 모두 고릅니다), maybeMine: 실행 중에 바뀌었지만 직접 고쳤을 수 있는 파일, earlier: 실행 전부터 커밋하지 않은 변경이 있었는지
+export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths, maybeMine = [], tasks, request, earlier = false } = {}) {
   const mine = new Set(paths || files.map(file => file.path));
+  const unsure = new Set(maybeMine);
   const asked = new Set(leftOut);
   const rows = [...files, ...leftOut].map(file => {
     const disabled = !canCommit(file);
@@ -192,7 +196,8 @@ export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths
     busy: '커밋하는 중입니다…',
     groups: [
       { title: paths ? '이 실행이 바꾼 파일' : '커밋하지 않은 변경', files: rows.filter(file => mine.has(file.path)) },
-      { title: '그 밖의 변경', files: rows.filter(file => !mine.has(file.path)) },
+      maybeMineGroup(rows.filter(file => unsure.has(file.path))),
+      { title: '그 밖의 변경', files: rows.filter(file => !mine.has(file.path) && !unsure.has(file.path)) },
     ],
     notes: earlier ? ['이 실행 전부터 커밋하지 않은 변경이 있었습니다. 같은 파일에 있던 예전 변경도 함께 커밋됩니다.'] : [],
     verb: count => `파일 ${count}개 커밋`,
