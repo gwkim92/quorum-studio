@@ -71,7 +71,12 @@ impl Checkouts {
 }
 
 fn pending(step: &Value) -> bool {
-    step["parallelTree"].is_object() && step["parallelTree"]["integrated"] != true
+    isolation::separate(&step["parallelTree"])
+}
+
+/// A part whose changes did not fit to those of another one.
+fn repeated(step: &Value) -> bool {
+    step["parallelTree"]["overlaps"].is_array()
 }
 
 pub(super) fn writers(run: &Value, ready: &[usize]) -> Option<Vec<usize>> {
@@ -89,6 +94,11 @@ pub(super) fn writers(run: &Value, ready: &[usize]) -> Option<Vec<usize>> {
     let steps = run["steps"].as_array()?;
     let retry = steps.iter().any(pending);
     let writer = |index: usize| steps[index]["role"] == "work" && steps[index]["write"] == true;
+    // It goes on in the copy of the run itself, with nobody beside it.
+    let alone = |index: &&usize| writer(**index) && repeated(&steps[**index]);
+    if let Some(&index) = ready.iter().find(alone) {
+        return Some(vec![index]);
+    }
     if !retry && !writer(*ready.first()?) {
         return None;
     }
@@ -140,6 +150,8 @@ pub(super) async fn allocate(
     Ok(paths)
 }
 
+/// Join the parts of a wave once all of them are done. A part that does not
+/// fit to the others waits for another turn on top of them.
 pub(super) async fn flush(shared: &Shared, id: &str, data: &Path, run: &Value) -> Result<bool> {
     let mut indices = vec![];
     let mut records = vec![];
@@ -163,9 +175,14 @@ pub(super) async fn flush(shared: &Shared, id: &str, data: &Path, run: &Value) -
     isolation::combine(&project, data, &run["worktree"], &mut records).await?;
     update(shared, id, |room| {
         for (index, mut record) in indices.into_iter().zip(records) {
-            let stayed = record["stayed"].as_array().cloned().unwrap_or_default();
-            record["stayed"] = copies::shortened(stayed);
-            room["nativeRun"]["steps"][index]["parallelTree"] = record;
+            if let Some(stayed) = record["stayed"].as_array().cloned() {
+                record["stayed"] = copies::shortened(stayed);
+            }
+            let step = &mut room["nativeRun"]["steps"][index];
+            step["parallelTree"] = record;
+            if repeated(step) {
+                copies::repeat(room, index)?;
+            }
         }
         workflow::sync(room)
     })?;
@@ -188,7 +205,7 @@ pub(super) async fn cleanup(
         .enumerate()
     {
         let record = &step["parallelTree"];
-        if record["integrated"] == true && record["removed"] != true {
+        if record.is_object() && !pending(step) && record["removed"] != true {
             let (key, value) = match isolation::clean_fork(project, data, record).await {
                 Ok(()) => ("removed", true),
                 Err(reason) => (kept::UNIQUE, reason == "WORKTREE_UNIQUE"),
@@ -234,11 +251,7 @@ pub(super) fn reconcile(run: &mut Value, data: &Path) -> bool {
     };
     for step in run["steps"].as_array_mut().into_iter().flatten() {
         let tree = &step["parallelTree"];
-        if tree["integrated"] == true
-            && tree["parent"] == batch
-            && tree["removed"] != true
-            && missing(tree)
-        {
+        if !pending(step) && tree["parent"] == batch && tree["removed"] != true && missing(tree) {
             step["parallelTree"]["removed"] = json!(true);
         }
     }
@@ -493,6 +506,18 @@ mod tests {
         assert_eq!(wave(&run).unwrap(), vec![0]);
         run["isolated"] = json!(true);
         run["computerUse"] = json!(true);
+        assert_eq!(wave(&run).unwrap(), vec![0]);
+    }
+
+    #[test]
+    fn a_part_that_did_not_fit_goes_on_with_nobody_beside_it() {
+        let mut run = json!({"classic":true,"automatic":true,"isolated":true,"parallelWorktrees":true,"write":true,"steps":[
+          {"stepId":"a","role":"work","write":true,"agent":"codex","status":"waiting","dependsOn":[]},
+          {"stepId":"b","role":"work","write":true,"agent":"claude","status":"waiting","dependsOn":[]},
+          {"stepId":"review","role":"review","write":false,"agent":"codex","status":"waiting","dependsOn":["a","b"]}]});
+        run["steps"][1]["parallelTree"] = json!({"overlaps":[{"path":"a.txt"}]});
+        assert_eq!(wave(&run).unwrap(), vec![1]);
+        run["steps"][1]["status"] = json!("done");
         assert_eq!(wave(&run).unwrap(), vec![0]);
     }
 }

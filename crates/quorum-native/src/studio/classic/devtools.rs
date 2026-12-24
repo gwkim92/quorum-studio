@@ -105,7 +105,7 @@ pub(crate) fn step_cwd_matches(
     let step = &run["steps"][index];
     let expected = step["parallelTree"]["path"]
         .as_str()
-        .filter(|_| step["parallelTree"]["integrated"] != true)
+        .filter(|_| crate::isolation::separate(&step["parallelTree"]))
         .or_else(|| run["worktree"]["path"].as_str());
     let Some(expected) = expected else {
         return false;

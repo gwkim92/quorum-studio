@@ -15,7 +15,7 @@ pub(crate) use arrival::{Landing, unwind};
 use capture::{Capture, Owner};
 pub use landing::merge;
 pub(crate) use landing::{preview, refresh};
-pub(crate) use parallel::{changes, clean_fork, combine, fork};
+pub(crate) use parallel::{changes, clean_fork, combine, fork, separate};
 use quorum_process::child;
 pub(crate) use registered::{available, registered, sibling_merge};
 pub use removal::cleanup;

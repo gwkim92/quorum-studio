@@ -2,7 +2,7 @@
 // provider is scripted; Git, permissions, files and room state are real.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {existsSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import test from 'node:test';
 import {studio} from './rust-classic-sessions-fixture.mjs';
@@ -200,6 +200,71 @@ test('an overlap names each file with both sides, and the result goes in once it
   assert.equal(reviews(s,'beta'),2);
   assert.equal(s.calls('beta').filter(call => call.role === 'edit').length,1);
   assert.equal(existsSync(run.worktree),false);
+});
+
+// Parts run side by side only with another provider. This one does its job in
+// the other protocol.
+async function colleague() {
+  const fs = require('node:fs');
+  const {createInterface} = require('node:readline');
+  if (process.argv.slice(2).join(' ') === 'login status') return console.log('Logged in using fixture');
+  const send = row => console.log(JSON.stringify(row));
+  let dir;
+  for await (const line of createInterface({input:process.stdin})) {
+    const {id, method, params} = JSON.parse(line);
+    if (method === 'initialize') send({id,result:{}});
+    if (method?.startsWith('thread/')) {
+      dir = params.cwd;
+      send({id,result:{thread:{id:'session-' + process.pid}}});
+    }
+    if (method !== 'turn/start') continue;
+    const {threadId, input:[{text:prompt}]} = params;
+    const shared = fs.readFileSync(dir + '/shared.txt','utf8');
+    fs.appendFileSync(__dirname + '/two.log',JSON.stringify({role:'edit',dir,prompt,shared}) + '\n');
+    const [files, ...rest] = JSON.parse(fs.readFileSync(__dirname + '/two.json','utf8'));
+    fs.writeFileSync(__dirname + '/two.json',JSON.stringify(rest));
+    for (const [name, content] of Object.entries(files)) fs.writeFileSync(dir + '/' + name,content);
+    const answer = {message:'요청한 내용을 마쳤습니다.',status:'done',reason:'none',need:''};
+    send({id,result:{}});
+    send({method:'item/agentMessage/delta',params:{threadId,delta:JSON.stringify(answer)}});
+    send({method:'turn/completed',params:{threadId,turn:{status:'completed'}}});
+  }
+}
+
+test('of two parts that change the same lines, the later one goes on alone on top of the other', async t => {
+  const s = await studio(t);
+  writeFileSync(join(s.home,'codex'),'#!' + process.execPath + '\n(' + colleague.toString() + ')();\n',{mode:0o700});
+  const id = await s.room('화면 정리');
+  await s.api('rooms/' + id + '/settings',{body:{
+    name:'화면 정리',workspace:s.root,enabledAgents:['claude','codex'],parallelWorktrees:true,
+  }});
+  const part = (stepId, agent, title) => ({stepId,agent,title,instruction:'job-' + stepId + ' 수정',
+    phase:'implement',scope:'workspace',dependsOn:[],computerUse:false});
+  writeFileSync(join(s.home,'both.decision'),JSON.stringify({action:'work',message:'나눠서 고칩니다.',write:true,
+    tasks:[part('one','claude','제목 변경'),part('two','codex','첫 줄 변경')]}));
+  s.job('one',{'shared.txt':'ONE\ntwo\nthree\nfour\nfive\n','one.txt':'one\n'});
+  s.job('two',{'shared.txt':'FIRST\ntwo\nthree\nfour\nfive\n','two.txt':'half\n'},
+    {'shared.txt':'ONE, FIRST\ntwo\nthree\nfour\nfive\n','two.txt':'two\n'});
+  const {run, messages} = await s.settled(id,await s.ask(id,'both',{mode:'auto',text:'job-both 두 곳을 고쳐 줘.'}));
+  assert.equal(run.status,'done',run.error);
+  assert.equal(s.text('shared.txt'),'ONE, FIRST\ntwo\nthree\nfour\nfive\n');
+  assert.deepEqual([s.text('one.txt'),s.text('two.txt')],['one\n','two\n']);
+
+  const turns = s.calls('two').filter(call => call.role === 'edit');
+  assert.equal(turns.length,2);
+  assert.notEqual(turns[0].dir,turns[1].dir);
+  assert.equal(turns[1].shared,'ONE\ntwo\nthree\nfour\nfive\n');
+  assert.match(turns[1].prompt,/다른 단계의 변경을 유지하면서[^\n]+shared\.txt/u);
+  const [said, ...more] = messages.filter(row => /같은 부분을 다르게/u.test(row.text));
+  assert.match(said.text,/‘첫 줄 변경’[^\n]+shared\.txt/u);
+  assert.deepEqual(more,[]);
+
+  // Nothing is left of the copies. The first version is kept as a patch.
+  assert.deepEqual((await s.api('storage')).copies,[]);
+  assert.equal(s.git('worktree','list','--porcelain').match(/^worktree /gmu).length,1);
+  const kept = join(dirname(dirname(turns[0].dir)),'recovery');
+  const [set] = readdirSync(kept);
+  assert.match(readFileSync(join(kept,set,'part.patch'),'utf8'),/^\+FIRST$/mu);
 });
 
 test('an unfinished result never stops a question, a new request or another session', async t => {

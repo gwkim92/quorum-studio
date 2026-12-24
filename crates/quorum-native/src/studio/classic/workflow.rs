@@ -2444,7 +2444,9 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
             }
             let t = task(r, &st["taskId"])?;
             if st["parallelTree"]["path"].is_string() {
-                if st["parallelTree"]["removed"] == true {
+                if st["parallelTree"]["removed"] == true
+                    || st["parallelTree"]["overlaps"].is_array()
+                {
                     t.as_object_mut()
                         .ok_or("INVALID_STORE")?
                         .shift_remove("worktree");

@@ -73,8 +73,13 @@ impl Merged {
         if self.clashes.is_empty() {
             return Ok(&self.tree);
         }
+        Err(refusal::files(CONFLICT, self.clashes()))
+    }
+
+    /// The files that both sides changed differently.
+    pub(super) fn clashes(&self) -> Vec<Value> {
         let named = self.clashes.iter().take(MAX_NAMED);
-        Err(refusal::files(CONFLICT, named.map(Clash::row).collect()))
+        named.map(Clash::row).collect()
     }
 }
 

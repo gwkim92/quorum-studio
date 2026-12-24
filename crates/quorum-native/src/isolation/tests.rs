@@ -313,7 +313,7 @@ async fn what_a_parallel_copy_may_not_pass_on_stays_there_by_name() {
     assert_eq!(kept.await, (UNIQUE, json!([".env"])));
 }
 #[tokio::test]
-async fn conflict_preserves_both_forks_and_never_partially_updates_review() {
+async fn a_part_that_does_not_fit_stays_out_as_a_whole_and_is_kept() {
     let repo = Repo::new().await;
     let (parent, path) = repo.start().await;
     let mut children = [
@@ -324,18 +324,40 @@ async fn conflict_preserves_both_forks_and_never_partially_updates_review() {
     for (n, child) in children.iter().enumerate() {
         let dir = resume(&repo.root, &repo.data, child).await.unwrap();
         fs::write(dir.join("shared"), n.to_string()).unwrap();
+        fs::write(dir.join(format!("only-{n}")), "new\n").unwrap();
+        assert!(separate(child));
         paths.push(dir);
     }
+    // A host that stopped before it could note the outcome asks again.
+    let noted = children.clone();
+    for _ in 0..2 {
+        children = noted.clone();
+        combine(&repo.root, &repo.data, &parent, &mut children)
+            .await
+            .unwrap();
+    }
+    assert!(!separate(&children[0]) && !separate(&children[1]));
+    assert_eq!(children[0]["integrated"], true);
+    assert_eq!(children[1]["overlaps"][0]["path"], "shared");
+    assert!(children[1]["integrated"].is_null());
+    assert_eq!(fs::read_to_string(path.join("shared")).unwrap(), "0");
+    assert!(path.join("only-0").exists() && !path.join("only-1").exists());
     assert_eq!(
-        combine(&repo.root, &repo.data, &parent, &mut children).await,
-        Err(CONFLICT)
-    );
-    assert_eq!(
-        fs::read_to_string(path.join("shared")).unwrap(),
+        fs::read_to_string(repo.root.join("shared")).unwrap(),
         "original\n"
     );
     assert_eq!(fs::read_to_string(paths[0].join("shared")).unwrap(), "0");
     assert_eq!(fs::read_to_string(paths[1].join("shared")).unwrap(), "1");
+
+    for (child, path) in children.iter().zip(&paths) {
+        clean_fork(&repo.root, &repo.data, child).await.unwrap();
+        assert!(!path.exists());
+    }
+    let mut sets = fs::read_dir(repo.data.join("recovery")).unwrap();
+    let set = sets.next().unwrap().unwrap().path();
+    let patch = fs::read_to_string(set.join("part.patch")).unwrap();
+    assert!(patch.contains("+1") && patch.contains("only-1"));
+    assert!(sets.next().is_none());
 }
 #[tokio::test]
 async fn selected_registered_branch_has_preview_and_never_removes_existing_copy() {
