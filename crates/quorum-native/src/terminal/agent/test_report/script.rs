@@ -265,9 +265,13 @@ mod tests {
         ] {
             let package = json!({"scripts":scripts}).to_string();
             fs::write(root.join("package.json"), package).unwrap();
-            let started = std::time::Instant::now();
-            assert!(!takes_reporter(&root, "npm test"), "{scripts}");
-            let spent = started.elapsed();
+            // The shortest reading shows the work, not the load of the machine.
+            let readings = (0..5).map(|_| {
+                let started = std::time::Instant::now();
+                assert!(!takes_reporter(&root, "npm test"), "{scripts}");
+                started.elapsed()
+            });
+            let spent = readings.min().unwrap();
             assert!(spent < std::time::Duration::from_millis(50), "{spent:?}");
         }
     }

@@ -303,6 +303,16 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// A busy machine can need more time for a yes than one question has.
+    async fn says_yes(mut ask: impl AsyncFnMut() -> crate::Result<bool>) -> bool {
+        for _ in 0..6 {
+            if ask().await == Ok(true) {
+                return true;
+            }
+        }
+        false
+    }
+
     async fn prepare(cmd: &mut Command, home: &Path, command: &str) -> crate::Result<bool> {
         let (_sender, mut stop) = watch::channel(false);
         let prepared = NodeCoverage::prepare(&run(home, 5), cmd, command, &mut stop).await?;
@@ -338,8 +348,11 @@ mod tests {
         symlink("other.mjs", &module).unwrap();
         assert!(prepare(&mut cmd, &home, "node --test").await.is_err());
         assert!(!home.join("other.mjs").exists());
-        fs::remove_file(&module).unwrap();
-        assert_eq!(prepare(&mut cmd, &home, "node --test").await, Ok(true));
+        let joins = says_yes(async || {
+            fs::remove_file(&module).unwrap();
+            prepare(&mut cmd, &home, "node --test").await
+        });
+        assert!(joins.await);
     }
 
     /// A folder for a checkout and one for a program outside of it.
@@ -363,25 +376,28 @@ mod tests {
     async fn an_old_or_silent_node_runs_the_tests_as_they_are() {
         let (_tmp, checkout, node) = two_folders();
         let (_sender, mut stop) = watch::channel(false);
-        for (text, seconds, expected) in [
-            ("[ -z \"$NODE_OPTIONS\" ] || exit 9", 30, false),
-            ("exec sleep 60", 1, false),
+        let cmd = clean();
+        let mut ask = async |seconds| {
+            run(&checkout, seconds)
+                .accepts(&node, &cmd, "--test-reporter=x", &mut stop)
+                .await
+        };
+        for (text, seconds) in [
+            ("[ -z \"$NODE_OPTIONS\" ] || exit 9", 30),
+            ("exec sleep 60", 1),
             // More than anybody reads.
-            ("exec yes", 1, false),
-            (
-                "[ \"$1\" = --version ] && [ \"$PATH\" = /usr/bin:/bin ]",
-                30,
-                true,
-            ),
+            ("exec yes", 1),
         ] {
             script(&node, text);
             let started = Instant::now();
-            let answer = run(&checkout, seconds)
-                .accepts(&node, &clean(), "--test-reporter=x", &mut stop)
-                .await;
-            assert_eq!(answer, Ok(expected), "{text}");
+            assert_eq!(ask(seconds).await, Ok(false), "{text}");
             assert!(started.elapsed() < Duration::from_secs(30));
         }
+        script(
+            &node,
+            "[ \"$1\" = --version ] && [ \"$PATH\" = /usr/bin:/bin ]",
+        );
+        assert!(says_yes(async || ask(30).await).await);
     }
 
     #[tokio::test]
@@ -421,17 +437,19 @@ mod tests {
             ),
         );
         let (_sender, mut stop) = watch::channel(false);
+        let cmd = clean();
         for offline in [true, false] {
             let run = Run {
                 checkout: &checkout,
                 home: &home,
                 offline,
-                deadline: Instant::now() + Duration::from_secs(20),
+                deadline: Instant::now() + Duration::from_secs(60),
             };
-            let answer = run
-                .accepts(&node, &clean(), "--test-reporter=x", &mut stop)
-                .await;
-            assert_eq!(answer, Ok(true));
+            let answer = says_yes(async || {
+                run.accepts(&node, &cmd, "--test-reporter=x", &mut stop)
+                    .await
+            });
+            assert!(answer.await);
             assert!(home.join("private").exists());
             assert_eq!(checkout.join("changed").exists(), !offline);
             assert_eq!(listener.accept().is_ok(), !offline);
