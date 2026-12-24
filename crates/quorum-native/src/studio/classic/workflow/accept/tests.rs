@@ -612,6 +612,31 @@ async fn a_result_that_was_given_up_has_no_place_any_more() {
 }
 
 #[tokio::test]
+async fn a_private_copy_can_be_taken_while_its_session_is_shared() {
+    let lab = Lab::new();
+    apart(&lab);
+    lab.edit(|room, _| {
+        room["nativeRun"]["batch"] = json!(BATCH);
+        room["nativeRun"]["verifyCommand"] = json!("npm test");
+        room["nativeRun"]["parallelWorktrees"] = json!(true);
+    });
+    lab.permit_tests();
+    lab.share();
+    assert_eq!(lab.actions(), ["accept", "view_changes"]);
+    lab.act(click()).unwrap();
+    let run = lab.run();
+    // Another attempt can use its permission as soon as nobody else sees it.
+    assert_eq!(run["nativeAccess"]["allowTestShell"], true);
+    let run = lab.drive();
+    assert_eq!(run["status"], "done", "{run}");
+    assert_eq!(text(&lab, "cart.js"), "of the run\n");
+    assert_eq!(lab.actions(), ["view_changes", "commit", "undo"]);
+    let body = json!({"runId":run["id"],"redo":false});
+    lab.on_files("rollback", body).await.unwrap();
+    assert_eq!(text(&lab, "cart.js"), "before the run\n");
+}
+
+#[tokio::test]
 async fn a_copy_that_was_changed_since_the_click_is_not_the_accepted_one() {
     let lab = Lab::new();
     let copy = stuck(&lab);

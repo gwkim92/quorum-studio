@@ -59,7 +59,7 @@ mod run_action;
 mod shown_run;
 mod steering;
 pub(crate) use run_action::leave_open;
-pub(super) use run_action::{needs_user, offer, open_run, settle_archived};
+pub(super) use run_action::{needs_user, offer, open_run, put_aside, settle_archived};
 pub(crate) use shown_run::shown_run;
 pub(super) use steering::steering_state;
 pub(crate) use steering::{deliver, follow_steering, review_ended, steer_decision, steering_due};
@@ -772,7 +772,7 @@ fn start_turn(
         return Err("WRONG_PROJECT");
     }
     let mut n = prepare_turn(r, body, s.edits, &s.project, cmd)?;
-    if n["selectedWorktree"].is_string() && (s.remote_room(r) || mcp.is_some()) {
+    if n["selectedWorktree"].is_string() && mcp.is_some() {
         return Err("WORKTREE_GRANT");
     }
     if !s.remote_room(r) {
@@ -2221,7 +2221,10 @@ fn rearm(s: &Studio, r: &Value, n: &mut Value, retry_shell: Option<&str>) -> Res
         return Ok(());
     }
     if browser_review(n) {
-        let grant = browser_grant(s, r, n).ok_or("RETRY_GRANT")?;
+        if s.remote_room(r) {
+            return Err(SHARED);
+        }
+        let grant = browser_grant(r, n, &s.project).ok_or("RETRY_GRANT")?;
         let index = rows(&n["steps"]).len() - 1;
         n["nativeAccess"] = grant.clone();
         n["browserRetry"] = json!({"prior":n["id"],"stepId":n["steps"][index]["stepId"],"url":n["browserVerification"]["url"],"grant":grant});
@@ -2266,10 +2269,9 @@ fn browser_review(n: &Value) -> bool {
 
 /// What that check may use when the user starts it again. The browser itself
 /// must have been part of the original admission and must still be allowed.
-fn browser_grant(s: &Studio, r: &Value, n: &Value) -> Option<Value> {
-    let grant = held_access(r, n, &s.project);
-    (!s.remote_room(r)
-        && grant["computerUse"] == true
+fn browser_grant(r: &Value, n: &Value, project: &Path) -> Option<Value> {
+    let grant = held_access(r, n, project);
+    (grant["computerUse"] == true
         && n["retryScope"].is_null()
         && n["quotaRetryOf"].is_null()
         && browser_target(n).as_deref() == n["browserVerification"]["url"].as_str())
@@ -3587,6 +3589,22 @@ pub(crate) fn verification_command(command: &str) -> bool {
         )
 }
 
+/// Other devices can see the session, and nothing that only the user of this
+/// Mac may do happens in it meanwhile.
+const SHARED: &str = "ROOM_SHARED";
+
+/// Another attempt of this run would use what was allowed on this Mac only: a
+/// permission, the check of the project, or folders beside it. A decision that
+/// is made again starts without any of it.
+fn needs_this_mac(n: &Value) -> bool {
+    n["decisionScope"].is_null()
+        && !inspection::only_reads(n)
+        && (n["nativeAccess"].is_object()
+            || n["verifyCommand"].is_string()
+            || n["selectedWorktree"].is_string()
+            || n["parallelWorktrees"] == true)
+}
+
 fn bind_settings(
     room: &Value,
     n: &mut Value,
@@ -3597,6 +3615,9 @@ fn bind_settings(
     let local = !shared && local_write(room, n, project);
     host_retry::bind_room(room, n, project, local && !mcp);
     if n["selectedWorktree"].is_string() {
+        if shared {
+            return Err(SHARED);
+        }
         if !local || mcp || n["isolated"] == true || n["mode"] != "team" || n["computerUse"] == true
         {
             return Err("WORKTREE_GRANT");
@@ -3634,6 +3655,15 @@ fn bind_settings(
         // Settings changed since then are no reason to refuse the click. The
         // run keeps what both sides still allow, and the project check is
         // the one the user configured last.
+        // Nothing but the merge is left of a result that the user took. No
+        // step runs, so nobody needs a permission or a folder of its own.
+        let taken = n["accepted"].is_object();
+        if taken && !local {
+            return Ok(());
+        }
+        if shared && needs_this_mac(n) {
+            return Err(SHARED);
+        }
         let privileged = n["nativeAccess"].is_object() || n["verifyCommand"].is_string();
         if privileged && !local {
             return Err("RETRY_GRANT");
@@ -3644,7 +3674,8 @@ fn bind_settings(
         if n["verifyCommand"].is_string() {
             n["verifyCommand"] = json!(command);
         }
-        if n["parallelWorktrees"] == true && (!local || !rooms::parallel(room)) {
+        let beside = n["parallelWorktrees"] == true && !taken;
+        if beside && (!local || !rooms::parallel(room)) {
             return Err("WORKTREE_GRANT");
         }
         return Ok(());
@@ -4370,10 +4401,7 @@ mod tests {
         assert_eq!(n["verifyCommand"], "npm test");
         assert_eq!(n["isolated"], true);
         n["retry"] = json!(true);
-        assert_eq!(
-            bind_settings(&r, &mut n, project, true, false),
-            Err("RETRY_GRANT")
-        );
+        assert_eq!(bind_settings(&r, &mut n, project, true, false), Err(SHARED));
         // The retry runs the check that the project uses now, or none.
         r["nativeClassicVerify"] = json!("cargo test");
         r["verifyCommand"] = json!("cargo test");

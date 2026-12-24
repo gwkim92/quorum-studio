@@ -175,13 +175,170 @@ async fn fixing_needs_the_permission_to_edit_at_the_time_of_the_click() {
     lab.edit(|room, _| room["nativeRun"]["requestedMode"] = json!("auto"));
     lab.share();
     assert_eq!(lab.actions()[0], "retry_review", "looking edits nothing");
-    assert_eq!(lab.act(action("fix_findings")), Err("STALE_RUN"));
+    assert_eq!(lab.act(action("fix_findings")), Err("ROOM_SHARED"));
     let prepared = lab.look(|s| {
         let mut room = s.data["rooms"][0].clone();
         let mut n = room["nativeRun"].clone();
         prepare(s, &mut room, &mut n, "fix_findings", &Value::Null)
     });
     assert_eq!(prepared, Err("EDIT_DISABLED"));
+}
+
+/// The card says why it has less than usual.
+fn tells_of_sharing(run: &Value) -> bool {
+    let notes = run["outcome"]["notes"].to_string();
+    notes.contains("공유하는 동안") && notes.contains("원격 접속을 끄면")
+}
+
+#[tokio::test]
+async fn a_shared_session_offers_only_what_it_accepts() {
+    let lab = Lab::with_finding();
+    lab.permit_tests();
+    lab.edited(&["cart.js"]);
+    let all = [
+        "fix_findings",
+        "retry_review",
+        "accept",
+        "view_changes",
+        "undo",
+    ];
+    assert_eq!(lab.actions(), all);
+    assert!(!tells_of_sharing(&lab.view()["run"]));
+    lab.share();
+    assert_eq!(lab.actions(), all[2..]);
+    assert!(tells_of_sharing(&lab.view()["run"]));
+    // The card can be older than the pairing.
+    for id in &all[..2] {
+        assert_eq!(lab.act(action(id)), Err("ROOM_SHARED"), "{id}");
+    }
+    let reason = crate::errors::text("ROOM_SHARED");
+    assert!(reason.contains("공유") && reason.contains("원격 접속을 끈 뒤"));
+    lab.unshare();
+    assert_eq!(lab.actions(), all);
+    assert!(!tells_of_sharing(&lab.view()["run"]));
+    lab.share();
+    lab.act(action("accept")).unwrap();
+    assert_eq!(lab.view()["state"], "accepted");
+    assert!(!tells_of_sharing(&lab.view()["run"]));
+}
+
+#[tokio::test]
+async fn a_shared_session_still_goes_on_with_work_that_needs_no_permission() {
+    for id in ["fix_findings", "retry_review"] {
+        let lab = Lab::with_finding();
+        lab.share();
+        assert_eq!(lab.actions()[..2], ["fix_findings", "retry_review"]);
+        assert!(!tells_of_sharing(&lab.view()["run"]));
+        lab.act(action(id)).unwrap();
+        assert_ne!(lab.run()["id"], "first");
+    }
+}
+
+#[tokio::test]
+async fn work_in_a_folder_of_the_user_waits_until_the_session_is_not_shared() {
+    let lab = Lab::with_finding();
+    lab.edited(&["cart.js"]);
+    lab.edit(|room, _| {
+        room["nativeRun"]["mode"] = json!("team");
+        room["nativeRun"]["selectedWorktree"] = json!("/elsewhere");
+        room["nativeCheckpoints"][0]["worktree"] = json!("/elsewhere");
+    });
+    let shown = lab.actions();
+    for id in ["fix_findings", "undo"] {
+        assert!(shown.iter().any(|a| a == id), "{id}");
+    }
+    lab.share();
+    assert_eq!(lab.actions(), ["accept", "view_changes"]);
+    assert_eq!(lab.act(action("retry_review")), Err("ROOM_SHARED"));
+    // The same once the session has gone on.
+    let entry = || {
+        let view = lab.view();
+        let mut entries = rows(&view["history"]).iter();
+        entries
+            .find(|entry| entry["id"] == "first")
+            .cloned()
+            .unwrap()
+    };
+    lab.finish();
+    lab.edit(|room, _| room["nativeRun"]["error"] = Value::Null);
+    lab.answer();
+    assert_eq!(ids(&entry()["outcome"]["actions"]), ["view_changes"]);
+    assert!(tells_of_sharing(&entry()));
+    lab.unshare();
+    let both = ["view_changes", "undo"];
+    assert_eq!(ids(&entry()["outcome"]["actions"]), both);
+    assert!(!tells_of_sharing(&entry()));
+}
+
+#[tokio::test]
+async fn an_older_way_to_try_again_names_the_sharing_as_well() {
+    let lab = Lab::new();
+    lab.permit_tests();
+    lab.edit(|room, _| {
+        room["tasks"][0]["status"] = json!("error");
+        let run = &mut room["nativeRun"];
+        run["error"] = json!("TIMEOUT");
+        run["steps"][0]["status"] = json!("failed");
+        run["steps"][0]["error"] = json!("TIMEOUT");
+        run["steps"][1]["status"] = json!("waiting");
+        run["steps"][1]["error"] = Value::Null;
+    });
+    let again = || lab.send("retry-task", json!({"taskId":"t"}));
+    lab.share();
+    assert_eq!(again(), Err("ROOM_SHARED"));
+    lab.unshare();
+    again().unwrap();
+}
+
+#[tokio::test]
+async fn nobody_decides_about_a_private_copy_while_its_session_is_shared() {
+    for tests in [false, true] {
+        let lab = Lab::with_finding();
+        lab.edit(|room, _| isolate(room));
+        if tests {
+            lab.permit_tests();
+        }
+        let own = ["keep_copy", "discard_copy"];
+        let shown = lab.actions();
+        assert!(own.iter().all(|id| shown.iter().any(|a| a == id)));
+        lab.share();
+        let left = if tests {
+            vec!["accept"]
+        } else {
+            vec!["fix_findings", "retry_review", "accept"]
+        };
+        assert_eq!(lab.actions(), left);
+        assert!(tells_of_sharing(&lab.view()["run"]));
+        for route in ["worktree-keep", "worktree-discard", "worktree-remerge"] {
+            assert_eq!(lab.on_copy(route).await, Err("ROOM_SHARED"), "{route}");
+        }
+        // Only the way into the project is left.
+        lab.edit(|room, _| {
+            let run = &mut room["nativeRun"];
+            run["error"] = json!("WORKTREE_CONFLICT");
+            run["steps"][1]["status"] = json!("done");
+        });
+        assert_eq!(lab.view()["state"], "merge_pending");
+        assert!(lab.actions().is_empty(), "{:?}", lab.actions());
+        assert!(tells_of_sharing(&lab.view()["run"]));
+        lab.unshare();
+        assert_eq!(lab.actions(), ["merge_retry", "keep_copy", "discard_copy"]);
+        // The same for one that was put aside.
+        lab.on_copy("worktree-keep").await.unwrap();
+        let kept = || {
+            let view = lab.view();
+            let mut entries = rows(&view["history"]).iter();
+            let entry = entries.find(|entry| entry["id"] == "first").cloned();
+            (ids(&view["savedTrees"][0]["actions"]), entry.unwrap())
+        };
+        let (actions, entry) = kept();
+        assert_eq!(actions, ["merge_retry", "discard_copy"]);
+        assert!(!tells_of_sharing(&entry));
+        lab.share();
+        let (actions, entry) = kept();
+        assert!(actions.is_empty(), "{actions:?}");
+        assert!(tells_of_sharing(&entry));
+    }
 }
 
 #[tokio::test]

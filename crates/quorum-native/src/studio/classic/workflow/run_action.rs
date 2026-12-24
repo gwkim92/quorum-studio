@@ -61,20 +61,63 @@ pub(in crate::studio::classic) fn open_run(s: &Studio, room: &Value) -> Value {
     if !out["outcome"]["state"].as_str().is_some_and(needs_user) {
         return Value::Null;
     }
-    out["outcome"]["actions"] = offered(s, room, n, &out["outcome"]);
+    fill_in(s, room, n, &mut out["outcome"]);
     json!({"id":out["id"],"status":out["status"],"outcome":out["outcome"]})
 }
 
 /// Fill in the actions of the latest run.
 pub(in crate::studio::classic) fn offer(s: &Studio, room: &Value, out: &mut Value) {
     if out["outcome"].is_object() {
-        out["outcome"]["actions"] = offered(s, room, &room["nativeRun"], &out["outcome"]);
+        fill_in(s, room, &room["nativeRun"], &mut out["outcome"]);
     }
+}
+
+fn fill_in(s: &Studio, room: &Value, n: &Value, result: &mut Value) {
+    let missing = choices(n, result)
+        .iter()
+        .any(|id| held_back(s, room, n, id) && possible(s, room, n, result, id));
+    result["actions"] = offered(s, room, n, result);
+    if missing {
+        tell_of_sharing(result);
+    }
+}
+
+const WHILE_SHARED: &str = "이 세션을 다른 기기와 공유하는 동안에는 일부 버튼이 나타나지 않습니다. Mac에서 원격 접속을 끄면 다시 나타납니다.";
+
+/// Why the card has less than usual, and how to change that.
+fn tell_of_sharing(result: &mut Value) {
+    let mut notes = rows(&result["notes"]).to_vec();
+    notes.push(json!(WHILE_SHARED));
+    result["notes"] = Value::Array(notes);
+}
+
+/// The results that were put aside, with what can be done about them now.
+/// Their entries in the history say why that is nothing.
+pub(in crate::studio::classic) fn put_aside(s: &Studio, room: &Value, out: &mut Value) {
+    let mut list = kept::listed(room);
+    if s.remote_room(room) {
+        for row in list.as_array_mut().into_iter().flatten() {
+            if rows(&row["actions"]).is_empty() {
+                continue;
+            }
+            row["actions"] = json!([]);
+            let mut entries = out["history"].as_array_mut().into_iter().flatten();
+            if let Some(entry) = entries.find(|entry| entry["id"] == row["runId"]) {
+                tell_of_sharing(&mut entry["outcome"]);
+            }
+        }
+    }
+    out["savedTrees"] = list;
 }
 
 /// An archived run keeps its result, except that its edits may have been
 /// taken back since. Only looking and undoing remain possible.
-pub(in crate::studio::classic) fn settle_archived(room: &Value, open: &Value, entry: &mut Value) {
+pub(in crate::studio::classic) fn settle_archived(
+    s: &Studio,
+    room: &Value,
+    open: &Value,
+    entry: &mut Value,
+) {
     if !entry["outcome"].is_object() {
         return;
     }
@@ -102,7 +145,12 @@ pub(in crate::studio::classic) fn settle_archived(room: &Value, open: &Value, en
         actions.push(json!({"id":"view_changes","primary":false}));
     }
     if entry["checkpoint"].is_object() && undoable(room, &entry["id"]) {
-        actions.push(json!({"id":"undo","primary":false}));
+        // The files are in another folder that the user had chosen.
+        if entry["worktree"].is_string() && s.remote_room(room) {
+            tell_of_sharing(&mut entry["outcome"]);
+        } else {
+            actions.push(json!({"id":"undo","primary":false}));
+        }
     }
     entry["outcome"]["actions"] = Value::Array(actions);
 }
@@ -165,7 +213,8 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
 // Everything is done except the commit, and that is up to the user.
 const COMMIT_LEFT: [&str; 4] = ["commit", "accept", "view_changes", "undo"];
 
-pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
+/// Everything that makes sense after this result.
+fn choices(n: &Value, result: &Value) -> Vec<&'static str> {
     let state = result["state"].as_str().unwrap_or_default();
     let cause = result["cause"].as_str().unwrap_or_default();
     let mut ids = if state == "blocked" && n["status"] == "done" {
@@ -177,10 +226,15 @@ pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Va
     if n["isolated"] == true && kept::unfinished(n) {
         ids.extend(["keep_copy", "discard_copy"]);
     }
+    ids
+}
+
+pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
+    let state = result["state"].as_str().unwrap_or_default();
     let settled = matches!(state, "done" | "accepted" | "stopped");
-    let list = ids
+    let list = choices(n, result)
         .into_iter()
-        .filter(|id| possible(s, room, n, result, id))
+        .filter(|id| possible(s, room, n, result, id) && !held_back(s, room, n, id))
         .enumerate()
         .map(|(i, id)| {
             let ends = matches!(id, "accept" | "undo" | "keep_copy" | "discard_copy");
@@ -209,25 +263,43 @@ fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bo
         "commit" => s.edits && commit::offered(room, n, result),
         "accept" => n["classic"] == true && outcome::unreadable(n).is_none(),
         "keep_copy" | "discard_copy" | "merge_retry" => s.edits,
-        _ => continues(s, room, n, id),
+        _ => restartable(s, room, n) && restarts(s, room, n, id),
     }
 }
 
 /// Whether the run itself still allows an action that goes on with it.
 pub(super) fn continues(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
-    restartable(s, room, n) && restarts(s, room, n, id)
+    restartable(s, room, n) && restarts(s, room, n, id) && !held_back(s, room, n, id)
+}
+
+/// Possible as such, but not while other devices can see the session: then a
+/// private copy stays where it is, and nothing starts that needs this Mac.
+fn held_back(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
+    s.remote_room(room)
+        && match id {
+            "allow_tests_retry" | "merge_retry" | "keep_copy" | "discard_copy" => true,
+            "undo" => n["selectedWorktree"].is_string(),
+            "resume" | "retry_review" | "fix_findings" | "switch_agent" => {
+                needs_this_mac(n)
+                    || browser_review(n)
+                    || goes_on_editing(n, id) && !editing::chosen(n)
+            }
+            _ => false,
+        }
+}
+
+fn goes_on_editing(n: &Value, id: &str) -> bool {
+    id == "fix_findings" || unfinished(n).any(requirements::writer)
 }
 
 fn restarts(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
-    let edits = id == "fix_findings" || unfinished(n).any(requirements::writer);
-    if edits && !editing::permitted(s, room, n) {
+    if goes_on_editing(n, id) && !editing::in_place(s, room, n) {
         return false;
     }
     match id {
         "resume" | "retry_review" => agents_ready(room, n),
         "allow_tests_retry" => {
             agents_ready(room, n)
-                && !s.remote_room(room)
                 && room["workspace"].as_str() == s.project.to_str()
                 && (n["write"] != true || local_write(room, n, &s.project))
         }
@@ -256,7 +328,7 @@ fn restartable(s: &Studio, room: &Value, n: &Value) -> bool {
         && unfinished(n).next().is_some()
         && !outcome::gone(n)
         && (n["write"] != true || s.edits)
-        && (!browser_review(n) || browser_grant(s, room, n).is_some())
+        && (!browser_review(n) || browser_grant(room, n, &s.project).is_some())
         && if n["automationId"].is_string() {
             current && s.validate_scheduled_retry(room).is_ok()
         } else {
@@ -425,12 +497,13 @@ pub(super) fn offering<'a>(
         .find(|n| n["id"] == id)
         .ok_or("STALE_RUN")?;
     let result = project_run(room, target)["outcome"].take();
-    let offers = offered(s, room, target, &result);
-    rows(&offers)
-        .iter()
-        .any(|a| a["id"] == action)
-        .then_some(target)
-        .ok_or("STALE_RUN")
+    if !choices(target, &result).contains(&action) || !possible(s, room, target, &result, action) {
+        return Err("STALE_RUN");
+    }
+    if held_back(s, room, target, action) {
+        return Err(SHARED);
+    }
+    Ok(target)
 }
 
 /// Do one of the offered actions that go on with the run. `said` is the

@@ -17,14 +17,14 @@ pub(super) fn current_view(s: &Studio, id: &str, r: &Value, history: &MessageInf
     agents_and_run(s, id, r, history, &mut out);
     let open = workflow::open_run(s, r);
     out["state"] = json!(state(r, &out["run"], &open));
-    run_history(r, &open, &mut out);
+    run_history(s, r, &open, &mut out);
     if open.is_object() {
         out["openRun"] = open;
     }
     out["tasks"] = tasks(s, id, r);
     out["automations"] = projects::automations(r);
     out["artifacts"] = devtools::artifacts(r);
-    out["savedTrees"] = kept::listed(r);
+    workflow::put_aside(s, r, &mut out);
     let mail = media::summary(&s.data, r);
     if !mail["version"].is_null() {
         out["mailVersion"] = mail["version"].clone();
@@ -126,7 +126,7 @@ fn agents_and_run(s: &Studio, id: &str, r: &Value, history: &MessageInfo, out: &
     }
 }
 
-fn run_history(r: &Value, open: &Value, out: &mut Value) {
+fn run_history(s: &Studio, r: &Value, open: &Value, out: &mut Value) {
     if out["plan"]["status"] == "pending" && !pending_plan(r) {
         out["plan"] = Value::Null;
     }
@@ -166,7 +166,7 @@ fn run_history(r: &Value, open: &Value, out: &mut Value) {
     }
     devtools::filter_checkpoints(r, &mut history);
     for entry in history.iter_mut().filter(|h| h["id"] != current["id"]) {
-        workflow::settle_archived(r, open, entry);
+        workflow::settle_archived(s, r, open, entry);
     }
     out["history"] = Value::Array(history);
 }

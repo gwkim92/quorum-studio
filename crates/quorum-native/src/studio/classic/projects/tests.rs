@@ -263,6 +263,10 @@ async fn other_agents_review_a_copy_that_was_once_taken_as_it_was() {
     let links =
         json!(["codex", "claude"].map(|id| json!({"id":id,"installed":true,"loggedIn":true})));
     let body = json!({"workflowId":"b1"});
+    s.set_shared(vec!["a".into()]);
+    let refused = recovery::handle(&mut s, &shared, "a", &body, false, &links);
+    assert_eq!(refused, Err("ROOM_SHARED"));
+    s.set_shared(Vec::new());
     let view = recovery::handle(&mut s, &shared, "a", &body, false, &links).unwrap();
     let chosen = json!([{"id":"review","agent":"codex","fresh":true}]);
     let body = json!({"workflowId":"b1","key":view["key"],"assignments":chosen});

@@ -319,6 +319,24 @@ impl Lab {
         self.with(|s| s.set_shared(vec!["r".into()]));
     }
 
+    pub(super) fn unshare(&self) {
+        self.with(|s| s.set_shared(Vec::new()));
+    }
+
+    /// The room allows tests, and its run was admitted with them.
+    pub(super) fn permit_tests(&self) {
+        self.edit(|room, project| {
+            room["nativeClassicAccess"] = json!({"roomId":"r","workspace":project,
+                "fullAccess":false,"allowTestShell":true,"computerUse":false});
+            let run = &mut room["nativeRun"];
+            run["nativeAccess"] =
+                json!({"workspace":project,"fullAccess":false,"allowTestShell":true});
+            if run["isolated"] == true {
+                run["nativeAccess"]["isolated"] = json!(true);
+            }
+        });
+    }
+
     pub(super) fn may_edit(&self) -> bool {
         self.look(|s| editing::may_join(s, &s.data["rooms"][0]))
     }

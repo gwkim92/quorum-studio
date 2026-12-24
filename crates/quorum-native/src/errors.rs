@@ -107,6 +107,7 @@ pub(crate) fn status(code: &str) -> u16 {
         | "REMOTE_LIMIT"
         | "REMOTE_SERVE"
         | "REVIEW_BLOCKED"
+        | "ROOM_SHARED"
         | "STALE_MESSAGE"
         | "STALE_PLAN"
         | "STALE_RUN"
@@ -285,6 +286,9 @@ fn session(code: &str) -> Option<&'static str> {
             "같은 세션이 두 프로젝트에 있어 어느 것인지 알 수 없습니다. 한쪽 프로젝트에서 세션을 삭제한 뒤 다시 시도하세요."
         }
         "ROOM_SCOPE" => "세션마다 따로 설정하는 기능입니다. 세션을 먼저 선택하세요.",
+        "ROOM_SHARED" => {
+            "이 세션을 다른 기기와 공유하는 동안에는 할 수 없습니다. Mac에서 원격 접속을 끈 뒤 다시 시도하세요."
+        }
         "DEMO_ROOM" => "데모 세션에서는 실행할 수 없습니다. 새 세션을 만들어 요청하세요.",
         "SESSION_MISSING" => {
             "가져올 CLI 대화를 찾지 못했습니다. 지워졌거나 다른 프로젝트의 대화인지 확인하세요."

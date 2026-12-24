@@ -2,7 +2,7 @@
 //! read-only audit. Findings are reports, not post-edit acceptance decisions.
 use super::*;
 
-fn inspection(n: &Value) -> bool {
+pub(super) fn only_reads(n: &Value) -> bool {
     n["classic"] == true
         && n["automatic"] == true
         && n["mode"] == "work"
@@ -19,7 +19,7 @@ fn inspection(n: &Value) -> bool {
 }
 
 pub(super) fn narrow_access(n: &mut Value) {
-    if inspection(n) {
+    if only_reads(n) {
         n["write"] = json!(false);
         n["requiresEdit"] = json!(false);
         for key in ["nativeAccess", "verifyCommand", "projectHooks", "mcp"] {
@@ -32,7 +32,7 @@ pub(super) fn narrow_access(n: &mut Value) {
 // Reuse only final responses from the same batch and attempt. Never rewrite
 // their verdicts, and never use this path for a plan containing a writer.
 pub(super) fn reuse_reports(room: &Value, n: &mut Value, task: &Value) -> bool {
-    if !inspection(n)
+    if !only_reads(n)
         || n["status"] != "failed"
         || n["error"] != "REVIEW_BLOCKED"
         || n["requiresEdit"] != true
