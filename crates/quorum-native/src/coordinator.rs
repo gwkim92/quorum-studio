@@ -70,12 +70,12 @@ pub fn prompt(
     allow_answer: bool,
 ) -> String {
     let instruction = if allow_answer && !write {
-        "쿠우룸의 진행자로서 대화 맥락과 사용자 의도를 바탕으로 직접 답할지, 작업을 나눌지 판단하세요. 파일은 변경하지 마세요.\n\
+        "합류의 진행자로서 대화 맥락과 사용자 의도를 바탕으로 직접 답할지, 작업을 나눌지 판단하세요. 파일은 변경하지 마세요.\n\
          현재 정보로 충분히 답할 수 있으면 다음 형식으로 최종 답변만 반환하세요.\n\
          {\"answer\":\"사용자에게 보여 줄 답변\"}\n\
          추가 조사나 협업, 독립 검증이 필요할 때만 아래 형식으로 작업 계획을 반환하세요."
     } else {
-        "쿠우룸의 진행자로서 작업 계획만 작성하세요. 지금은 실행하거나 파일을 바꾸지 마세요."
+        "합류의 진행자로서 작업 계획만 작성하세요. 지금은 실행하거나 파일을 바꾸지 마세요."
     };
     let lead = agents.first().map(String::as_str).unwrap_or_default();
     let example = json!({
@@ -516,6 +516,21 @@ mod tests {
             ],
             "reviewer":"codex"
         })
+    }
+
+    #[test]
+    fn the_app_has_one_korean_name() {
+        for answer in [true, false] {
+            let text = prompt("요청", &pool(), false, "", answer);
+            assert!(text.starts_with("합류의 진행자로서"), "{text}");
+        }
+        // The fake agents of the check scripts know a plan by these words.
+        let fake = include_str!("../../../scripts/fixtures/native-edit.mjs");
+        assert!(fake.contains("prompt.startsWith('합류의 진행자')"));
+        let old = concat!("쿠우", "룸");
+        for source in [include_str!("coordinator.rs"), include_str!("desktop.rs")] {
+            assert!(!source.contains(old));
+        }
     }
 
     #[test]

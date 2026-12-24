@@ -50,6 +50,8 @@ pub(super) struct Reply {
     kind: Kind,
     server: String,
     tool: String,
+    /// The request as one text, with everything that it opens.
+    whole: String,
     extra: Extra,
     why: String,
     dir: RunDir,
@@ -68,6 +70,7 @@ impl Reply {
             kind: ask.kind,
             server: ask.server.into(),
             tool: ask.tool.into(),
+            whole: ask.request().in_one(),
             extra: ask.extra.clone(),
             why: ask.why.unwrap_or_default().into(),
             dir: ask.dir.clone(),
@@ -111,7 +114,7 @@ impl Reply {
         };
         let request = match permission {
             Some(name) => format!("{name}: {}", self.why),
-            None if self.why.is_empty() => self.extra.above(&self.tool),
+            None if self.why.is_empty() => self.whole.clone(),
             None => self.why.clone(),
         };
         format!(
@@ -213,6 +216,7 @@ fn lifted(s: &Studio, room: &Value, step: &Value, row: &Value, access: (bool, bo
                 Refusal::Outside,
                 Refusal::FileOutside,
                 Refusal::ExtraAccess,
+                Refusal::TooMany,
                 Refusal::Linked,
                 Refusal::Moved,
             ]) =>
@@ -252,7 +256,7 @@ impl Gate {
         let agent = step["agent"].clone();
         // A program that waits for a text ends with this turn.
         let anew = ask.kind == Kind::Input
-            || contains_credential(&ask.shown())
+            || contains_credential(&ask.request().in_one())
             || [ask.why, ask.check]
                 .into_iter()
                 .flatten()
@@ -293,14 +297,16 @@ impl Gate {
     }
 
     /// The stored request as it can be shown for the second time. None if a
-    /// name in it leads to another place by now, or to one that is hidden.
+    /// name in it leads to another place by now, or to one that is hidden, or
+    /// if it opens more than a card names.
     fn again<'a>(&self, held: &'a Value) -> Option<Ask<'a>> {
         let ask = Ask {
             extra: Extra::load(&held["extra"])?,
             dir: self.stored_dir(&held["dir"])?,
             ..words(held)?
         };
-        (!self.hides(&ask.extra)).then(|| ask.within(&self.cwd))
+        let ask = ask.within(&self.cwd);
+        (!self.hides(&ask.extra) && !ask.opens_too_much()).then_some(ask)
     }
 
     fn stored_dir(&self, stored: &Value) -> Option<RunDir> {

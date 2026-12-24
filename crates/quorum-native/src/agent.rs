@@ -689,12 +689,12 @@ impl Link {
             Some(text) if is_input(params) == Some(true) => {
                 typed_request(text, self.program(params))
             }
-            _ => requested(params, other),
+            _ => requested(params, other).into(),
         };
         if let Some(gate) = &self.options.gate {
             gate.trace("failed", "도구 요청 거절", why.cause());
             let access = &params["additionalPermissions"];
-            let reason = gate.refused_command(kind, &request, access, why);
+            let reason = gate.refused_command(kind, request, access, why);
             self.explain(params, reason).await?;
         }
         // A question without an answer leaves no work undone by the host.

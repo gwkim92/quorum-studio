@@ -6,6 +6,7 @@ mod command;
 mod held;
 mod input;
 mod refusal;
+mod request;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,7 @@ pub(crate) use held::{earlier_requests, offer_held, unanswered};
 pub(crate) use input::typed_request;
 use quorum_process::child::watchdog::TurnWatch;
 pub(crate) use refusal::Refusal;
+use request::{Access, MOST, Request};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -98,7 +100,11 @@ struct Ask<'a> {
     kind: Kind,
     server: &'a str,
     tool: &'a str,
+    /// The command that has started the program which gets a typed text.
+    program: Option<&'a str>,
     extra: Extra,
+    /// What the card names beside the words of the agent.
+    access: Vec<Access>,
     why: Option<&'a str>,
     /// The command it is for, and what an answer for this run alone is worth.
     check: Option<&'a str>,
@@ -122,7 +128,9 @@ impl<'a> Ask<'a> {
             kind,
             server,
             tool,
+            program: None,
             extra: Extra::default(),
+            access: Vec::new(),
             why: None,
             check: None,
             checks: Vec::new(),
@@ -131,13 +139,24 @@ impl<'a> Ask<'a> {
             once: (!lasting).then_some(Once::Local),
         }
     }
-    /// Whether an answer about this command can be kept for the room.
+    /// What a card in this folder has to name, and whether an answer about
+    /// this command can be kept for the room.
     fn within(mut self, root: &Path) -> Self {
-        if matches!(self.kind, Kind::Shell | Kind::Daemon) {
-            let reason = Once::reason(self.tool, &self.dir, root);
-            self.once = reason.or_else(|| self.extra.once(root));
-        }
+        let program = (self.kind == Kind::Input).then(|| input::into(self.program));
+        self.access = program.into_iter().chain(self.extra.opens(root)).collect();
+        let command = match self.kind {
+            Kind::Shell | Kind::Daemon => Once::reason(self.tool, &self.dir, root),
+            _ => self.once.take(),
+        };
+        self.once = match (command, self.extra.once(root)) {
+            // Of these reasons the place is the one that the user has to know.
+            (Some(Once::Joined | Once::Local), Some(Once::Outside)) => Some(Once::Outside),
+            (command, access) => command.or(access),
+        };
         self
+    }
+    fn opens_too_much(&self) -> bool {
+        self.access.len() > MOST
     }
     /// Whether the answer to `shown` answers this as well: every name leads to
     /// the same place, and nothing got stricter.
@@ -146,22 +165,25 @@ impl<'a> Ask<'a> {
             && self.dir == shown.dir
             && (self.once.is_none() || self.once == shown.once)
     }
-    /// The request as one text for the run card.
-    fn subject(&self) -> String {
+    /// The request in words for the run card.
+    fn subject(&self) -> Request {
         match self.kind {
-            Kind::Tool => format!("{} / {}", self.server, self.tool),
+            Kind::Tool => format!("{} / {}", self.server, self.tool).into(),
             Kind::Capability => permission(self.tool)
                 .or(self.why)
                 .unwrap_or_default()
                 .into(),
-            _ => self.shown(),
+            _ => self.request(),
         }
     }
-    /// The words of the agent, below what they would open and where they go.
-    fn shown(&self) -> String {
-        match self.kind {
-            Kind::Input => self.extra.above(&input::shown(self.server, self.tool)),
-            _ => self.extra.above(self.tool),
+    /// The words of the agent, and what they would open or where they go.
+    fn request(&self) -> Request {
+        Request {
+            access: self.access.clone(),
+            words: match self.kind {
+                Kind::Input => input::shown(self.tool),
+                _ => self.tool.into(),
+            },
         }
     }
     /// The same request as a line for the activity record. Of the commands
@@ -176,7 +198,7 @@ impl<'a> Ask<'a> {
     }
     fn remembered(&self) -> Allowed {
         match self.kind {
-            Kind::Tool => Allowed::Known("계속 허용한 도구 실행", self.subject()),
+            Kind::Tool => Allowed::Known("계속 허용한 도구 실행", self.subject().in_one()),
             _ => Allowed::Known("계속 허용한 명령 실행", String::new()),
         }
     }
@@ -553,11 +575,16 @@ impl Gate {
             return Err(Refusal::Linked);
         }
         let ask = Ask {
+            program: ask.program,
             extra,
             dir,
             ..Ask::new(ask.kind, ask.server, ask.tool)
         };
-        Ok(ask.within(&self.cwd))
+        let ask = ask.within(&self.cwd);
+        if ask.opens_too_much() {
+            return Err(Refusal::TooMany);
+        }
+        Ok(ask)
     }
 
     pub(crate) fn validate_server(&self, server: &str) -> Result<()> {
@@ -596,17 +623,22 @@ impl Gate {
     pub(crate) fn refused_command(
         &self,
         kind: &str,
-        command: &str,
+        request: Request,
         access: &Value,
         why: Refusal,
     ) -> String {
-        let request = command::refused(access, command, why);
-        self.refused(kind, &request, why);
+        let request = command::refused(request, access, why, &self.cwd);
+        self.record(kind, &request, why);
         refusal::explained(&request, why)
     }
 
+    /// Keep a refused request in the words of the agent.
+    pub(crate) fn refused(&self, kind: &str, words: &str, why: Refusal) {
+        self.record(kind, &words.into(), why);
+    }
+
     /// Keep a refused request and its reason with the step.
-    pub(crate) fn refused(&self, kind: &str, request: &str, why: Refusal) {
+    fn record(&self, kind: &str, request: &Request, why: Refusal) {
         let Ok(mut s) = self.shared.lock() else {
             return;
         };
@@ -728,8 +760,10 @@ impl Gate {
         access: &Value,
         program: Option<&str>,
     ) -> Result<Verdict> {
-        let into = input::into(program);
-        let ask = Ask::new(Kind::Input, &into, command);
+        let ask = Ask {
+            program,
+            ..Ask::new(Kind::Input, INPUT, command)
+        };
         self.verdict(&ask, raw, access).await
     }
 
@@ -834,7 +868,7 @@ impl Gate {
             return Err("APPROVAL_EXPIRED");
         };
         let Answer::Yes(kept) = answer else {
-            self.refused(ask.kind.name(), &ask.subject(), Refusal::User);
+            self.record(ask.kind.name(), &ask.subject(), Refusal::User);
             self.trace("approval", "실행 거절", ask.activity());
             return Ok(None);
         };
@@ -904,7 +938,7 @@ impl Gate {
         if ask.kind.in_shell() {
             let access = workflow::step_access(r, step, &s.project, true);
             allowed = automatic(&s, r, step, ask, access, &self.cwd)?.map(|(label, check)| {
-                Allowed::Known(label, refusal::shown(check).unwrap_or_default())
+                Allowed::Known(label, Request::from(check).recorded().unwrap_or_default())
             });
         }
         if allowed.is_none()
@@ -923,7 +957,7 @@ impl Gate {
             selection: n["mcp"].as_str().unwrap_or_default().into(),
             agent: agent.into(),
             server: ask.server.into(),
-            tool: ask.shown(),
+            request: ask.request(),
             extra: ask.extra.clone(),
         };
         let task = step["taskId"].clone();
@@ -944,7 +978,11 @@ impl Gate {
         let id = uuid();
         let mut card = json!({"id":id,"agent":key.agent,"taskId":task,"server":ask.server,
             "kind":if ask.kind == Kind::GitHub { "shell" } else { ask.kind.name() },
-            "tool":key.tool,"rememberable":ask.once.is_none(),"expiresAt":after(self.limit)});
+            "tool":key.request.in_one(),"rememberable":ask.once.is_none(),"expiresAt":after(self.limit)});
+        if let Some(access) = key.request.card_access() {
+            card["access"] = access;
+            card["command"] = json!(key.request.words);
+        }
         if let Some(once) = &ask.once {
             once.describe(&mut card);
         }

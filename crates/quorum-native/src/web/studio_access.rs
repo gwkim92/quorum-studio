@@ -19,11 +19,31 @@ pub(crate) fn studio_available() -> bool {
     INSTALLED.get().and_then(Weak::upgrade).is_some()
 }
 fn reject() -> Reply {
-    reply(
-        403,
-        "application/json",
-        r#"{"code":"LOCAL_REQUIRED","error":"이 기기에서 사용할 수 없거나 Mac의 승인이 필요합니다."}"#,
-    )
+    refuse("이 기기에서 사용할 수 없거나 Mac의 승인이 필요합니다.")
+}
+fn refuse(text: &str) -> Reply {
+    refuse_as("LOCAL_REQUIRED", text)
+}
+fn refuse_as(code: &str, text: &str) -> Reply {
+    let status = if code == "LOCAL_REQUIRED" {
+        403
+    } else {
+        errors::status(code)
+    };
+    let body = json!({"code":code,"error":text});
+    reply(status, "application/json", body.to_string())
+}
+/// What this Mac has found out about an undo, or why it cannot tell. A device
+/// gets no more than the reason, since the answer for the page of the Mac can
+/// name files as well.
+async fn looked_up(answer: Reply) -> std::result::Result<Value, Reply> {
+    let known = answer.status().is_success();
+    let Ok(bytes) = answer.into_body().collect().await;
+    let told: Value = serde_json::from_slice(&bytes.to_bytes()).unwrap_or_default();
+    if known {
+        return Ok(told);
+    }
+    Err(told["code"].as_str().map_or_else(reject, classic::fail))
 }
 fn asset(path: &str, id: &str) -> Option<Reply> {
     let js = "text/javascript; charset=utf-8";
@@ -114,6 +134,9 @@ where
     if !active() || device_id.len() != 32 || !device_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return reject();
     }
+    // Reading, looking and asking take time. A device that is gone by then
+    // hears nothing about the project.
+    let tell = |answer: Reply| if active() { answer } else { reject() };
     let path = req.uri().path().to_string();
     let get = req.method() == "GET";
     if get {
@@ -181,7 +204,11 @@ where
             48000
         };
         let Ok(buf) = Limited::new(req.into_body(), limit).collect().await else {
-            return reject();
+            // All that can be long in an undo is its list of files.
+            if path.ends_with("/rollback") {
+                return tell(refuse(remote_policy::too_many(false)));
+            }
+            return tell(classic::fail("SIZE"));
         };
         match serde_json::from_slice::<Value>(&buf.to_bytes()) {
             Ok(v) if v.is_object() => v,
@@ -189,34 +216,65 @@ where
         }
     };
     let method = if get { "GET" } else { "POST" };
-    let said = classic::workflow::said(projects, &path, &body);
+    let serve = |method, query, body| {
+        classic::Request {
+            last_event_id,
+            method,
+            path: &path,
+            query,
+            range: &range,
+            body,
+            projects,
+            accounts: &app.accounts,
+            host,
+            pass: &marker,
+            key: "",
+            version: &host.version,
+            active_device: Some(active.clone()),
+        }
+        .serve()
+    };
+    let (run, none) = (remote_policy::undone_run(method, &path, &body), Value::Null);
+    let changed = format!("runId={}", run.unwrap_or_default());
+    let known = if run.is_none() {
+        classic::workflow::said(projects, &path, &body)
+    } else if let Some(text) = remote_policy::only_on_the_mac(&path, &body) {
+        return tell(refuse(&text));
+    } else {
+        // The person at the Mac has to know what the undo takes along. The
+        // device only gets to know why it is not possible.
+        let list = match looked_up(serve("GET", changed.as_str(), &none).await).await {
+            Ok(list) => list,
+            Err(answer) => return tell(answer),
+        };
+        if let Some((code, text)) = remote_policy::impossible(&body, &list) {
+            return tell(refuse_as(code, &text));
+        }
+        list
+    };
     if !(get && ticketed(&path, &query)
-        || remote_policy::authorize(method, &path, &query, &body, &said, &name).await)
+        || remote_policy::authorize(method, &path, &query, &body, &known, &name).await)
     {
-        return reject();
+        let text = remote_policy::only_on_the_mac(&path, &body);
+        return tell(text.map_or_else(reject, |text| refuse(&text)));
+    }
+    if run.is_some() {
+        // The question can stay open for a while, and its answer only counts
+        // for what it said.
+        match looked_up(serve("GET", changed.as_str(), &none).await).await {
+            Ok(now) if remote_policy::unchanged(&body, &known, &now) => {}
+            Ok(_) => return tell(classic::fail("STALE_RUN")),
+            Err(answer) => return tell(answer),
+        }
     }
     if !active() {
         return reject();
     }
-    let answer = classic::Request {
-        last_event_id,
-        method,
-        path: &path,
-        query: &query,
-        range: &range,
-        body: &body,
-        projects,
-        accounts: &app.accounts,
-        host,
-        pass: &marker,
-        key: "",
-        version: &host.version,
-        active_device: Some(active.clone()),
-    }
-    .serve()
-    .await;
-    if active() { answer } else { reject() }
+    tell(serve(method, query.as_str(), &body).await)
 }
+
+#[cfg(test)]
+mod undo_tests;
 
 #[cfg(test)]
 mod tests {
@@ -301,6 +359,80 @@ mod tests {
         granted.store(false, Ordering::SeqCst);
         assert_eq!(send("/api/rooms", true).await.status(), 403);
         assert_eq!(send("/studio", false).await.status(), 403);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_names_the_files_that_only_the_mac_may_touch() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Archive {
+            host: String::new(),
+            key: "private-host-key".into(),
+            rooms: Bytes::new(),
+            projects: Some(Arc::new(Projects::installed())),
+            accounts: Default::default(),
+            installed: Some(crate::installed::Host {
+                events: Default::default(),
+                port: 0,
+                browsers: dir.path().join("local-auth.json"),
+                started: "test".into(),
+                version: "asset".into(),
+                binary_version: "runtime".into(),
+            }),
+        };
+        let id = "0123456789abcdef0123456789abcdef";
+        let send = async |action: &str, body: Value| {
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/api/rooms/r/{action}"))
+                .header("x-quorum-auth", format!("studio.{id}"))
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(body.to_string())))
+                .unwrap();
+            let active: Active = Arc::new(|| true);
+            let answer = dispatch(&app, request, id.into(), "Phone".into(), active).await;
+            let status = answer.status().as_u16();
+            let bytes = answer.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        };
+        // Nobody answers a question in a test, so this is what a no looks like.
+        let (status, plain) =
+            send("git-commit", json!({"message":"test","files":["src/a.rs"]})).await;
+        assert_eq!((status, &plain["code"]), (403, &json!("LOCAL_REQUIRED")));
+
+        let hidden = json!(["src/a.rs", ".gitignore", ".github/workflows/ci.yml"]);
+        for (action, body) in [
+            ("git-commit", json!({"message":"test","files":hidden})),
+            ("rollback", json!({"runId":"run-1","files":hidden})),
+            (
+                "worktree-merge",
+                json!({"worktree":"/copy","commitFiles":hidden}),
+            ),
+        ] {
+            let (status, told) = send(action, body).await;
+            assert_eq!((status, &told["code"]), (403, &json!("LOCAL_REQUIRED")));
+            let text = told["error"].as_str().unwrap();
+            assert!(
+                text.contains(".gitignore, .github/workflows/ci.yml"),
+                "{text}"
+            );
+            assert!(
+                text.contains("Mac에서") && !text.contains("src/a.rs"),
+                "{text}"
+            );
+        }
+        // Any other request is refused without more words than before.
+        let (_, other) = send("settings", json!({"files":[".env"]})).await;
+        assert_eq!(other["error"], plain["error"]);
+
+        let many: Vec<_> = (0..1_000)
+            .map(|i| format!("src/{}/{i}.rs", "part-".repeat(10)))
+            .collect();
+        let (status, told) = send("git-commit", json!({"message":"test","files":many})).await;
+        assert_eq!((status, &told["code"]), (413, &json!("SIZE")));
+        // An undo with that many files has a way out.
+        let (status, told) = send("rollback", json!({"runId":"run-1","files":many})).await;
+        assert_eq!((status, &told["code"]), (403, &json!("LOCAL_REQUIRED")));
+        assert!(told["error"].as_str().unwrap().contains("파일을 줄이거나"));
     }
 
     #[test]

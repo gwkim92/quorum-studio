@@ -323,6 +323,8 @@ fn describe(
         .map(|&(i, j)| (&records[i], &records[i]["changes"][j]))
         .collect();
     let any = |key: &str| cells.iter().any(|(_, change)| change[key] == true);
+    let mine = |&&(record, change): &&(&Value, &Value)| maybe_mine(record, change);
+    let mine = cells.iter().filter(mine).count();
     let mut row = json!({"path":file.path,"kind":file.kind(),"undone":undone,
         "touched":if any("touched") {
             json!(true)
@@ -331,7 +333,8 @@ fn describe(
         } else {
             Value::Null
         },
-        "maybeMine":cells.iter().all(|(record, change)| maybe_mine(record, change)),
+        "maybeMine":mine == cells.len(),
+        "mixed":(1..cells.len()).contains(&mine),
         "changedSince":file.changed_since(root),
         "committed":any("committed")});
     if let Some((added, removed)) = file.lines(lines) {

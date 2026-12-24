@@ -11,7 +11,7 @@ if(process.argv[2]==='auth'){
 }
 const prompt=readFileSync(0,'utf8');
 const id=prompt.match(/job-(alpha|beta|edit|dirty|pause|verify)/)?.[1] || 'edit';
-const plan=prompt.startsWith('쿠우룸의 진행자');
+const plan=prompt.startsWith('합류의 진행자');
 const review=prompt.startsWith('이전 작업을 독립적으로');
 const write=process.argv.includes('acceptEdits');
 const role=plan?'plan':review?'review':write?'write':'inspect';
