@@ -323,7 +323,9 @@ test('완료한 실행도 변경 보기, 커밋, 되돌리기를 같은 카드�
 });
 
 test('지난 실행의 카드는 테두리와 이어가기 버튼 없이 변경 보기만 남긴다', () => {
-  const model = runCard(run({ outcome: unverified }), { current: false });
+  // 호스트는 지난 실행의 커밋을 권하지 않습니다.
+  const actions = unverified.actions.filter(({ id }) => id !== 'commit');
+  const model = runCard(run({ outcome: { ...unverified, actions } }), { current: false });
   assert.equal(model.boxed, false);
   assert.deepEqual(model.actions.map(action => action.id), ['view_changes']);
 });
