@@ -208,11 +208,12 @@ impl Extra {
                 }
                 "entries" => {
                     for entry in value.as_array()? {
-                        let path = &entry["path"];
-                        if path["type"] != "path" {
+                        let [path, access] = only(entry, ["path", "access"])?;
+                        let [kind, path] = only(path, ["type", "path"])?;
+                        if kind != "path" {
                             return None;
                         }
-                        self.add(entry["access"].as_str()?, &path["path"])?;
+                        self.add(access.as_str()?, path)?;
                     }
                 }
                 _ => return None,
@@ -366,6 +367,13 @@ pub(super) fn refused(mut request: Request, access: &Value, why: Refusal, root: 
         None => request.access.push(Access::Unknown),
     }
     request
+}
+
+/// The values of an object with exactly these keys. Any other key could open
+/// more than a card would name.
+fn only<'a>(value: &'a Value, [one, two]: [&str; 2]) -> Option<[&'a Value; 2]> {
+    let fields = value.as_object().filter(|fields| fields.len() == 2)?;
+    Some([fields.get(one)?, fields.get(two)?])
 }
 
 fn network(value: &Value) -> Option<bool> {
@@ -630,6 +638,38 @@ mod tests {
             entry(path("/a"), "deny"),
         ] {
             assert_eq!(Extra::parse(&raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn an_entry_with_anything_besides_its_place_and_access_is_not_accepted() {
+        let entry = |entry: Value| Extra::parse(&json!({"fileSystem":{"entries":[entry]}}));
+        let plain = json!({"path":{"type":"path","path":"/a"},"access":"write"});
+        assert_eq!(entry(plain.clone()), asked("write", Path::new("/a")));
+        for (key, value) in [
+            ("recursive", json!(true)),
+            ("scope", json!("session")),
+            ("new", Value::Null),
+        ] {
+            let mut more = plain.clone();
+            more[key] = value.clone();
+            assert_eq!(entry(more), None, "{key}");
+            let mut more = plain.clone();
+            more["path"][key] = value;
+            assert_eq!(entry(more), None, "path {key}");
+        }
+        for wrong in [
+            json!({"path":{"type":"path","path":"/a"}}),
+            json!({"path":{"path":"/a"},"access":"write"}),
+            json!({"path":{"type":"path"},"access":"write"}),
+            json!({"path":"/a","access":"write"}),
+            json!({"path":{"type":"glob_pattern","path":"/a"},"access":"write"}),
+            json!({"path":{"type":"path","path":"/a"},"access":"none"}),
+            json!(["/a"]),
+            json!("/a"),
+            Value::Null,
+        ] {
+            assert_eq!(entry(wrong.clone()), None, "{wrong}");
         }
     }
 
