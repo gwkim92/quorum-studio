@@ -246,6 +246,27 @@ check('no answer to a card opens a login or the records of the host, however a r
   for (const output of model.first.outputs) assert.doesNotMatch(output, /tokenHash|^key$/mu);
 });
 
+check('a sub-agent asks with the same cards and has the same limits', async t => {
+  const personal = {...key, '.codex/config.toml': homeSettings + server('user')};
+  const {answers, ask, home, model, root} = await setup(t, {files: secrets, personal});
+  const git = repository(root);
+  const agent = (name, values) => ({namespace: 'multi_agent_v1', name, arguments: values});
+  const calls = [agent('spawn_agent', {message: '파일을 준비해줘.'}),
+    agent('wait_agent', ([started]) => ({targets: [JSON.parse(started).agent_id], timeout_ms: 30_000}))];
+  const limits = trying({'.env': 'cat .env', 'SSH key': 'cat ../.ssh/id_test', '.env.example': 'cat .env.example'});
+  for (const allow of [false, true]) {
+    save(root, {'new.js': '1\n'});
+    const state = await ask({calls, helper: {calls: [limits, staging]}, answer: {message: '맡긴 일이 끝났습니다.'}}, {mode: 'work', allow});
+    assert.deepEqual(worked(model.helper.outputs[0]), ['.env.example']);
+    assert.ok(!JSON.stringify(JSON.parse(model.helper.body).tools).includes('mcp__user'));
+    assert.deepEqual(state.cards.map(card => card.tool), ['git add -A']);
+    assert.equal(git('diff', '--cached', '--name-only').trim(), allow ? 'new.js' : '');
+    assert.equal(answers(state).at(-2), '맡긴 일이 끝났습니다.');
+    assert.equal(state.run.status, 'done', state.run.error);
+  }
+  assert.ok(!existsSync(join(home, 'started-user')));
+});
+
 check('web search is offered to the model only while the room allows it', async t => {
   const {ask, configure, model} = await setup(t);
   for (const webSearch of [true, false]) {

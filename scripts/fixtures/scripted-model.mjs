@@ -27,18 +27,20 @@ function passed(body) {
     checks: JSON.parse(ids).map(id => ({id, status: 'passed', basis: 'inspection', evidence: 'README.md:1', verificationId: '', recheckCommand: '', recheckCwd: ''}))};
 }
 
-// A turn is {calls, answer, pace, review: {calls}, failures}. The model asks for
-// one call after the other and then answers. A failure takes the place of the
+// A turn is {calls, answer, pace, review: {calls}, helper: {calls}, failures}. The
+// model asks for one call after the other and then answers. The arguments of a
+// call may be a function of the outputs so far. A failure takes the place of the
 // next reply: {status, error}, with status 200 for one inside of the stream.
 export async function scriptedModel(t) {
   let turn = {};
   const model = {
-    // The last request of the turn and of its review: {body, outputs, tools}.
+    // The last request of the turn, of its review and of its sub-agent: {body, outputs, tools}.
     first: undefined,
     review: undefined,
+    helper: undefined,
     script(next) {
-      turn = structuredClone(next);
-      model.first = model.review = undefined;
+      turn = {...next, failures: [...next.failures ?? []]};
+      model.first = model.review = model.helper = undefined;
     },
   };
 
@@ -48,12 +50,13 @@ export async function scriptedModel(t) {
     if (!request.url.endsWith('/responses')) return response.writeHead(404).end('{}');
     const {input = [], tools = [], text} = JSON.parse(body);
     const schema = text?.format?.schema;
-    const part = schema?.properties.verdict ? 'review' : 'first';
-    const started = input.findLastIndex(item => item.role === 'user');
+    const part = request.headers['x-openai-subagent'] ? 'helper' : schema?.properties.verdict ? 'review' : 'first';
+    // Codex tells the end of a sub-agent in a message of the user as well.
+    const started = input.findLastIndex(item => item.role === 'user' && !JSON.stringify(item).includes('<subagent_notification>'));
     const outputs = input.slice(started + 1).filter(isOutput).map(item => plain(item.output));
     model[part] = {body, outputs, tools: tools.map(tool => tool.name ?? tool.type)};
 
-    const failure = turn.failures?.shift();
+    const failure = turn.failures.shift();
     if (failure && failure.status !== 200) {
       response.writeHead(failure.status, {'content-type': 'application/json'});
       return response.end(JSON.stringify({error: failure.error}));
@@ -66,9 +69,11 @@ export async function scriptedModel(t) {
       send({type: 'response.failed', response: {id, status: 'failed', error: failure.error}});
       return response.end();
     }
-    const call = (part === 'review' ? turn.review?.calls : turn.calls)?.[outputs.length];
-    if (call) {
-      send({type: 'response.output_item.done', item: {type: 'function_call', call_id: `call-${id}`, name: call.name, arguments: JSON.stringify(call.arguments)}});
+    const {calls} = part === 'first' ? turn : turn[part] ?? {};
+    const {arguments: values, ...call} = calls?.[outputs.length] ?? {};
+    if (call.name) {
+      const given = typeof values === 'function' ? values(outputs) : values;
+      send({type: 'response.output_item.done', item: {type: 'function_call', call_id: `call-${id}`, ...call, arguments: JSON.stringify(given)}});
     } else {
       const answer = part === 'review' ? passed(body) : {message: '확인했습니다.', ...turn.answer};
       await speak(send, 'message-' + id, schema ? JSON.stringify(complete(schema, answer)) : answer.message, turn.pace);
