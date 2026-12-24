@@ -737,7 +737,10 @@ test('no card opens the records of the host, a login or a secret file for one co
   assert.equal(state.run.status,'done',state.run.error);
   assert.deepEqual(cards,[[`이 명령에만 허용: ${root}/.git 쓰기\nnpm run build`,false]]);
   assert.deepEqual([...new Set(state.run.refusedRequests.map(row=>row.reason))],['hidden']);
-  assert.ok(state.run.refusedRequests.some(row=>row.request.includes(`notes.txt(실제 위치: ${f.home}/.ssh/id_test) 읽기`)));
+  // The record keeps the name in the request and does not tell where it leads.
+  const named=state.run.refusedRequests.map(row=>row.request);
+  assert.ok(named.includes(`이 명령에만 허용: ${root}/notes.txt 읽기\nnpm run build`),named.join('\n'));
+  assert.ok(named.every(text=>!text.includes('실제 위치')),named.join('\n'));
 });
 
 test('the run environment does not say that files are hidden while Codex refuses to hide them', async t => {
