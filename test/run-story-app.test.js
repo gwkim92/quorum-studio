@@ -737,6 +737,26 @@ test('프로젝트를 옮기거나 세션을 복원한 뒤 다시 읽은 목록�
   assert.deepEqual(calls, ['list', 'composer']);
 });
 
+// 기록이 모두 닫혀 세션이 하나도 없던 화면에서 '다시 열기'를 누르면, 세션이 돌아왔는데도 새로고침할 때까지 사이드바가 비어 있었습니다.
+test('첫 화면에서 프로젝트를 다시 열면 세션 목록을 다시 읽어 첫 세션을 연다', async () => {
+  const shop = { path: '/tmp/shop', status: 'ready' }, session = { id: 'r', workspace: '/tmp/shop' };
+  let next = [], welcome = true, calls = [];
+  const context = { room: null, rooms: [], studioPage: false, canChooseFolder: true, api: async path => { calls.push(path); return next; }, byId: (items, id) => items.find(item => item.id === id),
+    document: { body: { classList: { contains: name => welcome && name === 'no-session' } } }, createProjectListController: options => options,
+    $: null, node: null, button: null, openModal: null, togglePanel: null, statusText: null, pathBase: null,
+    replaceRooms(list) { context.rooms = list; }, renderComposer: () => calls.push('composer'), selectRoom: () => calls.push('select'), openNextRoom: () => calls.push('next') };
+  runInNewContext(part('const onWelcome =', '// 열려 있던 세션이 없어지면') + part('const projectsUi = createProjectListController({', 'const remoteUi =') + '\nglobalThis.projectsUi = projectsUi;', context);
+  const read = async projects => { calls = []; await context.projectsUi.onProjects(projects); return calls; };
+  assert.deepEqual(await read([shop]), ['/api/rooms', 'composer'], '돌아온 세션이 없으면 첫 화면에 남는다');
+  next = [session];
+  assert.deepEqual(await read([shop]), ['/api/rooms', 'next']);
+  context.room = session;
+  welcome = false;
+  assert.deepEqual(await read([shop]), [], '열어 둔 세션이 그대로면 다시 읽지 않는다');
+  Object.assign(context, { room: null, rooms: [] });
+  assert.deepEqual(await read([shop]), [], '처음 목록을 읽는 동안에는 그 일이 고른 세션을 바꾸지 않는다');
+});
+
 // ── 실행 중 화면 ──
 function liveRoom(extra = {}) {
   const at = new Date(Date.now() - 65000).toISOString();

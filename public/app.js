@@ -5284,12 +5284,15 @@ async function fetchGitInfo(id) {
   render();
 }
 
+// 목록을 읽었지만 세션이 하나도 없는 화면(renderWelcome)입니다. 처음 목록을 읽는 동안은 아닙니다.
+const onWelcome = () => !room && document.body.classList.contains('no-session');
+
 // 프로젝트를 옮기거나 빼고 세션을 복원하면 여러 세션이 한꺼번에 바뀝니다.
 async function reloadSessions() {
   const next = await api('/api/rooms').catch(() => null);
   if (!Array.isArray(next)) return;
   replaceRooms(next);
-  if (room && !byId(rooms, room.id)) await openNextRoom();
+  if (room ? !byId(rooms, room.id) : onWelcome() && rooms.length > 0) await openNextRoom();
   else if (room && byId(rooms, room.id).workspace !== room.workspace) await selectRoom(room.id);
   else renderComposer();
 }
@@ -6194,9 +6197,10 @@ const projectsUi = createProjectListController({
   canChoose: canChooseFolder,
   getRooms: () => rooms,
   // 폴더가 없어지거나 돌아오거나, 프로젝트를 옮기거나 빼면 그 세션들도 달라집니다.
+  // 첫 화면에는 연결(stream)이 없어 세션이 돌아온 것을 알 길이 이것뿐입니다.
   onProjects(projects) {
     const paths = new Map(projects.map(project => [project.path, project.status]));
-    if (rooms.some(item => item.workspace && !item.demo && (paths.get(item.workspace) || 'gone') !== (item.projectStatus || 'ready'))) return reloadSessions();
+    if (onWelcome() || rooms.some(item => item.workspace && !item.demo && (paths.get(item.workspace) || 'gone') !== (item.projectStatus || 'ready'))) return reloadSessions();
   },
 });
 const remoteUi = createRemoteController({
