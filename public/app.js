@@ -53,7 +53,7 @@ import {
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, openStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
+import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
@@ -1341,18 +1341,30 @@ async function runCardAct(action, runId, options) {
   return view ? view(run, options) : requestRunAction(action, run, options);
 }
 
-// 결과를 정리했다고 적습니다. 보는 것과 달리 다음 일이 달라지므로 결과 카드의 버튼을 누를 때만 보냅니다.
-async function settleRun(run) {
-  const { autoResume, heldJobs } = unsettled(run);
-  const resumesJobs = heldJobs && !run.worktree;
-  const reply = await api(route() + '/ack-failure', { runId: run.id });
+async function acknowledgeRun(roomId, body) {
+  const reply = await api(route(roomId) + '/ack-failure', body);
   takeRoom(reply.room);
   if (reply.summary) updateRoomSummary(reply.summary);
   render();
-  const button = goingOnLabel(runCardModels().get(run.id));
+  return reply;
+}
+
+// 결과를 정리했다고 적습니다. 보는 것과 달리 다음 일이 달라지므로 결과 카드의 버튼을 누를 때만 보냅니다.
+// 잘못 눌렀으면 알림에서 바로 되돌립니다. 되돌리지 못하는 호스트에서는 계속하는 방법을 대신 적습니다.
+async function settleRun(run) {
+  const { autoResume, heldJobs } = unsettled(run);
+  const resumesJobs = heldJobs && !run.worktree;
+  const roomId = room.id;
+  const { canUndo } = await acknowledgeRun(roomId, { runId: run.id });
+  const button = !canUndo && !resumesJobs && goingOnLabel(runCardModels().get(run.id));
   showAppToast({
     title: autoResume ? '자동으로 이어가지 않습니다' : resumesJobs ? '예약 실행을 계속합니다' : '확인 필요에서 뺐습니다',
-    body: resumesJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : button ? `계속하려면 결과에서 ‘${button}’ 버튼을 누르세요.` : '계속하려면 요청을 다시 보내세요.',
+    body: resumesJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : canUndo ? '' : button ? `계속하려면 결과에서 ‘${button}’ 버튼을 누르세요.` : '계속하려면 요청을 다시 보내세요.',
+    action: canUndo ? {
+      label: autoResume ? '자동으로 이어가기' : resumesJobs ? '다시 미루기' : '다시 넣기',
+      run: () => acknowledgeRun(roomId, { runId: run.id, undo: true })
+        .catch(error => showAppToast({ kind: 'error', title: '되돌리지 못했습니다', body: error.message })),
+    } : null,
   });
 }
 
@@ -1491,7 +1503,8 @@ function renderReplyNote(item, entry, { trouble, covered, retryOpen }) {
   if (note?.dataset.key === key) return;
   const next = node('div', 'reply-note');
   next.dataset.key = key;
-  next.append(createStateMark(trouble.state), node('span', 'reply-note-text', trouble.title));
+  // 한도는 상태와 까닭이 같은 말이라 그림과 까닭만 보입니다.
+  next.append(createStateMark(trouble.state, { quiet: trouble.state === 'limited' }), node('span', 'reply-note-text', trouble.title));
   if (retryOpen) {
     const error = node('p', 'form-error');
     error.setAttribute('role', 'alert');
@@ -4632,7 +4645,7 @@ function renderRunMeta(element, run) {
 // 실행 기록 한 줄의 상태입니다. 답이나 계획 확인을 기다리는 것은 마지막 실행뿐입니다.
 function recordStateKey(run) {
   const latest = run.id === room.run?.id;
-  return latest ? openStateKey(run, { plan: Boolean(room.pendingPlan || room.plan?.status === 'pending') }) : runStateKey({ ...run, awaitingReply: false });
+  return latest ? openStateKey(run, { plan: Boolean(room.pendingPlan || room.plan?.status === 'pending') }) : pastStateKey({ ...run, awaitingReply: false });
 }
 
 // 변경 목록은 두 가지입니다: 고른 실행이 바꾼 것과, 누가 바꿨든 마지막 커밋 뒤로 바뀐 것 전부.

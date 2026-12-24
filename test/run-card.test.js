@@ -356,10 +356,10 @@ test('따로 보관한 결과는 지난 실행의 카드에서 다시 반영하�
   const kept = run({ status: 'error', copy: 'kept', worktree: '/data/worktrees/a', outcome: waiting });
   const ready = { runId: 'run-1', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy', primary: false }] };
   const model = runCard(kept, { saved: ready });
-  assert.deepEqual(labels(model), ['지금 프로젝트에 다시 반영', '작업 결과 버리기', '변경 보기']);
+  assert.deepEqual(labels(model), ['지금 프로젝트에 다시 반영', '변경 보기', '작업 결과 버리기']);
   assert.ok(!model.boxed && model.actions.every(action => !action.primary), '이미 정한 일을 다시 재촉하지 않는다');
   const unfinished = { ...ready, actions: [{ id: 'resume', primary: true }, { id: 'discard_copy', primary: false }] };
-  assert.deepEqual(labels(runCard(kept, { saved: unfinished })), ['작업 다시 불러오기', '작업 결과 버리기', '변경 보기'], '남은 작업이 있으면 먼저 불러온다');
+  assert.deepEqual(labels(runCard(kept, { saved: unfinished })), ['작업 다시 불러오기', '변경 보기', '작업 결과 버리기'], '남은 작업이 있으면 먼저 불러오고, 버리는 것은 끝에 둔다');
   assert.equal(RUN_ACTIONS.restore_copy.path, RUN_ACTIONS.merge_retry.path);
   assert.deepEqual(labels(runCard(kept, {})), ['변경 보기'], '목록에서 빠지면 동작도 거둔다');
   const discarded = run({ status: 'error', copy: 'discarded', outcome: waiting });
@@ -435,8 +435,8 @@ test('기본 동작이 없으면 할 일을 문장으로 알리고, 있으면 �
   const waiting = actions => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'login', actions }) }), { current: true, agents: ['codex'] });
   assert.equal(waiting([{ id: 'resume' }]).next, RUN_CAUSES.login.next);
   assert.equal(waiting([{ id: 'switch_agent', primary: true }]).next, '');
-  assert.match(quota([]).notes[0], /한도가 풀립니다\. 풀리면 자동으로 이어서 진행합니다\./u);
-  assert.equal(quota([{ id: 'resume' }]).next, '', '스스로 이어가면 사용자가 할 일은 없다');
+  assert.match(quota([]).title, /^한도가 .*에 풀립니다$/u);
+  assert.equal(quota([{ id: 'resume' }]).next, '한도가 풀리면 자동으로 이어서 진행합니다.', '스스로 이어가면 사용자가 할 일은 없다');
 });
 
 // 백업에서 되살린 세션의 결과에는 이어갈 버튼이 없습니다. 그래도 '검토만 다시 실행하세요.'라고 안내했습니다.
@@ -484,10 +484,10 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   assert.deepEqual([texts('.state-word'), card().querySelector('.state-mark').dataset.tone, card().dataset.state], [['이어서 가능'], 'attention', 'limit_over'], '이어갈 수 있는 일을 실패라고 하지 않는다');
   assert.deepEqual(texts('.run-card-actions button'), ['이어서 진행', '확인 필요에서 빼기']);
   assert.deepEqual(texts('.run-card-actions .primary'), ['이어서 진행']);
-  assert.deepEqual(texts('.run-card-actions .text-button'), ['확인 필요에서 빼기'], '빼는 것은 이어가는 버튼처럼 보이지 않는다');
+  assert.deepEqual(texts('.run-card-actions .quiet-button'), ['확인 필요에서 빼기'], '빼는 것도 버튼으로 보이지만 이어가는 버튼보다 조용하다');
   assert.equal(card().querySelector('.run-card-facts'), null, '풀렸다는 말을 되풀이하지 않는다');
   // 제공사의 글과 다른 에이전트로 바꾸는 버튼은 자세히에 있습니다.
-  assert.equal(card().querySelector('.run-card-detail'), null);
+  assert.deepEqual(texts('.run-card-detail'), ['클로가 요청을 처리하다 멈췄습니다.']);
   assert.match(card().querySelector('.run-card-meta').textContent, /^제공사 메시지You've hit your session limit/u);
   assert.deepEqual(texts('.run-card-links button').slice(0, 2), ['다른 에이전트에게 넘겨 이어서', '실행 기록 보기']);
   await press(card(), 'switch_agent');
@@ -497,34 +497,67 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   assert.deepEqual(calls, [['switch_agent', 'codex']]);
 
   const before = runCard(limited(soon), options);
-  assert.deepEqual([before.state, before.title, before.provider], ['failed', '클로의 ' + RUN_CAUSES.quota.title, raw]);
-  assert.equal(runCard(limited(soon), { ...options, limited: undefined }).title, RUN_CAUSES.quota.title, '누구의 한도인지 모르면 짐작하지 않는다');
-  assert.deepEqual(before.actions.map(({ id, primary }) => [id, primary]), [['switch_agent', true], ['resume', false], ['settle', false]], '풀리기 전에는 바꾸는 것이 먼저다');
-  assert.equal(runCard(limited(null), options).detail, raw, '언제 풀리는지 모르면 제공사의 글이 유일한 단서다');
+  assert.deepEqual([before.state, before.provider], ['limited', raw], '한도는 실패가 아니다');
+  assert.match(before.title, /^클로의 한도가 .*에 풀립니다$/u);
+  assert.match(runCard(limited(soon), { ...options, limited: undefined }).title, /^한도가/u, '누구의 한도인지 모르면 짐작하지 않는다');
+  assert.deepEqual(before.actions.map(({ id, primary, aside }) => [id, primary, aside]), [['switch_agent', true, undefined], ['resume', false, true], ['settle', false, undefined]], '풀리기 전에 이어가면 다시 멈추므로 자세히에 둔다');
+  const unknown = runCard(limited(null), options);
+  assert.deepEqual([unknown.state, unknown.title, unknown.detail], ['limited', '클로의 ' + RUN_CAUSES.quota.title, raw], '언제 풀리는지 모르면 제공사의 글이 유일한 단서다');
+  assert.deepEqual(unknown.actions.filter(({ aside }) => aside), [], '풀렸을 수도 있으므로 이어가는 버튼을 숨기지 않는다');
   const alone = runCard(limited(past, { actions: [] }), options);
   assert.deepEqual([alone.title, alone.next], ['클로의 사용 한도가 풀렸습니다', '요청을 다시 보내세요.']);
   const old = runCard(limited(past), { limited: 'claude' });
-  assert.deepEqual([old.state, old.title], ['failed', '클로의 ' + RUN_CAUSES.quota.title], '지난 실행의 상태와 까닭은 바꾸지 않는다');
+  assert.deepEqual([old.state, old.title], ['limited', '클로의 ' + RUN_CAUSES.quota.title], '지난 실행에서는 풀렸는지가 뜻이 없다');
   // 결과를 보내지 않는 호스트의 까닭은 카드의 첫 줄과 같은 말입니다.
   assert.equal(runCard({ id: 'old', status: 'error', error: 'QUOTA_LIMIT' }, { current: true, actions: [], reported: '사용 한도에 도달했습니다.', limited: 'claude' }).detail, '');
 });
 
-test('확인 필요에서 뺀 결과는 테두리 없이 다른 결과처럼 보이고, 이어갈 버튼은 남는다', () => {
+// 정산 배치의 카드에는 '실패'와 제공사의 글만 있어, 누가 무엇을 하다 멈췄는지는 대화를 거슬러 올라가야 알 수 있었습니다.
+test('한도 카드는 누가 무엇을 하다 멈췄는지와 바뀐 파일이 없다는 것을 한 줄로 적는다', t => {
+  installDom(t);
+  const quota = extra => outcome({ state: 'failed', cause: 'quota', code: 'QUOTA_LIMIT', resetAt: soon, actions: [{ id: 'resume' }], ...extra });
+  const taskResults = [{ agent: 'codex', status: 'done', title: '조회 확인' }, { agent: 'claude', status: 'error', title: '수수료 조회 묶기' }];
+  const line = (extra, options) => runCard(run({ status: 'error', taskResults, outcome: quota(), ...extra }), { current: true, limited: 'claude', ...options }).halted;
+  assert.equal(line(), '클로가 ‘수수료 조회 묶기’ 작업을 하다 멈췄습니다. 바뀐 파일은 없습니다.');
+  assert.equal(line({ outcome: quota({ files }) }), '클로가 ‘수수료 조회 묶기’ 작업을 하다 멈췄습니다.', '바뀐 파일은 아래의 목록이 말한다');
+  assert.equal(line({ taskResults: undefined }), '클로가 요청을 처리하다 멈췄습니다.');
+  assert.equal(line(undefined, { limited: '' }), '', '누구인지 모르면 짐작하지 않는다');
+  assert.equal(line({ outcome: quota({ cause: 'timeout' }) }), '');
+  const { card } = mount(runCard(run({ status: 'error', taskResults, outcome: quota() }), { current: true, limited: 'claude' }));
+  assert.equal(card().querySelector('.run-card-detail').textContent, line());
+  // 검토하다 걸린 한도는 결과의 상태가 다른 말을 하므로 까닭과 풀리는 때를 따로 적습니다.
+  const review = runCard(run({ outcome: quota({ state: 'unverified', files }) }), { current: true, limited: 'codex' });
+  assert.deepEqual([review.state, review.title], ['unverified', '코덱의 ' + RUN_CAUSES.quota.title]);
+  assert.match(review.next, /에 한도가 풀립니다\.$/u);
+});
+
+test('기본 버튼은 줄의 맨 앞에, 되돌리거나 버리는 버튼은 맨 끝에 둔다', () => {
+  const order = actions => labels(runCard(run({ status: 'error', outcome: outcome({ state: 'needs_fix', cause: 'defect', files, actions }) }), { current: true, canSettle: true }));
+  assert.deepEqual(order([{ id: 'undo' }, { id: 'view_changes' }, { id: 'fix_findings', primary: true }]), ['고치고 다시 검토', '변경 보기', '확인 필요에서 빼기', '되돌리기']);
+});
+
+test('확인 필요에서 뺀 결과는 틀을 지키고 색과 기본 버튼만 거두며, 이어갈 버튼은 남는다', t => {
   const failed = run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'timeout', actions: [{ id: 'resume', primary: true }] }) });
   assert.equal(runCard(failed, { current: true }).boxed, true);
   const dropped = runCard(failed, { current: true, dropped: true });
-  assert.deepEqual([dropped.boxed, goingOnLabel(dropped)], [false, '이어서 진행']);
+  assert.deepEqual([dropped.boxed, goingOnLabel(dropped)], [true, '이어서 진행'], '틀이 사라지면 글이 옆으로 움직인다');
+  installDom(t);
+  const { card } = mount(dropped);
+  assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => [item.className, item.textContent]), [['quiet-button', '이어서 진행']]);
+  assert.ok(card().classList.contains('is-dropped') && card().classList.contains('is-boxed'));
+  assert.ok(!mount(runCard(failed, { current: true })).card().classList.contains('is-dropped'));
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.run-card\.is-dropped \.state-mark, \.run-card\.is-dropped \.state-mark > \.us-status-icon \{ color: var\(--muted\); \}/u);
   assert.equal(goingOnLabel(runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'timeout', files, actions: [{ id: 'view_changes' }] }) }), { current: true })), '');
   assert.equal(goingOnLabel(null), '');
 });
 
 test('오늘 풀리는 한도는 시각만, 다른 날이면 날짜까지 적는다', () => {
   const now = new Date(2026, 11, 23, 9, 0);
-  assert.equal(resetText(new Date(2026, 11, 23, 21, 5).toISOString(), false, now), '21:05에 한도가 풀립니다.');
-  assert.match(resetText(new Date(2026, 11, 24, 1, 5).toISOString(), false, now), /24.*01:05에/u);
+  assert.equal(resetText(new Date(2026, 11, 23, 21, 5).toISOString(), now), '21:05에 한도가 풀립니다.');
+  assert.match(resetText(new Date(2026, 11, 24, 1, 5).toISOString(), now), /24.*01:05에/u);
   assert.equal(resetText(null), '');
-  assert.equal(resetText(null, true), '한도가 풀리면 자동으로 이어서 진행합니다.', '언제 풀리는지 몰라도 이어간다는 것은 알린다');
-  assert.equal(resetText(new Date(2026, 11, 23, 8, 59).toISOString(), true, now), '한도가 풀렸습니다.', '지난 시각을 앞으로 풀린다고 하지 않는다');
+  assert.equal(resetText(new Date(2026, 11, 23, 8, 59).toISOString(), now), '한도가 풀렸습니다.', '지난 시각을 앞으로 풀린다고 하지 않는다');
 });
 
 test('사용자가 중단한 실행은 실패로 적지 않고 바꾼 파일이 남아 있음을 알린다', () => {
@@ -811,7 +844,7 @@ test('안내만 남긴 실행의 카드는 접힌 묶음에 가려지지 않고 
 
 test('답변 하나의 문제는 받은 내용과 까닭으로 나누고, 코드는 떼어 낸다', () => {
   const failed = (text, failure, extra) => replyTrouble({ author: 'codex', text, error: true, failure, ...extra });
-  assert.deepEqual(failed('여기까지 고쳤습니다.\n\n한도에 도달했습니다. (QUOTA_LIMIT)', { kind: 'quota' }), { state: 'failed', body: '여기까지 고쳤습니다.', title: RUN_CAUSES.quota.title });
+  assert.deepEqual(failed('여기까지 고쳤습니다.\n\n한도에 도달했습니다. (QUOTA_LIMIT)', { kind: 'quota' }), { state: 'limited', body: '여기까지 고쳤습니다.', title: RUN_CAUSES.quota.title });
   assert.equal(failed('', { kind: 'other', cause: 'login' }).title, RUN_CAUSES.login.title, '서버가 보낸 까닭이 먼저다');
   assert.equal(failed('새 오류가 났습니다. (NEW_CODE)', { kind: 'other' }).title, '새 오류가 났습니다.', '모르는 까닭은 서버 문장을 코드 없이 보인다');
   assert.equal(failed('요청을 중단했습니다.', { kind: 'stopped' }, { error: undefined, interrupted: true }).state, 'stopped');

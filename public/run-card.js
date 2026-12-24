@@ -1,7 +1,7 @@
 // 실행 결과 카드입니다. 실행 하나가 끝난 자리에 카드 하나만 두고 상태·까닭·남은 항목·바뀐 파일·다음 행동을 모읍니다.
 // 상태 이름과 문구는 run-state.js에서만 읽습니다. 서버가 결과(run.outcome)를 보내지 않으면 남은 기록으로 같은 모양을 만듭니다.
-import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, limitIsOver, lookText, macWorkText, needsUser, openStateKey, runStateKey, stateInfo } from './run-state.js';
-import { agentName, dayTime, isBlockedFailure, permissionNames } from './ui-format.js';
+import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, limitIsOver, lookText, macWorkText, needsUser, openStateKey, pastStateKey, runStateKey, stateInfo } from './run-state.js';
+import { agentName, dayTime, isBlockedFailure, permissionNames, withGa } from './ui-format.js';
 import { splitFailureText } from './feed-groups.js';
 import { changeLabel, pathNode } from './diff.js';
 import { createStateMark } from './uistacks-ui.js';
@@ -57,7 +57,7 @@ export function replyTrouble(entry, run) {
   const { body, notice } = splitFailureText(entry);
   const code = entry.failure?.code || /\(([A-Z_]+)\)\s*$/u.exec(notice)?.[1];
   const cause = causeInfo(entry.failure, { ...run, refusedRequests: run?.refusedRequests?.filter(({ agent }) => agent === entry.author) }) || RUN_CAUSES[legacyCause({ ...entry, error: code })];
-  const state = entry.interrupted && !entry.error ? 'stopped' : heldReply(entry) || isBlockedFailure(entry) ? 'blocked' : 'failed';
+  const state = entry.interrupted && !entry.error ? 'stopped' : heldReply(entry) || isBlockedFailure(entry) ? 'blocked' : cause === RUN_CAUSES.quota ? 'limited' : 'failed';
   const text = notice.replace(/\s*\([A-Z_]+\)\s*$/u, '');
   return { state, body: isCutReport(body) ? '' : body, title: cause === RUN_CAUSES.unknown && text ? text : cause.title };
 }
@@ -97,7 +97,7 @@ function settleActions(run, state, actions, { autoResume, heldJobs }) {
   if (autoResume) return [{ id: 'settle', label: '자동으로 이어가지 않기' }];
   if (heldJobs && !run.worktree) return [{ id: 'settle', label: '예약 실행 계속하기' }];
   const ends = state === 'merge_pending' || actions.some(({ id }) => id === 'accept');
-  return needsUser(state) && !ends ? [{ id: 'settle', label: '확인 필요에서 빼기', quiet: true }] : [];
+  return needsUser(state) && !ends ? [{ id: 'settle', label: '확인 필요에서 빼기' }] : [];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -126,11 +126,12 @@ export function checksText(checks) {
   return (counts.join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
 }
 
-export function resetText(resetAt, autoResume, now = new Date()) {
+const resumesItself = '한도가 풀리면 자동으로 이어서 진행합니다.';
+// 알림 한 줄에 적는 풀리는 때입니다. 모르면 빈 글자입니다.
+export function resetText(resetAt, now = new Date()) {
   const at = dayTime(resetAt, now);
-  if (!at) return autoResume ? '한도가 풀리면 자동으로 이어서 진행합니다.' : '';
-  if (Date.parse(resetAt) <= now.getTime()) return '한도가 풀렸습니다.';
-  return `${at}에 한도가 풀립니다.${autoResume ? ' 풀리면 자동으로 이어서 진행합니다.' : ''}`;
+  if (!at) return '';
+  return Date.parse(resetAt) <= now.getTime() ? '한도가 풀렸습니다.' : `${at}에 한도가 풀립니다.`;
 }
 
 // 일을 다시 시작하지 않는 동작입니다. 지난 실행의 카드에는 이것만 둡니다.
@@ -162,15 +163,28 @@ function offered(run, { current, actions, committable, saved, enable }) {
   return run.undo?.undone && !list.some(({ id }) => id === 'redo') ? [...list, { id: 'redo' }] : list;
 }
 
-// 모르는 동작(더 새로운 호스트)과 넘겨받을 에이전트가 없는 동작은 그리지 않습니다. quiet는 일을 하지 않는 동작이라 글자만 떨어뜨려 둡니다.
+// 되돌리거나 버리는 동작입니다. 기본 동작은 줄의 맨 앞에, 이 동작은 늘 끝에 둡니다.
+const lastActions = new Set(['undo', 'redo', 'discard_copy']);
+// 모르는 동작(더 새로운 호스트)과 넘겨받을 에이전트가 없는 동작은 그리지 않습니다.
 // 한도가 풀렸으면(over) 하던 에이전트가 이어가는 것이 기본이고, 다른 에이전트로 바꾸는 것은 자세히(aside)에 둡니다.
-function actionList(actions, agents, over) {
+// 풀리는 때를 알고 기다리는 중이면(waiting) 하던 에이전트로는 이어가도 다시 멈추므로 그쪽을 자세히에 둡니다.
+function actionList(actions, agents, { over, waiting }) {
   const resumes = over && actions.some(({ id }) => id === 'resume');
+  const rank = ({ id, primary }) => (primary ? 0 : lastActions.has(id) ? 2 : 1);
+  const aside = resumes ? 'switch_agent' : waiting ? 'resume' : '';
   return actions.map(action => ({ ...RUN_ACTIONS[action.id], ...action }))
     .filter(({ id, label }) => label && (id !== 'switch_agent' || agents.length))
-    .map(({ id, label, primary = false, confirm = false, quiet = false }) => ({
-      id, label, primary: resumes ? id === 'resume' : primary, confirm, ...(quiet && { quiet }), ...(resumes && id === 'switch_agent' && { aside: true }),
-    }));
+    .map(({ id, label, primary = false, confirm = false }) => ({
+      id, label, primary: id !== aside && (resumes ? id === 'resume' : primary), confirm, ...(id === aside && { aside: true }),
+    }))
+    .sort((a, b) => rank(a) - rank(b));
+}
+
+// 한도로 멈춘 실행에서 누가 무엇을 하다 멈췄는지입니다. 바뀐 파일이 있으면 카드의 파일 목록이 말합니다.
+function haltedText(run, agent, files) {
+  if (!agent) return '';
+  const task = (run.taskResults || []).findLast(item => item.agent === agent && item.status !== 'done' && item.title);
+  return `${withGa(agentName(agent))} ${task ? `‘${task.title}’ 작업을 ` : '요청을 처리'}하다 멈췄습니다.${task && !files ? ' 바뀐 파일은 없습니다.' : ''}`;
 }
 
 // 결과가 아니라 진행 과정을 말하는 안내입니다. 카드에는 두지 않고 자세히 안에 적습니다.
@@ -274,7 +288,7 @@ const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 호스트가 스스로 이어가는지(outcome.resumes),
 // asked: 답을 받지 못한 채 남은 질문, heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록,
-// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, limited: 사용 한도에 걸린 에이전트 id, remote: 원격 접속인지, dropped: 사용자가 '확인 필요'에서 뺐는지. 그릴 것이 없으면 null입니다.
+// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, limited: 사용 한도에 걸린 에이전트 id, remote: 원격 접속인지, dropped: 사용자가 '확인 필요'에서 뺐는지. 뺀 카드는 틀을 지키고 색과 기본 버튼만 거둡니다. 그릴 것이 없으면 null입니다.
 export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', limited = '', remote = false, dropped = false } = {}) {
   const state = runStateKey(run);
   // 버린 결과는 서버가 어디에 보관했는지와 함께 대화에 한 줄로 적습니다.
@@ -287,7 +301,9 @@ export function runCard(run, { current = false, actions, committable = true, age
   const settle = canSettle ? settleActions(run, state, given, { autoResume, heldJobs }) : [];
   const { list: allowed, macText } = reachable([...given, ...settle], run, remote);
   const over = current && limitIsOver(outcome);
-  const list = actionList(allowed, agents, over);
+  const shownState = current ? openStateKey(run) : pastStateKey(run);
+  const limitEnds = current && !over && outcome.cause === 'quota' ? dayTime(outcome.resetAt) : '';
+  const list = actionList(allowed, agents, { over, waiting: Boolean(limitEnds) });
   if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
   const refused = run.refusedRequests || [];
   // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
@@ -310,24 +326,27 @@ export function runCard(run, { current = false, actions, committable = true, age
   const items = openList(run);
   const open = [...(stuck ? refusedItems : []), ...(untested ? withoutUntested(items) : items)];
   // 누구의 한도인지 알아야 다른 에이전트에게 넘기는 버튼이 말이 됩니다.
-  const whose = limited && [RUN_CAUSES.quota, PAGE_CAUSES.limit_over].includes(cause) ? agentName(limited) + '의 ' : '';
-  const title = titles[state] || (cause?.title ? whose + cause.title : '');
+  const byLimit = [RUN_CAUSES.quota, PAGE_CAUSES.limit_over].includes(cause);
+  const whose = limited && byLimit ? agentName(limited) + '의 ' : '';
+  // 상태가 이미 한도에 도달했다고 말하면 첫 줄은 풀리는 때를 말합니다. 상태가 다른 말을 하면(검토하다 걸린 한도) 풀리는 때는 아래에 적습니다.
+  const title = titles[state] || (limitEnds && shownState === 'limited' ? `${whose}한도가 ${limitEnds}에 풀립니다` : cause?.title ? whose + cause.title : '');
   const kept = state === 'stopped' && files && !list.some(({ primary }) => primary) ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '';
   const lasting = allows ? effect : '';
   const connect = current && cause === PAGE_CAUSES.tool_missing ? (remote ? macTools : toolsHelp) : '';
   const shared = told.some(text => text.includes(sharedNote));
   const advice = current ? nextText(cause, state, list, files, { autoResume, remote, shared }) || kept : '';
   return {
-    runId: run.id, state: current ? openStateKey(run) : state, boxed: current && needsUser(state) && !dropped, busy, title,
-    ask, detail: open.length || ask.length ? '' : reasons.find(text => text && ![title, cause?.title || ''].some(said => sameText(text, said))) || '',
-    next: [advice, connect, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
+    runId: run.id, state: shownState, boxed: current && needsUser(state), dropped: current && dropped, busy, title,
+    ask, halted: byLimit ? haltedText(run, limited, files) : '', detail: open.length || ask.length ? '' : reasons.find(text => text && ![title, cause?.title || ''].some(said => sameText(text, said))) || '',
+    next: [advice, limitEnds && shownState !== 'limited' && resetText(outcome.resetAt), byLimit && !over && autoResume && resumesItself, connect, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
     open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
     notes: [
-      !over && resetText(outcome.resetAt, autoResume), heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',
+      heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',
       ...told, ...undoNotes(run, state, files, { current, list, told }),
     ].filter(Boolean),
-    actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
+    // 뺀 카드는 급한 일이 아니므로 기본 버튼을 두지 않습니다. 말과 자리는 빼기 전과 같습니다.
+    actions: dropped ? list.map(action => ({ ...action, primary: false })) : list, agents: agents.map(id => ({ id, name: agentName(id) })),
     refused: stuck ? [] : refusedItems,
     provider, code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
     way: (outcome.notes || []).filter(text => wayNotes.has(text)).join(' '),
@@ -513,7 +532,7 @@ export function createRunCards({ node, button, act, moved = () => {} }) {
   const viewOnly = new Set(['view_changes', 'environment', 'login', 'log']);
   function actionButton(model, action) {
     const waiting = model.busy && !viewOnly.has(action.id);
-    const item = button(action.primary ? 'primary' : action.quiet ? 'text-button' : 'quiet-button', actionLabel(action, model.agents), () => { if (!waiting) choose(model, action); });
+    const item = button(action.primary ? 'primary' : 'quiet-button', actionLabel(action, model.agents), () => { if (!waiting) choose(model, action); });
     item.dataset.action = action.id;
     if (waiting) {
       item.setAttribute('aria-disabled', 'true');
@@ -524,7 +543,7 @@ export function createRunCards({ node, button, act, moved = () => {} }) {
   const actionButtons = model => model.actions.filter(({ aside }) => !aside).map(action => actionButton(model, action));
 
   function build(model) {
-    const card = node('section', 'run-card' + (model.boxed ? ' is-boxed' : ''));
+    const card = node('section', 'run-card' + (model.boxed ? ' is-boxed' : '') + (model.dropped ? ' is-dropped' : ''));
     card.dataset.runId = model.runId;
     card.dataset.state = model.state;
     card.setAttribute('aria-label', '실행 결과 · ' + stateInfo(model.state).word);
@@ -535,7 +554,7 @@ export function createRunCards({ node, button, act, moved = () => {} }) {
     actions.append(...actionButtons(model));
     const error = node('p', 'form-error run-card-error');
     error.setAttribute('role', 'alert');
-    const parts = [head, ...model.ask.map(text => node('p', 'run-card-question', text)), model.detail && node('p', 'run-card-detail', model.detail), ...openItems(model), fileList(model), factList(model),
+    const parts = [head, ...model.ask.map(text => node('p', 'run-card-question', text)), model.halted && node('p', 'run-card-detail', model.halted), model.detail && node('p', 'run-card-detail', model.detail), ...openItems(model), fileList(model), factList(model),
       model.next && node('p', 'run-card-next', model.next), actions, error, model.boxed || model.code || model.provider || model.way || model.refused.length ? more(model) : null];
     card.append(...parts.filter(Boolean));
     return card;
