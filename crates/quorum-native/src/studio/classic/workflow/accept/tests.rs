@@ -323,9 +323,114 @@ async fn only_the_folder_of_the_copy_itself_can_be_missing() {
     assert_eq!(lab.run()["facts"]["unreadable"], Value::Null);
 }
 
+/// The user took the copy as it was, but it met a conflict on its way into the
+/// project. Returns where the copy is.
+fn stuck(lab: &Lab) -> std::path::PathBuf {
+    let copy = apart(lab);
+    lab.edit(|room, _| {
+        room["nativeRun"]["batch"] = json!(BATCH);
+        room["messages"][1]["nativeBatch"] = json!(BATCH);
+        room["tasks"][0]["workflowId"] = json!(BATCH);
+    });
+    lab.act(click()).unwrap();
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["status"] = json!("failed");
+        run["error"] = json!("WORKTREE_CONFLICT");
+        run["refused"] = json!({"code":"WORKTREE_CONFLICT","paths":[{"path":"cart.js"}]});
+    });
+    copy
+}
+
+#[tokio::test]
+async fn whatever_an_agent_does_in_an_accepted_copy_is_reviewed() {
+    let more = json!({"action":"work","write":true,"message":"버튼 색도 바꿉니다.","tasks":[{
+        "agent":"codex","stepId":"blue","title":"버튼 색","instruction":"파랗게 바꾸기",
+        "phase":"implement","scope":"workspace","dependsOn":[],"computerUse":false}]});
+    let again = json!({"action":"resume","write":false,"taskId":"review","message":"다시 봅니다."});
+    for (text, decision, left) in [
+        ("버튼 색도 파랗게 바꿔줘", more, 2),
+        ("합계가 맞는지 다시 검토해줄래?", again, 1),
+    ] {
+        let lab = Lab::new();
+        stuck(&lab);
+        lab.edit(|room, _| {
+            room["nativeRun"]["proof"] = json!({"status":"unverified"});
+            room["nativeRun"]["browserRetry"] = json!({"prior":"first"});
+        });
+        assert!(lab.run()["accepted"].is_object());
+        lab.say(text);
+        let run = lab.decide(decision).unwrap();
+        assert_eq!(run["batch"], BATCH, "{run}");
+        for key in ["accepted", "proof", "refused", "browserRetry"] {
+            assert!(run[key].is_null(), "{key}: {run}");
+        }
+        assert_eq!(run_action::unfinished(&run).count(), left);
+    }
+}
+
+#[tokio::test]
+async fn an_accepted_copy_needs_no_review_for_a_second_try() {
+    let lab = Lab::new();
+    stuck(&lab);
+    let outcome = result(&lab);
+    assert_eq!(outcome["state"], "merge_pending");
+    assert_eq!(outcome["actions"][0]["id"], "merge_retry");
+    let tried = lab.run()["id"].clone();
+    lab.on_copy("worktree-remerge").await.unwrap();
+    let run = lab.run();
+    assert_ne!(run["id"], tried);
+    assert_eq!(run["steps"][1]["status"], "failed", "nobody reviews it now");
+    let said = lab.room()["messages"].as_array().unwrap().last().cloned();
+    assert_eq!(
+        said.unwrap()["text"],
+        "작업 결과를 지금 프로젝트에 다시 반영합니다."
+    );
+    let run = lab.drive();
+    assert_eq!(run["status"], "done", "{run}");
+    assert_eq!(result(&lab)["state"], "accepted");
+    assert_eq!(text(&lab, "cart.js"), "of the run\n");
+}
+
+#[tokio::test]
+async fn a_copy_that_was_changed_since_the_click_is_not_the_accepted_one() {
+    let lab = Lab::new();
+    let copy = stuck(&lab);
+    // Its reviewer is not in the session any more, so no agent can start here.
+    lab.edit(|room, _| room["enabledAgents"] = json!(["codex"]));
+    std::fs::write(copy.join("cart.js"), "solved by hand\n").unwrap();
+    lab.on_copy("worktree-remerge").await.unwrap();
+    let run = lab.drive();
+    assert_eq!(run["status"], "failed", "{run}");
+    assert!(run["accepted"].is_null());
+    let outcome = result(&lab);
+    assert_eq!(
+        (&outcome["state"], &outcome["cause"]),
+        (&json!("unverified"), &json!("source_changed"))
+    );
+    assert_eq!(text(&lab, "cart.js"), "before the run\n");
+}
+
+#[test]
+fn a_changed_copy_is_reviewed_again_by_whoever_is_there() {
+    let lab = Lab::new();
+    lab.edit(|room, _| room["nativeRun"]["accepted"] = json!({"code":"REVIEW_BLOCKED"}));
+    let mut room = lab.room();
+    review_again(&mut room).unwrap();
+    let run = &room["nativeRun"];
+    assert!(run["accepted"].is_null());
+    assert_eq!(run["steps"][0]["status"], "done");
+    assert_eq!(run["steps"][1]["status"], "waiting");
+    assert!(run["steps"][1]["error"].is_null());
+    room = lab.room();
+    room["enabledAgents"] = json!(["codex"]);
+    assert_eq!(review_again(&mut room), Err(CHANGED));
+}
+
 #[tokio::test]
 async fn only_a_passed_review_or_the_click_lets_a_private_copy_in() {
-    for (accepted, status) in [(false, "failed"), (true, "done")] {
+    // The user can also have taken what an earlier attempt left.
+    for (accepted, status) in [("", "failed"), ("earlier", "failed"), ("first", "done")] {
         let lab = Lab::new();
         apart(&lab);
         // Every step has ended, but none of them was a review. An older run
@@ -338,21 +443,16 @@ async fn only_a_passed_review_or_the_click_lets_a_private_copy_in() {
             run["status"] = json!("running");
             run["error"] = Value::Null;
             run["worktree"]["reviewTree"] = run["facts"]["state"]["tree"].clone();
-            if accepted {
-                run["accepted"] = json!({"code":null});
+            if accepted != "" {
+                run["accepted"] = json!({"code":null,"runId":accepted});
             }
         });
-        let (stop, rx) = tokio::sync::watch::channel(false);
-        lab.with(|s| {
-            s.active.insert("r".into(), crate::studio::Live::new(stop));
-        });
-        let shared = lab.shared();
-        elsewhere(|| crate::studio::dispatch::drive(shared, "r".into(), rx));
-        let run = lab.run();
+        let run = lab.drive();
         assert_eq!(run["status"], status, "{run}");
-        let error = (!accepted).then_some("REVIEW_BLOCKED");
+        let landed = status == "done";
+        let error = (!landed).then_some("REVIEW_BLOCKED");
         assert_eq!(run["error"], json!(error));
-        let now = ["before the run\n", "of the run\n"][usize::from(accepted)];
+        let now = ["before the run\n", "of the run\n"][usize::from(landed)];
         assert_eq!(text(&lab, "cart.js"), now);
     }
 }

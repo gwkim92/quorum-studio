@@ -1362,6 +1362,7 @@ pub(crate) fn commit_decision(
         verification_dependencies(&mut all_steps)?;
         coordinator::ready(&all_steps)?;
         requirements::append(&mut resumed, &n, &renames, &mut all_steps)?;
+        forget_attempt(&mut resumed);
         if let Some(map) = resumed.as_object_mut() {
             map.shift_remove("rollback");
             map.shift_remove("retryScope");
@@ -1455,6 +1456,7 @@ pub(crate) fn commit_decision(
         continuation::follow(&mut resumed, n["text"].as_str().unwrap_or_default(), |st| {
             st[key] == tid
         })?;
+        forget_attempt(&mut resumed);
         if let Some(map) = resumed.as_object_mut() {
             map.shift_remove("rollback");
         }

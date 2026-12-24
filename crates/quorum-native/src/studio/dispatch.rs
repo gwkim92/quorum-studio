@@ -545,6 +545,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     }
     stage(shared, id, "preparing")?;
     probe_git_access(&main, initial["worktree"]["path"].as_str()).await?;
+    let initial = decided(shared, id, &main, &data, initial).await?;
     let project = match copies::ready(shared, id, &main, &data, &initial).await {
         Err(reason) if copies::stay_in_project(shared, id, reason)? => {
             return Box::pin(run_batch(shared, id, rx)).await;
@@ -558,7 +559,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     preflight(shared, id, &project, &initial, &mut rx).await?;
     // The user took this copy without a passed review, in the state that the
     // card showed. The merge itself refuses any other one.
-    let accepted = initial["accepted"].is_object();
+    let accepted = workflow::taken(&initial);
     if !accepted
         && initial["steps"]
             .as_array()
@@ -614,6 +615,24 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     let retained = trees::cleanup(shared, id, &main, &data, &run).await?;
     finish(shared, id, Some(retained)).await
 }
+/// The decision to take a private copy as it was counts for the attempt that
+/// it started, and for another try with the same files. Whatever else happened
+/// in the copy since then is reviewed first.
+async fn decided(shared: &Shared, id: &str, main: &Path, data: &Path, run: Value) -> Result<Value> {
+    if !run["accepted"].is_object() {
+        return Ok(run);
+    }
+    let tree = &run["worktree"];
+    let holds = workflow::taken(&run)
+        && (run["accepted"]["again"] != true
+            || tree["reviewTree"] == isolation::seal(main, data, tree).await?);
+    if holds {
+        return Ok(run);
+    }
+    update(shared, id, workflow::review_again)?;
+    run_record(shared, id)
+}
+
 // Whoever sees the result can go on in the same moment.
 pub(super) async fn finish(shared: &Shared, id: &str, retained: Option<bool>) -> Result<()> {
     facts::record(shared, id).await;

@@ -71,7 +71,7 @@ pub(crate) mod slips;
 #[path = "../../../../quorum-workflow/src/verification.rs"]
 mod verification;
 pub(crate) mod vote;
-pub(crate) use accept::outdated;
+pub(crate) use accept::{outdated, review_again, taken};
 pub(crate) use authored::direct_input;
 #[cfg(test)]
 use automatic_turn::decision;
@@ -1456,6 +1456,7 @@ fn submit_draft(
         n["followupId"] = r["followup"]["id"].clone();
     }
     n["id"] = json!(uuid());
+    accept::bind(&mut n);
     // Retries replace the attempt ID, but keep the one user message that
     // owns these inputs. Bind it before any attempt can be interrupted.
     if !retry && n["planId"].is_null() && !rows(&n["attachments"]).is_empty() {
@@ -1697,7 +1698,7 @@ fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
             "사용 한도가 회복되어 중단된 단계부터 이어갑니다."
         } else if n["quotaRetryOf"] == r["nativeRun"]["id"] && n["quotaRetryOf"].is_string() {
             "사용 한도가 회복되어 전송하지 못한 요청을 시작합니다."
-        } else if n["continued"]["action"] == "merge_retry" {
+        } else if continued["action"] == "merge_retry" {
             "작업 결과를 지금 프로젝트에 다시 반영합니다."
         } else {
             run_action::notice(continued["action"].as_str().unwrap_or_default())
@@ -2188,13 +2189,29 @@ pub(super) fn relaunch(
     submit(s, shared, next, id, n, body, mcp)
 }
 
+/// What only the last attempt of a run could count on: the files that the user
+/// took as they were, and what its checks and its refusal were about.
+pub(super) fn forget_attempt(n: &mut Value) {
+    if let Some(fields) = n.as_object_mut() {
+        for key in ["accepted", "proof", "refused", "browserRetry"] {
+            fields.shift_remove(key);
+        }
+    }
+}
+
 /// Open the unfinished steps of a stored run again, without anything that
 /// belonged only to its last attempt.
 fn rearm(s: &Studio, r: &Value, n: &mut Value, retry_shell: Option<&str>) -> Result<()> {
     inspection::narrow_access(n);
+    let accepted = accept::repeated(n);
+    forget_attempt(n);
     let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
-    for key in ["browserRetry", "accepted", "proof", "rollback"] {
-        fields.shift_remove(key);
+    fields.shift_remove("rollback");
+    if let Some(accepted) = accepted {
+        // Only the merge is left. The steps keep what the review said.
+        fields.insert("accepted".into(), accepted);
+        fields.insert("retry".into(), json!(true));
+        return Ok(());
     }
     if browser_review(n) {
         let grant = browser_grant(s, r, n).ok_or("RETRY_GRANT")?;
@@ -2221,7 +2238,6 @@ fn rearm(s: &Studio, r: &Value, n: &mut Value, retry_shell: Option<&str>) -> Res
         }
     }
     let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
-    fields.shift_remove("refused");
     if fields.get("deciding").is_some_and(|v| *v == true) {
         fields.shift_remove("decisionRetry");
     }

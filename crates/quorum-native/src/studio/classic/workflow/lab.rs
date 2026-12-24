@@ -1,4 +1,5 @@
 //! A room with one ended run for tests of everything that can follow it.
+use super::super::devtools;
 use super::*;
 use crate::{
     accounts::Accounts,
@@ -197,11 +198,40 @@ impl Lab {
         let confirmed = elsewhere(|| run_action::ready(&call))?;
         meanwhile();
         let result = change(&call, None, confirmed);
-        let mut s = entries[0].app.lock().unwrap();
-        if let Some(live) = s.active.remove("r") {
-            live.stop.send_replace(true);
-        }
+        self.halt();
         result
+    }
+
+    /// A click on a private copy, for example to bring it into the project
+    /// once more. Its answer is the last thing that this future waits for, so
+    /// the driver of a started run has had no turn yet.
+    pub(super) async fn on_copy(&self, action: &str) -> Result<Value> {
+        let entries = self.projects.entries().unwrap();
+        let body = json!({"runId":self.run()["id"],"confirmed":true});
+        let call = self.call(&entries[0], action, &body);
+        let result = devtools::route(&call).await.unwrap();
+        self.halt();
+        result
+    }
+
+    fn halt(&self) {
+        self.with(|s| {
+            if let Some(live) = s.active.remove("r") {
+                live.stop.send_replace(true);
+            }
+        });
+    }
+
+    /// The real dispatcher carries out the current run. Nothing in it may be
+    /// left for an agent.
+    pub(super) fn drive(&self) -> Value {
+        let (stop, rx) = tokio::sync::watch::channel(false);
+        self.with(|s| {
+            s.active.insert("r".into(), crate::studio::Live::new(stop));
+        });
+        let shared = self.shared();
+        elsewhere(|| crate::studio::dispatch::drive(shared, "r".into(), rx));
+        self.run()
     }
 
     /// A note from the composer while the run is going on.

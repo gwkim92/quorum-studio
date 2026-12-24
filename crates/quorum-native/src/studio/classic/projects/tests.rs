@@ -244,3 +244,34 @@ fn a_project_keeps_no_secret_in_any_form() {
     let harmless = json!("비밀번호는 8자 이상으로 받는다.");
     assert_eq!(clean(&harmless, 1200, true), Ok(harmless.as_str().unwrap()));
 }
+
+#[tokio::test]
+async fn other_agents_review_a_copy_that_was_once_taken_as_it_was() {
+    let (dir, shared) = fixture();
+    let copy = dir.path().join("store/worktrees/b1");
+    let mut s = shared.lock().unwrap();
+    let r = find(&mut s.data, "a").unwrap();
+    r["enabledAgents"] = json!(["codex", "claude"]);
+    r["nativeRun"] = json!({"id":"old","batch":"b1","classic":true,"mode":"work","text":"합계 고치기",
+        "write":true,"requiresEdit":true,"isolated":true,"worktree":{"id":"b1","path":copy},
+        "status":"failed","error":"WORKTREE_CONFLICT","refused":{"code":"WORKTREE_CONFLICT"},
+        "accepted":{"code":"REVIEW_BLOCKED"},"proof":{"status":"unverified"},"browserRetry":{"prior":"x"},
+        "pool":["codex","claude"],"coordinator":"codex","profiles":{},
+        "steps":[{"stepId":"edit","role":"work","agent":"codex","write":true,"status":"done","dependsOn":[]},
+            {"stepId":"review","role":"review","agent":"claude","write":false,"status":"failed",
+             "error":"REVIEW_BLOCKED","dependsOn":["edit"]}]});
+    let links =
+        json!(["codex", "claude"].map(|id| json!({"id":id,"installed":true,"loggedIn":true})));
+    let body = json!({"workflowId":"b1"});
+    let view = recovery::handle(&mut s, &shared, "a", &body, false, &links).unwrap();
+    let chosen = json!([{"id":"review","agent":"codex","fresh":true}]);
+    let body = json!({"workflowId":"b1","key":view["key"],"assignments":chosen});
+    recovery::handle(&mut s, &shared, "a", &body, true, &links).unwrap();
+    s.active.remove("a").unwrap().stop.send_replace(true);
+    let run = &get(&s.data, "a").unwrap()["nativeRun"];
+    assert_eq!(run["steps"][1]["status"], "waiting");
+    assert!(run["steps"][1]["error"].is_null(), "{run}");
+    for key in ["accepted", "proof", "refused", "browserRetry"] {
+        assert!(run[key].is_null(), "{key}: {run}");
+    }
+}

@@ -186,6 +186,8 @@ pub(super) fn handle(
     }
     n["pool"] = json!(enabled(r));
     n["action"] = json!("resume");
+    // A new attempt owes its own review, whatever the user took before.
+    workflow::forget_attempt(&mut n);
     let mcp = n["mcp"].as_str().map(str::to_owned);
     if n["classic"] == true {
         n["retry"] = json!(true);
