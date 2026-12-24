@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { draftMaxRows, draftPlaceholder, draftRows } from '../public/layout-rules.js';
+import { draftMaxRows, draftPlaceholder, draftRows, panelWidths } from '../public/layout-rules.js';
+import { panelRoom } from '../public/sidebar-ui.js';
+import { snapInspectorWidth } from '../public/ui-format.js';
 
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -249,4 +251,13 @@ test('접힌 세션 요약은 막힌 것을 되풀이하지 않고, 실행 중�
   context.room.brief.done = [];
   context.renderBrief();
   assert.equal(strip.hidden, true, '남는 내용이 없으면 줄도 없다');
+});
+
+test('작업 패널의 폭은 스크립트와 styles.css가 같은 값을 쓴다', () => {
+  const { chatMin, panelMax } = panelWidths;
+  assert.match(css, new RegExp(`--panel-column: clamp\\(360px, 100vw - var\\(--sidebar-column\\) - ${chatMin}px, var\\(--inspector-width\\)\\);`));
+  assert.equal(panelRoom(1440, true), 1440 - 248 - chatMin);
+  assert.equal(snapInspectorWidth(Infinity), panelMax);
+  assert.ok(css.includes(`body[data-inspector-w="${panelMax}"] .layout { --inspector-width: ${panelMax}px; }`));
+  assert.match(css, /--files-w: 220px;/);
 });
