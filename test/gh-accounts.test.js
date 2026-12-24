@@ -146,7 +146,7 @@ test('collaboration saveSettings persists ghAccount and turn injects GH_TOKEN in
   assert.equal(room.ghAccount, undefined);
 });
 
-test('ghAccount UI preserves strict CSP and renders selectors in all 3 locations', async () => {
+test('ghAccount UI preserves strict CSP and renders selectors in all 4 locations', async () => {
   const [html, app] = await Promise.all([
     readFile(new URL('../public/index.html', import.meta.url), 'utf8'),
     readFile(new URL('../public/app.js', import.meta.url), 'utf8'),
@@ -157,6 +157,8 @@ test('ghAccount UI preserves strict CSP and renders selectors in all 3 locations
     'gh-account-menu',
     'team-gh-account-wrap',
     'team-gh-account',
+    'gh-account-row',
+    'gh-account-choice',
     'settings-gh-account-wrap',
     'settings-gh-account',
   ]) {

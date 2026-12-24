@@ -1,7 +1,9 @@
+import { stateInfo } from './run-state.js';
+
 const labels = {
   waiting: '예약 대기', held: '재승인 필요', cancelled: '예약 취소', started: '후속 작업 진행 중',
   done: '후속 작업 완료', stopped: '후속 작업 중단', reply: '답변 필요', error: '후속 작업 오류',
-  partial: '일부 완료', blocked: '후속 작업 보류', unverified: '후속 작업 완료 · 미확인',
+  partial: '일부 완료', blocked: '후속 작업 보류', unverified: '후속 작업 ' + stateInfo('unverified').word,
 };
 
 export function connectFollowups({ $, node, button, openModal, api, canOpen, refresh }) {

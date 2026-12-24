@@ -1,6 +1,7 @@
 //! Room board and session notes. Projection and import are read-only.
 use super::{
-    contains_credential, document, now, rows, save_doc, shared_line, short, uuid, visible,
+    UNCHECKED, UNCHECKED_BEFORE, contains_credential, document, now, rows, save_doc, shared_line,
+    short, uuid, visible,
 };
 use crate::Result;
 use serde_json::{Value, json};
@@ -64,14 +65,18 @@ pub(super) fn settle(room: &mut Value, run: &Value) {
     let mut blocked = list("blocked");
     blocked.retain(|line| {
         ![
-            "응답 실패 · ",
-            "요청 실패 · ",
-            "중단됨 · ",
-            "보류 · ",
-            "미확인 · ",
+            "응답 실패",
+            "요청 실패",
+            "중단됨",
+            "보류",
+            UNCHECKED,
+            UNCHECKED_BEFORE,
         ]
         .iter()
-        .any(|prefix| line.starts_with(*prefix))
+        .any(|word| {
+            line.strip_prefix(word)
+                .is_some_and(|rest| rest.starts_with(" · "))
+        })
     });
     let mut next = Vec::new();
     let mut previous_questions = Vec::new();
@@ -120,7 +125,7 @@ pub(super) fn settle(room: &mut Value, run: &Value) {
         Some("done") if run["outcome"]["state"] == "unverified" => blocked.insert(
             0,
             format!(
-                "미확인 · {}",
+                "{UNCHECKED} · {}",
                 failure.as_deref().unwrap_or("결과를 확인하지 못했습니다.")
             ),
         ),
@@ -336,5 +341,19 @@ mod tests {
             "로그인 실패 시 오류 메시지를 표시하도록 수정해 주세요"
         );
         assert_eq!(r["brief"]["goalAuto"], true);
+    }
+
+    #[test]
+    fn the_line_about_an_unchecked_result_replaces_the_one_with_the_old_word() {
+        let mut r = json!({"messages":[],"tasks":[],
+            "brief":{"goal":"목표","blocked":["미확인 · 결과를 확인하지 못했습니다.","남은 문제"]}});
+        let run = |state: &str| json!({"id":"r","status":"done","outcome":{"state":state}});
+        settle(&mut r, &run("unverified"));
+        assert_eq!(
+            r["brief"]["blocked"],
+            json!(["검증 안 됨 · 결과를 확인하지 못했습니다.", "남은 문제"])
+        );
+        settle(&mut r, &run("done"));
+        assert_eq!(r["brief"]["blocked"], json!(["남은 문제"]));
     }
 }

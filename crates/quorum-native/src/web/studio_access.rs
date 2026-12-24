@@ -183,7 +183,7 @@ where
         .and_then(|h| h.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let body = if get {
+    let mut body = if get {
         Value::Null
     } else {
         if !req
@@ -216,11 +216,12 @@ where
         }
     };
     let method = if get { "GET" } else { "POST" };
-    let serve = |method, query, body| {
-        classic::Request {
+    // Large, and needed up to three times. On the heap they do not add up.
+    let serve = |method, path, query, body| {
+        let request = classic::Request {
             last_event_id,
             method,
-            path: &path,
+            path,
             query,
             range: &range,
             body,
@@ -231,19 +232,48 @@ where
             key: "",
             version: &host.version,
             active_device: Some(active.clone()),
-        }
-        .serve()
+        };
+        Box::pin(request.serve())
     };
-    let (run, none) = (remote_policy::undone_run(method, &path, &body), Value::Null);
+    let none = Value::Null;
+    // The person at the Mac has to know what of a waiting plan the request can
+    // start. A run that is still going on takes no message and does not start
+    // again, and it can bring a plan at any moment.
+    let session = remote_policy::coordinated(method, &path, &body);
+    let waiting = async |session, body: &Value| {
+        let view = looked_up(serve("GET", session, "", &none).await).await?;
+        if remote_policy::at_work(&view) {
+            return Err(classic::fail("BUSY"));
+        }
+        let startable = classic::workflow::startable(projects, &path, body);
+        Ok(remote_policy::waiting(view, startable))
+    };
+    let other_plan = |body: &Value| match body.get("text") {
+        Some(_) => refuse_as("STALE_PLAN", remote_policy::OTHER_PLAN),
+        None => classic::fail("STALE_PLAN"),
+    };
+    let mut plan = Value::Null;
+    if let Some(session) = session {
+        plan = match waiting(session, &body).await {
+            Ok(plan) => plan,
+            Err(answer) => return tell(answer),
+        };
+        if !remote_policy::bind_plan(&mut body, &plan) {
+            return tell(other_plan(&body));
+        }
+    }
+    let run = remote_policy::undone_run(method, &path, &body);
     let changed = format!("runId={}", run.unwrap_or_default());
-    let known = if run.is_none() {
+    let known = if session.is_some() {
+        plan
+    } else if run.is_none() {
         classic::workflow::said(projects, &path, &body)
     } else if let Some(text) = remote_policy::only_on_the_mac(&path, &body) {
         return tell(refuse(&text));
     } else {
         // The person at the Mac has to know what the undo takes along. The
         // device only gets to know why it is not possible.
-        let list = match looked_up(serve("GET", changed.as_str(), &none).await).await {
+        let list = match looked_up(serve("GET", &path, &changed, &none).await).await {
             Ok(list) => list,
             Err(answer) => return tell(answer),
         };
@@ -258,10 +288,17 @@ where
         let text = remote_policy::only_on_the_mac(&path, &body);
         return tell(text.map_or_else(reject, |text| refuse(&text)));
     }
+    // The question can stay open for a while, and its answer only counts for
+    // what it said.
+    if let Some(session) = session {
+        match waiting(session, &body).await {
+            Ok(now) if now == known => {}
+            Ok(_) => return tell(other_plan(&body)),
+            Err(answer) => return tell(answer),
+        }
+    }
     if run.is_some() {
-        // The question can stay open for a while, and its answer only counts
-        // for what it said.
-        match looked_up(serve("GET", changed.as_str(), &none).await).await {
+        match looked_up(serve("GET", &path, &changed, &none).await).await {
             Ok(now) if remote_policy::unchanged(&body, &known, &now) => {}
             Ok(_) => return tell(classic::fail("STALE_RUN")),
             Err(answer) => return tell(answer),
@@ -270,9 +307,11 @@ where
     if !active() {
         return reject();
     }
-    tell(serve(method, query.as_str(), &body).await)
+    tell(serve(method, &path, &query, &body).await)
 }
 
+#[cfg(test)]
+mod plan_tests;
 #[cfg(test)]
 mod undo_tests;
 

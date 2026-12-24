@@ -1,7 +1,7 @@
 // Sidebar: projects and their sessions, the "needs you" filter, the new-session form helpers and the settings list (strict CSP safe).
 import { collectNeedsYouItems } from './needs-you-ui.js';
 import { isOpen, isSettled, isUnread, mostUrgent, needsLook, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
-import { reorderAfter } from './layout-rules.js';
+import { pointerRest, reorderAfter } from './layout-rules.js';
 import { createStatusIcon } from './uistacks-ui.js';
 
 function sidebarSvg(paths, className) {
@@ -329,21 +329,27 @@ export function createSidebarController({
     renderRooms({ moveNow: true });
   });
 
-  // 목록을 가리키거나 키보드로 안을 다니는 동안과 그 뒤 잠깐은 그려 둔 차례(프로젝트 → 세션 id)를 지킵니다.
+  // 목록 위에서 포인터를 움직이거나 키보드로 안을 다니는 동안과 그 뒤 잠깐은 그려 둔 차례(프로젝트 → 세션 id)를 지킵니다.
   // 줄을 누르면 초점이 그 줄에 남으므로, 마우스가 두고 간 초점까지 치면 새 세션이 다른 곳을 누를 때까지 나타나지 않습니다.
   const list = $('rooms');
-  let drawnOrder = new Map(), pointed = false, settling = 0, lastHere = '';
-  const inUse = () => pointed || Boolean(settling) || (list.contains(document.activeElement) && document.activeElement.matches(':focus-visible'));
-  function settleSoon() {
-    clearTimeout(settling);
-    settling = setTimeout(() => {
-      settling = 0;
+  let drawnOrder = new Map(), pointed = false, pointedProject = '', held = 0, lastHere = '';
+  const inUse = () => Boolean(held) || (list.contains(document.activeElement) && document.activeElement.matches(':focus-visible'));
+  function hold(time) {
+    clearTimeout(held);
+    held = setTimeout(() => {
+      held = 0;
       if (!inUse()) renderRooms();
-    }, reorderAfter);
+    }, time);
   }
-  list.addEventListener('pointerenter', () => { pointed = true; });
-  list.addEventListener('pointerleave', () => { pointed = false; settleSoon(); });
-  list.addEventListener('focusout', settleSoon);
+  for (const type of ['pointerenter', 'pointermove', 'wheel']) {
+    list.addEventListener(type, ({ target }) => {
+      pointed = true;
+      pointedProject = target.closest('.project-group')?.dataset.projectKey;
+      hold(pointerRest);
+    }, { passive: true });
+  }
+  list.addEventListener('pointerleave', () => { pointed = false; hold(reorderAfter); });
+  list.addEventListener('focusout', () => { if (!held) hold(reorderAfter); });
 
   function sessionLink(id) {
     let link = sessionLinks.get(id);
@@ -358,11 +364,11 @@ export function createSidebarController({
   function renderSession(value) {
     const link = sessionLink(value.id);
     const key = sessionStateKey(value);
-    const { word, tone, icon } = stateInfo(key);
+    const { word, short = word, tone, icon } = stateInfo(key);
     const mail = value.mail?.unread || 0;
     const unread = isUnread(value, unreadSince);
     const side = sessionSide(value, { filtered: onlyWaiting, time: relativeAge(value.updatedAt) });
-    const spoken = [unread && '새 결과', word !== side.text && word].filter(Boolean).join(' · ');
+    const spoken = [unread && '새 결과', short !== side.text && word].filter(Boolean).join(' · ');
     link.dataset.tone = tone;
     link.title = side.title;
     link.classList.toggle('is-open', isOpen(value));
@@ -400,12 +406,13 @@ export function createSidebarController({
     return place;
   }
 
-  // 프로젝트의 자리는 등록한 순서입니다. 그다음에 목록에 없는 폴더를 처음 본 순서로, 맨 끝에 폴더 없는 묶음을 둡니다.
-  // 등록한 목록은 세션보다 늦게 오므로 지난번 순서를 적어 두었다가 먼저 씁니다.
+  // 프로젝트의 자리는 등록한 순서입니다. 그다음에 목록에 없는 폴더를 첫 세션을 만든 순서로, 맨 끝에 폴더 없는 묶음을 둡니다.
+  // 등록한 목록은 세션보다 늦게 오므로 지난번 순서를 적어 두었다가 먼저 씁니다. 원격 기기는 그 목록을 받지 못합니다.
   let keptOrder = [...projectOrder];
   function orderProjects(groups) {
     const listed = getProjects().map(project => projectKeyForRoom({ workspace: project.path }));
-    const next = [...new Set([...listed, ...keptOrder, ...groups.map(group => group.key)])].slice(0, 200);
+    const found = [...groups].sort((a, b) => a.born - b.born || 0);
+    const next = [...new Set([...listed, ...keptOrder, ...found.map(group => group.key)])].slice(0, 200);
     if (next.join('\n') !== keptOrder.join('\n')) {
       keptOrder = next;
       saveProjectOrder(next);
@@ -441,6 +448,7 @@ export function createSidebarController({
       return {
         key: group.key,
         workspace: group.workspace,
+        born: Math.min(...sessions.map(item => Date.parse(item.createdAt) || Infinity)),
         name: group.workspace ? (group.rawName || pathBase(group.workspace)) : t('sidebar.generalGroup'),
         hasCustomName: Boolean(group.rawName),
         missing: group.missing,
@@ -617,19 +625,24 @@ export function createSidebarController({
     onWaiting?.({ count, fresh });
   }
 
-  // 쓰는 중인 목록에서는 줄을 옮기거나 끼워 넣지 않고, 거르는 동안 해결된 줄도 바로 빼지 않습니다.
-  // 지운 세션은 사라지고, 방금 연 세션은 그 프로젝트의 맨 위에 나타납니다.
+  // 쓰는 중인 목록에서는 줄을 옮기지 않고, 거르는 동안 해결된 줄도 바로 빼지 않습니다. 지운 세션은 사라집니다.
+  // 새 줄은 그 프로젝트의 맨 아래에, 방금 연 세션만 맨 위에 넣습니다. 가리키는 줄이 밀리지 않도록 그 위의 프로젝트는 손이 멎을 때까지 기다립니다.
   function keepPlaces(wanted, all) {
     const here = getRoom?.()?.id;
-    const isHere = item => item.id === here;
     const groups = new Map(all.map(group => [group.key, group]));
-    const drawn = [...drawnOrder].flatMap(([, ids]) => ids);
-    const added = wanted.filter(group => !drawnOrder.has(group.key) && group.sessions.some(isHere)).map(group => group.key);
-    return [...drawnOrder.keys(), ...added].filter(key => groups.has(key)).map(key => {
+    const drawn = new Set([...drawnOrder.values()].flat());
+    const fresh = new Map(wanted.map(group => [group.key, group.sessions.filter(item => !drawn.has(item.id))]));
+    const keys = [...drawnOrder.keys(), ...[...fresh.keys()].filter(key => !drawnOrder.has(key))];
+    const first = held && pointed ? keys.indexOf(pointedProject) : 0;
+    return keys.filter(key => groups.has(key)).map(key => {
       const group = groups.get(key);
       const byId = new Map(group.sessions.map(item => [item.id, item]));
       const kept = (drawnOrder.get(key) || []).filter(id => byId.has(id)).map(id => byId.get(id));
-      return { ...group, sessions: [...group.sessions.filter(item => isHere(item) && !drawn.includes(here)), ...kept] };
+      const added = fresh.get(key) || [];
+      return { ...group, sessions: [
+        ...added.filter(item => item.id === here), ...kept,
+        ...added.filter(item => item.id !== here && keys.indexOf(key) >= first),
+      ] };
     });
   }
 
@@ -653,7 +666,12 @@ export function createSidebarController({
       for (const [key, item] of kept) if (!(item.section || item).isConnected) kept.delete(key);
     }
     // 연 세션의 줄이 목록 밖에 있으면 보이는 곳까지만 굴립니다. 줄을 눌러 열었으면 이미 보입니다.
-    if (here !== lastHere && (isNew || !pointed)) sessionLinks.get(here)?.scrollIntoView({ block: 'nearest' });
+    // 화면을 여는 첫 그림에서는 이 뒤에 다른 부분이 나타나 목록이 짧아지므로, 다 그린 다음에 한 번 더 굴립니다.
+    if (here !== lastHere && (isNew || !pointed)) {
+      const show = () => sessionLinks.get(here)?.scrollIntoView({ block: 'nearest' });
+      show();
+      if (!lastHere) requestAnimationFrame(show);
+    }
     lastHere = here;
     renderOtherProjects?.(); // 호스트가 직접 여는 화면이 다른 프로젝트를 이 목록 아래에 그립니다.
     onList?.();

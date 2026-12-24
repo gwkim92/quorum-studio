@@ -14,6 +14,7 @@ function sidebar(rooms, { open = '', readOnly = [], projects = [], ...more } = {
   const doc = fakeDocument();
   globalThis.document = doc;
   globalThis.CSS = { escape: value => value };
+  globalThis.requestAnimationFrame = run => run();
   for (const [tag, id] of [['nav', 'rooms'], ['button', 'needs-you-filter']]) doc.body.append(Object.assign(doc.createElement(tag), { id }));
   const state = { rooms, open, opened: [], projects, waiting: null };
   const collapsed = new Set();
@@ -50,6 +51,8 @@ test('한 줄의 그림과 색은 실행 상태 낱말표를 따르고, 실패�
   assert.deepEqual(drawn('done'), ['done', 'good']);
   assert.match(row('failed').textContent, /실패/, '색을 못 보는 사람에게도 상태를 읽어 준다');
   assert.match(row('failed').title, /세션 failed.*실패/s);
+  const { row: line } = sidebar([room('unsure', { status: 'done', state: 'unverified', attention: 'verify' })]);
+  assert.equal(line('unsure').textContent, '세션 unsure검증 안 됨', '짧은 말을 보이면 긴 말을 한 번 더 읽지 않는다');
 });
 
 test('다른 세션 때문에 목록을 다시 그려도 누르던 줄과 프로젝트 버튼은 같은 버튼이다', () => {
@@ -175,9 +178,13 @@ test('목록이 닫혀 있으면 여는 단추가 해결하지 않은 세션의 
   assert.deepEqual([badge.hidden, menu.getAttribute('aria-label')], [true, '사이드바 열기']);
   assert.match(html, /<button[^>]*id="toggle-rooms"[^>]*>[\s\S]*?<span id="toggle-rooms-count" class="menu-count" aria-hidden="true" hidden><\/span><\/button>/, '수는 단추의 이름에 있으므로 두 번 읽지 않는다');
   assert.match(rule('.menu-count'), /position: absolute;/, '수가 나타나도 옆의 것을 밀지 않는다');
+  assert.match(rule('.menu-count'), /min-width: 18px;[\s\S]*font-size: var\(--font-xs\);[\s\S]*line-height: 18px;/, '18px 안의 12px 숫자');
+  const warning = /background: var\(--amber\); color: var\(--paper\);/;
+  assert.match(rule('.menu-count.is-new'), warning);
+  assert.match(rule('.filter-chip.is-new'), warning, '같은 수는 같은 색이다');
 });
 
-test('끝난 뒤 열어 보지 않은 세션은 굵은 이름과 점으로 알리고, 점의 뜻을 글로도 읽어 준다', () => {
+test('끝난 뒤 열어 보지 않은 세션은 점으로만 알리고, 점의 뜻을 글로도 읽어 준다', () => {
   const since = at(5);
   const { row, controller, state } = sidebar([
     room('fresh', { status: 'done', seen: false, updatedAt: at(9) }), room('read', { status: 'done', seen: true, updatedAt: at(9) }),
@@ -188,7 +195,11 @@ test('끝난 뒤 열어 보지 않은 세션은 굵은 이름과 점으로 알�
   assert.ok(row('fresh').querySelector('.unread-dot'));
   assert.match(row('fresh').querySelector('.sr-only').textContent, /새 결과/);
   assert.equal(row('read').classList.contains('is-read'), true);
-  assert.match(rule('.room-link:is(.is-open, .is-unread) .room-name'), /font-weight: 600;/);
+  // 다 굵으면 할 일이 있는 줄을 가려낼 수 없습니다. 굵은 이름은 '확인 필요'에 있는 줄뿐입니다.
+  assert.match(rule('.room-link.is-open .room-name'), /font-weight: 600;/);
+  assert.doesNotMatch(css, /is-unread[^{]*\{[^}]*font-weight/);
+  // 까닭의 길이가 달라도 점은 한 세로줄에 서고, 까닭보다 조용합니다.
+  assert.match(rule('.unread-dot'), /position: absolute;[^}]*left: 1px;[^}]*background: var\(--sidebar-muted\);/);
   controller.updateRoomSummary({ ...state.rooms.find(item => item.id === 'fresh'), seen: true });
   assert.deepEqual(marked(), []);
   assert.equal(row('fresh').querySelector('.unread-dot'), null);
@@ -270,6 +281,71 @@ test('목록을 가리키거나 키보드로 다니는 동안에는 글만 바�
   assert.deepEqual(shown(), ['b', 'a']);
 });
 
+test('목록을 쓰는 동안 기다리기 시작한 세션도 나타나고, 가리키는 줄은 제자리에 있다', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const asks = (id, hour, more) => room(id, { requestedAt: at(hour), attention: 'reply', ...more });
+  for (const filtered of [false, true]) {
+    const { doc, shown, row, list, controller, filter } = sidebar([asks('a', 3), asks('b', 2), asks('p', 1, { workspace: '/work/pay' })]);
+    if (filtered) filter.click();
+    row('a').dispatch('pointermove');
+    controller.updateRoomSummary(asks('new', 9));
+    assert.deepEqual(shown(), ['a', 'b', 'new', 'p'], '가리키는 줄보다 아래, 그 프로젝트의 맨 끝');
+    controller.updateRoomSummary(asks('other', 8, { workspace: '/work/other' }));
+    assert.deepEqual(shown(), ['a', 'b', 'new', 'p', 'other'], '새 프로젝트는 목록의 맨 끝');
+    // 가리키는 줄보다 위에 끼워 넣으면 누르려던 줄이 밀립니다. 손이 멎으면 넣습니다.
+    row('p').dispatch('pointermove');
+    controller.updateRoomSummary(asks('above', 10));
+    assert.equal(row('above'), null);
+    t.mock.timers.tick(2999);
+    assert.equal(row('above'), null);
+    t.mock.timers.tick(1);
+    assert.deepEqual(shown(), ['above', 'new', 'a', 'b', 'p', 'other'], '멎은 포인터는 목록을 붙잡지 않는다');
+    // 키보드로 다니는 동안에는 끝이 없으므로 바로 넣습니다. 초점은 줄을 따라갑니다.
+    row('b').focus();
+    controller.updateRoomSummary(asks('last', 11));
+    assert.deepEqual(shown(), ['above', 'new', 'a', 'b', 'last', 'p', 'other']);
+    assert.equal(doc.activeElement, row('b'));
+    list.dispatch('pointerleave');
+    t.mock.timers.tick(300);
+  }
+});
+
+test('화면을 열 때 지금 세션의 줄은 나머지를 다 그린 뒤에 한 번 더 보이는 곳으로 온다', () => {
+  let later = null, seen = 0;
+  const { controller, state, row } = sidebar([room('a'), room('b')]);
+  globalThis.requestAnimationFrame = run => { later = run; };
+  row('b').scrollIntoView = () => { seen += 1; };
+  state.open = 'b';
+  controller.renderRooms();
+  assert.equal(seen, 1);
+  later();
+  assert.equal(seen, 2);
+  controller.renderRooms();
+  assert.equal(seen, 2, '사용자가 굴린 목록을 되돌리지 않는다');
+});
+
+test('등록한 목록을 받지 못하는 기기는 프로젝트를 첫 세션을 만든 순서로 둔다', () => {
+  const saved = [], rooms = [
+    room('new', { workspace: '/work/new', createdAt: at(5), updatedAt: at(9) }), room('shop', { createdAt: at(4), updatedAt: at(8) }),
+    room('old', { workspace: '/work/old', createdAt: at(2), updatedAt: at(7) }), room('first', { createdAt: at(1), updatedAt: at(1) }),
+  ];
+  assert.deepEqual(sidebar(rooms, { remote: true, saveProjectOrder: keys => saved.push(keys) }).heads(), ['shop', 'old', 'new']);
+  assert.deepEqual(sidebar(rooms.slice(0, 3), { remote: true, projectOrder: saved.at(-1) }).heads(), ['shop', 'old', 'new'], '첫 세션을 지워도 그대로다');
+  assert.deepEqual(sidebar(rooms.map(({ createdAt, ...item }) => item), { remote: true }).heads(), ['new', 'shop', 'old'], '만든 때를 보내지 않는 호스트에서는 받은 차례다');
+});
+
+test('서랍에서 이미 보던 세션을 골라도 서랍이 닫힌다', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = app.indexOf('selectRoom(id) {', app.indexOf('sidebarUi = createSidebarController({')), calls = [];
+  const pick = runPart('function pick' + app.slice(start + 'selectRoom'.length, app.indexOf('\n  },', start) + 4), {
+    room: { id: 'a' }, togglePanel: panel => calls.push(panel), selectRoom: id => calls.push(id),
+  });
+  pick('b');
+  assert.deepEqual(calls, ['b'], '다른 세션은 다 읽은 뒤에 닫는다');
+  pick('a');
+  assert.deepEqual(calls, ['b', null, 'a']);
+});
+
 test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메뉴는 같은 줄 모양이다', () => {
   assert.doesNotMatch(sidebarHtml, /needs-you-inbox/);
   assert.doesNotMatch(sidebarHtml, /↗/, '앱 안에서 열리는 것에 바깥 링크 표시를 쓰지 않는다');
@@ -279,7 +355,7 @@ test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메�
   assert.match(sidebarHtml.slice(sidebarHtml.indexOf('class="rooms-header"')), /^class="rooms-header">[\s\S]*?id="needs-you-filter"[^>]*aria-pressed="false"[^>]*hidden/);
   assert.match(rule('.sidebar-row, .room-link, .project-toggle'), /min-height: var\(--row-h\);/);
   assert.doesNotMatch(rule('.room-link[aria-current="page"]'), /accent/, '고른 줄은 초록이 아니라 무채색이다');
-  // 옅은 바탕만으로는(1.09:1) 고른 줄을 찾기 어려워 왼쪽 막대를 되살렸습니다. 굵기는 읽지 않음과 해결하지 않음의 것입니다.
+  // 옅은 바탕만으로는(1.09:1) 고른 줄을 찾기 어려워 왼쪽 막대를 되살렸습니다. 굵기는 '확인 필요'의 것입니다.
   assert.match(rule('.room-link[aria-current="page"]::before'), /width: 3px;[^}]*background: var\(--sidebar-ink\);/);
   assert.doesNotMatch(rule('.room-link[aria-current="page"]'), /font-weight/);
 });

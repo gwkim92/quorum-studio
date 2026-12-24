@@ -52,8 +52,8 @@ import {
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
-import { createRunCards, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
+import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
+import { createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
 } from './uistacks-ui.js';
@@ -169,7 +169,8 @@ function saveCollapsedProjects() {
   try { localStorage.setItem(collapsedProjectsKey, JSON.stringify([...collapsedProjects])); } catch {}
 }
 // 지난번에 그린 프로젝트의 차례입니다. 등록한 목록이 오기 전에 먼저 써서 화면을 열 때 줄이 자리를 바꾸지 않게 합니다.
-const projectOrderKey = 'quorum:project-order';
+// 원격 기기의 예전 차례는 최근 소식 순이었으므로 이어 쓰지 않습니다.
+const projectOrderKey = studioPage ? 'quorum:project-order:2' : 'quorum:project-order';
 const projectOrder = (() => {
   try {
     const kept = JSON.parse(localStorage.getItem(projectOrderKey) || '[]');
@@ -221,6 +222,7 @@ let links = [];
 let checking = true;
 let stream;
 let switched = 0;
+let renderedAt = 0;
 let sending = false;
 let acceptedRun;
 let planViewId;
@@ -1269,7 +1271,7 @@ function runCardOptions(run) {
   const paused = ['stopped', 'interrupted', 'blocked'].includes(run.outcome?.state);
   const failed = !paused && (room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator);
   return {
-    ...shared, current, asked: openQuestions(run), ...unsettled(run),
+    ...shared, current, dropped: isDropped(run), asked: openQuestions(run), ...unsettled(run),
     agents: enabledAgentIds().filter(id => id !== failed && !isAgentUnavailable(id) && !isAgentQuotaLimited(id)),
     ...(run.outcome ? { enable: lockedPermission(run) } : { actions: legacyActions(run, legacyAbilities(run)) }),
   };
@@ -1279,9 +1281,10 @@ function runCardOptions(run) {
 const endedWell = run => run.status === 'done' && !(run.outcome?.state === 'unverified' && run.outcome.code);
 // 끝나지 않은 마지막 실행을 정리할 때까지 이어지는 것입니다. 앱의 호스트는 그때까지 예약 실행을 미루고, 한도로 멈춘 실행은 한도가 풀리면 스스로 이어갑니다.
 // 질문 뒤에 남아 있는 실행(openRun)은 목록에서 빼는 일만 할 수 있습니다. 예약과 이어가기는 마지막 실행만 봅니다.
+const isDropped = run => [room.acknowledgedFailureRunId, room.acknowledgedOpenRunId].includes(run.id);
 function unsettled(run) {
   const canSettle = Boolean(window.quorumNativeClassic);
-  if (room.acknowledgedFailureRunId === run.id || room.acknowledgedOpenRunId === run.id) return {};
+  if (isDropped(run)) return {};
   if (run.id !== room.run?.id || endedWell(run)) return { canSettle };
   return {
     canSettle, autoResume: run.outcome?.resumes === true,
@@ -1341,18 +1344,27 @@ async function settleRun(run) {
   takeRoom(reply.room);
   if (reply.summary) updateRoomSummary(reply.summary);
   render();
+  const button = goingOnLabel(runCardModels().get(run.id));
   showAppToast({
     title: autoResume ? '자동으로 이어가지 않습니다' : resumesJobs ? '예약 실행을 계속합니다' : '확인 필요에서 뺐습니다',
-    body: resumesJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : '계속하려면 결과에서 이어서 진행을 누르세요.',
+    body: resumesJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : button ? `계속하려면 결과에서 ‘${button}’ 버튼을 누르세요.` : '계속하려면 요청을 다시 보내세요.',
   });
 }
+
+// 멈춘 실행이 무엇을 할지 정하기 전이었다면 다시 시작한 뒤 기다리는 계획을 시작할 수 있습니다. 지금 고른 작업만 시작하도록 함께 알립니다.
+function planTasksNow() {
+  const planSelection = inlinePlanSelection(room?.plan, inlinePlanId, inlinePlanDrafts);
+  return planSelection && { planSelection };
+}
+const restartActions = ['resume', 'switch_agent', 'allow_tests_retry'];
 
 async function requestRunAction({ id }, run, { agent } = {}) {
   const { path } = RUN_ACTIONS[id];
   const roomId = room.id;
   try {
     const reply = await api(route(roomId) + '/' + path,
-      path === 'run-action' ? { runId: run.id, action: id, ...(agent && { agent }) } : { runId: run.id, confirmed: true });
+      path === 'run-action' ? { runId: run.id, action: id, ...(agent && { agent }), ...(restartActions.includes(id) && planTasksNow()) }
+        : { runId: run.id, confirmed: true });
     if (reply.runId !== run.id) noteAccepted(roomId, reply.runId);
     takeRoom(reply.room);
   } catch (error) {
@@ -1618,7 +1630,7 @@ async function retryEntry(entry) {
   entryRetrying = true;
   try {
     const { runId } = entry.taskId ? await api(route(roomId) + '/retry-task', { taskId: entry.taskId })
-      : await api(route(roomId) + '/retry-message', { messageId: entry.id });
+      : await api(route(roomId) + '/retry-message', { messageId: entry.id, ...planTasksNow() });
     noteAccepted(roomId, runId);
   } finally {
     entryRetrying = false;
@@ -2834,7 +2846,7 @@ function renderWorkflowInfo(scope) {
       r.tokens != null && quantity.format(r.tokens) + ' 토큰', r.remaining != null && '잔여 ' + formatRemaining(r.remaining, quantity)].filter(Boolean).join(' · '))));
   const labels = {decision:'결정', failure:'문제', result:'결과'};
   section('프로젝트 장기 기록 · ' + journal.length, journal.map(row =>
-    [runDateSeconds(row.at), labels[row.kind], row.title, row.detail, row.count > 1 && row.count + '회'].filter(Boolean).join(' · ')));
+    [runDateSeconds(row.at), labels[row.kind], row.title, renamed(row.detail), row.count > 1 && row.count + '회'].filter(Boolean).join(' · ')));
   workflowInfo.hidden = !sections.length;
   workflowInfo.replaceChildren(...sections);
 }
@@ -3394,7 +3406,16 @@ function renderRunRail(host, tasks) {
   if (view.parentNode !== host) host.replaceChildren(view);
 }
 
-setInterval(() => { renderProgressTimes(); offerNotifications(); }, 1000);
+// 한도가 풀리는 때가 지나면 결과 카드의 말과 버튼이 달라집니다.
+const limitJustOver = () => [room?.run, room?.openRun].some(run => {
+  const at = Date.parse(run?.outcome?.resetAt);
+  return at > renderedAt && at <= Date.now();
+});
+setInterval(() => {
+  renderProgressTimes();
+  offerNotifications();
+  if (limitJustOver()) render();
+}, 1000);
 
 // 작업 대화 아래의 이어가기 줄입니다. 권한이 없어 멈춘 작업은 그대로 다시 실행해도 또 막히므로 권한을 허용하는 버튼으로 바꿉니다.
 function renderTaskRecovery(prefix, task) {
@@ -4035,7 +4056,7 @@ function briefOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const line = item => (typeof item === 'string' ? item.trim() : '');
   const list = items => (Array.isArray(items) ? items.map(line).filter(Boolean).slice(0, 5) : []);
-  const brief = { goal: unquoted(line(value.goal)), done: list(value.done), next: list(value.next), blocked: list(value.blocked), updatedAt: value.updatedAt };
+  const brief = { goal: unquoted(line(value.goal)), done: list(value.done), next: list(value.next), blocked: list(value.blocked).map(renamed), updatedAt: value.updatedAt };
   return brief.goal || brief.done.length || brief.next.length || brief.blocked.length ? brief : null;
 }
 
@@ -4069,13 +4090,35 @@ function briefLead(brief) {
   return brief.next.length ? ['다음 할 일', brief.next[0]] : ['끝난 것', brief.done.at(-1)];
 }
 
+// 요약이 말하는 요청의 메시지입니다. 호스트는 요청의 앞부분에서 @이름만 빼고 시킨 일(goal)로 적습니다. 찾지 못하면 마지막 요청입니다.
+function briefRequest(goal) {
+  const asked = room.messages.filter(entry => entry.author === 'user');
+  const said = ({ text }) => unquoted(String(text || '').split(/\s+/u).filter(word => word && !word.startsWith('@')).join(' '));
+  return ((goal && asked.findLast(entry => said(entry).startsWith(goal))) || asked.at(-1))?.id;
+}
+
+// 요청이 화면에 보이면 되풀이하지 않습니다. 대화를 굴릴 때마다 다시 봅니다. 띠를 키보드로 쓰거나 펼쳐 읽는 동안에는 치우지 않습니다.
+let briefAsked = null;
+function syncBriefPlace() {
+  if (!room || briefAsked?.room !== room.id) return;
+  const section = $('room-brief'), open = briefOpen(room.id), at = document.activeElement;
+  const asked = briefAsked.id && $('messages').querySelector('[data-id="' + CSS.escape(briefAsked.id) + '"]');
+  const inUse = section.contains(at) && (open || at.matches(':focus-visible'));
+  section.hidden = !inUse && onScreen(asked, 24);
+  // 펼친 채 사라진 보드가 대화를 굴리는 중에 다시 펼쳐져 나오지 않게 합니다.
+  if (section.hidden && open) setBriefOpen(false);
+}
+
 function renderBrief() {
   const brief = room && briefOf(currentBrief());
   const [label, text] = brief ? briefLead(brief) : [];
   const section = $('room-brief');
   // 실행 중에는 진행 띠 하나만 둡니다.
-  section.hidden = !text || running();
-  if (section.hidden) return;
+  briefAsked = text && !running() ? { room: room.id, id: briefRequest(brief.goal) } : null;
+  if (!briefAsked) {
+    section.hidden = true;
+    return;
+  }
   const open = briefOpen(room.id);
   const toggle = $('room-brief-toggle');
   toggle.setAttribute('aria-expanded', String(open));
@@ -4090,6 +4133,7 @@ function renderBrief() {
   statusText(status, open ? '세션 요약' + updatedAt : '');
   const body = $('room-brief-body');
   body.hidden = !open;
+  syncBriefPlace();
   if (!open) return body.replaceChildren();
   // 펼친 보드는 접힌 줄과 같은 높이를 유지하고, 시킨 일 전체 문장은 겹쳐 열리는 목록의 첫 묶음에 둡니다.
   const goalGroup = brief.goal ? [node('section', 'room-brief-group is-goal')] : [];
@@ -4795,6 +4839,7 @@ window.addEventListener('unhandledrejection', ({ reason }) => {
 
 function render(force = false) {
   if (!room) return renderWelcome();
+  renderedAt = Date.now();
   document.body.classList.remove('no-session');
   $('welcome').hidden = true;
   noteProjectAccess();
@@ -4837,6 +4882,7 @@ function render(force = false) {
   if ($('run-dialog').open) draw('실행 기록', renderRunTaskStates);
   draw('작업 대화', renderTask);
   syncStateJump();
+  syncBriefPlace();
   updateJumpLatest();
 }
 
@@ -5622,6 +5668,7 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     const { runId } = await api(route(roomId) + '/message', {
       text: outgoingText,
       mode,
+      // 짝지은 기기에서 고른 작업을 알리지 않고 보낸 글은 기다리는 계획을 시작하지 못합니다. 모양이 다르면 글까지 거절됩니다(web/remote_policy.rs).
       ...(inRoom && !taskId && mode === 'auto' && {
         planSelection: inlinePlanSelection(room?.plan, inlinePlanId, inlinePlanDrafts),
       }),
@@ -6374,7 +6421,11 @@ sidebarUi = createSidebarController({
   getProjects: () => (roomsRead ? projects : []),
   getRooms: () => rooms,
   getRoom: () => room,
-  selectRoom,
+  // 서랍으로 열린 목록은 이미 보던 세션을 골라도 닫힙니다.
+  selectRoom(id) {
+    if (id === room?.id) togglePanel(null);
+    return selectRoom(id);
+  },
   renderCreateCoordinatorHealth,
 });
 const orcaToolsUi = createOrcaToolsController({
@@ -6715,11 +6766,15 @@ $('scroll')?.addEventListener('scroll', () => {
   railScrollRaf = requestAnimationFrame(() => {
     railScrollRaf = 0;
     syncStateJump();
+    syncBriefPlace();
     syncActiveDiffRailDot($('chat-diff-rail'), $('scroll'), $('messages'));
   });
 }, { passive: true });
 // 창의 크기나 입력창의 높이가 바뀌면 굴리지 않아도 카드가 가려지거나 드러납니다.
-new ResizeObserver(() => requestAnimationFrame(() => syncStateJump())).observe($('scroll'));
+new ResizeObserver(() => requestAnimationFrame(() => {
+  syncStateJump();
+  syncBriefPlace();
+})).observe($('scroll'));
 $('show-result').onclick = showStatePlace;
 $('skip-to-draft').onclick = () => {
   drawers.close();
@@ -7586,6 +7641,10 @@ $('team-full-access')?.addEventListener('change', event => {
 $('team-gh-account')?.addEventListener('change', event => {
   saveRoomSettings({ ghAccount: event.currentTarget.value });
 });
+$('gh-account-choice').onchange = event => {
+  closeComposerTools();
+  saveRoomSettings({ ghAccount: event.currentTarget.value });
+};
 permissionMenu = createPermissionMenu({
   $, node, menu: $('permission-menu'), trigger: $('composer-full-access'), save: saveRoomSettings,
   getState: () => ({
