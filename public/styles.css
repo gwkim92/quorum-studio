@@ -505,10 +505,10 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 }
 .sidebar-row > .count-badge { margin-left: auto; }
 
-.rooms-header { display: flex; align-items: center; gap: 8px; flex: none; min-height: var(--row-h); margin-top: 4px; padding: 0 4px 0 8px; color: var(--sidebar-muted); font-size: var(--font-xs); font-weight: 500; }
-/* 해결하지 않은 세션의 수입니다. 새로 볼 것이 있을 때만 주의색 바탕과 굵은 글자입니다. */
+.rooms-header { display: flex; align-items: center; gap: 8px; flex: none; min-height: var(--row-h); margin-top: 4px; padding-left: 8px; color: var(--sidebar-muted); font-size: var(--font-xs); font-weight: 500; }
+/* 해결하지 않은 세션의 수입니다. 새로 볼 것이 있을 때만 메뉴 단추의 수(.menu-count)와 같은 주의색과 굵은 글자입니다. */
 .filter-chip { margin-left: auto; min-height: 24px; padding: 0 8px; border-radius: var(--radius-sm); background: var(--quiet-fill); color: var(--sidebar-ink); font-size: var(--font-xs); font-weight: 500; font-variant-numeric: tabular-nums; }
-.filter-chip.is-new { background: var(--amber-wash); font-weight: 600; }
+.filter-chip.is-new { background: var(--amber); color: var(--paper); font-weight: 600; }
 .filter-chip[aria-pressed="true"] { background: var(--primary-bg); color: var(--primary-ink); }
 
 #rooms { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px; min-height: 0; padding-bottom: 8px; overflow: auto; scrollbar-color: var(--line-strong) transparent; }
@@ -533,11 +533,13 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .project-action-btn:hover { background: var(--sidebar-hover); color: var(--sidebar-ink); }
 .project-action-btn svg { width: 14px; height: 14px; }
 
-/* 지금 보는 세션은 무채색 바탕과 왼쪽 막대로 구분합니다. 굵은 이름은 해결하지 않았거나 읽지 않은 세션이라는 뜻이므로 고른 줄이라고 굵게 하지 않습니다. */
+/* 지금 보는 세션은 무채색 바탕과 왼쪽 막대로 구분합니다. 굵은 이름은 '확인 필요'에 있는 세션이라는 뜻이므로 고른 줄이라고 굵게 하지 않습니다. */
 .room-link[aria-current="page"] { background: var(--sidebar-current); }
 .room-link[aria-current="page"]::before { content: ""; position: absolute; inset: 6px auto 6px 0; width: 3px; border-radius: var(--radius-full); background: var(--sidebar-ink); }
-.room-link:is(.is-open, .is-unread) .room-name { font-weight: 600; }
-.unread-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--sidebar-ink); }
+.room-link.is-open .room-name { font-weight: 600; }
+/* 읽지 않음은 줄 왼쪽 여백의 작은 점입니다. 까닭의 길이가 달라도 한 세로줄에 서고, 고른 줄에서는 막대가 그 자리를 씁니다. */
+.unread-dot { position: absolute; top: calc(50% - 2px); left: 1px; width: 4px; height: 4px; border-radius: 50%; background: var(--sidebar-muted); }
+.room-link[aria-current="page"] .unread-dot { display: none; }
 /* 색은 새 결과와 해결하지 않은 일에만 씁니다. 읽은 결과의 그림은 조용해집니다. */
 .room-link[data-tone="attention"] .us-status-icon { color: var(--amber); }
 .room-link.is-read .us-status-icon { color: var(--sidebar-muted); }
@@ -594,16 +596,17 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
   position: absolute;
   top: 0;
   left: 50%;
-  min-width: 16px;
+  min-width: 18px;
   margin-left: 2px;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: var(--radius-full);
   background: var(--surface-hover);
   color: var(--ink);
   box-shadow: 0 0 0 2px var(--paper);
   font-size: var(--font-xs);
   font-weight: 600;
-  line-height: 16px;
+  line-height: 18px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 .menu-count.is-new { background: var(--amber); color: var(--paper); }
@@ -717,6 +720,9 @@ button.git-branch-pill:hover { background: var(--surface-hover); color: var(--in
 .quiet-button:hover:not(:disabled) { background: var(--surface-hover); color: var(--ink); }
 .quiet-button.has-icon { display: inline-flex; align-items: center; gap: 5px; background: transparent; }
 .quiet-button.has-icon svg { flex: none; width: 16px; height: 16px; stroke: currentColor; }
+/* 글자 버튼: 일을 시작하지 않는 동작입니다. 쉬는 동안에는 배경이 없습니다. */
+.text-button { min-height: var(--control-h); padding: 0 6px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--body); font-size: var(--font-sm); font-weight: 500; white-space: nowrap; }
+.text-button:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-hover); color: var(--ink); }
 .quiet-button:disabled, .secondary:disabled, .primary:disabled, .question-option:disabled { border-color: var(--line); background: var(--quiet-fill); color: var(--muted); box-shadow: none; }
 
 /* 팀 창: 에이전트마다 한 줄(이름·상태, 역할과 모델, 컨텍스트 사용률)이고 누르면 역할 창이 열립니다. */
@@ -829,8 +835,9 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
 .plan-symbol { background: rgba(45, 212, 160, 0.16); color: var(--accent-ink); font-size: 18px; }
 
 /* Room brief board
-   접힌 보드는 대화 스크롤 영역 밖에서 한 줄(40px + 선 1px)을 차지하는 띠입니다. 글자 줄은 대화 열과 같은 폭에 맞춥니다.
-   펼친 내용은 대화 위에 겹쳐 열리는 불투명한 목록이라 대화의 스크롤 위치를 바꾸지 않고, 화면 높이의 40% 안에서 스크롤합니다. */
+   접힌 보드는 시킨 요청이 화면 밖에 있을 때만 나오는 한 줄(40px + 선 1px)의 띠입니다. 글자 줄은 대화 열과 같은 폭에 맞춥니다.
+   제 높이만큼 아래의 대화를 끌어 올려 그 위에 겹치므로, 나타나거나 사라져도 대화가 움직이지 않습니다.
+   펼친 내용도 대화 위에 겹쳐 열리는 불투명한 목록이며, 화면 높이의 40% 안에서 스크롤합니다. */
 .room-brief { position: relative; z-index: 1; flex: none; border-bottom: 1px solid var(--line); background: var(--paper); word-break: keep-all; }
 /* 접힌 보드 아래 16px에서 대화가 배경색으로 흐려져 글자가 경계에서 날카롭게 잘리지 않습니다(4차 B). 선 바로 밑 3px은 배경색 그대로 두어
    글자가 선에 맞닿아 보이지 않게 합니다. 띠는 누르는 동작을 막지 않고, 펼친 목록(.room-brief-body)이 그 위에 그려집니다. */
@@ -844,6 +851,8 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
   background: linear-gradient(to bottom, var(--paper) 3px, transparent);
   pointer-events: none;
 }
+body:not(.native-ready) .room-brief { margin-bottom: calc(-1px - var(--touch-h-sub)); }
+.room-brief:not([hidden]) + .conversation-stage > .conversation-scroll { scroll-padding-top: calc(var(--touch-h-sub) + 16px); }
 .room-brief-bar { position: relative; max-width: calc(var(--conversation-max) + 10px); margin: 0 auto; padding: 0 24px; }
 .room-brief-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: var(--touch-h-sub); padding: 6px 0; border: 0; background: transparent; color: var(--ink); font-size: 13px; line-height: 1.45; text-align: left; }
 .room-brief-toggle:hover .room-brief-text { color: var(--ink); }
@@ -901,9 +910,10 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
   .room-brief-action, .room-brief-body::after { transition: none; }
 }
 
-/* Editorial Conversation Stream */
+/* Editorial Conversation Stream. 안에 쌓인 것은 모두 위에 겹치는 요약 띠(.room-brief)와 서랍의 가림막 아래에 있습니다. */
 .conversation-stage {
   position: relative;
+  isolation: isolate;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -1500,10 +1510,11 @@ body:not(.native-ready) .composer-target { container: target / inline-size; flex
   font-weight: 500;
 }
 .composer-target:has(#clear-target-task:not([hidden])) select { color: var(--body); }
-/* 좁은 창에서는 받는 곳을 + 목록에서 고르고, 고른 작업은 입력란 위의 줄에 적습니다. 도구 줄의 단추는 자리를 지킵니다. */
+/* 좁은 창에서는 받는 곳과 GitHub 계정을 + 목록에서 고르고, 고른 작업은 입력란 위의 줄에 적습니다. 도구 줄의 단추는 자리를 지킵니다. */
 .composer-target-line, .composer-tools:popover-open .computer-option.target-option { display: none; }
 @media (max-width: 820px) {
   body:not(.native-ready) .composer-target { display: none; }
+  .composer-toolbar .gh-account-toggle { display: none; }
   .composer-target-line:not([hidden]) { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; padding: 0 0 4px 5px; border-bottom: 1px solid var(--line); color: var(--body); font-size: var(--font-sm); }
   #composer-target-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .composer-tools:popover-open .computer-option.target-option:not([hidden]) { display: flex; padding-right: 0; }
@@ -2723,8 +2734,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   .composer-toolbar { gap: 6px 4px; padding-top: 2px; }
   .composer-left-tools { flex: none; gap: 4px; }
   .composer .composer-toolbar .composer-tools-trigger { width: var(--touch-h); height: var(--touch-h); font-size: 22px; }
-  .composer-toolbar .full-access-toggle,
-  .composer-toolbar .gh-account-toggle { height: var(--touch-h-sub); padding: 0 9px; font-size: 12px; }
+  .composer-toolbar .full-access-toggle { height: var(--touch-h-sub); padding: 0 6px; font-size: 12px; }
   .stop-run { height: var(--touch-h); }
   /* 좁은 화면에서는 안내를 읽기 프로그램에 남기고 폴더 지정과 진행 결과를 우선합니다. */
   .composer-meta:not(:has(#set-folder:not([hidden]))) .composer-hint-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -2742,7 +2752,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   .workspace-head:has(#git-branch-pill[hidden]) #open-git-mobile, .workspace-head:has(#open-team-panel[hidden]) [popovertarget="team-popover"].mobile-only { display: none; }
   .room-model-btn, .coordinator-chip select { min-height: var(--touch-h); }
   /* 터치 영역(G5): 주 동작은 44px, 그 밖에 누를 수 있는 것은 40px 이상입니다. */
-  .workspace :is(.quiet-button, .secondary, .message-task, .question-option, .code-copy, .mention-option, .attachment-remove), .sidebar :is(.sidebar-search, .sidebar-row, .project-toggle, .sidebar-foot-button) { min-height: var(--touch-h-sub); }
+  .workspace :is(.quiet-button, .text-button, .secondary, .message-task, .question-option, .code-copy, .mention-option, .attachment-remove), .sidebar :is(.sidebar-search, .sidebar-row, .project-toggle, .sidebar-foot-button) { min-height: var(--touch-h-sub); }
   .sidebar .room-link { min-height: var(--touch-h); }
   .workspace .icon-button { width: var(--touch-h-sub); height: var(--touch-h-sub); }
   .workspace .primary, .new-room { min-height: var(--touch-h); }
@@ -2946,10 +2956,6 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .gh-account-toggle.is-custom { border-color: var(--ink); color: var(--ink); }
 .gh-account-icon, .gh-account-toggle .full-access-chevron { flex: none; opacity: .85; }
 #composer-gh-account-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 820px) {
-  /* 자리가 모자라면 계정 이름이 먼저 줄어듭니다. 줄을 나누면 중단이 나타날 때 입력창의 높이가 바뀝니다. */
-  .gh-account-toggle { flex-shrink: 1000; max-width: 112px; gap: 4px; padding: 0 8px; }
-}
 .gh-account-menu:not(:popover-open) { display: none; }
 .gh-account-menu:popover-open {
   position: fixed;
@@ -4567,6 +4573,9 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .run-card-facts > li { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
 .run-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .run-card-actions:empty { display: none; }
+/* 목록에서 빼는 버튼은 이어가는 버튼들과 떨어져 섭니다. 혼자면 글자가 카드의 왼쪽 끝에 맞습니다. */
+.run-card-actions > .text-button { margin-inline-start: -7px; }
+.run-card-actions > * + .text-button { margin-inline-start: var(--space-2); }
 /* 카드 안에 나란히 선 버튼은 높이가 같습니다. 조용한 버튼은 주·보조 버튼과 한 줄에 설 때만 그 높이를 따르고, 좁은 화면의 높이는 아래에서 정합니다. */
 @media (min-width: 621px) {
   :is(.run-card-actions, .inline-plan-actions, .task-recovery-actions):has(> :is(.primary, .secondary)) > button { min-height: var(--field-h); padding-block: var(--space-1); }

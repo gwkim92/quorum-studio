@@ -7,6 +7,8 @@ export const draftMaxRows = 8;
 
 // 세션 목록은 포인터나 초점이 떠난 뒤 이만큼(ms) 지나서 줄의 자리를 바꿉니다. 누르려던 줄이 손끝에서 달아나지 않게 합니다.
 export const reorderAfter = 300;
+// 포인터가 목록 위에 그냥 놓여 있으면 이만큼(ms) 지나서 목록을 쓰지 않는 것으로 봅니다. 줄을 누른 손은 그 자리에 오래 남습니다.
+export const pointerRest = 3000;
 
 // 작업 패널의 폭(px)입니다. 대화에는 늘 chatMin이 남고, 끌어서 정하는 폭과 변경 보기의 기본 폭은 panelMax까지입니다.
 // 변경 보기의 칸이 filesBeside 이상이면 파일 목록을 왼쪽 열로 두고, 창이 changesNarrow 이하이면 목록을 한 줄로 접고 긴 줄을 바꿉니다.

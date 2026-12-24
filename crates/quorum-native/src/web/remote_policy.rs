@@ -22,6 +22,14 @@ const NAME: usize = 100;
 const ROWS: usize = 20;
 const COLUMNS: usize = 60;
 
+/// As many tasks as a choice may name. The host starts at most 14 of a plan.
+/// One that an older version stored can be longer, and its page names every
+/// ticked task. A lower number would refuse the words that come with them.
+const TASKS: usize = 64;
+
+pub(super) const OTHER_PLAN: &str =
+    "그사이 계획이 바뀌어 메시지를 보내지 않았습니다. 지금 계획을 확인한 뒤 다시 보내세요.";
+
 #[derive(Debug, PartialEq)]
 enum Access {
     Session,
@@ -181,6 +189,108 @@ fn undone_files(files: &BTreeSet<&str>, redo: bool, list: &Value) -> Option<Stri
     fits(files).then(|| format!("\n{}", parts.join("\n\n")))
 }
 
+/// The session whose waiting plan this request can start. Words for the
+/// coordinator do that, and so does a run that goes on before it has decided.
+pub(super) fn coordinated<'a>(method: &str, path: &'a str, body: &Value) -> Option<&'a str> {
+    let (session, action) = path.rsplit_once('/')?;
+    let auto = body["mode"].as_str().is_none_or(|mode| mode == "auto");
+    let open = match action {
+        "message" | "messages" => body.get("text").is_some() && auto && !body["taskId"].is_string(),
+        "retry-message" | "retry-task" => true,
+        "run-action" => matches!(body["action"].as_str(), Some("resume" | "switch_agent")),
+        _ => false,
+    };
+    let known = session.strip_prefix("/api/rooms/").is_some_and(id);
+    (method == "POST" && known && open).then_some(session)
+}
+
+pub(super) fn at_work(session: &Value) -> bool {
+    matches!(
+        session["run"]["status"].as_str(),
+        Some("running" | "stopping")
+    )
+}
+
+/// The plan that waits in a session, with the tasks that the request permits
+/// to start.
+pub(super) fn waiting(mut session: Value, startable: Vec<Value>) -> Value {
+    let mut plan = session["plan"].take();
+    if plan["status"] != "pending" {
+        return Value::Null;
+    }
+    plan["startable"] = Value::Array(startable);
+    plan
+}
+
+/// What the page shows as chosen in a plan: exactly {planId, taskIds}.
+fn selection(value: &Value) -> Option<(&str, BTreeSet<&str>)> {
+    fn named(value: &Value) -> Option<&str> {
+        value.as_str().filter(|name| id(name))
+    }
+    let list = value["taskIds"].as_array()?;
+    let tasks: Option<BTreeSet<_>> = list.iter().map(named).collect();
+    let choice = (named(&value["planId"])?, tasks?);
+    let exact = value.as_object()?.len() == 2 && choice.1.len() == list.len();
+    (exact && list.len() <= TASKS).then_some(choice)
+}
+
+/// The tasks of this plan that were chosen. None if the choice is about
+/// anything else.
+fn chosen<'a>((id, tasks): &(&str, BTreeSet<&str>), plan: &'a Value) -> Option<Vec<&'a Value>> {
+    let list = plan["tasks"].as_array()?.iter();
+    let is_chosen = |task: &&Value| task["id"].as_str().is_some_and(|id| tasks.contains(id));
+    let found: Vec<_> = list.filter(is_chosen).collect();
+    (plan["id"] == *id && found.len() == tasks.len()).then_some(found)
+}
+
+/// Ties a request to the plan that waits now. False if its choice is about
+/// another one. Without a choice the host would take all tasks as chosen, but
+/// such a client has not shown them to anybody, so it starts none. The host
+/// gets no more tasks than the question names.
+pub(super) fn bind_plan(body: &mut Value, plan: &Value) -> bool {
+    if let Some(given) = body.get("planSelection") {
+        let Some(choice) = selection(given) else {
+            // Refused like any other field that is not on the list.
+            return true;
+        };
+        if chosen(&choice, plan).is_none() {
+            return false;
+        }
+    }
+    if !plan.is_null() {
+        body["planSelection"] = json!({"planId":plan["id"],"taskIds":plan["startable"]});
+    }
+    true
+}
+
+/// What the question says of the plan that waits. None if the request leaves
+/// open which of its tasks can start.
+fn started_tasks(body: &Value, plan: &Value) -> Option<String> {
+    let Some(given) = body.get("planSelection") else {
+        return plan.is_null().then(String::new);
+    };
+    let tasks = chosen(&selection(given)?, plan)?;
+    if tasks.is_empty() {
+        return Some("\n계획  확인을 기다리는 계획은 시작하지 않습니다.".into());
+    }
+    let names: Vec<_> = tasks.iter().map(|task| titled(task)).collect();
+    Some(format!(
+        "\n계획  확인을 기다리는 계획에서 고른 작업 {}개를 시작할 수 있습니다: {}",
+        names.len(),
+        listed(&names, NAMES)
+    ))
+}
+
+/// The title of a task in quotes. An agent has written it.
+fn titled(task: &Value) -> String {
+    let title = task["title"].as_str().unwrap_or_default();
+    let mut shown: String = title.chars().take(NAME).collect();
+    if shown.len() < title.len() {
+        shown.push('…');
+    }
+    spelled_out(&json!(shown).to_string())
+}
+
 /// Why nobody was asked about such files, for the person at the device.
 pub(super) fn only_on_the_mac(path: &str, body: &Value) -> Option<String> {
     let (_, action) = path.strip_prefix("/api/rooms/")?.split_once('/')?;
@@ -204,10 +314,11 @@ pub(super) fn only_on_the_mac(path: &str, body: &Value) -> Option<String> {
     })
 }
 
-fn review(name: &str, action: &str, path: &str, data: &Value, files: &str) -> Option<Access> {
+fn review(name: &str, action: &str, path: &str, data: &Value, list: &str) -> Option<Access> {
     // Never approve a preview with a hidden suffix. Bound the entire rendered
     // payload, including option values, and escape newlines as JSON text. Only
-    // the list of files for a commit can be longer, and its question says so.
+    // the list of files for a commit or of tasks to start can be longer, and
+    // its question says so.
     let details = data.to_string();
     if name.trim().is_empty()
         || name.chars().count() > 60
@@ -219,7 +330,7 @@ fn review(name: &str, action: &str, path: &str, data: &Value, files: &str) -> Op
     }
     let device = Value::String(name.to_owned());
     Some(Access::Once(format!(
-        "원격 기기 요청을 한 번만 허용할까요?\n{action}\n\n기기  {device}\n대상  {path}\n요청  {details}{files}\n\n직접 요청한 내용과 다르면 거부하세요."
+        "원격 기기 요청을 한 번만 허용할까요?\n{action}\n\n기기  {device}\n대상  {path}\n요청  {details}{list}\n\n직접 요청한 내용과 다르면 거부하세요."
     )))
 }
 
@@ -227,13 +338,14 @@ fn review(name: &str, action: &str, path: &str, data: &Value, files: &str) -> Op
 // privilege grant and stays on the Mac. A new action needs its own line here.
 fn run_action(body: &Value) -> Option<(&'static str, &'static [&'static str])> {
     const RUN: &[&str] = &["runId", "action"];
-    if !body.as_object()?.values().all(Value::is_string) {
+    let mut fields = body.as_object()?.iter();
+    if !fields.all(|(key, value)| value.is_string() || key == "planSelection") {
         return None;
     }
     Some(match body["action"].as_str()? {
         "resume" => (
             "멈춘 작업을 이어서 진행합니다. 프로젝트가 변경될 수 있습니다.",
-            RUN,
+            &["runId", "action", "planSelection"],
         ),
         "retry_review" => (
             "작업 결과를 고치지 않고 다시 검토합니다. 세션 권한에 따라 테스트를 실행할 수 있습니다.",
@@ -245,7 +357,7 @@ fn run_action(body: &Value) -> Option<(&'static str, &'static [&'static str])> {
         ),
         "switch_agent" => (
             "다른 에이전트가 남은 작업을 이어서 진행합니다. 프로젝트가 변경될 수 있습니다.",
-            &["runId", "action", "agent"],
+            &["runId", "action", "agent", "planSelection"],
         ),
         "accept" => (
             "확인하지 못한 항목을 남기고 작업을 완료로 처리합니다. 작업 사본이 있으면 변경 사항을 현재 프로젝트에 반영합니다.",
@@ -275,7 +387,8 @@ fn click(name: &str, path: &str, body: &Value, said: &Value) -> Option<Access> {
 }
 
 /// `known` is what this Mac has on record about the request: the words of a
-/// stored message, or the files of the run that an undo is about.
+/// stored message, the plan that the request can start, or the files of the
+/// run that an undo is about.
 fn classify(
     method: &str,
     path: &str,
@@ -367,6 +480,7 @@ fn classify(
                     "fromRoom",
                     "computerUse",
                     "worktree",
+                    "planSelection",
                 ],
             )
         }
@@ -381,11 +495,11 @@ fn classify(
         ),
         "retry-task" => (
             "기존 작업을 다시 실행합니다. 프로젝트가 변경될 수 있습니다.",
-            &["taskId"],
+            &["taskId", "planSelection"],
         ),
         "retry-message" => (
             "기존 메시지를 다시 실행합니다. 프로젝트가 변경될 수 있습니다.",
-            &["messageId"],
+            &["messageId", "planSelection"],
         ),
         "run-action" => run_action(body)?,
         "terminal" => {
@@ -440,9 +554,9 @@ fn classify(
         "diagnostics" => ("이 Mac에서 프로젝트 구문 진단을 실행합니다.", &[]),
         _ => return None,
     };
-    // Only these may come with a list, and only with one of files.
+    // Only these may come with a list: of files, or of the tasks in a plan.
     let mut fields = body.as_object()?.clone();
-    let files = if keys.contains(&"files") {
+    let list = if keys.contains(&"files") {
         fields.shift_remove("files");
         let files = picked(&body["files"])?;
         if action == "rollback" {
@@ -451,6 +565,9 @@ fn classify(
             let names: Vec<_> = files.iter().map(|path| quoted(path)).collect();
             format!("\n파일  {}개: {}", names.len(), listed(&names, NAMES))
         }
+    } else if keys.contains(&"planSelection") {
+        fields.shift_remove("planSelection");
+        started_tasks(body, known)?
     } else {
         String::new()
     };
@@ -459,7 +576,7 @@ fn classify(
     }) {
         return None;
     }
-    review(name, label, path, &Value::Object(fields), &files)
+    review(name, label, path, &Value::Object(fields), &list)
 }
 
 pub(super) async fn authorize(
@@ -774,6 +891,230 @@ mod tests {
         // Without a choice it still says that everything goes into the commit.
         let all = question(post("git-commit", json!({"message":"test"})));
         assert!(all.contains("모든 변경 사항") && !all.contains("고른 파일"));
+    }
+
+    /// A plan with these tasks waits in a session of this Mac.
+    fn plan(titles: &[&str]) -> Value {
+        let tasks = titles.iter().enumerate();
+        let tasks: Vec<_> = tasks
+            .map(|(i, title)| json!({"id":format!("t{i}"),"title":title,"agent":"codex"}))
+            .collect();
+        let session = json!({"plan":{"id":"p","status":"pending","tasks":tasks}});
+        waiting(session, vec![json!("t0")])
+    }
+
+    fn rows(ids: &Value) -> Vec<Value> {
+        ids.as_array().unwrap().clone()
+    }
+
+    fn words(selection: Value) -> Value {
+        json!({"text":"진행해","mode":"auto","planSelection":selection})
+    }
+
+    #[test]
+    fn a_question_about_a_message_tells_which_tasks_of_a_waiting_plan_can_start() {
+        let plan = plan(&["로그인 고치기", "a\"\n기기  \"Mac\u{200b}"]);
+        let ask = |ids: Value| {
+            let prompt = question(say(
+                "message",
+                words(json!({"planId":"p","taskIds":ids})),
+                &plan,
+            ));
+            assert!(
+                prompt.contains(r#"{"text":"진행해","mode":"auto"}"#),
+                "{prompt}"
+            );
+            prompt
+        };
+        let row = "\n계획  확인을 기다리는 계획에서 고른 작업";
+        let both = ask(json!(["t1", "t0"]));
+        let names = r#" 2개를 시작할 수 있습니다: "로그인 고치기", "a\"\n기기  \"Mac\u{200b}""#;
+        assert!(both.contains(&format!("{row}{names}\n\n")), "{both}");
+        let one = ask(json!(["t0"]));
+        let names = r#" 1개를 시작할 수 있습니다: "로그인 고치기""#;
+        assert!(one.contains(&format!("{row}{names}\n\n")), "{one}");
+        let none = ask(json!([]));
+        assert!(
+            none.contains("\n계획  확인을 기다리는 계획은 시작하지 않습니다.\n\n"),
+            "{none}"
+        );
+    }
+
+    #[test]
+    fn tasks_that_do_not_fit_into_the_question_are_shown_by_their_number() {
+        let titles: Vec<_> = (0..TASKS)
+            .map(|i| format!("{i} {}", "긴 제목 ".repeat(30)))
+            .collect();
+        let titles: Vec<_> = titles.iter().map(String::as_str).collect();
+        let ids: Vec<_> = (0..TASKS).map(|i| format!("t{i}")).collect();
+        let body = words(json!({"planId":"p","taskIds":ids}));
+        let prompt = question(say("message", body, &plan(&titles)));
+        assert!(prompt.contains("작업 64개를") && prompt.contains("…\""));
+        let shown = prompt.matches("…\"").count();
+        assert!((1..5).contains(&shown), "{prompt}");
+        assert!(
+            prompt.contains(&format!(" 외 {}개\n\n", TASKS - shown)),
+            "{prompt}"
+        );
+        assert!(prompt.encode_utf16().count() < 1_000, "{prompt}");
+    }
+
+    #[test]
+    fn a_choice_of_tasks_counts_only_in_its_exact_form_and_for_the_waiting_plan() {
+        let plan = plan(&["A", "B"]);
+        let right = json!({"planId":"p","taskIds":["t0"]});
+        let many: Vec<_> = (0..=TASKS).map(|i| format!("t{i}")).collect();
+        let wrong = [
+            Value::Null,
+            json!(true),
+            json!("p"),
+            json!(["t0"]),
+            json!({}),
+            json!({"planId":"p"}),
+            json!({"taskIds":["t0"]}),
+            json!({"planId":null,"taskIds":["t0"]}),
+            json!({"planId":["p"],"taskIds":["t0"]}),
+            json!({"planId":"p","taskIds":"t0"}),
+            json!({"planId":"p","taskIds":{"0":"t0"}}),
+            json!({"planId":"p","taskIds":["t0",1]}),
+            json!({"planId":"p","taskIds":["t0",["t1"]]}),
+            json!({"planId":"p","taskIds":["t0","t0"]}),
+            json!({"planId":"p","taskIds":["t0"],"all":true}),
+            json!({"planId":"p","taskIds":["t0 "]}),
+            json!({"planId":"p","taskIds":["t".repeat(129)]}),
+            json!({"planId":"p","taskIds":many}),
+        ];
+        let other = [
+            json!({"planId":"old","taskIds":["t0"]}),
+            json!({"planId":"old","taskIds":[]}),
+            json!({"planId":"p","taskIds":["t0","t2"]}),
+        ];
+        for (selection, known) in wrong
+            .iter()
+            .map(|selection| (selection, true))
+            .chain(other.iter().map(|selection| (selection, false)))
+        {
+            let mut body = words(selection.clone());
+            assert_eq!(bind_plan(&mut body, &plan), known, "{selection}");
+            assert_eq!(body["planSelection"], *selection);
+            assert_eq!(say("message", body, &plan), None, "{selection}");
+        }
+        // Nothing waits, so there is nothing to choose.
+        assert!(!bind_plan(&mut words(right.clone()), &Value::Null));
+        assert_eq!(post("message", words(right.clone())), None);
+        // It belongs to words for the coordinator and to a run that goes on.
+        for (action, mut body) in [
+            ("steer", json!({"text":"진행해"})),
+            ("continue", json!({"text":"진행해"})),
+            ("git-commit", json!({"message":"test"})),
+            ("run-action", json!({"runId":"r","action":"accept"})),
+            ("run-action", json!({"runId":"r","action":"fix_findings"})),
+        ] {
+            assert!(matches!(post(action, body.clone()), Some(Access::Once(_))));
+            body["planSelection"] = right.clone();
+            assert_eq!(say(action, body, &plan), None, "{action}");
+        }
+    }
+
+    /// What a device sends for a run that goes on.
+    fn restarts() -> [(&'static str, Value); 4] {
+        [
+            ("run-action", json!({"runId":"r","action":"resume"})),
+            (
+                "run-action",
+                json!({"runId":"r","action":"switch_agent","agent":"claude"}),
+            ),
+            ("retry-message", json!({"messageId":"m"})),
+            ("retry-task", json!({"taskId":"t"})),
+        ]
+    }
+
+    #[test]
+    fn a_run_that_goes_on_takes_the_same_choice_as_a_message() {
+        let plan = plan(&["로그인 고치기", "문서 고치기"]);
+        for (action, plain) in restarts() {
+            // No plan waits, so the question stays as it was.
+            let before = question(post(action, plain.clone()));
+            assert!(before.contains(&plain.to_string()) && !before.contains("계획"));
+            assert_eq!(say(action, plain.clone(), &plan), None, "{action}");
+            let mut body = plain.clone();
+            body["planSelection"] = json!({"planId":"p","taskIds":["t1"]});
+            let prompt = question(say(action, body.clone(), &plan));
+            let row = r#"작업 1개를 시작할 수 있습니다: "문서 고치기""#;
+            assert!(prompt.contains(row), "{prompt}");
+            assert!(prompt.contains(&plain.to_string()), "{prompt}");
+            for wrong in [
+                Value::Null,
+                json!("p"),
+                json!(["t1"]),
+                json!({"planId":"p","taskIds":["t1"],"all":true}),
+                json!({"planId":"p","taskIds":["t1","t1"]}),
+                json!({"planId":"old","taskIds":["t1"]}),
+            ] {
+                body["planSelection"] = wrong;
+                assert_eq!(say(action, body.clone(), &plan), None, "{body}");
+            }
+            body["planSelection"] = json!({"planId":"p","taskIds":[]});
+            body["all"] = json!({"planId":"p"});
+            assert_eq!(say(action, body, &plan), None, "{action}");
+        }
+    }
+
+    #[test]
+    fn a_message_without_a_choice_starts_nothing_of_a_waiting_plan() {
+        let plain = json!({"text":"진행해","mode":"auto"});
+        let none = json!({"planId":"p","taskIds":[]});
+        let plan = plan(&["A", "B"]);
+        // It cannot get to the question as it is.
+        assert_eq!(say("message", plain.clone(), &plan), None);
+        let tasks = json!([{"id":"t0","title":"A"},{"id":"t1","title":"B"}]);
+        let session = json!({"plan":{"id":"p","status":"pending","tasks":tasks}});
+        let mut body = plain.clone();
+        assert!(bind_plan(&mut body, &waiting(session.clone(), vec![])));
+        assert_eq!(body, words(none.clone()));
+        // The host gets only those of the chosen tasks that it can start.
+        for ids in [json!([]), json!(["t1"])] {
+            let plan = waiting(session.clone(), rows(&ids));
+            let mut body = words(json!({"planId":"p","taskIds":["t0","t1"]}));
+            assert!(bind_plan(&mut body, &plan));
+            assert_eq!(body, words(json!({"planId":"p","taskIds":ids})));
+        }
+        // Without a waiting plan the message and its question stay as they are.
+        for status in ["approved", "dismissed"] {
+            let plan = json!({"plan":{"id":"p","status":status,"tasks":tasks}});
+            let plan = waiting(plan, vec![]);
+            let mut body = plain.clone();
+            assert!(plan.is_null() && bind_plan(&mut body, &plan));
+            assert_eq!(body, plain);
+            assert!(!question(say("message", body, &plan)).contains("계획"));
+        }
+        assert!(waiting(json!({"id":"r"}), vec![]).is_null());
+    }
+
+    #[test]
+    fn only_words_for_the_coordinator_or_a_run_that_goes_on_can_start_a_plan() {
+        let at = |action: &str, body: Value| {
+            let path = format!("/api/rooms/r/{action}");
+            coordinated("POST", &path, &body) == Some("/api/rooms/r")
+        };
+        assert!(at("message", json!({"text":"진행해"})));
+        assert!(at("messages", json!({"text":"진행해","mode":"auto"})));
+        for (action, body) in [
+            ("message", json!({"text":"진행해","mode":"work"})),
+            ("message", json!({"text":"진행해","taskId":"t0"})),
+            ("message", json!({"answer":{"messageId":"m"}})),
+            ("steer", json!({"text":"진행해"})),
+            ("run-action", json!({"runId":"r","action":"retry_review"})),
+            ("run-action", json!({"runId":"r"})),
+        ] {
+            assert!(!at(action, body));
+        }
+        for (action, body) in restarts() {
+            assert!(at(action, body));
+        }
+        let body = json!({"text":"진행해"});
+        assert_eq!(coordinated("GET", "/api/rooms/r/message", &body), None);
+        assert_eq!(coordinated("POST", "/api/rooms/../message", &body), None);
     }
 
     #[test]

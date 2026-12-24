@@ -14,7 +14,7 @@ fn scope(room: &Value, project: &Path) -> Value {
 // The user can change a permission while the coordinator is thinking. Work
 // is admitted with what the room allows now. Only direct work relied on the
 // permission itself, so it may not have changed.
-fn admits(s: &Studio, room: &Value, n: &Value) -> bool {
+pub(super) fn admits(s: &Studio, room: &Value, n: &Value) -> bool {
     s.edits
         && n["mayEdit"] == true
         && !s.remote_room(room)
@@ -164,25 +164,28 @@ fn rejoined_agents<'a>(room: &Value, pool: &'a [String], limited: &[&str]) -> Ve
         .collect()
 }
 
-pub(super) fn arm(
-    room: &Value,
-    n: &mut Value,
-    body: &Value,
-    edits: bool,
-    project: &Path,
-) -> Result<()> {
-    if n["requestedMode"] != "auto"
-        || n["demo"] == true
-        || n["computerUse"] == true
-        || n["mode"] != "discuss"
-    {
-        return Ok(());
+/// Whether the coordinator decides what this turn does.
+fn coordinated(n: &Value) -> bool {
+    n["requestedMode"] == "auto"
+        && n["demo"] != true
+        && n["computerUse"] != true
+        && n["mode"] == "discuss"
+}
+
+fn in_project(room: &Value, project: &Path) -> bool {
+    room["workspace"].as_str() == project.to_str() && room["workspace"] != ""
+}
+
+/// Record whether this turn may lead to edits, and which tasks of a waiting
+/// plan the coordinator may approve in it.
+pub(super) fn offer_plan(room: &Value, n: &mut Value, body: &Value, edits: bool, project: &Path) {
+    n["mayEdit"] = json!(false);
+    n["approvalOffered"] = json!(false);
+    if !coordinated(n) {
+        return;
     }
-    let pool: Vec<String> =
-        serde_json::from_value(n["pool"].clone()).map_err(|_| "INVALID_AGENTS")?;
-    let workspace = room["workspace"].as_str() == project.to_str() && room["workspace"] != "";
-    let pending = room["plan"]["status"] == "pending";
-    let targeted = n["target"].is_string();
+    // A plan that the page does not show was never offered to anybody.
+    let pending = rooms::pending_plan(room);
     let selection = body.get("planSelection");
     let allowed = approval_limit(&room["plan"], selection);
     // Text, including quotes and follow-ups, is input to the model only.
@@ -190,7 +193,7 @@ pub(super) fn arm(
     // writable resume after another tab has dismissed the plan.
     let may_edit = edits
         && (selection.is_none() || (pending && !allowed.is_empty()))
-        && workspace
+        && in_project(room, project)
         && body["write"] != false
         && ![
             "remote",
@@ -207,6 +210,39 @@ pub(super) fn arm(
     // Candidate actions are separate from an admitted writer. The coordinator
     // itself has neither a writer reservation nor a provider grant.
     n["mayEdit"] = json!(may_edit);
+    n["approvalOffered"] = json!(
+        may_edit
+            && !n["target"].is_string()
+            && answers::typed(n)
+            && !allowed.is_empty()
+            && pending
+            && room["plan"]["transfer"].is_null()
+            && room["plan"]["workspace"] == room["workspace"]
+    );
+    if n["approvalOffered"] == true {
+        n["offeredPlanId"] = room["plan"]["id"].clone();
+        n["offeredPlanHash"] = json!(hash(&room["plan"]));
+        n["approvalLimit"] = json!(allowed);
+    }
+}
+
+pub(super) fn arm(
+    room: &Value,
+    n: &mut Value,
+    body: &Value,
+    edits: bool,
+    project: &Path,
+) -> Result<()> {
+    if !coordinated(n) {
+        return Ok(());
+    }
+    let pool: Vec<String> =
+        serde_json::from_value(n["pool"].clone()).map_err(|_| "INVALID_AGENTS")?;
+    let workspace = in_project(room, project);
+    let pending = rooms::pending_plan(room);
+    let targeted = n["target"].is_string();
+    offer_plan(room, n, body, edits, project);
+    let may_edit = n["mayEdit"] == true;
     if may_edit {
         n["decisionScope"] = scope(room, project);
     }
@@ -230,21 +266,6 @@ pub(super) fn arm(
         }
     }
     n["partialPool"] = json!(n["named"] == true && pool.len() < enabled(room).len());
-    n["approvalOffered"] = json!(
-        may_edit
-            && !targeted
-            && answers::typed(n)
-            && !allowed.is_empty()
-            && pending
-            && room["plan"]["id"].is_string()
-            && room["plan"]["transfer"].is_null()
-            && room["plan"]["workspace"] == room["workspace"]
-    );
-    if n["approvalOffered"] == true {
-        n["offeredPlanId"] = room["plan"]["id"].clone();
-        n["offeredPlanHash"] = json!(hash(&room["plan"]));
-        n["approvalLimit"] = json!(allowed);
-    }
     let tasks:Vec<_>=rows(&room["tasks"]).iter().rev().filter(|t| t["id"].is_string()
         && (!targeted || t["id"]==n["target"]) && t["private"]!=true && t["hidden"]!=true && t["internal"]!=true
         && !t["pendingIntegration"].as_bool().unwrap_or(false) && t["commandGate"]!=true && (t["worktree"].is_null() || t["worktree"]==room["workspace"])
@@ -901,7 +922,7 @@ fn apply(
                 return Ok(());
             }
             if action == "plan" {
-                if room["plan"]["status"] == "pending" {
+                if rooms::pending_plan(room) {
                     return Err("STALE_PLAN");
                 }
                 let items:Vec<_>=steps.iter().map(|st|json!({"id":uuid(),"agent":st["agent"],"stepId":st["stepId"],"phase":if st["role"]=="review"{"verify"}else{"implement"},"write":st["write"],"scope":st["scope"],"dependsOn":st["dependsOn"],"title":st["title"],"instruction":st["instruction"]})).collect();
@@ -922,16 +943,12 @@ fn apply(
         }
         "approve" => {
             let plan = &room["plan"];
-            if !plan["transfer"].is_null()
-                || plan["id"] != n["offeredPlanId"]
-                || n["offeredPlanHash"] != hash(plan)
-            {
+            if !plan["transfer"].is_null() || !plan_choice::offered(room, n) {
                 return Err("STALE_PLAN");
             }
             // An omitted or empty selection never means "all". Use the same
             // host-side ordering and dependency checks as the plan editor.
             let keys = d["planTaskIds"].as_array().ok_or("INVALID_PLAN")?;
-            let available = rows(&plan["tasks"]);
             let allowed = rows(&n["approvalLimit"]);
             if keys.is_empty()
                 || keys.len() > allowed.len()
@@ -939,24 +956,7 @@ fn apply(
             {
                 return Err("INVALID_PLAN");
             }
-            let tasks = keys
-                .iter()
-                .map(|id| {
-                    available
-                        .iter()
-                        .find(|t| id.is_string() && t["id"] == *id)
-                        .ok_or("INVALID_PLAN")
-                })
-                .collect::<Result<Vec<_>>>()?;
-            // Pre-scope plans require a fresh, direct selection in the plan
-            // editor. They cannot become executable through a model response.
-            if tasks
-                .iter()
-                .any(|t| t["phase"] != "verify" && t["write"] != false && t["scope"] != "workspace")
-            {
-                return Err("INVALID_PLAN");
-            }
-            let steps = selected(room, &json!({"planId":plan["id"],"tasks":tasks}))?;
+            let steps = plan_choice::steps(room, keys)?;
             n["planId"] = plan["id"].clone();
             n["text"] = json!(input(plan, "request", 9000)?);
             n["nativeSkills"] = plan["nativeSkills"].clone();

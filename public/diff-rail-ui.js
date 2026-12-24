@@ -3,6 +3,8 @@ import { moveFocus } from './sidebar-ui.js';
 import { unquoted } from './ui-format.js';
 
 const MAX_RAIL_ITEMS = 32;
+// 요청이 이보다 적으면 굴려서 바로 찾으므로 점을 두지 않습니다.
+const MIN_REQUESTS = 5;
 const MAX_TOOLTIP_FILES = 6;
 
 function cleanOneLine(text, limit = 56) {
@@ -167,7 +169,7 @@ export function renderDiffRail({
 }) {
   if (!container) return;
   const entries = collectDiffRailEntries(room, gitInfo);
-  if (!entries.length) {
+  if (entries.filter(entry => entry.kind !== 'working-tree').length < MIN_REQUESTS) {
     container.hidden = true;
     container.dataset.signature = '';
     container.replaceChildren();

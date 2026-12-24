@@ -309,6 +309,12 @@ impl Lab {
         answers::said(&self.projects, "/api/rooms/r/message", body)
     }
 
+    /// The tasks of a waiting plan that this request of a paired device can
+    /// start.
+    pub(super) fn startable(&self, action: &str, body: &Value) -> Vec<Value> {
+        plan_choice::startable(&self.projects, &format!("/api/rooms/r/{action}"), body)
+    }
+
     pub(super) fn act(&self, body: Value) -> Result<Value> {
         self.send("run-action", body)
     }

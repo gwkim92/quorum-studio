@@ -48,6 +48,8 @@ mod inspection;
 mod lab;
 mod outcome;
 pub(super) use outcome::{changed, solved};
+mod plan_choice;
+pub(crate) use plan_choice::startable;
 #[cfg(test)]
 mod parallel_failure_tests;
 #[cfg(test)]
@@ -511,6 +513,25 @@ fn project_command(root: &Path, name: &str, args: &str) -> Result<Option<Project
     }))
 }
 
+/// The name that a command of the project would have, and what follows it.
+fn command_name(text: &str) -> Option<(String, &str)> {
+    let raw = text.strip_prefix('/')?;
+    let (name, args) = raw.split_once(char::is_whitespace).unwrap_or((raw, ""));
+    let name = name.to_ascii_lowercase();
+    let first = name.as_bytes().first();
+    let known = matches!(
+        name.as_str(),
+        "review" | "redteam" | "arch" | "consensus" | "ship" | "heal-ci"
+    );
+    (name.len() <= 40
+        && first.is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        && !known)
+        .then_some((name, args))
+}
+
 // Read only for direct, project-scoped room turns. Keep the read outside the
 // project lock and freeze the resulting text for the whole run and retries.
 async fn command_for_request(c: &Call<'_>) -> Result<Option<ProjectCommand>> {
@@ -521,26 +542,9 @@ async fn command_for_request(c: &Call<'_>) -> Result<Option<ProjectCommand>> {
     {
         return Ok(None);
     }
-    let Some(raw) = input(c.body, "text", 9000)?.strip_prefix('/') else {
+    let Some((name, args)) = command_name(input(c.body, "text", 9000)?) else {
         return Ok(None);
     };
-    let (name, args) = raw.split_once(char::is_whitespace).unwrap_or((raw, ""));
-    let name = name.to_ascii_lowercase();
-    if name.len() > 40
-        || !name
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        || matches!(
-            name.as_str(),
-            "review" | "redteam" | "arch" | "consensus" | "ship" | "heal-ci"
-        )
-    {
-        return Ok(None);
-    }
     let project = {
         let s = c.entry.app.lock().map_err(|_| "STATE")?;
         let r = rows(&s.data["rooms"])
@@ -2212,6 +2216,7 @@ pub(super) fn relaunch(
     retry_shell: Option<String>,
 ) -> Result<Value> {
     let r = find(&mut next, id)?;
+    plan_choice::narrow(r, &mut n, body)?;
     rearm(s, r, &mut n, retry_shell.as_deref())?;
     let mcp = n["mcp"].as_str().map(String::from);
     submit(s, shared, next, id, n, body, mcp)

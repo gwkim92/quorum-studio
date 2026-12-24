@@ -82,6 +82,7 @@ test('상태 보드는 대화 스크롤 밖에 있고, 펼친 내용은 대화 �
   assert.match(body, /overflow: auto;/);
   assert.match(body, /background: var\(--surface\);/);
   assert.match(rule(css, '.room-brief-toggle'), /min-height: var\(--touch-h-sub\);/, '접힌 보드 높이는 40px + 선 1px');
+  assert.match(rule(css, 'body:not(.native-ready) .room-brief'), /margin-bottom: calc\(-1px - var\(--touch-h-sub\)\);/, '제 높이만큼 겹쳐 대화를 밀지 않는다');
   assert.match(rule(css, '.room-brief-action'), /border-right: 1.5px solid[\s\S]*rotate\(-45deg\)/, '펼침 표시는 의견 묶음과 같은 꺾쇠');
   assert.match(app, /\$\('room-brief'\)\.addEventListener\('keydown'[\s\S]{0,80}Escape/, 'Esc로 펼친 보드를 닫는다');
 });
@@ -224,8 +225,12 @@ test('접힌 세션 요약은 막힌 것을 되풀이하지 않고, 실행 중�
   }
   let live = false;
   let open = false;
+  const seen = new Set();
+  const messages = Object.assign(node('div'), { id: 'messages' });
+  document.body.append(messages);
   const context = {
-    ...states, unquoted, node, $: id => document.getElementById(id), running: () => live, briefOpen: () => open, syncBriefFade() {},
+    ...states, unquoted, node, document, CSS: { escape: value => value }, $: id => document.getElementById(id), running: () => live, briefOpen: () => open, syncBriefFade() {},
+    onScreen: item => Boolean(item && seen.has(item.dataset.id)), setBriefOpen(value) { open = value; context.renderBrief(); },
     statusText: (item, text) => { item.textContent = text; }, shortDate: { format: () => '' },
     room: { id: 'r', messages: [], run: { id: 'a', status: 'error' }, brief: { goal: '> 할인 고치기', next: ['문구 정리'], done: ['조사'], blocked: ['요청 실패 · 검토를 통과하지 못했습니다. (REVIEW_BLOCKED)'] } },
   };
@@ -251,6 +256,32 @@ test('접힌 세션 요약은 막힌 것을 되풀이하지 않고, 실행 중�
   context.room.brief.done = [];
   context.renderBrief();
   assert.equal(strip.hidden, true, '남는 내용이 없으면 줄도 없다');
+
+  // 요청이 화면에 보이는 동안에는 같은 말을 되풀이하지 않습니다. 시킨 일은 나중에 물은 것이 아니라 그 요청의 자리를 봅니다.
+  const asks = [['u1', '@클로 할인을\n고쳐 주세요. 배송비는 그대로 둡니다.'], ['u2', '배송비는 얼마인가요?']];
+  for (const [id] of asks) messages.append(Object.assign(node('article'), { id: 'm-' + id }));
+  asks.forEach(([id], index) => { messages.children[index].dataset.id = id; });
+  context.room = { id: 'r', run: { id: 'c', status: 'done' }, messages: asks.map(([id, text]) => ({ id, author: 'user', text })), brief: { goal: '할인을 고쳐 주세요. 배송비는' } };
+  const shown = () => { context.renderBrief(); return !strip.hidden; };
+  seen.add('u1');
+  assert.equal(shown(), false);
+  seen.clear(); seen.add('u2');
+  assert.equal(shown(), true, '시킨 요청이 화면 밖에 있다');
+  open = true;
+  assert.equal(shown(), true);
+  seen.add('u1');
+  assert.deepEqual([shown(), open], [false, false], '펼친 채 사라졌다가 굴리는 중에 다시 펼쳐지지 않는다');
+  seen.clear();
+  context.syncBriefPlace();
+  assert.equal(strip.hidden, false, '굴리기만 해도 다시 본다');
+  context.room.brief.goal = '모델이 고쳐 적은 할 일';
+  seen.add('u2');
+  assert.equal(shown(), false, '같은 말을 찾지 못하면 마지막 요청을 본다');
+  // 키보드로 띠에 서 있거나 펼쳐 읽는 동안에는 치우지 않습니다.
+  open = true;
+  document.getElementById('room-brief').append(document.getElementById('room-brief-toggle'));
+  document.activeElement = document.getElementById('room-brief-toggle');
+  assert.deepEqual([shown(), open], [true, true]);
 });
 
 test('작업 패널의 폭은 스크립트와 styles.css가 같은 값을 쓴다', () => {

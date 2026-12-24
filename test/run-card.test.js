@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { RUN_ACTIONS, RUN_CAUSES, RUN_STATES, runStateKey } from '../public/run-state.js';
-import { checksText, createRunCards, legacyActions, legacyCause, replyTrouble, resetText, runCard } from '../public/run-card.js';
+import { checksText, createRunCards, goingOnLabel, legacyActions, legacyCause, replyTrouble, resetText, runCard } from '../public/run-card.js';
 import { withGa, withRo } from '../public/ui-format.js';
 import { cardPlaces, retryGroups, withRetryGroups } from '../public/feed-groups.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
@@ -34,7 +34,7 @@ test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파
   installDom(t);
   const { card } = mount(runCard(run({ outcome: unverified }), { current: true }));
   const text = card().textContent;
-  for (const part of ['완료 · 미확인', RUN_CAUSES.permission_tests.title, '할인이 상품 금액에만 적용된다', '확인하지 못했습니다', '파일 2개', '+6', '−1', '12개 통과 · 1개 건너뜀', '예전부터 실패하던 검사 2건']) {
+  for (const part of ['완료 · 검증 안 됨', RUN_CAUSES.permission_tests.title, '할인이 상품 금액에만 적용된다', '확인하지 못했습니다', '파일 2개', '+6', '−1', '12개 통과 · 1개 건너뜀', '예전부터 실패하던 검사 2건']) {
     assert.ok(text.includes(part), part);
   }
   assert.equal(card().querySelectorAll('.run-card-actions .primary').length, 1, '기본 버튼은 하나');
@@ -63,7 +63,7 @@ test('제목과 같은 까닭은 마침표만 달라도 되풀이하지 않는�
   assert.equal(detail('작업 폴더를 찾지 못했습니다.'), '작업 폴더를 찾지 못했습니다.');
 });
 
-// F8: '완료 · 미확인' 옆에 '작업을 마치지 못했습니다'라고 적으면 서로 다른 말이 됩니다.
+// F8: '완료 · 검증 안 됨' 옆에 '작업을 마치지 못했습니다'라고 적으면 서로 다른 말이 됩니다.
 test('일은 끝났고 확인만 남은 결과에는 마치지 못했다고 하지 않는다', () => {
   const card = extra => runCard(run(extra), { current: true });
   const host = card({ status: 'error', outcome: outcome({ state: 'unverified', cause: 'unknown', code: 'EMPTY_RESPONSE' }) });
@@ -449,9 +449,50 @@ test('한도가 이미 풀렸으면 풀릴 때까지 기다리라고 하지 않�
   const advice = (resetAt, actions) => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt, actions }) }), { current: true }).next;
   const past = new Date(Date.now() - 60_000).toISOString();
   assert.equal(advice(soon, [{ id: 'switch_agent', primary: true }, { id: 'resume' }]), '한도가 풀리면 이어서 진행하세요.');
-  assert.equal(advice(past, [{ id: 'resume' }]), '이어서 진행하세요.');
+  assert.equal(advice(past, [{ id: 'resume' }]), '', '이어서 진행이 기본 버튼이 된다');
   assert.equal(advice(null, []), '한도가 풀리면 요청을 다시 보내세요.');
   assert.equal(advice(past, []), '요청을 다시 보내세요.');
+});
+
+test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 에이전트가 이어가는 버튼 하나만 앞세운다', async t => {
+  installDom(t);
+  const calls = [], past = new Date(Date.now() - 60_000).toISOString();
+  const raw = "You've hit your session limit", actions = [{ id: 'switch_agent', primary: true }, { id: 'resume' }];
+  const limited = (resetAt, extra = {}) => run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', code: 'QUOTA_LIMIT', resetAt, detail: raw, actions, ...extra }) });
+  const options = { current: true, canSettle: true, agents: ['codex', 'anti'] };
+  const { card } = mount(runCard(limited(past), options), async (action, id, { agent } = {}) => { calls.push([action.id, agent]); });
+  const texts = selector => card().querySelectorAll(selector).map(item => item.textContent);
+  assert.deepEqual(texts('.run-card-title'), ['사용 한도가 풀려 이어서 진행할 수 있습니다']);
+  assert.deepEqual(texts('.run-card-actions button'), ['이어서 진행', '확인 필요에서 빼기']);
+  assert.deepEqual(texts('.run-card-actions .primary'), ['이어서 진행']);
+  assert.deepEqual(texts('.run-card-actions .text-button'), ['확인 필요에서 빼기'], '빼는 것은 이어가는 버튼처럼 보이지 않는다');
+  assert.equal(card().querySelector('.run-card-facts'), null, '풀렸다는 말을 되풀이하지 않는다');
+  // 제공사의 글과 다른 에이전트로 바꾸는 버튼은 자세히에 있습니다.
+  assert.equal(card().querySelector('.run-card-detail'), null);
+  assert.match(card().querySelector('.run-card-meta').textContent, /^제공사 메시지You've hit your session limit/u);
+  assert.deepEqual(texts('.run-card-links button').slice(0, 2), ['다른 에이전트로 이어서', '실행 기록 보기']);
+  await press(card(), 'switch_agent');
+  assert.match(card().querySelector('.run-card-actions').textContent, /이어서 맡을 에이전트를 고르세요/u);
+  card().querySelector('.run-card-actions').querySelector('button').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, [['switch_agent', 'codex']]);
+
+  const before = runCard(limited(soon), options);
+  assert.deepEqual([before.title, before.provider], [RUN_CAUSES.quota.title, raw]);
+  assert.deepEqual(before.actions.map(({ id, primary }) => [id, primary]), [['switch_agent', true], ['resume', false], ['settle', false]], '풀리기 전에는 바꾸는 것이 먼저다');
+  assert.equal(runCard(limited(null), options).detail, raw, '언제 풀리는지 모르면 제공사의 글이 유일한 단서다');
+  const alone = runCard(limited(past, { actions: [] }), options);
+  assert.deepEqual([alone.title, alone.next], ['사용 한도가 풀렸습니다', '요청을 다시 보내세요.']);
+  assert.equal(runCard(limited(past)).title, RUN_CAUSES.quota.title, '지난 실행의 까닭은 바꾸지 않는다');
+});
+
+test('확인 필요에서 뺀 결과는 테두리 없이 다른 결과처럼 보이고, 이어갈 버튼은 남는다', () => {
+  const failed = run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'timeout', actions: [{ id: 'resume', primary: true }] }) });
+  assert.equal(runCard(failed, { current: true }).boxed, true);
+  const dropped = runCard(failed, { current: true, dropped: true });
+  assert.deepEqual([dropped.boxed, goingOnLabel(dropped)], [false, '이어서 진행']);
+  assert.equal(goingOnLabel(runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'timeout', files, actions: [{ id: 'view_changes' }] }) }), { current: true })), '');
+  assert.equal(goingOnLabel(null), '');
 });
 
 test('오늘 풀리는 한도는 시각만, 다른 날이면 날짜까지 적는다', () => {
