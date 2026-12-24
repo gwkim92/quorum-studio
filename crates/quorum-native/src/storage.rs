@@ -259,7 +259,8 @@ impl Group {
 
     fn checkpoint(&mut self, text: &str, kind: Kind) -> Result<()> {
         if self.mirror.is_none() {
-            self.catalog.error = "복구 기록을 저장할 수 없습니다. SQLite 저장소를 확인하세요.";
+            self.catalog.error =
+                "백업 파일(quorum.sqlite)을 열 수 없습니다. 저장 공간과 폴더 권한을 확인하세요.";
             self.publish_status();
             return Err("SAVE_FAILED");
         }

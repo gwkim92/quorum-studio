@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::ValueRef};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params, types::ValueRef};
 use std::{
     io::{Read, Write},
     os::unix::fs::MetadataExt,
@@ -160,6 +160,23 @@ fn database(root: &Path, write: bool) -> Result<Connection> {
     Ok(conn)
 }
 
+/// A database without its journal files cannot be read before somebody makes
+/// them again, and only a connection that may write does that. Any program
+/// that closes the database last can take them away.
+fn reader(root: &Path) -> Result<Connection> {
+    let db = database(root, false)?;
+    let code = match db.query_row("PRAGMA schema_version", [], |_| Ok(())) {
+        Ok(()) => return Ok(db),
+        Err(error) => error.sqlite_error_code(),
+    };
+    if !matches!(code, Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly)) {
+        return Err(SQL);
+    }
+    let db = database(root, true)?;
+    db.execute_batch("PRAGMA query_only=ON;").map_err(|_| SQL)?;
+    Ok(db)
+}
+
 // sync_all removes obsolete rows. Never point that operation at an
 // unrelated database that happened to be named quorum.sqlite.
 pub(super) fn open_mirror(root: &Path) -> Result<sqlite::Mirror> {
@@ -171,7 +188,7 @@ pub(super) fn open_mirror(root: &Path) -> Result<sqlite::Mirror> {
         Err(_) => return Err("UNSAFE"),
     };
     if existing {
-        let db = database(root, false)?;
+        let db = reader(root)?;
         let marker: String = db
             .query_row("SELECT value FROM meta WHERE key='nativeOwner'", [], |r| {
                 r.get(0)
@@ -260,7 +277,7 @@ fn files(root: &Path) -> Result<Vec<Entry>> {
 
 fn entries(root: &Path) -> Result<Vec<Entry>> {
     let files = files(root);
-    let mut valid = match database(root, false) {
+    let mut valid = match reader(root) {
         Ok(db) => journal(&db)?.0,
         Err(_) => Vec::new(),
     };
@@ -277,7 +294,7 @@ pub(super) fn download(root: &Path, name: &str) -> Result<String> {
     if !quorum_files::is_backup_name(name) {
         return Err("INVALID_BACKUP");
     }
-    if let Ok(db) = database(root, false) {
+    if let Ok(db) = reader(root) {
         let query = "SELECT body FROM native_revisions WHERE name=?";
         let found = db.query_row(query, [name], |row| {
             let body = row.get_ref(0)?;

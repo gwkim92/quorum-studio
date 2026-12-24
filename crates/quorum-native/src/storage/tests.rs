@@ -198,6 +198,65 @@ fn a_full_backup_folder_of_an_earlier_version_never_stops_new_backups() {
     assert!(large.exists() && old.join(&valid).exists());
 }
 
+/// Most programs take the journal files away when they close the database last.
+fn close_elsewhere(root: &Path) {
+    let db = rusqlite::Connection::open(root.join("quorum.sqlite")).unwrap();
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    drop(db);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(root.join(format!("quorum.sqlite{end}")));
+    }
+}
+
+#[test]
+fn backups_stay_within_reach_after_another_program_closed_the_database() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mirror = snapshots::open_mirror(&root).unwrap();
+    let mut catalog = snapshots::Catalog::open(&root);
+    let mut create = |id: &str| {
+        let raw = crate::encode(store(&root, id), true).unwrap();
+        catalog.create(&root, &raw, Kind::Automatic)
+    };
+    assert_eq!(create("one"), Ok(true));
+    drop(mirror);
+    close_elsewhere(&root);
+    let listed = snapshots::Catalog::open(&root);
+    assert_eq!(names(&listed, "automatic").len(), 1);
+
+    close_elsewhere(&root);
+    let found = snapshots::recover(&root, &root).unwrap();
+    assert_eq!(found["rooms"][0]["id"], "one");
+
+    close_elsewhere(&root);
+    let _mirror = snapshots::open_mirror(&root).unwrap();
+    assert_eq!(create("two"), Ok(true));
+    assert_eq!(
+        names(&snapshots::Catalog::open(&root), "automatic").len(),
+        2
+    );
+}
+
+#[test]
+fn a_database_of_another_program_is_never_used() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let file = root.join("quorum.sqlite");
+    for tables in ["CREATE TABLE notes(text);", "CREATE TABLE meta(key,value);"] {
+        let db = rusqlite::Connection::open(&file).unwrap();
+        db.execute_batch(&format!("PRAGMA journal_mode=WAL; {tables}"))
+            .unwrap();
+        drop(db);
+        close_elsewhere(&root);
+        let before = fs::read(&file).unwrap();
+        assert_eq!(snapshots::open_mirror(&root).err(), Some("UNSAFE"));
+        assert!(snapshots::Catalog::open(&root).status().is_empty());
+        assert_eq!(fs::read(&file).unwrap(), before);
+        fs::remove_file(&file).unwrap();
+    }
+}
+
 #[test]
 fn backups_of_the_user_are_kept_apart_from_the_automatic_ones() {
     let tmp = tempdir().unwrap();

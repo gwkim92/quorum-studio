@@ -111,6 +111,29 @@ test('a verified journal entry can recover one project without conflating other 
   assert.deepEqual(parseStore(join(f.dir,'rooms.json')).rooms.map(r=>r.name),['project-0','project-1']);
 });
 
+test('backups go on after another program had the database open', async t => {
+  const f=fixture(t);
+  const {classic,close}=await f.start();
+  await classic('rooms',{body:{workspace:f.projects[0].root,name:'first'},status:201});
+  await classic('storage/backup',{body:{}});
+  const made=(await classic('storage')).backups;
+  assert.equal(made.length,1);
+  await close();
+  const file=join(f.dir,'quorum.sqlite');
+  const db=new DatabaseSync(file);
+  assert.equal(db.prepare('select count(*) as n from rooms').get().n,1);
+  db.close();
+  assert.ok(!existsSync(file+'-wal'));
+
+  const again=await f.start();
+  await again.classic('rooms',{body:{workspace:f.projects[0].root,name:'second'},status:201});
+  const now=await again.classic('storage');
+  assert.deepEqual([now.engine,now.backupError??''],['sqlite-wal','']);
+  assert.deepEqual(now.backups,made);
+  await again.classic('storage/backup',{body:{}});
+  assert.equal((await again.classic('storage')).backups.length,2);
+});
+
 test('a run that ended while nothing could be saved settles by itself', async t => {
   if(process.getuid()===0)return t.skip('root ignores permissions');
   const f=fixture(t);
