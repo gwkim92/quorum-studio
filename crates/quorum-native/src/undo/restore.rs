@@ -9,6 +9,8 @@ pub(crate) struct Restore {
     pub(crate) path: String,
     /// The recorded changes this covers: record, then change.
     pub(crate) cells: Vec<(usize, usize)>,
+    /// The history had the file whenever a version of it was recorded.
+    known: bool,
     before: Option<Image>,
     after: Option<Image>,
     redo: bool,
@@ -26,11 +28,18 @@ impl Restore {
         Ok(Self {
             path: path.to_owned(),
             cells: Vec::new(),
+            known: false,
             before: target.map(|(mode, bytes)| Image { mode, bytes }),
             after: image_at(project, path, MAX_FILE)?,
             redo: false,
             gap: false,
         })
+    }
+
+    /// Whether the content may be shown or go anywhere else. Putting a file
+    /// back in its own place is always possible.
+    pub(crate) fn readable(&self) -> bool {
+        crate::file_rule::readable(&self.path, self.known)
     }
 
     pub(crate) fn kind(&self) -> &'static str {
@@ -96,6 +105,12 @@ impl Restore {
     }
 }
 
+/// What the record says about the history. Older ones do not say anything, so
+/// a file that could hold a login counts as one that does.
+fn known(change: &Value) -> bool {
+    change["known"] == true
+}
+
 /// Combine recorded steps, newest first, into one write per file.
 pub(crate) async fn plan(store: &Path, records: &[Value], redo: bool) -> Result<Vec<Restore>> {
     let (store, records) = (store.to_owned(), records.to_vec());
@@ -122,11 +137,13 @@ fn combine(store: &Path, records: &[Value], redo: bool) -> Result<Vec<Restore>> 
             let entry = plan.entry(path.to_owned()).or_insert_with(|| Restore {
                 path: path.to_owned(),
                 cells: Vec::new(),
+                known: true,
                 before: after.clone(),
                 after: after.clone(),
                 redo,
                 gap: false,
             });
+            entry.known &= known(&changes[j]);
             entry.gap |= entry.before != after;
             entry.before = Image::decode(&row["before"])?;
             entry.cells.push((i, j));
@@ -152,7 +169,7 @@ pub(crate) async fn earlier(project: &Path, store: &Path, records: &[Value]) -> 
         let folder = tempfile::tempdir().map_err(|_| IO)?;
         let mut names = Vec::new();
         for file in files {
-            if !file.unchanged() && file.state(&project) == Ok(true) {
+            if file.readable() && !file.unchanged() && file.state(&project) == Ok(true) {
                 if let Some(image) = &file.before {
                     let path = folder.path().join(&file.path);
                     std::fs::create_dir_all(path.parent().ok_or(IO)?).map_err(|_| IO)?;
@@ -339,11 +356,16 @@ fn describe(image: Option<Image>) -> Value {
 }
 
 pub(crate) fn preview(store: &Path, record: &Value, index: usize, redo: bool) -> Result<Value> {
-    if record["changes"][index]["undone"] != redo {
+    let change = &record["changes"][index];
+    if change["undone"] != redo {
         return Err(CONFLICT);
     }
     let data = load(store, record)?;
     let row = &data["rows"][index];
+    let path = row["path"].as_str().ok_or(IO)?;
+    if !crate::file_rule::readable(path, known(change)) {
+        return Err(refusal::file("SOURCE_UNAVAILABLE", path));
+    }
     Ok(
         json!({"before":describe(Image::decode(&row["before"])?),"after":describe(Image::decode(&row["after"])?) }),
     )
@@ -381,10 +403,13 @@ pub(crate) fn review_files(
     let mut remaining = 4 * 2 * 512 * 1024;
     let mut result = Vec::new();
     for &index in indices.iter().take(250) {
-        let row = &data["rows"][index];
+        let (row, change) = (&data["rows"][index], &record["changes"][index]);
         let name = row["path"].as_str().ok_or(IO)?;
-        if record["changes"][index]["undone"] != false || !crate::file_rule::readable(name, true) {
+        if change["undone"] != false {
             return Err(CONFLICT);
+        }
+        if !crate::file_rule::readable(name, known(change)) {
+            continue;
         }
         if let (Some(before), Some(after)) = (
             text(&row["before"], &mut remaining),

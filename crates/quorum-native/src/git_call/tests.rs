@@ -298,6 +298,7 @@ fn every_start_of_git_and_every_look_at_the_files_is_known() {
     ];
     assert_eq!(starts, expected, "a new place starts Git");
     let expected = [
+        "file_rule/known.rs diff",
         "isolation.rs status",
         // Only names that the app chose, never a repository.
         "isolation/arrival.rs checkout",

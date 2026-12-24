@@ -6,7 +6,7 @@ use super::{
     marks::{Mark, Stat},
     *,
 };
-use crate::file_rule::{self, Reason};
+use crate::file_rule::{self, Known, Reason};
 use std::{
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -86,6 +86,8 @@ pub struct Snapshot {
     ignored: BTreeMap<String, Option<Stat>>,
     /// Files that differ from the commit, including new ones.
     edited: BTreeSet<String>,
+    /// Files that the commit has, as far as the file rule asks for that.
+    known: BTreeSet<String>,
     copies: BTreeSet<String>,
 }
 
@@ -222,12 +224,17 @@ fn read_all(project: &Path, position: Position, listing: Listing) -> Snapshot {
             .filter(|file| file.nested || !file.tracked || position.head.is_empty())
             .map(|file| file.path.clone())
             .collect(),
+        known: listed
+            .iter()
+            .filter(|file| file.known)
+            .map(|file| file.path.clone())
+            .collect(),
         copies: listing.copies,
         position,
     };
     let mut remaining = MAX_TOTAL;
     for file in listed {
-        let reason = match file_rule::reason(&file.path, file.tracked) {
+        let reason = match file_rule::reason(&file.path, file.known) {
             Some(
                 kind @ (Reason::Secret
                 | Reason::Packages
@@ -502,7 +509,10 @@ impl Step<'_> {
             if self.history.paths.contains(change.name) {
                 row["committed"] = json!(true);
             }
-            sheet.add(change, row);
+            // A version was only read where the history had the file.
+            let mut ends = [self.before, self.after].into_iter();
+            let known = ends.any(|end| end.known.contains(change.name));
+            sheet.add(change, known, row);
         }
         let mut record = sheet.record(store, &self.after.position)?;
         record["attributed"] = json!(self.touched.known());
@@ -524,7 +534,12 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn add(&mut self, change: Change<'_>, more: Value) {
+    /// `known`: the history has the file. The answer stays with the change,
+    /// because later the history can be another one.
+    fn add(&mut self, change: Change<'_>, known: bool, more: Value) {
+        if !file_rule::readable(change.name, known) {
+            return self.left_out.push((change.name.to_owned(), Reason::Secret));
+        }
         if self.kept.len() >= MAX_CHANGES || self.total + change.size() > CHANGED_LIMIT {
             let row = (change.name.to_owned(), Reason::Limit);
             return self.left_out.push(row);
@@ -540,9 +555,10 @@ impl Sheet {
         if let (Some(row), Value::Object(more)) = (row.as_object_mut(), more) {
             row.extend(more);
         }
-        if let Some(reason) = file_rule::reason(change.name, true) {
-            reason.mark(&mut row);
+        if file_rule::depends(change.name) {
+            row["known"] = json!(known);
         }
+        file_rule::describe(&mut row, change.name, known);
         let bytes = json!({"path":change.name,"before":Image::encode(change.old),
             "after":Image::encode(change.new)});
         self.kept.push((row, bytes));
@@ -578,13 +594,14 @@ impl Sheet {
 pub(crate) struct Draft(Sheet);
 
 impl Draft {
-    pub(crate) fn of(exchange: &Exchange) -> std::result::Result<Self, Trouble> {
+    pub(crate) fn of(exchange: &Exchange, known: &Known) -> std::result::Result<Self, Trouble> {
         let mut sheet = Sheet::default();
         for (name, versions) in exchange.versions(priority) {
             match versions? {
                 Ok((old, new)) => {
                     let (old, new) = (old.as_ref(), new.as_ref());
-                    sheet.add(Change { name, old, new }, json!({"touched":true}));
+                    let change = Change { name, old, new };
+                    sheet.add(change, known.has(name), json!({"touched":true}));
                 }
                 Err(reason) => sheet.left_out.push((name.to_owned(), reason)),
             }

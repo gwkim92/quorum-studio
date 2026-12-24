@@ -2,7 +2,7 @@
 //! The project's own Git names such a repository, but nothing in it.
 use super::*;
 use crate::{
-    file_rule::{self, Reason},
+    file_rule::{self, Known, Reason},
     studio::classic::devtools,
 };
 use std::{borrow::Cow, path::PathBuf};
@@ -65,7 +65,10 @@ pub(super) fn names(list: &[u8]) -> impl Iterator<Item = Cow<'_, str>> {
 
 pub(super) struct Named {
     pub(super) path: String,
+    /// In the index, which anybody can put a file into.
     pub(super) tracked: bool,
+    /// In the last commit of its repository.
+    pub(super) known: bool,
     /// Belongs to a repository inside the project.
     pub(super) nested: bool,
 }
@@ -134,16 +137,25 @@ impl Listing {
                     path.push('/');
                 }
             }
-            if file_rule::reason(&path, tracked) == Some(Reason::Repository) {
+            // Every file in there is judged by its own history.
+            let other = path.ends_with('/')
+                && (tracked || file_rule::reason(&path, false) == Some(Reason::Repository));
+            if other {
                 path.pop();
                 repositories.push(path);
             } else {
                 files.push(Named {
                     path,
                     tracked,
+                    known: false,
                     nested: !folder.is_empty(),
                 });
             }
+        }
+        let paths = files.iter().map(|file| file.path.as_str());
+        let known = Known::inside(project, folder, "HEAD", paths).await?;
+        for file in &mut files {
+            file.known = known.has(&file.path);
         }
         self.files.append(&mut files);
         self.ignored

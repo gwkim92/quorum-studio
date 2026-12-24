@@ -353,6 +353,85 @@ async fn dotfiles_are_recorded_and_only_secrets_stay_out_by_name() {
     assert_eq!(repo.read(".gitignore").unwrap(), "dist/\nlocal.env\n");
 }
 
+fn stored(repo: &Repo, record: &Value) -> PathBuf {
+    let name = format!("undo-{}.json", record["id"].as_str().unwrap());
+    repo.store.with_file_name(name)
+}
+
+#[tokio::test]
+async fn a_file_that_is_only_in_the_index_counts_as_new() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let repo = Repo::committed(&[("site/.npmrc", "registry=one\n"), ("a.js", "a\n")]);
+    let staged = [".npmrc", "prod.tfvars", ".tool/state.json", "b.js"];
+    for name in staged {
+        repo.write(name, "token-one\n");
+    }
+    repo.git(&["add", ".npmrc", ".tool/state.json", "b.js"]);
+    repo.git(&["add", "--intent-to-add", "prod.tfvars"]);
+    let record = repo
+        .step(&staged, |repo| {
+            for name in staged {
+                repo.write(name, "token-two\n");
+            }
+            repo.write("site/.npmrc", "registry=two\n");
+        })
+        .await;
+    assert_eq!(names(&record["unrecorded"]), [".npmrc", "prod.tfvars"]);
+    let hidden = record["unrecorded"].as_array().unwrap();
+    assert!(hidden.iter().all(|row| row["hidden"] == true));
+    let recorded = [".tool/state.json", "b.js", "site/.npmrc"];
+    assert_eq!(names(&record["changes"]), recorded);
+    // The answer stays with the change, for whoever shows it later.
+    let answers = recorded.map(|name| change(&record, name)["known"].clone());
+    assert_eq!(answers, [json!(false), Value::Null, json!(true)]);
+    let new = &change(&record, ".tool/state.json")["reason"];
+    assert_eq!(new, "unfamiliar");
+    let text = fs::read_to_string(stored(&repo, &record)).unwrap();
+    assert!(!text.contains("\".npmrc\"") && !text.contains("tfvars"));
+    // Only the two files that anybody may see.
+    assert_eq!(text.matches(&STANDARD.encode("token-two\n")).count(), 2);
+
+    // What the history has can be compared, given to a reviewer and undone.
+    let plan = plan(&repo.store, std::slice::from_ref(&record), false);
+    let plan = plan.await.unwrap();
+    assert!(plan.iter().all(Restore::readable));
+    let files = review_files(&repo.store, &record, &[0, 1, 2]).unwrap();
+    let files: Vec<_> = files.iter().map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(files, recorded);
+    repo.undo(&[record], false, &["site/.npmrc"]).await.unwrap();
+    assert_eq!(repo.read("site/.npmrc").unwrap(), "registry=one\n");
+}
+
+#[tokio::test]
+async fn a_record_that_does_not_tell_keeps_a_possible_secret_to_itself() {
+    let repo = Repo::committed(&[("a.js", "a\n"), (".npmrc", "one\n"), (".tool/x", "x\n")]);
+    let work = |repo: &Repo| {
+        for name in ["a.js", ".npmrc", ".tool/x"] {
+            repo.write(name, "two\n");
+        }
+    };
+    let mut record = repo.step(&[], work).await;
+    // Written before the app asked the history.
+    for row in record["changes"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("known");
+    }
+    let records = [record];
+    let told = plan(&repo.store, &records, false).await.unwrap();
+    let told: Vec<_> = told
+        .iter()
+        .map(|f| (f.path.as_str(), f.readable()))
+        .collect();
+    assert_eq!(told, [(".npmrc", false), (".tool/x", true), ("a.js", true)]);
+    let shown = |index: usize| preview(&repo.store, &records[0], index, false);
+    assert_eq!(shown(0), Err("SOURCE_UNAVAILABLE"));
+    assert!(shown(1).is_ok());
+    let files = review_files(&repo.store, &records[0], &[0, 1, 2]).unwrap();
+    assert_eq!(files.len(), 2);
+    // Nobody sees the bytes on their way back to their own place.
+    repo.undo(&records, false, &[]).await.unwrap();
+    assert_eq!(repo.read(".npmrc").unwrap(), "one\n");
+}
+
 #[tokio::test]
 async fn a_restore_is_partial_only_when_this_step_changed_something_it_cannot_restore() {
     let repo = Repo::committed(&[("a.js", "a\n"), (".env", "KEY=1\n")]);

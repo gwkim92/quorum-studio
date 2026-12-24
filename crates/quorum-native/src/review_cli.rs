@@ -1,6 +1,6 @@
 //! Headless review. No HTTP server, on-disk room, approval, custom MCP,
 //! persistent session or worktree. Reuse the native vote and ledger code.
-use crate::{Result, agent, media, profiles, source, studio::classic::workflow, tools};
+use crate::{Result, agent, file_rule, media, profiles, source, studio::classic::workflow, tools};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -213,8 +213,10 @@ async fn pr(root: &Path, id: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Whether the history has the file is asked where that can matter.
 fn permitted(path: &str) -> bool {
     source::allowed(path)
+        && file_rule::readable(path, true)
         && !path.split('/').any(|part| {
             let lower = part.to_ascii_lowercase();
             matches!(
@@ -232,7 +234,7 @@ fn permitted(path: &str) -> bool {
         })
 }
 
-fn filtered_diff(bytes: &[u8]) -> String {
+fn filtered_diff(bytes: &[u8], withheld: &[String]) -> String {
     let mut visible = false;
     let mut diff = String::new();
     for line in String::from_utf8_lossy(bytes).lines() {
@@ -240,7 +242,9 @@ fn filtered_diff(bytes: &[u8]) -> String {
             visible = line
                 .strip_prefix("diff --git a/")
                 .and_then(|p| p.split_once(" b/"))
-                .is_some_and(|(a, b)| a == b && permitted(a));
+                .is_some_and(|(a, b)| {
+                    a == b && permitted(a) && withheld.iter().all(|name| name != a)
+                });
         }
         if visible {
             diff.push_str(line);
@@ -265,6 +269,8 @@ async fn context(r: &Request, fp: &Value) -> Result<String> {
         };
     }
     let explicit = !matches!(target, Target::Working);
+    // What a commit has is in the history.
+    let mut withheld = Vec::new();
     let content = if let Target::Pr(id) = target {
         pr(&r.root, id).await?
     } else {
@@ -289,7 +295,11 @@ async fn context(r: &Request, fp: &Value) -> Result<String> {
         ]);
         match target {
             Target::Range(token) | Target::Commit(token) => args.push(token),
-            _ => args.push(if fp["head"] == "" { "--cached" } else { "HEAD" }),
+            _ => {
+                let base = if fp["head"] == "" { "--cached" } else { "HEAD" };
+                withheld = file_rule::withheld(&r.root, base).await?;
+                args.push(base)
+            }
         }
         args.extend(["--", "."]);
         let (bytes, cut) = tools::git_bytes(&r.root, &args, 512_000).await?;
@@ -298,7 +308,7 @@ async fn context(r: &Request, fp: &Value) -> Result<String> {
         }
         bytes
     };
-    let mut diff = filtered_diff(&content);
+    let mut diff = filtered_diff(&content, &withheld);
     if !explicit && diff.chars().count() < 9000 {
         // Only include nonignored files listed by Git, opened without links.
         let (paths, _) = tools::git_bytes(
@@ -317,7 +327,7 @@ async fn context(r: &Request, fp: &Value) -> Result<String> {
         for path in paths
             .split_inclusive(|b| *b == 0)
             .filter_map(|s| std::str::from_utf8(s.strip_suffix(&[0])?).ok())
-            .filter(|p| permitted(p))
+            .filter(|p| permitted(p) && file_rule::readable(p, false))
             .take(8)
         {
             if let Ok(text) = crate::undo::read_text(&r.root, path, 128 * 1024) {
@@ -657,5 +667,49 @@ pub(crate) async fn run(command: &str, args: impl IntoIterator<Item = OsString>)
             eprintln!("{e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git_call::tests::{repository, run};
+    use std::fs;
+
+    #[tokio::test]
+    async fn a_possible_password_never_gets_into_a_prompt() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(root.join("known.tfvars"), "x\n").unwrap();
+        repository(&root);
+        let secret = ["staged.tfvars", "announced.tfvars", "new.tfvars"];
+        for name in secret {
+            fs::write(root.join(name), "a token\n").unwrap();
+        }
+        for name in ["known.tfvars", "lib.txt", "new.txt"] {
+            fs::write(root.join(name), "a word\n").unwrap();
+        }
+        run(&root, &["add", "staged.tfvars"]);
+        run(&root, &["add", "--intent-to-add", "announced.tfvars"]);
+        let request = Request {
+            root: root.clone(),
+            text: "review the changes".into(),
+            preset: "review",
+            label: "",
+            json: false,
+        };
+        let state = json!({"isGit":true,"head":"x"});
+        let text = context(&request, &state).await.unwrap();
+        assert!(!text.contains("a token"), "{text}");
+        assert_eq!(text.matches("a word").count(), 3, "{text}");
+
+        // The same before the first commit, where nothing has a history.
+        fs::remove_dir_all(root.join(".git")).unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        run(&root, &["add", "staged.tfvars", "known.tfvars", "lib.txt"]);
+        let state = json!({"isGit":true,"head":""});
+        let text = context(&request, &state).await.unwrap();
+        assert!(!text.contains("a token"), "{text}");
+        assert_eq!(text.matches("a word").count(), 2, "{text}");
     }
 }

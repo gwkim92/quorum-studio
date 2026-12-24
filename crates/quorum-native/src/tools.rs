@@ -453,6 +453,14 @@ pub async fn diagnose(name: &str) -> Result<Value> {
 
 pub async fn git(project: &Path, diff: bool) -> Result<Value> {
     let mut args = vec![];
+    let mut withheld = Vec::new();
+    if diff {
+        withheld = crate::file_rule::withheld(project, "HEAD").await?;
+    }
+    let without = withheld
+        .iter()
+        .map(|name| format!(":(exclude,literal){name}"));
+    let without: Vec<_> = without.collect();
     if diff {
         args.extend([
             "diff",
@@ -462,10 +470,8 @@ pub async fn git(project: &Path, diff: bool) -> Result<Value> {
             "HEAD",
             "--",
             ".",
-            ":(exclude,glob)**/.env*",
-            ":(exclude,glob)**/*.key",
-            ":(exclude,glob)**/*.pem",
         ]);
+        args.extend(without.iter().map(String::as_str));
     } else {
         args.extend([
             "status",
@@ -479,6 +485,10 @@ pub async fn git(project: &Path, diff: bool) -> Result<Value> {
         ]);
     }
     let (mut out, truncated) = git_bytes(project, &args, 512 * 1024).await?;
+    for name in withheld {
+        let row = format!("{name}: 비밀 정보가 들어 있을 수 있어 내용을 표시하지 않습니다.\n");
+        out.extend(row.into_bytes());
+    }
     out.extend(crate::studio::classic::devtools::inside(project, diff).await);
     Ok(json!({"text":String::from_utf8_lossy(&out),"truncated":truncated}))
 }

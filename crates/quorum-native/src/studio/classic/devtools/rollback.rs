@@ -317,9 +317,9 @@ fn describe(
         row["added"] = json!(added);
         row["removed"] = json!(removed);
     }
-    if let Some(reason) = file_rule::reason(&file.path, true) {
-        reason.mark(&mut row);
-    }
+    // An older record does not tell. Then only a possible secret counts as one.
+    let known = file.readable() && cells.iter().all(|(_, change)| change["known"] != false);
+    file_rule::describe(&mut row, &file.path, known);
     row
 }
 
@@ -341,6 +341,7 @@ pub(super) async fn diff(c: &Call<'_>, project: &Path, store: &Path, path: &str)
     };
     let root = checkout(c, project, store, &records).await?;
     let mut out = match file.diff() {
+        _ if !file.readable() => git::no_diff(path, "denied"),
         None => git::no_diff(path, "binary"),
         Some(text) => {
             let content: String = text.chars().take(80_000).collect();
@@ -417,6 +418,8 @@ pub(super) async fn restore_file(
     store: PathBuf,
     guard: Alone,
 ) -> Result<Value> {
+    // The bytes only go back into their own place, so the history does not
+    // matter. What is a secret either way has no record.
     let path = c.body["path"]
         .as_str()
         .filter(|path| file_rule::readable(path, true))

@@ -67,3 +67,44 @@ test('a commit that does not happen brings no new file into the index', async t 
   assert.deepEqual(paths(leftOut),['.mcp.json','.npmrc']);
   assert.equal(s.git('status','--porcelain'),'?? .mcp.json\n?? .npmrc');
 });
+
+test('a login that is only staged is not stored, shown or sent anywhere', async t => {
+  const s = await project(t);
+  s.put('site/.npmrc','registry=old\n');
+  s.save();
+  const secret = ['.npmrc','prod.tfvars'];
+  for (const name of secret) s.put(name,'first-token\n');
+  s.git('add','.npmrc');
+  s.git('add','--intent-to-add','prod.tfvars');
+  const id = await s.room('주소 바꾸기');
+  const path = 'rooms/' + id + '/';
+  s.job('alpha',{'.npmrc':'second-token\n','prod.tfvars':'second-token\n','site/.npmrc':'registry=new\n','shared.txt':'agent\n'});
+  const {run, messages} = await s.settled(id,await s.ask(id,'alpha'));
+  assert.equal(run.status,'done',run.error);
+
+  // Named before the run, and as something that has no way back after it.
+  const at = pattern => messages.findIndex(message => pattern.test(message.text));
+  const warned = at(/앱이 내용을 저장하지 않는 파일이 있습니다\..*\.npmrc, prod\.tfvars/u);
+  assert.ok(warned >= 0 && warned < at(/요청한 내용을 마쳤습니다/u));
+  const list = await s.api(path + 'rollback?runId=' + run.id);
+  assert.deepEqual(paths(list.files),['shared.txt','site/.npmrc']);
+  assert.deepEqual(paths(list.unrecorded),secret);
+
+  const encoded = ['first-token\n','second-token\n'].map(text => Buffer.from(text).toString('base64'));
+  const stored = kept(s);
+  for (const text of ['first-token','second-token',...encoded]) assert.ok(!stored.includes(text));
+  assert.ok(stored.includes(Buffer.from('registry=new\n').toString('base64')));
+  for (const {prompt} of s.calls('alpha')) assert.ok(!prompt.includes('-token'));
+  const diff = async (name, run = '') => {
+    const {kind, content} = await s.api(path + 'diff?path=' + encodeURIComponent(name) + run);
+    return [kind,content];
+  };
+  for (const name of secret) assert.deepEqual(await diff(name),['denied','']);
+
+  // The same name with a history is a file like any other.
+  assert.match((await diff('site/.npmrc'))[1],/-registry=old\n\+registry=new/u);
+  assert.match((await diff('site/.npmrc','&runId=' + run.id))[1],/-registry=old\n\+registry=new/u);
+  await s.api(path + 'rollback',{body:{runId:run.id,confirmed:true,files:['site/.npmrc']}});
+  assert.equal(s.text('site/.npmrc'),'registry=old\n');
+  assert.equal(s.text('.npmrc'),'second-token\n');
+});

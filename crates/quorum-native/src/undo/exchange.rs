@@ -242,6 +242,10 @@ impl Exchange {
         self.keeper.label()
     }
 
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.swaps.iter().map(|swap| swap.path.as_str())
+    }
+
     /// The files that had a version of their own before.
     pub(crate) fn replaced(&self) -> impl Iterator<Item = &str> {
         let swaps = self.swaps.iter().filter(|swap| swap.old.is_some());

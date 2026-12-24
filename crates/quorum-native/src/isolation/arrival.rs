@@ -3,7 +3,10 @@
 //! disk ever cuts a file of the user, and there is a way back until the result
 //! is on record.
 use super::*;
-use crate::undo::{Draft, Exchange, Trouble};
+use crate::{
+    file_rule::Known,
+    undo::{Draft, Exchange, Trouble},
+};
 
 const ABSENT: &str = "000000";
 const REPOSITORY: &str = "160000";
@@ -102,9 +105,11 @@ async fn write_beside(git: Git<'_>, tree: &str, names: Vec<&str>, stock: &Path) 
 
 /// Every file takes its new version. `about` is for whoever finds them after a
 /// crash. The draft holds what an undo needs.
-pub(super) async fn go(mut exchange: Exchange, about: Value) -> Result<Tried<(Exchange, Draft)>> {
+async fn go(root: &Path, mut exchange: Exchange, about: Value) -> Result<Tried<(Exchange, Draft)>> {
+    let known = Known::read(root, "HEAD", exchange.paths()).await;
+    let known = known.map_err(|_| FAILED)?;
     blocking(move || {
-        let draft = Draft::of(&exchange)?;
+        let draft = Draft::of(&exchange, &known)?;
         exchange.ready(about)?;
         exchange.go()?;
         Ok((exchange, draft))
@@ -178,7 +183,7 @@ impl Landing {
         if let Some(commit) = &commit {
             about["commit"] = commit.note();
         }
-        let (exchange, draft) = match go(exchange, about).await? {
+        let (exchange, draft) = match go(root, exchange, about).await? {
             Ok(done) => done,
             Err(trouble) => return Ok(Err(trouble)),
         };

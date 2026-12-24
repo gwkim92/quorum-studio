@@ -18,10 +18,27 @@ pub(super) async fn note_start(shared: &Shared, id: &str, main: &Path) -> Result
         Err(reason) => json!({"error":reason}),
     };
     update(shared, id, |room| {
+        warn_of_secrets(room, &start)?;
         room["nativeRun"]["startState"] = start;
         room["nativeRun"]["startState"]["run"] = run["id"].clone();
         Ok(())
     })
+}
+
+/// No undo record holds a password. The user hears before the run which files
+/// of the project that concerns. An ignored one is named when it changed.
+fn warn_of_secrets(room: &mut Value, start: &Value) -> Result<()> {
+    let rows = start["leftOut"].as_array().into_iter().flatten();
+    let secret = rows.filter(|row| row["hidden"] == true).cloned();
+    let secret: Vec<_> = secret.collect();
+    if secret.is_empty() {
+        return Ok(());
+    }
+    let text = "비밀 정보가 들어 있을 수 있어 앱이 내용을 저장하지 않는 파일이 있습니다. 에이전트가 이 파일을 바꾸면 앱에서 되돌릴 수 없습니다. 필요하면 따로 복사해 두세요.";
+    note_once(
+        room,
+        &refusal::sentence(text, &vec![("paths", json!(secret))]),
+    )
 }
 
 async fn unfinished_start(shared: &Shared, id: &str, main: &Path) -> Result<Value> {

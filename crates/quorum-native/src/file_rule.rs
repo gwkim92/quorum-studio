@@ -7,7 +7,7 @@
 //! new hidden file nobody can place, stays out of a commit until the user picks
 //! it. Files that the history already has are judged less strictly.
 mod known;
-pub(crate) use known::{Known, present};
+pub(crate) use known::{Known, depends, present, withheld};
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -83,6 +83,14 @@ impl Reason {
         let mut row = json!({"path":path});
         self.mark(&mut row);
         row
+    }
+}
+
+/// What a list says about a changed file. `known`: the history has it.
+pub(crate) fn describe(row: &mut Value, path: &str, known: bool) {
+    let new = unfamiliar(path, known).then_some(Reason::Unfamiliar);
+    if let Some(reason) = reason(path, known).or(new) {
+        reason.mark(row);
     }
 }
 

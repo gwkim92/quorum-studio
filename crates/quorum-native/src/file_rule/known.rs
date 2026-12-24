@@ -111,6 +111,27 @@ pub(crate) async fn present(
         .collect())
 }
 
+/// The changed files whose content a diff must not show. `base` is what the
+/// diff compares with: HEAD, or --cached before the first commit.
+pub(crate) async fn withheld(project: &Path, base: &str) -> Result<Vec<String>> {
+    let args = [
+        "diff",
+        "--name-only",
+        "--relative",
+        "-z",
+        "--no-renames",
+        base,
+        "--",
+        ".",
+    ];
+    let (names, _) = tools::git_bytes(project, &args, LISTED).await?;
+    let names = String::from_utf8_lossy(&names);
+    let names: Vec<_> = names.split_terminator('\0').collect();
+    let known = Known::read(project, "HEAD", names.iter().copied()).await?;
+    let hidden = names.iter().filter(|name| !readable(name, known.has(name)));
+    Ok(hidden.map(|name| (*name).to_owned()).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +199,36 @@ mod tests {
         for (folder, expected) in [("", [false, false]), ("libs/common", [false, true])] {
             let known = Known::inside(&root, folder, "HEAD", paths).await.unwrap();
             assert_eq!(paths.map(|path| known.has(path)), expected, "{folder}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_whole_diff_names_what_it_does_not_show() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("apps/web")).unwrap();
+        for name in [".npmrc", "apps/prod.tfvars"] {
+            fs::write(root.join(name), "x\n").unwrap();
+        }
+        repository(&root);
+        let secret = ["apps/web/.npmrc", "apps/new.tfvars", "apps/.env"];
+        for name in secret {
+            fs::write(root.join(name), "a token\n").unwrap();
+        }
+        for name in [".npmrc", "apps/prod.tfvars", "apps/[a]*.txt"] {
+            fs::write(root.join(name), "a word\n").unwrap();
+        }
+        run(&root, &["add", "-A"]);
+        // The project can be a folder of the repository.
+        for (project, start, words) in [("", "", 3), ("apps", "apps/", 2)] {
+            let shown = tools::git(&root.join(project), true).await.unwrap();
+            let text = shown["text"].as_str().unwrap();
+            assert!(!text.contains("a token"), "{text}");
+            assert_eq!(text.matches("+a word").count(), words, "{text}");
+            for name in secret {
+                let name = name.strip_prefix(start).unwrap();
+                assert!(text.contains(&format!("\n{name}: 비밀 정보")), "{text}");
+            }
         }
     }
 
