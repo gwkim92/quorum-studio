@@ -798,6 +798,43 @@ fn state_of<'a>(r: &Value, current: &'a Value, open: &'a Value) -> &'a str {
         .unwrap_or("idle")
 }
 
+/// When the user last asked for something here. What starts by itself, a note
+/// into a running run and everything that agents write do not count, so a list
+/// in this order only moves a session that the user has just used.
+fn requested_at(r: &Value) -> &str {
+    let asked = |m: &&Value| {
+        visible(m)
+            && m["author"] == "user"
+            && m["relayed"] != true
+            && m["steering"] != true
+            && m["automationId"].is_null()
+            && m["followupId"].is_null()
+    };
+    // What was asked in the window of one task is only written there.
+    let tasks = rows(&r["tasks"]).iter().filter(|t| visible(t));
+    std::iter::once(r)
+        .chain(tasks)
+        .filter_map(|owner| rows(&owner["messages"]).iter().rev().find(asked))
+        .filter_map(|m| m["at"].as_str())
+        .max()
+        .or(r["createdAt"].as_str())
+        .unwrap_or_default()
+}
+
+/// The user took the unfinished work of this session off the list of what to
+/// look at. Work that is still open and the latest run count each by itself.
+/// Without a run that is still here there is nothing left to decide.
+fn settled(r: &Value, current: &Value, open: &Value, state: &str) -> bool {
+    let needs = |run: &Value| ended_state(run).is_some_and(workflow::needs_user);
+    let left = |run: &Value| run["id"].as_str().unwrap_or("legacy").to_owned();
+    workflow::needs_user(state)
+        && (!needs(current) || r["acknowledgedFailureRunId"] == left(current))
+        && (open.is_null()
+            || ["acknowledgedFailureRunId", "acknowledgedOpenRunId"]
+                .iter()
+                .any(|key| r[*key] == open["id"]))
+}
+
 pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     let path = workspace(s, r);
     let mut current = run(r);
@@ -823,10 +860,12 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
             .or(s.data["projects"][path]["name"].as_str())
             .unwrap_or_default()
     };
+    let state = state(r, &current, &open);
+    let settled = settled(r, &current, &open, &state);
     let mut out = json!({"id":r["id"],"name":r["name"],"workspace":path,"demo":r["demo"]==true,
         "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
-        "pendingPlan":pending_plan(r),"attention":attention,"state":state(r,&current,&open),"seen":seen,"updatedAt":at,
-        "ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
+        "pendingPlan":pending_plan(r),"attention":attention,"state":state,"seen":seen,"settled":settled,
+        "updatedAt":at,"requestedAt":requested_at(r),"ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
     if open.is_object() {
         out["openRun"] = open;
     }
@@ -2425,7 +2464,7 @@ fn adopt(root: &Path, r: &mut Value, input: &Value) -> Result<Value> {
     Ok(json!({"ok":true,"provider":provider,"sessionId":id,"importedCount":lines.len()}))
 }
 
-fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Value> {
+pub(super) fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Value> {
     let id = c.room;
     if c.method == "GET" {
         return Err("UNKNOWN_ROUTE");
@@ -2448,11 +2487,13 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
         return seen::seen(s, draft, c.body);
     }
     let r = &mut draft;
-    if c.action == "ack-failure"
-        && (r["demo"] == true
-            || r["acknowledgedFailureRunId"] == run(r)["id"].as_str().unwrap_or("legacy"))
-    {
-        return Ok(json!({"room":view(s,id)?,"summary":summary(s,r)}));
+    if c.action == "ack-failure" {
+        let latest = run(r)["id"].take();
+        let named = c.body["runId"].is_null() || c.body["runId"] == latest;
+        let done = r["acknowledgedFailureRunId"] == latest.as_str().unwrap_or("legacy");
+        if r["demo"] == true || named && done {
+            return Ok(json!({"room":view(s,id)?,"summary":summary(s,r)}));
+        }
     }
     if r["demo"] == true {
         return Err(INVALID);
@@ -2507,7 +2548,14 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
         "reset-session" => reset(r, input)?,
         "ack-failure" => {
             let current = run(r);
-            r["acknowledgedFailureRunId"] = json!(current["id"].as_str().unwrap_or("legacy"));
+            let id = &input["runId"];
+            if id.is_null() || *id == current["id"] {
+                r["acknowledgedFailureRunId"] = json!(current["id"].as_str().unwrap_or("legacy"));
+            } else if *id == workflow::open_run(s, r)["id"] {
+                r["acknowledgedOpenRunId"] = id.clone();
+            } else {
+                return Err("STALE_RUN");
+            }
             ack = true;
         }
         "adopt-session" => {
@@ -3249,6 +3297,94 @@ mod tests {
         }
         room["history"] = json!([]);
         assert_eq!(listed(&room).0, "idle");
+    }
+
+    #[test]
+    fn a_list_row_says_when_the_user_last_asked_and_not_what_came_after() {
+        let at = |m: &str| format!("2026-01-01T00:{m}:00Z");
+        let mut room = json!({"createdAt":at("00"),"messages":[],"tasks":[]});
+        assert_eq!(requested_at(&room), at("00"));
+        room["messages"] =
+            json!([{"author":"user","at":at("01")},{"author":"claude","at":at("02")}]);
+        assert_eq!(requested_at(&room), at("01"));
+        // None of these is a new request of the user.
+        for (n, extra) in [
+            json!({"author":"user","steering":true}),
+            json!({"author":"user","automationId":"job"}),
+            json!({"author":"user","followupId":"next"}),
+            json!({"author":"user","relayed":true}),
+            json!({"author":"user","hidden":true}),
+            json!({"author":"mail"}),
+            json!({"author":"system"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut later = extra;
+            later["at"] = json!(at(&format!("1{n}")));
+            room["messages"].as_array_mut().unwrap().push(later);
+            assert_eq!(requested_at(&room), at("01"));
+        }
+        // What was asked in the window of one task counts too.
+        room["tasks"] = json!([{"messages":[{"author":"user","at":at("20")}]},
+            {"private":true,"messages":[{"author":"user","at":at("30")}]}]);
+        assert_eq!(requested_at(&room), at("20"));
+        room["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"author":"user","at":at("40")}));
+        assert_eq!(requested_at(&room), at("40"));
+    }
+
+    #[test]
+    fn a_row_is_settled_when_no_open_run_of_it_is_left() {
+        let is = |room: &Value, open: &Value| {
+            let current = run(room);
+            settled(room, &current, open, &state(room, &current, open))
+        };
+        for (ended, state) in [
+            (json!({"status":"error"}), "failed"),
+            (json!({"status":"blocked"}), "blocked"),
+            (
+                json!({"status":"stopped","error":"INTERRUPTED"}),
+                "interrupted",
+            ),
+        ] {
+            let mut room = json!({"run":ended});
+            room["run"]["id"] = json!("last");
+            assert_eq!(super::state(&room, &run(&room), &Value::Null), state);
+            assert!(!is(&room, &Value::Null), "{state}");
+            room["acknowledgedFailureRunId"] = json!("last");
+            assert!(is(&room, &Value::Null), "{state}");
+            // The next run needs a decision of its own.
+            room["run"]["id"] = json!("next");
+            assert!(!is(&room, &Value::Null), "{state}");
+        }
+        // Earlier work is still open behind a later answer or a later failure.
+        let open = json!({"id":"work","status":"error","outcome":{"state":"failed"}});
+        let mut room = json!({"run":{"id":"talk","status":"done","outcome":{"state":"answered"}}});
+        assert!(!is(&room, &open));
+        room["acknowledgedFailureRunId"] = json!("work");
+        assert!(is(&room, &open));
+        room["run"] = json!({"id":"talk","status":"error"});
+        assert!(!is(&room, &open));
+        room["acknowledgedFailureRunId"] = json!("talk");
+        assert!(!is(&room, &open));
+        room["acknowledgedOpenRunId"] = json!("work");
+        assert!(is(&room, &open));
+        // A record that is only in the history has no button left to press.
+        let kept = json!({"history":[{"id":"old","status":"stopped","error":"INTERRUPTED"}]});
+        assert!(is(&kept, &Value::Null));
+        // An answer that is still missing or a good result is not settled work.
+        for ended in [
+            json!({"status":"done"}),
+            json!({"status":"done","awaitingReply":true}),
+            json!({"status":"running"}),
+        ] {
+            let mut room = json!({"run":ended,"acknowledgedFailureRunId":"last"});
+            room["run"]["id"] = json!("last");
+            assert!(!is(&room, &Value::Null), "{room}");
+        }
     }
 
     #[test]

@@ -876,6 +876,26 @@ async fn a_later_answer_neither_closes_the_open_run_nor_turns_the_room_green() {
     assert!(rows(&room["history"]).iter().any(|h| h["id"] == "question"));
 }
 
+#[tokio::test]
+async fn the_user_can_take_open_work_off_the_list_and_still_go_on_with_it() {
+    let lab = Lab::new();
+    lab.answer();
+    let listed = |lab: &Lab| lab.list()[0]["settled"].clone();
+    assert_eq!(listed(&lab), false);
+    assert_eq!(lab.settle("gone"), Err("STALE_RUN"));
+    // The answer after it is no unfinished work, so this alone ends nothing.
+    lab.settle("question").unwrap();
+    assert_eq!(listed(&lab), false);
+    let reply = lab.settle("first").unwrap();
+    assert_eq!(reply["summary"]["settled"], true);
+    assert_eq!(reply["room"]["acknowledgedOpenRunId"], "first");
+    assert_eq!(listed(&lab), true);
+    assert_eq!(lab.room()["acknowledgedFailureRunId"], "question");
+    lab.act(action("allow_tests_retry")).unwrap();
+    assert_eq!(lab.run()["batch"], "batch");
+    assert_eq!(listed(&lab), false);
+}
+
 /// A job of this room starts now. The failure before it does not hold it up.
 fn scheduled(lab: &Lab, mode: &str) {
     lab.edit(|room, _| room["acknowledgedFailureRunId"] = json!("first"));
