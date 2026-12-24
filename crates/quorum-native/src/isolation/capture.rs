@@ -78,6 +78,11 @@ impl Capture {
         entries.sort_by_key(|entry| !entry.tracked);
         let (mut taken, mut total) = (Vec::new(), 0);
         for entry in entries {
+            if let Some(link) = linked(root, &entry) {
+                // Git says nothing about the files behind it.
+                self.left_out.push((link.to_owned(), Reason::Special));
+                continue;
+            }
             let size = match examine(root, &entry) {
                 Ok(size) if taken.len() < MAX_FILES && total + size <= MAX_TOTAL => size,
                 Ok(_) | Err(Reason::Limit) if owner == Owner::Run || entry.tracked => {
@@ -93,6 +98,8 @@ impl Capture {
             total += size;
             taken.push(entry);
         }
+        let mut seen = BTreeSet::new();
+        self.left_out.retain(|(name, _)| seen.insert(name.clone()));
         Ok(taken)
     }
 
@@ -258,6 +265,17 @@ async fn differing(git: Git<'_>) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// The link that took the place of a folder this file was in.
+fn linked<'a>(root: &Path, entry: &'a Entry) -> Option<&'a str> {
+    let folders = entry
+        .name
+        .match_indices('/')
+        .map(|(at, _)| &entry.name[..at]);
+    let link = |meta: fs::Metadata| meta.is_symlink();
+    let mut folders = folders.filter(|_| entry.tracked);
+    folders.find(|folder| root.join(folder).symlink_metadata().is_ok_and(link))
+}
+
 /// The size of a file that comes along, or why it stays where it is.
 fn examine(root: &Path, entry: &Entry) -> std::result::Result<u64, Reason> {
     let name = entry.name.trim_end_matches('/');
@@ -281,7 +299,8 @@ fn examine(root: &Path, entry: &Entry) -> std::result::Result<u64, Reason> {
         Ok(meta) if !meta.is_file() || meta.nlink() != 1 => Err(Reason::Special),
         Ok(meta) if meta.len() > MAX_FILE => Err(Reason::Large),
         Ok(meta) => Ok(meta.len()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
+        // The second one: its folder made way for a file.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(0),
         Err(_) => Err(Reason::Special),
     }
 }

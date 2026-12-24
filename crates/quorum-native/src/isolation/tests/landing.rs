@@ -320,6 +320,50 @@ async fn what_a_result_may_not_carry_stays_in_the_copy_by_name() {
 }
 
 #[tokio::test]
+async fn a_folder_that_became_a_file_leaves_nothing_behind() {
+    let repo = Repo::new().await;
+    put(&repo.root, "conf/a.txt", "a\n");
+    put(&repo.root, "conf/deep/b.txt", "b\n");
+    commit_all(&repo.root).await;
+    let (mut record, path) = repo.start().await;
+    fs::remove_dir_all(path.join("conf")).unwrap();
+    put(&path, "conf", "agent\n");
+    let sealed = sealed(&repo.root, &repo.data, &record).await.unwrap();
+    assert_eq!(json!(sealed.left_out), json!([]));
+    repo.deliver(&mut record).await;
+    assert_eq!(repo.read("conf"), "agent\n");
+    cleanup(&repo.root, &repo.data, &record).await.unwrap();
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn a_folder_that_became_a_link_is_named_and_the_rest_arrives() {
+    let repo = Repo::new().await;
+    for name in ["conf/a.txt", "conf/deep/b.txt", "conf/only-here.txt"] {
+        put(&repo.root, name, "old\n");
+    }
+    commit_all(&repo.root).await;
+    let (mut record, path) = repo.start().await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    put(elsewhere.path(), "a.txt", "elsewhere\n");
+    put(elsewhere.path(), "deep/b.txt", "old\n");
+    fs::remove_dir_all(path.join("conf")).unwrap();
+    symlink(elsewhere.path(), path.join("conf")).unwrap();
+    put(&path, "shared", "agent\n");
+    let sealed = sealed(&repo.root, &repo.data, &record).await.unwrap();
+    let row = json!([{"path":"conf","reason":"special","label":"링크·특수 파일"}]);
+    assert_eq!(json!(sealed.left_out), row);
+    repo.deliver(&mut record).await;
+    assert_eq!(repo.read("shared"), "agent\n");
+    assert_eq!(repo.read("conf/a.txt"), "old\n");
+    assert!(repo.root.join("conf/only-here.txt").is_file());
+    let kept = repo.refusal(cleanup(&repo.root, &repo.data, &record)).await;
+    assert_eq!(kept, (UNIQUE, json!(["conf"])));
+    let text = fs::read_to_string(elsewhere.path().join("a.txt")).unwrap();
+    assert_eq!(text, "elsewhere\n");
+}
+
+#[tokio::test]
 async fn only_generated_leftovers_go_away_with_a_merged_copy() {
     let repo = Repo::new().await;
     put(&repo.root, ".gitignore", "target/\nweb/dist/\nnotes\n");
