@@ -10,7 +10,7 @@ mod git;
 mod github_merge;
 mod github_read;
 #[cfg(test)]
-mod lab;
+mod lab_tests;
 mod nested;
 pub(crate) use github_merge::{
     Topic, inspect_merge, inspect_status as inspect_merge_status, merge_topic,
@@ -538,7 +538,7 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        lab::{Lab, commit, write},
+        lab_tests::{Lab, commit, write},
         *,
     };
     use crate::{accounts::Accounts, projects::Projects};

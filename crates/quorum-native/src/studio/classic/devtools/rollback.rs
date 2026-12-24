@@ -825,7 +825,7 @@ pub(crate) fn settle(
 
 #[cfg(test)]
 mod tests {
-    use super::{super::lab::Lab, *};
+    use super::{super::lab_tests::Lab, *};
 
     fn record(id: &str, batch: &str, changes: Value) -> Value {
         json!({"id":id,"batch":batch,"index":0,"changes":changes})
@@ -950,8 +950,8 @@ mod tests {
         // The first two are back already.
         let mine = lab.project.clone();
         undo::interfere(&lab.project, "c.txt", move || {
-            crate::studio::classic::devtools::lab::write(&mine, &[("b.txt", "mine\n")]);
-            crate::studio::classic::devtools::lab::write(&mine, &[("c.txt", "mine\n")]);
+            crate::studio::classic::devtools::lab_tests::write(&mine, &[("b.txt", "mine\n")]);
+            crate::studio::classic::devtools::lab_tests::write(&mine, &[("c.txt", "mine\n")]);
         });
         let undo = |files: &[&str]| json!({"runId":"run","files":files});
         let refused = refusal::scope(lab.post("rollback", undo(&names))).await;
