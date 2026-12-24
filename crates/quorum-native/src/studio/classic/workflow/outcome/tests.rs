@@ -532,6 +532,28 @@ fn a_result_says_why_its_files_are_not_exactly_known() {
 }
 
 #[test]
+fn a_private_copy_that_cannot_be_taken_says_why() {
+    let mut room = reviewed_room(not_run());
+    for (code, reason) in [
+        ("WORKTREE_MISSING", "찾을 수 없어"),
+        ("WORKTREE_CHANGED", "브랜치나 커밋이 바뀌어"),
+        ("WORKTREE_UNSAFE", "합칠 수 없는 파일이 있어"),
+    ] {
+        room["nativeRun"]["facts"]["unreadable"] = json!(code);
+        let result = outcome(&room)["outcome"].take();
+        let note = result["notes"][0].as_str().unwrap();
+        assert!(note.contains(reason), "{note}");
+        assert!(note.contains("이대로 완료할 수 없습니다"), "{note}");
+    }
+    // Nobody is asked about a result that is in the project already.
+    room["nativeRun"]["status"] = json!("done");
+    room["nativeRun"]["error"] = Value::Null;
+    room["nativeRun"]["steps"][1]["status"] = json!("done");
+    let result = outcome(&room)["outcome"].take();
+    assert_eq!(result["notes"], json!([]), "{result}");
+}
+
+#[test]
 fn causes_are_the_ones_the_screen_can_name() {
     let source = include_str!("../../../../../../../public/run-state.js");
     let table = source

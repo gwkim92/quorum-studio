@@ -187,6 +187,11 @@ impl Look {
     }
 }
 
+/// A slow repository or a failing Git may be fine again soon. A private copy
+/// stays like this until somebody changes it.
+pub(crate) const UNREADABLE: [&str; 3] =
+    ["WORKTREE_UNSAFE", "WORKTREE_CHANGED", "WORKTREE_MISSING"];
+
 /// How the files of a run compare with the ones its card was about.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Files {
@@ -313,9 +318,7 @@ impl Ended {
                 .ok();
             facts["state"] = json!({"tree":tree});
         }
-        // A slow repository or a failing Git may be fine again soon. These
-        // stay until somebody changes the copy.
-        if let Err(code @ ("WORKTREE_UNSAFE" | "WORKTREE_CHANGED" | "WORKTREE_MISSING")) = sealed {
+        if let Some(code) = sealed.as_ref().err().filter(|e| UNREADABLE.contains(e)) {
             facts["unreadable"] = json!(code);
         }
         Some(Look {

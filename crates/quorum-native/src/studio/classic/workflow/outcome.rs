@@ -796,6 +796,21 @@ fn unlisted(n: &Value) -> Option<String> {
     })
 }
 
+/// Why the host cannot take a private copy as it is.
+fn unreadable(n: &Value) -> Option<&'static str> {
+    Some(match n["facts"]["unreadable"].as_str()? {
+        "WORKTREE_MISSING" => {
+            "작업 사본을 찾을 수 없어 이대로 완료할 수 없습니다. 지웠다면 새로 요청하세요."
+        }
+        "WORKTREE_CHANGED" => {
+            "작업 사본의 브랜치나 커밋이 바뀌어 이대로 완료할 수 없습니다. 되돌린 뒤 다시 검토하세요."
+        }
+        _ => {
+            "작업 사본에 합칠 수 없는 파일이 있어 이대로 완료할 수 없습니다. 링크와 보호된 파일을 확인한 뒤 다시 검토하세요."
+        }
+    })
+}
+
 fn commits(n: &Value) -> Vec<Value> {
     rows(&n["facts"]["commits"])
         .iter()
@@ -839,6 +854,9 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
         verdict.notes.insert(0, note);
     }
     if let Some(note) = commit::note(room, n, verdict.state) {
+        verdict.notes.insert(0, note.into());
+    }
+    if let (Some(note), "unverified" | "needs_fix") = (unreadable(n), verdict.state) {
         verdict.notes.insert(0, note.into());
     }
     if n["facts"]["changed"] == true {

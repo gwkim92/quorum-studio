@@ -2,10 +2,11 @@
 //! passed review. It is about exactly the files that the card showed, so they
 //! are compared at the click, and a private copy once more when it is merged.
 use super::*;
-use crate::studio::dispatch::facts::{Ended, Files};
+use crate::studio::dispatch::facts::{Ended, Files, UNREADABLE};
 use std::time::Duration;
 
 const CHANGED: &str = "WORKTREE_REVIEW_CHANGED";
+const UNKNOWN: &str = "FILES_UNKNOWN";
 // The user waits for this answer, unlike at the end of a run.
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -17,7 +18,8 @@ pub(super) struct Confirmed {
 }
 
 /// Look at the files before the store is locked, because it can take a while.
-/// If they are not the ones on the card, the card is made anew instead.
+/// If they are not the ones on the card, the card is made anew instead. It
+/// stays as it is if only this one try failed.
 pub(super) async fn confirm(c: &Call<'_>) -> Result<Option<Confirmed>> {
     if c.body["action"] != "accept" {
         return Ok(None);
@@ -32,14 +34,18 @@ pub(super) async fn confirm(c: &Call<'_>) -> Result<Option<Confirmed>> {
         let id = c.body["runId"].as_str().ok_or(INVALID)?;
         Ended::of(&s, &room, run_action::offering(&s, &room, id, "accept")?)
     };
-    let files = ended.compare().await?;
-    if files == Files::Same {
-        return Ok(Some(Confirmed {
-            run: ended.run().clone(),
-            tree: ended.tree().map(str::to_owned),
-        }));
+    let files = ended.compare().await;
+    match files {
+        Ok(Files::Same) => {
+            return Ok(Some(Confirmed {
+                run: ended.run().clone(),
+                tree: ended.tree().map(str::to_owned),
+            }));
+        }
+        Err(code) if !UNREADABLE.contains(&code) => return Err(UNKNOWN),
+        _ => {}
     }
-    let look = ended.look(WAIT).await.ok_or("FILES_UNKNOWN")?;
+    let look = ended.look(WAIT).await.ok_or(UNKNOWN)?;
     let mut s = shared.lock().map_err(|_| "STATE")?;
     let mut room = s.draft_room(c.room)?;
     let key = ["nativeRun", "nativeOpenRun"]
@@ -47,8 +53,11 @@ pub(super) async fn confirm(c: &Call<'_>) -> Result<Option<Confirmed>> {
         .find(|key| room[*key] == *ended.run())
         .ok_or("STALE_RUN")?;
     let n = &mut room[key];
-    look.keep(n)?;
-    if files == Files::Changed {
+    let known = look.keep(n).is_ok();
+    if !known && n["facts"]["unreadable"].is_null() {
+        return Err(UNKNOWN);
+    }
+    if known && files == Ok(Files::Changed) {
         if n["status"] == "done" {
             // Its review has passed. Only the commit was left to decide.
             n["facts"]["changed"] = json!(true);
@@ -57,7 +66,7 @@ pub(super) async fn confirm(c: &Call<'_>) -> Result<Option<Confirmed>> {
         }
     }
     s.commit_room(c.room, room)?;
-    Err(CHANGED)
+    Err(if known { CHANGED } else { UNKNOWN })
 }
 
 /// The review, and what the user decided about it, were about other files.

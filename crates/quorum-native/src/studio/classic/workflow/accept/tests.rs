@@ -245,22 +245,31 @@ async fn a_private_copy_is_merged_only_as_its_card_showed_it() {
 
 #[tokio::test]
 async fn a_copy_that_cannot_be_read_is_not_offered_for_accepting() {
-    let lab = Lab::new();
-    let copy = apart(&lab);
-    let offered = |id: &str| lab.actions().contains(&id.to_owned());
-    assert!(offered("accept"));
-    // No merge takes a protected file along.
-    let key = copy.join("server.pem");
-    std::fs::write(&key, "key\n").unwrap();
-    lab.show();
-    assert!(!offered("accept"));
-    assert_eq!(lab.act(click()), Err("STALE_RUN"));
-    for id in ["allow_tests_retry", "keep_copy", "discard_copy"] {
-        assert!(offered(id), "{id}");
+    // It is gone when the run ends, or only later when the user clicks.
+    for later in [false, true] {
+        let lab = Lab::new();
+        let copy = apart(&lab);
+        let offered = |id: &str| lab.actions().contains(&id.to_owned());
+        let notes = || result(&lab)["notes"].to_string();
+        assert!(offered("accept"));
+        let aside = copy.with_extension("aside");
+        std::fs::rename(&copy, &aside).unwrap();
+        if later {
+            assert_eq!(lab.act(click()), Err("FILES_UNKNOWN"));
+        } else {
+            lab.show();
+        }
+        assert!(!offered("accept"));
+        assert!(notes().contains("작업 사본을 찾을 수 없어"), "{}", notes());
+        assert_eq!(lab.act(click()), Err("STALE_RUN"));
+        for id in ["allow_tests_retry", "keep_copy", "discard_copy"] {
+            assert!(offered(id), "{id}");
+        }
+        std::fs::rename(&aside, &copy).unwrap();
+        lab.show();
+        assert!(offered("accept"));
+        assert!(!notes().contains("작업 사본"), "{}", notes());
     }
-    std::fs::remove_file(key).unwrap();
-    lab.show();
-    assert!(offered("accept"));
 }
 
 #[tokio::test]
