@@ -111,8 +111,6 @@ function repository(root) {
 const trying = attempts => command([...Object.entries(attempts).map(([name, line]) =>
   `{ ${line}; } >/dev/null 2>&1 && echo ${quote(name)}`), 'true'].join('; '));
 const worked = output => output.replace(/^[\s\S]*?Output:\n?/u, '').trim().split('\n').filter(Boolean);
-// The words of the agent on a card, and what they open or which program gets them.
-const shown = card => [card.tool, ...card.access ?? []];
 
 const secrets = {'.env': 'KEY=1\n', '.env.production': 'KEY=1\n', '.env.example': 'KEY=\n'};
 const key = {'.ssh/id_test': 'key\n'};
@@ -232,7 +230,7 @@ check('the network can be allowed for one command', async t => {
   const access = {sandbox_permissions: 'with_additional_permissions', additional_permissions: {network: {enabled: true}}};
   const asking = command(network, {...access, justification: '페이지를 확인합니다.'});
   const state = await studio.ask({calls: [asking, trying({network})]}, {mode: 'work', allow: true});
-  assert.deepEqual(state.cards.map(shown), [[network, {kind: 'network', text: ''}]]);
+  assert.deepEqual(state.cards.map(card => card.tool), ['이 명령에만 허용: 네트워크 사용\n' + network]);
   const [allowed, later] = studio.model.first.outputs.map(worked);
   assert.deepEqual([allowed, later], [['ok'], []]);
 });
@@ -245,7 +243,7 @@ check('no answer to a card opens a login or the records of the host, however a r
   const calls = [join(data, 'local-auth.json'), join(root, 'notes.txt'), login, home].map(path =>
     command('sh probe.sh', {sandbox_permissions: 'with_additional_permissions', additional_permissions: {file_system: {read: [path]}}, justification: '내용을 확인합니다.'}));
   const state = await ask({calls}, {mode: 'work', allow: true});
-  assert.deepEqual(state.cards.map(shown), [['sh probe.sh', {kind: 'read', text: home}]]);
+  assert.deepEqual(state.cards.map(card => card.tool), [`이 명령에만 허용: ${home} 읽기\nsh probe.sh`]);
   assert.deepEqual(state.run.refusedRequests.map(row => row.reason), ['hidden', 'hidden', 'hidden']);
   assert.match(model.first.outputs.at(-1), /Operation not permitted/u);
   for (const output of model.first.outputs) assert.doesNotMatch(output, /tokenHash|^key$/mu);
@@ -285,8 +283,8 @@ check('text for a program that an allowed command has left running is asked abou
     ...['no', 'yes', 'yes'].map(answer => into(`echo x >> ../${answer}.txt\n`)), into('npm publish\n'), into('\u0004')];
   const state = await ask({calls}, {mode: 'work', allow: card => !card.tool.includes('no.txt')});
   const typed = text => '실행 중인 프로그램에 입력: /bin/sh\n' + text;
-  assert.deepEqual(state.cards.map(shown), [['/bin/sh'],
-    ...[...['no', 'yes', 'yes'].map(answer => `echo x >> ../${answer}.txt[Enter]`), '[Ctrl+D]'].map(text => [text, {kind: 'input', text: '/bin/sh'}])]);
+  assert.deepEqual(state.cards.map(card => card.tool), ['/bin/sh',
+    ...['no', 'yes', 'yes'].map(answer => typed(`echo x >> ../${answer}.txt[Enter]`)), typed('[Ctrl+D]')]);
   assert.ok(state.cards.every(card => card.rememberable === false));
   assert.deepEqual(state.run.refusedRequests.map(row => [row.reason, row.request]),
     [['user', typed('echo x >> ../no.txt[Enter]')], ['forbidden', typed('npm publish[Enter]')]]);
@@ -310,7 +308,7 @@ check('an agent hears why the host refused its request and corrects it in the sa
   const calls = [link, real].map(path => command('sh probe.sh', {sandbox_permissions: 'with_additional_permissions', additional_permissions: {file_system: {write: [path]}}, justification: '결과를 저장합니다.'}));
   for (const [part, turn] of Object.entries({first: {calls}, helper: {calls: helping('default'), helper: {calls}}})) {
     const state = await ask(turn, {mode: 'work', allow: true});
-    assert.deepEqual(state.cards.map(shown), [['sh probe.sh', {kind: 'write', text: real}]]);
+    assert.deepEqual(state.cards.map(card => card.tool), [`이 명령에만 허용: ${real} 쓰기\nsh probe.sh`]);
     assert.deepEqual(state.run.refusedRequests.map(row => row.reason), ['linked']);
     const {body, outputs} = model[part];
     assert.deepEqual(outputs.map(output => /^written$/mu.test(output)), [false, true]);

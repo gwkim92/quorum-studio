@@ -196,7 +196,7 @@ async fn an_answer_on_the_second_card_holds_for_the_places_on_that_card() {
         desk.unanswered(&place).await;
         let swap = || desk.exchange("plans", &target);
         let card = desk.gate.test_offer(swap).await.unwrap();
-        assert_eq!(card["access"], json!([{"kind":"write","text":place}]));
+        assert!(card["tool"].as_str().unwrap().contains("plans/deep 쓰기"));
         assert!(told(&desk).contains("그사이 바뀌었거나"));
         assert_eq!(desk.silent(&project, Some(&place)).await, "decline");
         desk.restore("plans");
@@ -254,15 +254,12 @@ async fn an_unchanged_request_needs_one_card_in_every_attempt() {
     for place in places {
         let (heard, card) = desk.answered(&project, Some(&place), false, || {}).await;
         assert_eq!(heard, "accept", "{place:?}");
-        let named = json!([{"kind":"write","text":place}]);
-        assert_eq!((&card["tool"], &card["access"]), (&json!(COMMAND), &named));
+        let shown = format!("이 명령에만 허용: {} 쓰기\n{COMMAND}", place.display());
+        assert_eq!(card["tool"], shown);
 
         desk.unanswered(&place).await;
         let again = desk.gate.test_offer(|| {}).await.unwrap();
-        assert_eq!(
-            (&again["tool"], &again["access"]),
-            (&json!(COMMAND), &named)
-        );
+        assert_eq!(again["tool"], shown);
         assert_eq!(desk.silent(&project, Some(&place)).await, "accept");
     }
 }

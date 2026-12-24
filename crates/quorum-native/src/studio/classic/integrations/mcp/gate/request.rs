@@ -1,7 +1,7 @@
 //! A request in words. What it opens and which program gets its text are words
-//! of the host, all others can come from an agent. A card shows the two in
-//! different places. Where one text has to do, the host stands in front, and no
-//! line of the agent can pass for one of its own.
+//! of the host, all others can come from an agent. A card names the two apart.
+//! Where one text has to do, the host stands in front, and no line of the
+//! agent can pass for one of its own.
 use super::INPUT;
 use crate::studio::classic::{
     integrations::{spelled_out, unseen},

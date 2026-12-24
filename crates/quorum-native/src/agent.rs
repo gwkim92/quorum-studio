@@ -3092,11 +3092,11 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
     async fn codex_command_card_shows_the_inner_command_and_never_accepts_a_rule() {
         let command = "npm install lodash";
         let network = json!({"network":{"enabled":true},"fileSystem":null});
-        let named = json!([{"kind":"network","text":""}]);
-        for (extra, access, allow, decision) in [
-            (Value::Null, Value::Null, true, "accept"),
-            (Value::Null, Value::Null, false, "decline"),
-            (network, named, true, "accept"),
+        let with_network = format!("이 명령에만 허용: 네트워크 사용\n{command}");
+        for (extra, shown, allow, decision) in [
+            (Value::Null, command, true, "accept"),
+            (Value::Null, command, false, "decline"),
+            (network, with_network.as_str(), true, "accept"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
@@ -3115,7 +3115,7 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
                 gate.test_answer(&card, allow, false).unwrap();
                 card
             });
-            assert_eq!((&card["tool"], &card["access"]), (&json!(command), &access));
+            assert_eq!(card["tool"], shown);
             assert_eq!(answer.as_deref(), Ok("reported"));
             let reply = requests.iter().find(|r| r["id"] == 90).unwrap();
             assert_eq!(reply["result"], json!({"decision":decision}));

@@ -731,11 +731,11 @@ test('no card opens the records of the host, a login or a secret file for one co
   const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
   const cards=[];
   const state=await follow(api,path,runId,async card=>{
-    cards.push([card.tool,card.access,card.rememberable]);
+    cards.push([card.tool,card.rememberable]);
     await post(api,path+'/mcp-permission',{id:card.id,allow:true});
   });
   assert.equal(state.run.status,'done',state.run.error);
-  assert.deepEqual(cards,[['npm run build',[{kind:'write',text:root+'/.git'}],false]]);
+  assert.deepEqual(cards,[[`이 명령에만 허용: ${root}/.git 쓰기\nnpm run build`,false]]);
   assert.deepEqual([...new Set(state.run.refusedRequests.map(row=>row.reason))],['hidden']);
   // The record keeps the name in the request and does not tell where it leads.
   const named=state.run.refusedRequests.map(row=>row.request);

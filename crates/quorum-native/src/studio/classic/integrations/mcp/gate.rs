@@ -959,9 +959,10 @@ impl Gate {
         let id = uuid();
         let mut card = json!({"id":id,"agent":key.agent,"taskId":task,"server":ask.server,
             "kind":if ask.kind == Kind::GitHub { "shell" } else { ask.kind.name() },
-            "tool":key.request.words,"rememberable":ask.once.is_none(),"expiresAt":after(self.limit)});
+            "tool":key.request.in_one(),"rememberable":ask.once.is_none(),"expiresAt":after(self.limit)});
         if let Some(access) = key.request.card_access() {
             card["access"] = access;
+            card["command"] = json!(key.request.words);
         }
         if let Some(once) = &ask.once {
             once.describe(&mut card);
