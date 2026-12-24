@@ -14,21 +14,19 @@ pub(crate) struct Unsaved {
 
 pub(crate) struct History {
     dir: PathBuf,
-    options: Vec<String>,
+    git: Checkout,
 }
 
 impl History {
     /// Fails for a folder that is no repository of its own.
     pub(crate) async fn open(project: &Path) -> Result<Self> {
         let git = checkout(project).await.map_err(|entry| entry.reason)?;
-        Ok(Self {
-            dir: project.to_owned(),
-            options: git.options,
-        })
+        let dir = project.to_owned();
+        git.own.then_some(Self { dir, git }).ok_or(CONFLICT)
     }
 
     async fn ask(&self, args: &[&str]) -> Result<String> {
-        git_text(&self.dir, &self.options, args).await
+        git_text(&self.dir, &self.git.options, args).await
     }
 
     pub(crate) async fn unsaved(&self) -> Result<Unsaved> {
@@ -86,7 +84,7 @@ impl History {
             args.push(object(to)?);
         }
         args.extend(["--", path]);
-        let (out, _) = git_out(&self.dir, &self.options, &args, HUNKS).await?;
+        let (out, _) = git_out(&self.dir, &self.git.options, &args, HUNKS).await?;
         let text = String::from_utf8_lossy(&out);
         if text.is_empty() {
             // Git is just as silent about a file that it does not have, such as

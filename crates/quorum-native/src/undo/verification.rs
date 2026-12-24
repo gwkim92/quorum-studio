@@ -7,6 +7,7 @@ use crate::{
     studio::classic::{devtools, project_read},
 };
 use std::path::PathBuf;
+mod apart;
 mod history;
 #[cfg(test)]
 pub(crate) mod inner;
@@ -216,7 +217,8 @@ struct Scan {
 struct Listing {
     clean: Vec<(String, Entry)>,
     open: BTreeSet<String>,
-    folders: Vec<String>,
+    // Where a repository of its own stands or belongs.
+    folders: BTreeSet<String>,
     left_out: Vec<String>,
     // None when Git does not list the folder.
     git: Option<Checkout>,
@@ -236,12 +238,14 @@ impl Scan {
             Kind::Copy => return Ok(Vec::new()),
             Kind::Plain => plain_files(&dir, !nested).await,
             Kind::Repository => match repository_files(&dir).await {
-                // Its settings or its state keep Git from listing it. Then all
-                // files count, also ignored and generated ones. A commit alone
-                // would hide edits. After such a switch they all look changed,
-                // so a busy machine gets a second chance first.
-                Err(e) if nested && (self.again || !busy(e.reason)) => {
-                    plain_files(&dir, false).await
+                // Its state keeps Git from listing it. Then all files count,
+                // also ignored and generated ones. A commit alone would hide
+                // edits. After such a switch they all look changed, so a busy
+                // machine gets a second chance first.
+                Err(e) if nested && self.again || !busy(e.reason) => {
+                    let files = plain_files(&dir, false).await;
+                    // Of the project itself the first reason tells more.
+                    files.map_err(|path| if nested { path } else { e })
                 }
                 listing => listing,
             },
@@ -368,12 +372,30 @@ async fn repository_files(dir: &Path) -> Read<Listing> {
     let fail = |e| unreadable(".git", e);
     let git = checkout(dir).await?;
     let raw = git_text(dir, &git.options, FILES).await.map_err(fail)?;
-    let mut listing = parse(&raw).ok_or_else(|| fail(CONFLICT))?;
+    let listing = parse(&raw).ok_or_else(|| fail(CONFLICT))?;
+    let place = dir.to_owned();
+    let mut listing = project_read(move || Ok(only_folders(&place, listing)))
+        .await
+        .map_err(fail)?;
     if listing.open.len() > LIMIT {
         return Err(unreadable(&largest_folder(&listing.open), TOO_LARGE));
     }
     listing.git = Some(git);
     Ok(listing)
+}
+
+// The index names an inner repository where it belongs. Anything else that
+// stands there counts as what it is.
+fn only_folders(root: &Path, mut listing: Listing) -> Listing {
+    let is_folder = |path: &String| {
+        parent_no_links(root, path)
+            .is_ok_and(|(dir, name)| openat(&dir, name, directory_flags(), Mode::empty()).is_ok())
+    };
+    let (folders, others): (BTreeSet<_>, _) = listing.folders.into_iter().partition(is_folder);
+    listing.open.retain(|path| !folders.contains(path));
+    listing.open.extend::<BTreeSet<_>>(others);
+    listing.folders = folders;
+    listing
 }
 
 fn largest_folder(files: &BTreeSet<String>) -> String {
@@ -389,8 +411,12 @@ fn largest_folder(files: &BTreeSet<String>) -> String {
 struct Checkout {
     // The directory that all worktrees of the repository share.
     repository: PathBuf,
-    // Switch off the filters of this repository.
+    // Keep Git from following a setting of it.
     options: Vec<String>,
+    // Its commits are the ones of this folder.
+    own: bool,
+    // Stands in for the directory of the repository.
+    _apart: Option<tempfile::TempDir>,
 }
 
 async fn checkout(dir: &Path) -> Read<Checkout> {
@@ -399,6 +425,17 @@ async fn checkout(dir: &Path) -> Read<Checkout> {
     if program.canonicalize().map_or(true, |p| p.starts_with(dir)) {
         return Err(fail("PERMISSION_REQUIRED"));
     }
+    match with_settings(dir).await {
+        Err(error) if !busy(error.reason) => match apart::checkout(dir).await {
+            Err(reason) if !busy(reason) => Err(error),
+            found => found.map_err(fail),
+        },
+        found => found,
+    }
+}
+
+async fn with_settings(dir: &Path) -> Read<Checkout> {
+    let fail = |e| unreadable(".git", e);
     let place = [
         "rev-parse",
         "--path-format=absolute",
@@ -430,6 +467,8 @@ async fn checkout(dir: &Path) -> Read<Checkout> {
     Ok(Checkout {
         repository: repository.into(),
         options: without_filters(&keys).ok_or(fail(UNSAFE))?,
+        own: true,
+        _apart: None,
     })
 }
 
@@ -504,7 +543,7 @@ fn parse(raw: &str) -> Option<Listing> {
         let (status, row) = row.split_at_checked(2)?;
         if status == "? " {
             match row.strip_suffix('/') {
-                Some(folder) => listing.folders.push(folder.to_owned()),
+                Some(folder) => drop(listing.folders.insert(folder.to_owned())),
                 None => drop(listing.open.insert(row.to_owned())),
             }
         } else {
@@ -512,9 +551,9 @@ fn parse(raw: &str) -> Option<Listing> {
             let mut fields = info.split(' ');
             let (mode, id) = (fields.next()?, fields.next()?);
             match (status, mode) {
+                // Neither a flag nor a conflict tells what is inside.
+                (_, "160000") => drop(listing.folders.insert(path.to_owned())),
                 ("R ", _) => drop(missing.insert(path)),
-                (_, "160000") if status == "H " => listing.folders.push(path.to_owned()),
-                (_, "160000") => {}
                 ("H ", "100644" | "100755") => listing.clean.push((
                     path.to_owned(),
                     Entry::File {
@@ -530,9 +569,6 @@ fn parse(raw: &str) -> Option<Listing> {
         .clean
         .retain(|(path, _)| !missing.contains(path.as_str()) && !listing.open.contains(path));
     listing.open.retain(|path| !missing.contains(path.as_str()));
-    listing
-        .folders
-        .retain(|path| !missing.contains(path.as_str()));
     Some(listing)
 }
 
@@ -741,9 +777,8 @@ fn walk(
             continue;
         }
         if name == ".git" {
-            listing
-                .folders
-                .push(prefix.trim_end_matches('/').to_owned());
+            let folder = prefix.trim_end_matches('/').to_owned();
+            listing.folders.insert(folder);
             return Ok(());
         }
         *remaining = remaining.checked_sub(1).ok_or_else(|| fail(TOO_LARGE))?;
@@ -892,24 +927,94 @@ mod tests {
         }
     }
 
+    // Two branches want different commits of the inner repository.
+    fn conflict_about(root: &Path, name: &str) {
+        let inner = root.join(name);
+        for branch in ["one", "two"] {
+            fs::write(inner.join(branch), branch).unwrap();
+            save(&inner);
+            run(root, &["checkout", "-q", "-b", branch]);
+            save(root);
+            run(root, &["checkout", "-q", "--detach", "HEAD~1"]);
+            run(&inner, &["checkout", "-q", "--detach", "HEAD~1"]);
+        }
+        run(root, &["checkout", "-q", "one"]);
+        let merge = std::process::Command::new(crate::tools::locate("git").unwrap())
+            .current_dir(root)
+            .args(["merge", "-q", "two"])
+            .output()
+            .unwrap();
+        assert!(!merge.status.success());
+    }
+
+    // Git marks the entry of an inner repository like the one of a file.
     #[tokio::test]
     async fn edits_inside_a_nested_repository_are_named() {
-        let (_tmp, root) = shop();
-        run(&root, &["submodule", "add", "-q", "../lib", "libs/common"]);
-        run(&root, &["clone", "-q", "../lib", "vendor"]);
-        save(&root);
-        let before = state(&root).await;
-        for (file, text) in [("libs/common/src/cart.js", "a"), ("vendor/new.js", "b")] {
-            fs::write(root.join(file), text).unwrap();
+        let layouts: [(&str, Arrange); 4] = [
+            ("submodule", |_| {}),
+            ("skip-worktree", |root| {
+                run(root, &["update-index", "--skip-worktree", "libs/common"]);
+            }),
+            ("assume-unchanged", |root| {
+                run(root, &["update-index", "--assume-unchanged", "libs/common"]);
+            }),
+            ("conflict", |root| conflict_about(root, "libs/common")),
+        ];
+        for (layout, arrange) in layouts {
+            let (_tmp, root) = shop();
+            run(&root, &["submodule", "add", "-q", "../lib", "libs/common"]);
+            save(&root);
+            arrange(&root);
+            run(&root, &["clone", "-q", "../lib", "vendor"]);
+            let before = state(&root).await;
+            for (file, text) in [("libs/common/src/cart.js", "a"), ("vendor/new.js", "b")] {
+                fs::write(root.join(file), text).unwrap();
+            }
+            let edited = state(&root).await;
+            assert_eq!(
+                edited.changed_since(&before),
+                ["libs/common/src/cart.js", "vendor/new.js"],
+                "{layout}"
+            );
+            // Committing there keeps every file as it was.
+            for inner in ["vendor", "libs/common"] {
+                save(&root.join(inner));
+            }
+            assert_eq!(state(&root).await.revision(), edited.revision(), "{layout}");
         }
-        let edited = state(&root).await;
-        assert_eq!(
-            edited.changed_since(&before),
-            ["libs/common/src/cart.js", "vendor/new.js"]
-        );
-        // Committing there keeps every file as it was.
-        save(&root.join("vendor"));
-        assert_eq!(state(&root).await.revision(), edited.revision());
+    }
+
+    // The index still names the inner repository, whatever stands there.
+    #[tokio::test]
+    async fn something_else_in_the_place_of_a_nested_repository_is_described() {
+        for flag in [None, Some("--skip-worktree")] {
+            let (_tmp, root) = shop();
+            run(&root, &["submodule", "add", "-q", "../lib", "libs/common"]);
+            save(&root);
+            if let Some(flag) = flag {
+                run(&root, &["update-index", flag, "libs/common"]);
+            }
+            let place = root.join("libs/common");
+            let whole = state(&root).await;
+            fs::remove_dir_all(&place).unwrap();
+            let gone = state(&root).await;
+            assert_eq!(gone.changed_since(&whole), ["libs/common/src/cart.js"]);
+            fs::create_dir(&place).unwrap();
+            assert_eq!(state(&root).await.revision(), gone.revision());
+            fs::remove_dir(&place).unwrap();
+
+            fs::write(&place, "a file").unwrap();
+            let file = state(&root).await;
+            assert_eq!(file.changed_since(&gone), ["libs/common"], "{flag:?}");
+            fs::remove_file(&place).unwrap();
+
+            // A link is only its own text, wherever it leads.
+            symlink("../../lib", &place).unwrap();
+            let link = state(&root).await;
+            assert_eq!(link.changed_since(&file), ["libs/common"], "{flag:?}");
+            fs::write(root.join("../lib/src/cart.js"), "elsewhere").unwrap();
+            assert_eq!(state(&root).await.revision(), link.revision());
+        }
     }
 
     #[tokio::test]
@@ -1079,11 +1184,6 @@ mod tests {
     async fn names_what_cannot_be_read() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        fs::create_dir(root.join(".git")).unwrap();
-        let error = SourceState::read(&root).await.unwrap_err();
-        assert_eq!(error.path, ".git");
-        fs::remove_dir(root.join(".git")).unwrap();
-
         // A closed folder is unusual, but nothing in the project can use it.
         let closed = root.join("data");
         fs::create_dir(&closed).unwrap();
@@ -1101,6 +1201,15 @@ mod tests {
         run(&root, &["init", "-q"]);
         let error = SourceState::read(&root).await.unwrap_err();
         assert_eq!((error.path.as_str(), error.reason), ("logs", TOO_LARGE));
+        run(&root, &["config", "core.sshcommand", "touch ran-remote"]);
+        let error = SourceState::read(&root).await.unwrap_err();
+        assert_eq!((error.path.as_str(), error.reason), ("logs", TOO_LARGE));
+        // Ignored files count only where nobody can tell which ones they are.
+        fs::write(root.join(".gitignore"), "logs\n").unwrap();
+        assert!(!state(&root).await.contains("logs/1"));
+        fs::write(root.join(".git/index"), "damaged").unwrap();
+        let error = SourceState::read(&root).await.unwrap_err();
+        assert_eq!(error.path, ".git");
     }
 
     #[tokio::test]
@@ -1114,8 +1223,10 @@ mod tests {
             notices_edits(&root, kind).await;
         }
         assert!(!root.join("ran-filter").exists());
+        // Nobody can switch this one off by its name.
         run(&root, &["config", "filter.a=b.clean", "touch ran-filter"]);
-        assert_eq!(SourceState::read(&root).await.unwrap_err().path, ".git");
+        fs::write(root.join(".gitattributes"), "*.js filter=a=b\n").unwrap();
+        notices_edits(&root, "equals sign").await;
         assert!(!root.join("ran-filter").exists());
     }
 
@@ -1133,20 +1244,131 @@ mod tests {
         ("merge.ours.driver", "touch ran-remote"),
     ];
 
+    // Git never sees the setting. Everything else stays as it was.
     #[tokio::test]
-    async fn names_a_setting_that_reaches_for_another_place() {
+    async fn a_setting_that_reaches_for_another_place_is_not_followed() {
         for (key, value) in REACHING {
             let (_tmp, root) = shop();
+            fs::write(root.join(".gitignore"), "logs\n").unwrap();
+            fs::write(root.join("logs"), "one").unwrap();
+            run(&root, &["add", "-f", "logs"]);
+            save(&root);
+            let before = state(&root).await;
             run(&root, &["config", key, value]);
-            fs::write(root.join("src/cart.js"), "edited").unwrap();
-            let error = SourceState::read(&root).await.unwrap_err();
-            assert_eq!(error.reason, UNSAFE, "{key}");
-            assert_eq!(error.path, format!(".git/config: {key}"));
+            assert!(with_settings(&root).await.is_err(), "{key}");
+            fs::create_dir(root.join("docs")).unwrap();
+            fs::write(root.join("docs/logs"), "ignored").unwrap();
+            assert_eq!(state(&root).await.revision(), before.revision(), "{key}");
+            fs::write(root.join("logs"), "two").unwrap();
+            fs::write(root.join("src/new.js"), "new").unwrap();
+            let after = state(&root).await;
+            assert_eq!(after.changed_since(&before), ["logs", "src/new.js"]);
+            notices_edits(&root, key).await;
+            assert!(!root.join("ran-remote").exists(), "{key}");
+
+            let history = History::open(&root).await.unwrap();
+            let start = history.unsaved().await.unwrap();
+            assert_eq!(
+                start.files.iter().collect::<Vec<_>>(),
+                ["logs", "src/cart.js", "src/new.js"],
+                "{key}"
+            );
+            let head = start.head.unwrap();
+            let hunks = history.hunks(&head, None, "src/cart.js").await.unwrap();
+            assert!(hunks.unwrap().starts_with("@@ -1 +1 @@\n-shop\n"));
             assert!(!root.join("ran-remote").exists(), "{key}");
         }
+    }
+
+    #[tokio::test]
+    async fn describes_a_project_that_git_may_not_open_as_it_is() {
+        const SSH: &[&str] = &["config", "core.sshcommand", "touch ran-remote"];
+        let layouts: [(&str, Arrange); 11] = [
+            ("work tree elsewhere", |root| {
+                run(root, &["config", "core.worktree", "../../lib"]);
+            }),
+            ("extension of a later version", |root| {
+                run(root, &["config", "core.repositoryformatversion", "1"]);
+                run(root, &["config", "extensions.later", "true"]);
+            }),
+            ("sparse checkout", |root| {
+                run(root, &["sparse-checkout", "set", "src"]);
+            }),
+            ("sparse list", |root| {
+                run(root, &["sparse-checkout", "set", "--sparse-index", "src"]);
+            }),
+            ("list in two parts", |root| {
+                run(root, &["update-index", "--split-index"]);
+                run(root, SSH);
+            }),
+            ("directory elsewhere", |root| {
+                run(root, &["init", "-q", "--separate-git-dir", "../away"]);
+            }),
+            (".git as a link", |root| {
+                fs::rename(root.join(".git"), root.join("../moved")).unwrap();
+                symlink("../moved", root.join(".git")).unwrap();
+            }),
+            ("empty .git folder", |root| {
+                fs::remove_dir_all(root.join(".git")).unwrap();
+                fs::create_dir(root.join(".git")).unwrap();
+            }),
+            ("no commit yet", |root| {
+                fs::remove_dir_all(root.join(".git")).unwrap();
+                run(root, &["init", "-q"]);
+                run(root, SSH);
+            }),
+            ("other names", |root| {
+                fs::remove_dir_all(root.join(".git")).unwrap();
+                run(root, &["init", "-q", "--object-format=sha256"]);
+                save(root);
+                run(root, SSH);
+            }),
+            ("damaged list", |root| {
+                fs::write(root.join(".git/index"), "damaged").unwrap();
+            }),
+        ];
+        for (layout, arrange) in layouts {
+            let (_tmp, root) = shop();
+            for folder in ["docs", "logs"] {
+                fs::create_dir(root.join(folder)).unwrap();
+                fs::write(root.join(folder).join("one.md"), "one").unwrap();
+            }
+            fs::write(root.join(".gitignore"), "logs\n").unwrap();
+            save(&root);
+            arrange(&root);
+            notices_edits(&root, layout).await;
+            let before = state(&root).await;
+            fs::write(root.join("new.js"), "new").unwrap();
+            fs::write(root.join("logs/one.md"), "two").unwrap();
+            let edited: &[&str] = match layout {
+                "damaged list" => &["logs/one.md", "new.js"],
+                _ => &["new.js"],
+            };
+            let after = state(&root).await;
+            assert_eq!(after.changed_since(&before), edited, "{layout}");
+            assert_eq!(
+                before.contains("docs/one.md"),
+                !layout.starts_with("sparse")
+            );
+            assert!(!root.join("ran-remote").exists(), "{layout}");
+        }
+
+        // A worktree has the settings of its repository.
         let (_tmp, root) = shop();
-        run(&root, &["config", "core.worktree", "../../lib"]);
-        assert_eq!(SourceState::read(&root).await.unwrap_err().path, ".git");
+        run(&root, &["worktree", "add", "-q", "../copy", "-b", "copy"]);
+        run(&root, SSH);
+        let copy = root.join("../copy").canonicalize().unwrap();
+        notices_edits(&copy, "worktree").await;
+        let start = History::open(&copy).await.unwrap().unsaved().await;
+        assert_eq!(
+            start.unwrap().files,
+            BTreeSet::from(["src/cart.js".to_owned()])
+        );
+        run(&root, &["worktree", "add", "-q", "inner", "-b", "inner"]);
+        let before = state(&root).await;
+        fs::write(root.join("inner/src/cart.js"), "someone else").unwrap();
+        assert_eq!(state(&root).await.revision(), before.revision());
+        assert!(!root.join("ran-remote").exists());
     }
 
     #[tokio::test]
@@ -1299,7 +1521,13 @@ mod tests {
         let (_other_tmp, other) = shop();
         fs::remove_dir_all(other.join(".git")).unwrap();
         fs::copy(copy.join(".git"), other.join(".git")).unwrap();
-        assert_eq!(SourceState::read(&other).await.unwrap_err().path, ".git");
+        fs::write(root.join(".git/info/exclude"), "*\n").unwrap();
+        notices_edits(&other, "forged link").await;
+        let before = state(&other).await;
+        fs::write(other.join("new.js"), "new").unwrap();
+        assert_eq!(state(&other).await.changed_since(&before), ["new.js"]);
+        // Nobody compares it with the commits of somebody else.
+        assert!(History::open(&other).await.is_err());
     }
 
     #[tokio::test]
