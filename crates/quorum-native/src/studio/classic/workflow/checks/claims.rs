@@ -2,6 +2,7 @@
 //! run for a test that was open before its first edit, or pass over one that
 //! the run broke. It is asked once. Then the measurement of the host counts. A
 //! finding always stays.
+use super::changes::{Edits, governs_checks};
 use super::receipts::ProofView;
 use super::tally::list;
 use super::verdict::{Basis, Check, Review};
@@ -84,12 +85,22 @@ pub(super) fn about_unnamed_results(report: &Review, proofs: &ProofView) -> Vec<
 }
 
 /// Only a failure that the host can explain is overruled, not a check that the
-/// reviewer calls unfinished. Returns the words of the reviewer.
-pub(super) fn overrule(report: &mut Review, claims: &[Claim]) -> Vec<String> {
+/// reviewer calls unfinished. Returns the words of the reviewer. If they are
+/// about something else, or if it still wants a change after it was asked, it
+/// has found a defect.
+pub(super) fn overrule(report: &mut Review, claims: &[Claim], run: &Value) -> Vec<String> {
     let mut said = Vec::new();
+    let insists = report.verdict == "FIX" && report.findings.is_empty();
     for claim in claims {
         let failed = |check: &&mut Check| check.id == claim.check && check.status == "failed";
-        if let Some(check) = report.checks.iter_mut().find(failed) {
+        let Some(check) = report.checks.iter_mut().find(failed) else {
+            continue;
+        };
+        if insists || names_another_place(&check.evidence, run) {
+            check.basis = Some(Basis::Inspection);
+            check.recheck_command.clear();
+            check.verification_id.clear();
+        } else {
             check.status = "passed".into();
             check.basis = Some(Basis::Command);
             check.verification_id.clone_from(&claim.receipt);
@@ -101,4 +112,53 @@ pub(super) fn overrule(report: &mut Review, claims: &[Claim]) -> Vec<String> {
         report.verdict = "PASS".into();
     }
     said
+}
+
+/// Whether a text is about a line of code or a file of the run, and not only
+/// about the tests.
+fn names_another_place(text: &str, run: &Value) -> bool {
+    let name = |path: &str| {
+        path.rsplit('/')
+            .next()
+            .is_some_and(|name| text.contains(name))
+    };
+    let edited = Edits::of(run).files;
+    let mut edited = edited.keys().filter(|path| !governs_checks(path));
+    // For example src/cart.js:3
+    let mut words = text.split(|c: char| !c.is_alphanumeric() && !"_-./@:".contains(c));
+    edited.any(|path| name(path))
+        || words.any(|word| {
+            let Some((path, line)) = word.trim_end_matches(['.', ':']).rsplit_once(':') else {
+                return false;
+            };
+            let kind = path.rsplit_once('.').map_or("", |(_, kind)| kind);
+            line.starts_with(|c: char| c.is_ascii_digit())
+                && kind.starts_with(|c: char| c.is_ascii_alphabetic())
+                && !governs_checks(path)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_text_about_the_tests_names_no_other_place() {
+        let edits =
+            json!([{"path":"src/cart.js","status":"M"},{"path":"src/cart.test.js","status":"M"}]);
+        let run = json!({"write":true,"recordsEdits":true,
+            "steps":[{"role":"work","write":true,"editedFiles":edits}]});
+        for (text, other) in [
+            ("오래된 실패 테스트가 실패합니다.", false),
+            ("npm test: 1개 실패 (cart.test.js:12)", false),
+            ("test/fee.js:3:12에서 실패했습니다.", false),
+            ("12:30에 1.5초 걸렸습니다: 3", false),
+            ("cart.js의 합계가 틀립니다.", true),
+            ("위치: src/fee.js:3에서 할인합니다.", true),
+            ("배송비.rs:3:12", true),
+        ] {
+            assert_eq!(names_another_place(text, &run), other, "{text}");
+        }
+    }
 }

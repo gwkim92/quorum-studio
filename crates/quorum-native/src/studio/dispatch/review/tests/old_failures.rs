@@ -202,20 +202,45 @@ async fn a_reviewer_is_asked_once_about_a_failure_from_before_the_run() {
     };
     scene.measure().await.unwrap();
     scene.write("two");
-    let blames = async |r: &Reviewer<'_>| {
-        r.runs(CHECK).await;
-        report("FIX", "failed", "command", "")
-    };
-    let first = scene.reported(blames).await;
-    assert!(first.goes_on && !first.passed(), "{}", first.step);
-    let question = first.step["reportQuestion"]["problems"].to_string();
-    assert!(question.contains("오래된 실패"), "{question}");
-    // Then the measurement counts, and the user reads what the reviewer said.
-    let second = scene.reported(blames).await;
-    assert!(second.passed(), "{}", second.step);
-    let proof = scene.proof();
-    assert_eq!(proof["status"], "verified");
-    assert!(notes(&proof).contains("cart.js:1"), "{proof}");
+    let old = "오래된 실패 테스트가 cart.test.mjs:2에서 실패합니다.";
+    let defect = "src/fee.js:3에서 배송비에도 할인이 적용됩니다.";
+    let edited = "cart.js의 합계가 틀립니다.";
+    for (verdict, evidence, stays) in [
+        ("BLOCKED", old, false),
+        ("BLOCKED", defect, true),
+        ("BLOCKED", edited, true),
+        // It was asked, and it still wants a change.
+        ("FIX", old, true),
+        ("FIX", defect, true),
+    ] {
+        let blames = async |r: &Reviewer<'_>| {
+            r.runs(CHECK).await;
+            let mut report = report(verdict, "failed", "command", "");
+            report["checks"][0]["evidence"] = json!(evidence);
+            report
+        };
+        let first = scene.reported(blames).await;
+        assert!(first.goes_on && !first.passed(), "{}", first.step);
+        let question = first.step["reportQuestion"]["problems"].to_string();
+        assert!(question.contains("오래된 실패"), "{question}");
+        let second = scene.reported(blames).await;
+        let proof = scene.proof();
+        if stays {
+            assert!(!second.passed(), "{verdict} {evidence} {}", second.step);
+            assert_eq!(proof["status"], "failed");
+            assert_eq!(proof["cause"], "defect", "{proof}");
+            assert_eq!(proof["open"][0]["evidence"], evidence);
+        } else {
+            // The measurement counts, and the user reads what the reviewer said.
+            assert!(second.passed(), "{}", second.step);
+            assert_eq!(proof["status"], "verified");
+            assert!(notes(&proof).contains(old), "{proof}");
+        }
+        scene.change(|room| {
+            let step = room["nativeRun"]["steps"][1].as_object_mut().unwrap();
+            step.shift_remove("reportQuestion");
+        });
+    }
 }
 
 // The tests of this project never ran with its own command.
