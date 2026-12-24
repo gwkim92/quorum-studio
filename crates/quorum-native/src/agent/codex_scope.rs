@@ -83,6 +83,15 @@ impl Scope {
             must_not_ask: false,
             note: None,
         };
+        if full {
+            // Nobody asks about text that is typed into a running program, so
+            // no program of the turn takes any.
+            for name in ["unified_exec", "unified_exec_tty"] {
+                scope
+                    .config
+                    .insert(format!("features.{name}"), json!(false));
+            }
+        }
         if write && (options.workspace_only || !full && shared) {
             scope.policy = Some(scope.plain_policy());
         }
@@ -156,6 +165,15 @@ impl Scope {
         self.config.remove("permissions");
         self.config.remove(FINER);
         self.policy = Some(self.plain_policy());
+    }
+
+    /// Keep every command in the folders of the turn, whatever it asks for.
+    pub(super) fn limit(&mut self) {
+        self.sandbox = "workspace-write";
+        let mut policy = self.plain_policy();
+        policy["networkAccess"] = json!(true);
+        self.policy = Some(policy);
+        self.must_not_ask = true;
     }
 
     fn hides_with(&self, reply: &Value) -> bool {
@@ -337,7 +355,7 @@ impl Link {
         self.tell("비밀 파일을 숨기지 못함", SHOWS_SECRETS);
     }
 
-    fn tell(&self, label: &str, detail: &str) {
+    pub(super) fn tell(&self, label: &str, detail: &str) {
         if let Some(gate) = &self.options.gate {
             gate.trace("failed", label, detail);
         }

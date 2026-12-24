@@ -3,6 +3,7 @@
 mod agent;
 mod gh_guard;
 mod left;
+mod removal;
 mod words;
 use crate::{
     Result,
@@ -18,6 +19,7 @@ pub(crate) use agent::{
 };
 pub(crate) use left::{RoomPrograms, settle};
 use quorum_process::child;
+pub(crate) use removal::{Removal, mentions_removal, removal};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,

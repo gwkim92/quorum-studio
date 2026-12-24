@@ -18,6 +18,7 @@ mod undone;
 #[cfg(test)]
 mod undone_tests;
 mod usage;
+mod watched;
 use crate::{
     Result,
     studio::classic::integrations::{Judged, Refusal, Verdict, typed_request},
@@ -280,6 +281,8 @@ struct Link {
     // The reasons that Codex threads have heard in this turn.
     told: Vec<(String, String)>,
     notices: failure::Notices,
+    // Codex has full access and asks the host about each command.
+    watches: bool,
     options: Options,
 }
 enum CommandReply {
@@ -375,6 +378,12 @@ impl Link {
             {
                 Some(json!({"id":id,"result":{"action":"accept","content":{},"_meta":null}}))
             }
+            // Files that Codex edits with its own tool are no command.
+            "item/fileChange/requestApproval"
+                if self.watches && self.is_own_thread(&params["threadId"]) =>
+            {
+                Some(json!({"id":id,"result":{"decision":"accept"}}))
+            }
             "session/request_permission" if self.acp && params["sessionId"] == session => {
                 let call = &params["toolCall"];
                 let legacy = call["kind"] == "other"
@@ -433,17 +442,23 @@ impl Link {
         } else {
             Some(json!({"decision":"accept"}))
         };
-        let (Some(gate), Some(accept)) = (self.options.gate.as_ref(), accept) else {
+        let Some(accept) = accept else {
             return Ok(CommandReply::Refused(Refusal::Unavailable, None));
         };
         let Some(command) = activity::command(raw) else {
             return Ok(CommandReply::Refused(Refusal::Unreadable, None));
         };
-        let Verdict { refusal, request } = if input {
-            let program = self.program(p);
-            gate.input(raw, command, access, program).await?
-        } else {
-            gate.command(raw, command, access).await?
+        let Verdict { refusal, request } = match &self.options.gate {
+            _ if self.watches && !input => Verdict {
+                refusal: self.watched(raw, command).await?,
+                request: None,
+            },
+            Some(gate) if input => {
+                let program = self.program(p);
+                gate.input(raw, command, access, program).await?
+            }
+            Some(gate) => gate.command(raw, command, access).await?,
+            None => return Ok(CommandReply::Refused(Refusal::Unavailable, None)),
         };
         if let (None, false, Some(item)) = (refusal, input, item(p)) {
             let command = crate::terminal::unwrap_shell(command);
@@ -943,7 +958,9 @@ impl Link {
                 if write && self.asks_the_user() {
                     params["approvalPolicy"] = json!("on-request");
                 }
-                if params["approvalPolicy"] == "never" && !self.selected.is_empty() {
+                if self.watches {
+                    params["approvalPolicy"] = json!(watched::POLICY);
+                } else if params["approvalPolicy"] == "never" && !self.selected.is_empty() {
                     params["approvalPolicy"] = json!({
                         "granular": {
                             "mcp_elicitations": true,
@@ -956,6 +973,9 @@ impl Link {
                     params["model"] = json!(model);
                 }
                 let (id, reply) = self.codex_start(&params, &mut scope).await?;
+                if self.watches {
+                    self.codex_must_ask(&reply, &mut scope);
+                }
                 usage.model(&reply["model"]);
                 let text = scope
                     .note
@@ -1603,15 +1623,13 @@ async fn execute_once(
             prompt.to_mut().push_str(&notes);
         }
     }
-    if agent == "claude"
-        && write
-        && !options.workspace_only
-        && (options.test_shell || options.full_access)
-    {
+    let full = write && options.full_access;
+    let has_shell = write && !options.workspace_only && (options.test_shell || full);
+    if agent == "claude" && has_shell {
         flags.push("--allowedTools".into());
         flags.extend(TEST_COMMANDS.iter().map(|cmd| format!("Bash({cmd}*)")));
     }
-    if agent == "claude" && !(write && options.full_access) {
+    if agent == "claude" && !full {
         flags.push("--disallowedTools".into());
         flags.extend(sandbox::claude_rules());
     }
@@ -1647,6 +1665,10 @@ async fn execute_once(
         _ => None,
     };
     let mcp = protected.as_ref().map(|(bundle, _)| bundle).or(mcp);
+    let consent = (agent == "claude" && has_shell)
+        .then(|| watched::claude(&options, cwd, mcp, &mut cmd, &mut flags))
+        .transpose()?;
+    let mcp = consent.as_ref().map(|(bundle, _)| bundle).or(mcp);
     let servers = mcp
         .map(|p| p.configure(agent, &mut flags, project))
         .unwrap_or_else(|| json!([]));
@@ -1721,6 +1743,7 @@ async fn execute_once(
         started: HashMap::new(),
         told: vec![],
         notices: Default::default(),
+        watches: agent == "codex" && full,
     };
     let watchdog = link.options.watchdog.clone();
     let gate = link.options.gate.clone();
@@ -1939,6 +1962,7 @@ mod transport_tests {
             selected: vec![],
             servers: json!([]),
             local_scope: None,
+            watches: false,
             has_attachments: false,
             images: vec![],
             registered: "/tmp".into(),

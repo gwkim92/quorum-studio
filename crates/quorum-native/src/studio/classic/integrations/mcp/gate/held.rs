@@ -188,7 +188,12 @@ fn opened(
     match (ask.kind, ask.tool) {
         (Kind::Capability, "testShell") => access.0 || access.1,
         (Kind::Capability, "fullAccess") => access.0,
-        (Kind::Shell, _) => matches!(automatic(s, room, step, ask, access, root), Ok(Some(_))),
+        (Kind::Shell, _) => {
+            matches!(
+                automatic(s, room, step, ask, access, root),
+                Ok(Automatic::Yes(..))
+            )
+        }
         _ => false,
     }
 }

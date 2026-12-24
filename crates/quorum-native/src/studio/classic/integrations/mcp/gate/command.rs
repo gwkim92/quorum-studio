@@ -4,7 +4,8 @@ use super::{Access, Kind, Refusal, Request, input};
 use crate::agent::is_hidden;
 use crate::studio::classic::integrations::spelled_out;
 use crate::terminal::{
-    denied_agent_command, joins_commands, leaves_folder, only_names_secrets, single_command,
+    Removal, denied_agent_command, joins_commands, leaves_folder, only_names_secrets,
+    single_command,
 };
 use serde_json::{Value, json};
 use std::{
@@ -454,6 +455,8 @@ impl RunDir {
 /// reason in its own words.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Once {
+    /// It deletes or moves files, and only the user can tell whether it may.
+    Removes(Removal),
     /// Several commands in one text.
     Joined,
     /// One that has an effect elsewhere or that nobody can read for sure.
@@ -489,6 +492,7 @@ impl Once {
         let reason = match self {
             // The screen says this when it gets no reason.
             Self::Joined => return,
+            Self::Removes(why) => why.code(),
             Self::Local => "local-command",
             Self::Outside => "outside",
             Self::UnknownFolder => "cwd-unknown",

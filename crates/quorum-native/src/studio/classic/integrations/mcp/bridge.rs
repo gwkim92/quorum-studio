@@ -189,7 +189,7 @@ impl<'a> Transport<'a> {
     }
 }
 
-async fn read(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Value> {
+pub(super) async fn read(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Value> {
     let mut buf = Vec::new();
     let n = reader
         .take(LIMIT + 1)

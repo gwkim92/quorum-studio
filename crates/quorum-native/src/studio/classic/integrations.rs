@@ -12,6 +12,7 @@ use super::Call;
 use crate::Result;
 pub(crate) use mcp::{
     bridge::{mediate, relay},
+    consent,
     gate::{
         Gate, Judged, Refusal, ToolAccess, Verdict, ask_anew, earlier_requests, offer_held,
         typed_request, unanswered,

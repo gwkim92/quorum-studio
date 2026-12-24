@@ -1187,7 +1187,8 @@ impl Terminal {
         } else {
             "명령 실행"
         };
-        let allowed = matches!(scope, CommandScope::Full | CommandScope::HostRetry)
+        let full = matches!(scope, CommandScope::Full | CommandScope::HostRetry);
+        let allowed = full && removal(command, Some(project), project).is_none()
             || daemon && known_server(command)
             || !daemon && is_automatic_check(command, project);
         if !allowed && !gate.ask(title, command, true).await? {

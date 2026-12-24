@@ -167,6 +167,11 @@ fn configure_many(
     if agent == "claude" {
         if let Some(index) = flags.iter().position(|s| s == "--mcp-config") {
             flags[index + 1] = json!({"mcpServers":claude}).to_string();
+            // Claude itself calls the server that decides about its commands.
+            let servers: Vec<_> = servers
+                .iter()
+                .filter(|s| s.name != crate::studio::classic::integrations::consent::SERVER)
+                .collect();
             let mut allowed = servers
                 .iter()
                 // The original native client explicitly grants a single

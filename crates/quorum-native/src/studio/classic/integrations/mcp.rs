@@ -9,6 +9,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::Path};
 pub(crate) mod bridge;
+pub(crate) mod consent;
 mod discovery;
 pub(crate) mod gate;
 
