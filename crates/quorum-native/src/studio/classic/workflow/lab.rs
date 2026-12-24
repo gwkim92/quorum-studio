@@ -250,6 +250,14 @@ impl Lab {
         self.run()
     }
 
+    /// The session comes from a backup, as far as its runs are concerned.
+    pub(super) fn bring_back(&self) {
+        self.edit(|room, _| {
+            crate::storage::import_room(room).unwrap();
+            crate::studio::disarm(room).unwrap();
+        });
+    }
+
     /// The host starts again and reads what it had saved.
     pub(super) fn reopen(&self) {
         self.with(|s| {

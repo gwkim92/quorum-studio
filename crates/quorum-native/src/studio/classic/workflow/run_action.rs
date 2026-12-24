@@ -129,6 +129,13 @@ pub(in crate::studio::classic) fn settle_archived(
         entry["outcome"] = open["outcome"].clone();
         return;
     }
+    // A result that was put aside can still be fetched.
+    if !rows(&room["savedTrees"])
+        .iter()
+        .any(|row| row["runId"] == entry["id"])
+    {
+        outcome::settle_advice(room, entry);
+    }
     let mut mine = rows(&room["nativeCheckpoints"])
         .iter()
         .filter(|c| c["batch"] == entry["lineageId"] && c["runId"] == entry["id"])

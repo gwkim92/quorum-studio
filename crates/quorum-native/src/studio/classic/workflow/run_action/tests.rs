@@ -969,6 +969,68 @@ fn an_imported_room_brings_no_run_that_could_go_on() {
 }
 
 #[test]
+fn a_restored_session_does_not_advise_what_nobody_can_do_there() {
+    let told = |code: &str, change: &dyn Fn(&mut Value)| {
+        let lab = Lab::with_finding();
+        lab.edit(|room, _| {
+            room["nativeRun"]["error"] = json!(code);
+            change(room);
+        });
+        let before = lab.view()["run"]["outcome"]["detail"].clone();
+        lab.bring_back();
+        let view = lab.view();
+        let entry = rows(&view["history"]).last().unwrap();
+        assert!(ids(&entry["outcome"]["actions"]).is_empty());
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        (text(&before), text(&entry["outcome"]["detail"]))
+    };
+    let failed = |room: &mut Value| {
+        let steps = &mut room["nativeRun"]["steps"];
+        steps[0]["status"] = json!("failed");
+        steps[1]["status"] = json!("waiting");
+    };
+    for (code, left) in [
+        (
+            "DEPENDENCIES_UNAVAILABLE",
+            "작업 사본에 의존성을 설치하지 못했습니다.",
+        ),
+        ("RUN_FAILED", "작업을 마치지 못했습니다."),
+    ] {
+        let (before, after) = told(code, &failed);
+        assert!(before.ends_with("이어서 진행하세요."), "{before}");
+        assert_eq!(after, left);
+    }
+    // Only the way into the project was left, and its file is still named.
+    let (before, after) = told("WORKTREE_GRANT", &|room| {
+        isolate(room);
+        let run = &mut room["nativeRun"];
+        run["refused"] = json!({"code":"WORKTREE_GRANT","paths":[{"path":"cart.js"}]});
+        run["steps"][1]["status"] = json!("done");
+    });
+    assert!(before.contains("이어서 진행하세요."), "{before}");
+    assert_eq!(
+        after,
+        "처음 요청할 때와 작업 사본 설정이 다릅니다. 해당 파일: cart.js"
+    );
+    let (before, after) = told("REVIEW_BLOCKED", &|room| {
+        room["messages"][1]["nativeFindings"] = Value::Null;
+        room["nativeRun"]["steps"][1]["reviewStop"] = json!("source_unreadable");
+    });
+    assert!(before.ends_with("다시 검토하세요."), "{before}");
+    assert_eq!(after, "프로젝트 파일을 읽지 못해 검토를 마치지 못했습니다.");
+    // The words of an agent stay as they are, and so does advice that needs
+    // no button.
+    let said = "사내 네트워크에 연결한 뒤 이어서 진행하세요.";
+    let (_, after) = told("RUN_FAILED", &|room| {
+        failed(room);
+        room["nativeRun"]["steps"][0]["errorDetail"] = json!(said);
+    });
+    assert_eq!(after, said);
+    let (before, after) = told("TEST_DATABASE_MISSING", &failed);
+    assert_eq!(before, after);
+}
+
+#[test]
 fn an_agent_names_the_buttons_as_the_screen_does() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../public/run-state.js");
     let screen = std::fs::read_to_string(path).unwrap();

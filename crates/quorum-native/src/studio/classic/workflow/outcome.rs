@@ -807,6 +807,30 @@ pub(super) fn drop_undone(back: &Undone, out: &mut Value) -> usize {
     gone
 }
 
+/// Nobody can go on with this result any more, so the host takes its advice
+/// to do so back. The words of an agent stay as they are.
+pub(super) fn settle_advice(room: &Value, entry: &mut Value) {
+    const GOING_ON: [&str; 4] = ["이어서 진행", "다시 반영", "다시 검토", "검토를 다시"];
+    // Only the full record knows why the review stopped.
+    let mut records = rows(&room["history"]).iter();
+    let record = records.find(|record| record["id"] == entry["id"]);
+    let code = entry["outcome"]["code"].as_str().unwrap_or_default();
+    let hint = failures::details(code, record.unwrap_or(entry)).1;
+    let (reason, advice) = hint
+        .rsplit_once(". ")
+        .map_or(("", hint), |(reason, advice)| (reason, advice));
+    if !GOING_ON.iter().any(|words| advice.contains(words)) {
+        return;
+    }
+    let rest = entry["outcome"]["detail"]
+        .as_str()
+        .and_then(|detail| detail.strip_prefix(hint));
+    if let Some(rest) = rest {
+        let end = if reason.is_empty() { "" } else { "." };
+        entry["outcome"]["detail"] = json!(line(&format!("{reason}{end}{rest}"), DETAIL));
+    }
+}
+
 /// The same for the result of an earlier run, as it was put away.
 pub(super) fn settle_files(room: &Value, entry: &mut Value) {
     let back = undone(room, &entry["lineageId"]);
