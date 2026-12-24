@@ -142,20 +142,22 @@ impl Attempt<'_> {
                 }
             }
             Some(Offer::Unrun(unrun)) => unrun,
-            None if reads_only => {
+            None => {
                 let chosen = run["verifyCommand"].as_str();
-                let Some(command) = workflow::known_check(chosen, self.project).await else {
+                let command = workflow::known_check(chosen, self.project).await;
+                if command.is_some() && !reads_only {
                     return Ok(());
-                };
-                Unrun {
-                    command,
-                    hindrance: None,
                 }
+                Unrun::of(command)
             }
-            None => return Ok(()),
         };
         reports.proofs.note_unrun(unrun.clone());
         let Unrun { command, hindrance } = &unrun;
+        if command.is_empty() {
+            let reason = hindrance.as_ref().map_or("", |known| &known.reason);
+            prompt.push_str(&format!("\n{reason} 테스트가 없는 것은 결함이 아닙니다."));
+            return Ok(());
+        }
         if let Some(seen) = now.and_then(|now| workflow::witnessed(run, command, now)) {
             let result = reports.proofs.adopt(&seen)?;
             prompt.push_str(&format!("\n{BY_AGENT} {GIVEN}{result}"));

@@ -76,6 +76,13 @@ impl Hindrance {
             "CLI_START" | "CLI_EXIT" | "WRONG_PROJECT" => {
                 ("tests_unavailable", "검사를 시작하지 못했습니다.".into())
             }
+            NO_SCRIPT => {
+                let (_, script) = script_of(command)?;
+                (
+                    "tests_unavailable",
+                    format!("package.json에 실행할 {script} 스크립트가 없습니다."),
+                )
+            }
             _ => return None,
         };
         Some(Self {
@@ -92,6 +99,15 @@ impl Hindrance {
             cause: "tests_unavailable",
             reason: "코덱이 읽기 전용 셸에서 실행했지만 통과하지 못했습니다.".into(),
             untried: true,
+        }
+    }
+
+    /// The project names no command that runs its tests.
+    pub(super) fn undeclared() -> Self {
+        Self {
+            cause: "tests_unavailable",
+            reason: "프로젝트에 실행할 테스트 명령이 없습니다.".into(),
+            untried: false,
         }
     }
 
@@ -139,6 +155,58 @@ pub(crate) async fn known_check(chosen: Option<&str>, project: &Path) -> Option<
         Some(command) => Some(command.to_owned()),
         None => project_test(project).await,
     }
+}
+
+/// The error of a command whose script is not there. It has not been started,
+/// so nothing has failed.
+pub(crate) const NO_SCRIPT: &str = "NO_SCRIPT";
+
+/// Whether the command only starts a script of package.json that is not there,
+/// or the line that npm writes into every new manifest.
+pub(crate) async fn lacks_script(project: &Path, command: &str) -> bool {
+    let Some((program, name)) = script_of(command) else {
+        return false;
+    };
+    // The others look for a program with that name, too.
+    if program != "npm" && name != "test" {
+        return false;
+    }
+    let (root, name) = (project.to_owned(), name.to_owned());
+    let lacks = super::super::super::project_read(move || {
+        if root.join("package.json").symlink_metadata().is_err() {
+            return Ok(true);
+        }
+        let manifest = rooms::read_entry(&root, "package.json");
+        let manifest = manifest.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        Ok(manifest.is_some_and(|manifest| !is_script(&manifest["scripts"][&name])))
+    });
+    lacks.await.unwrap_or(false)
+}
+
+/// The program and the script that it starts in this folder. An option in front
+/// of the script's own ones can choose another place.
+fn script_of(command: &str) -> Option<(&str, &str)> {
+    let mut words = command.split_whitespace();
+    let program = words.next()?;
+    let runs_scripts = matches!(program, "npm" | "pnpm" | "yarn" | "bun");
+    let name = match words.next().filter(|_| runs_scripts)? {
+        "run" | "run-script" => words.next()?,
+        "test" | "t" | "tst" if program != "bun" => "test",
+        _ => return None,
+    };
+    let options = |word: &str| word.starts_with('-');
+    let other = options(name) || words.take_while(|word| *word != "--").any(options);
+    (!other && name != "env").then_some((program, name))
+}
+
+/// Whether the command starts the tests that the package names.
+pub(super) fn starts_tests(command: &str) -> bool {
+    script_of(command).is_some_and(|(_, name)| name == "test")
+}
+
+fn is_script(script: &Value) -> bool {
+    let text = script.as_str().unwrap_or_default().trim();
+    !text.is_empty() && !text.contains("no test specified")
 }
 
 /// The command that runs the tests of a project, if its own files declare one.
@@ -218,9 +286,7 @@ fn python_test(root: &Path) -> Option<&'static str> {
 
 fn node_test(manifest: &str, has: impl Fn(&str) -> bool) -> Option<&'static str> {
     let manifest: Value = serde_json::from_str(manifest).ok()?;
-    let script = manifest["scripts"]["test"].as_str()?.trim();
-    // npm writes this line into every new manifest.
-    if script.is_empty() || script.contains("no test specified") {
+    if !is_script(&manifest["scripts"]["test"]) {
         return None;
     }
     let named = manifest["packageManager"].as_str().unwrap_or_default();
@@ -259,6 +325,36 @@ fn has_target(text: Option<String>, names: usize) -> bool {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[tokio::test]
+    async fn a_script_is_only_missing_where_the_command_looks_for_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for command in ["npm test", "npm run lint", "yarn test", "bun run test"] {
+            assert!(lacks_script(&root, command).await, "{command}");
+        }
+        let scripts = json!({"scripts":{"test":"node --test","lint":" "}});
+        fs::write(root.join("package.json"), scripts.to_string()).unwrap();
+        for (command, lacks) in [
+            ("npm test", false),
+            ("npm t -- --only", false),
+            ("npm run lint", true),
+            ("npm run lint -- --fix", true),
+            ("npm run check:types", true),
+            // These can find it at another place.
+            ("yarn run lint", false),
+            ("npm run lint -w web", false),
+            ("npm --prefix web run lint", false),
+            ("npm run env", false),
+            ("npm run", false),
+            ("npm ci", false),
+            ("node --test", false),
+        ] {
+            assert_eq!(lacks_script(&root, command).await, lacks, "{command}");
+        }
+        fs::write(root.join("package.json"), "half of a manife").unwrap();
+        assert!(!lacks_script(&root, "npm test").await);
+    }
 
     #[test]
     fn the_files_of_a_project_name_its_test_command() {

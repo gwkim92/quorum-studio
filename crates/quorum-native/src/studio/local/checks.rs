@@ -159,6 +159,11 @@ impl Checks<'_> {
         if let Some(path) = target.command().and_then(review_checksum) {
             return self.file_digest(target, path).await;
         }
+        if let Some(command) = target.command() {
+            if workflow::lacks_script(root, command).await {
+                return Ok(self.not_there(command));
+            }
+        }
         let now = read(root).await;
         let stamp = now.as_ref().ok().map(|now| self.proofs.stamp(target, now));
         if let Some(known) = self.proofs.reused(target, stamp.as_ref(), self.project) {
@@ -168,6 +173,14 @@ impl Checks<'_> {
             return Ok(known);
         }
         self.execute(target, now).await
+    }
+
+    // Nothing ran, so nothing failed and nothing is proven.
+    fn not_there(&self, command: &str) -> Value {
+        let hindrance = workflow::Hindrance::of(command, workflow::NO_SCRIPT, 0);
+        let reason = hindrance.map(|known| known.reason).unwrap_or_default();
+        json!({"command":command,"ok":false,"exitCode":null,"status":"not_run",
+            "message":format!("{reason} 그래서 실행하지 않았습니다. 테스트가 없는 것은 결함이 아닙니다. 코드로 확인할 수 있는 항목은 직접 읽고 inspection으로 판정하세요.")})
     }
 
     // Nobody can say which version of a file a check has seen that moved while

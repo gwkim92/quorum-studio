@@ -228,7 +228,9 @@ async fn nobody_cites_a_result_of_other_files() {
         .await;
     assert!(round.passed(), "{}", round.step);
     assert_eq!(scene.runs(), 1);
-    assert!(notes(&scene.proof()).contains("npm test"));
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "permission_tests"));
+    assert_eq!(proof["open"][0]["command"], TEST);
 }
 
 #[tokio::test]
@@ -326,14 +328,134 @@ async fn a_missing_permission_is_named_with_the_command_it_is_for() {
     assert_eq!(result(&proof), ("unverified", "permission_tests"));
     assert_eq!(proof["open"][0]["command"], TEST);
 
-    // A pass by reading stands, and the user knows what nobody ran.
+    // A pass by reading ends the run, but it proves no more than a report that
+    // names what nobody ran.
     let round = scene.review(async |_| None).await;
     assert!(round.passed(), "{}", round.step);
     let proof = scene.proof();
-    assert_eq!(result(&proof), ("verified", "none"));
-    let note = "프로젝트 테스트(npm test) 결과를 확인하지 못했습니다. 테스트·빌드 실행을 허용하면 확인할 수 있습니다.";
-    assert_eq!(proof["notes"], json!([note]));
+    assert_eq!(result(&proof), ("unverified", "permission_tests"));
+    let told = "프로젝트 테스트(npm test) 결과를 확인하지 못했습니다. 테스트·빌드 실행을 허용하면 확인할 수 있습니다.";
+    assert_eq!(proof["detail"], told);
+    assert_eq!(proof["open"][0]["command"], TEST);
     assert_eq!(scene.runs(), 0);
+
+    // An answer changes nothing in the project, so no test speaks for it.
+    scene.change(|room| room["nativeRun"]["requiresEdit"] = json!(false));
+    assert!(scene.review(async |_| None).await.passed());
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("verified", "none"));
+    assert_eq!(proof["notes"], json!([told]));
+}
+
+/// A project can have no script for tests, only the line that npm writes, or no
+/// manifest at all.
+#[tokio::test]
+async fn a_project_without_tests_has_neither_a_failure_nor_a_missing_permission() {
+    let placeholder = r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#;
+    for manifest in [Some(r#"{"name":"shop"}"#), Some(placeholder), None] {
+        for permitted in [true, false] {
+            let project = || {
+                let scene = match permitted {
+                    true => Scene::with_tests(PASSES)?,
+                    false => Scene::new(),
+                };
+                match manifest {
+                    Some(text) => scene.save("package.json", text),
+                    None => fs::remove_file(scene.project.join("package.json")).unwrap(),
+                }
+                Some(scene)
+            };
+            for command in [TEST, ""] {
+                let Some(scene) = project() else {
+                    return;
+                };
+                let round = scene
+                    .reported(async |r| {
+                        assert!(r.prompt.contains("테스트 명령이 없습니다"), "{}", r.prompt);
+                        if permitted {
+                            let told = r.runs(TEST).await;
+                            assert_eq!(told["status"], "not_run", "{told}");
+                            assert!(told["exitCode"].is_null(), "{told}");
+                        }
+                        let mut report = not_run();
+                        report["checks"][0]["recheckCommand"] = json!(command);
+                        report
+                    })
+                    .await;
+                assert!(!round.passed() && !round.goes_on, "{}", round.step);
+                let proof = scene.proof();
+                let expected = ("unverified", "tests_unavailable");
+                assert_eq!(result(&proof), expected, "{manifest:?} {proof}");
+                assert_eq!(proof["checks"], Value::Null);
+            }
+
+            let scene = project().unwrap();
+            let round = scene
+                .review(async |r| {
+                    if permitted {
+                        r.runs(TEST).await;
+                    }
+                    None
+                })
+                .await;
+            assert!(round.passed(), "{manifest:?} {}", round.step);
+            let proof = scene.proof();
+            assert_eq!(result(&proof), ("verified", "none"));
+            assert!(notes(&proof).contains("코드만 읽고"), "{proof}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_chosen_check_without_its_script_did_not_fail() {
+    let Some(scene) = Scene::with_project_check(PASSES) else {
+        return;
+    };
+    scene.save("package.json", r#"{"scripts":{"build":"true"}}"#);
+    let stored = scene.check().await.unwrap().unwrap();
+    assert_eq!(stored["status"], "not_run", "{stored}");
+    assert!(stored["exitCode"].is_null(), "{stored}");
+    scene.change(|room| workflow::prove_project_check(&mut room["nativeRun"]));
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert!(
+        proof["open"][0]["evidence"]
+            .to_string()
+            .contains("스크립트")
+    );
+}
+
+#[tokio::test]
+async fn a_run_that_takes_the_tests_away_proves_nothing() {
+    let Some(scene) = allowed(MARKS) else {
+        return;
+    };
+    scene.wait_for_the_writer();
+    scene.measure().await.unwrap();
+    scene.write("two");
+    scene.save("package.json", r#"{"scripts":{}}"#);
+    let round = scene.review(async |_| None).await;
+    assert!(round.passed(), "{}", round.step);
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert!(proof["detail"].as_str().unwrap().contains(TEST), "{proof}");
+}
+
+#[tokio::test]
+async fn a_check_that_only_reading_leaves_open_has_the_cause_of_the_tests() {
+    let scene = Scene::new();
+    declare_tests(&scene);
+    for goes_on in [true, false] {
+        let round = scene
+            .reported(async |_| report("BLOCKED", "not_run", "inspection", ""))
+            .await;
+        assert!(!round.passed());
+        if !round.goes_on {
+            break;
+        }
+        assert!(goes_on, "{}", round.step);
+    }
+    assert_eq!(result(&scene.proof()), ("unverified", "permission_tests"));
 }
 
 #[tokio::test]
@@ -390,7 +512,9 @@ async fn a_check_whose_program_is_missing_is_no_failure() {
     );
     let round = scene.review(async |_| None).await;
     assert!(round.passed(), "{}", round.step);
-    assert!(notes(&scene.proof()).contains(&reason));
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert!(proof["detail"].as_str().unwrap().contains(&reason));
 }
 
 /// The field for the folder is empty for the project itself. Agents also write

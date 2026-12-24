@@ -549,6 +549,12 @@ impl ProofView {
     pub(super) fn obligations(&self, checks: &[super::verdict::Check]) -> Value {
         let mut pending = self.pending.clone();
         for check in checks {
+            // Nobody can run tests that the project does not have.
+            let none = self.unrun().is_some_and(|unrun| unrun.command.is_empty());
+            let none = none && check.recheck_cwd.is_empty();
+            if none && project::starts_tests(&check.recheck_command) {
+                continue;
+            }
             if check.left_out() {
                 // A declared path must have been resolved by the host. Never
                 // silently run an unknown workspace's check in the primary.

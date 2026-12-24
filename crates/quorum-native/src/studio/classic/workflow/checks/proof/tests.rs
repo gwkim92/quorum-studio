@@ -297,10 +297,12 @@ fn moved_and_unreadable_files_are_named() {
 
 #[test]
 fn a_block_without_an_open_check_still_has_a_reason() {
-    // Only a reviewer that blocks itself explains it. The words of a pass that
-    // the host did not accept say that all is well.
+    // The words of the reviewer can say that all is well.
     for (verdict, detail) in [
-        ("BLOCKED", "검토했습니다."),
+        (
+            "BLOCKED",
+            "검토자가 통과로 판정하지 않았지만 남은 항목을 적지 않았습니다.",
+        ),
         ("PASS", "통과했다는 보고가 실행 기록과 맞지 않습니다."),
     ] {
         let mut room = room();
@@ -467,6 +469,21 @@ fn the_worst_result_counts_until_a_step_starts_again() {
 
     outdate_proof(&mut run, &[3]);
     assert_eq!(result(&run["proof"]), ("unverified", "permission_tests"));
+    // One reviewer only read what another one tested.
+    let check = item("project-check", "check", "프로젝트 검사", "", TEST);
+    let read = json!({"status":"unverified","cause":"permission_tests","open":[check],
+        "notes":[],"checks":null});
+    for (command, expected) in [
+        (TEST, ("verified", "none")),
+        ("npm run lint", ("unverified", "permission_tests")),
+    ] {
+        let mut run = run.clone();
+        run["steps"][2]["proof"] = read.clone();
+        run["steps"][3]["proof"] = json!({"status":"verified","cause":null,"open":[],
+            "notes":[],"checks":{"command":command}});
+        prove_project_check(&mut run);
+        assert_eq!(result(&run["proof"]), expected);
+    }
     outdate_proof(&mut run, &[0]);
     assert!(run["proof"].is_null() && run["steps"][2]["proof"].is_null());
 }

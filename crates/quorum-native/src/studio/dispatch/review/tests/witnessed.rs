@@ -200,7 +200,13 @@ async fn what_codex_ran_before_its_last_edit_proves_nothing() {
         })
         .await;
     assert!(round.passed(), "{}", round.step);
-    assert!(notes(&scene.proof()).contains("(npm test) 결과를 확인하지 못했습니다"));
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "permission_tests"));
+    let told = proof["detail"].as_str().unwrap();
+    assert!(
+        told.contains("(npm test) 결과를 확인하지 못했습니다"),
+        "{told}"
+    );
 }
 
 #[tokio::test]
@@ -454,8 +460,8 @@ async fn a_test_that_fails_because_a_reviewer_can_only_read_ends_no_review() {
     assert!(round.passed(), "{}", round.step);
     assert!(round.step["agentCheck"].is_null(), "{}", round.step);
     let proof = scene.proof();
-    assert_eq!(result(&proof), ("verified", "none"));
-    let told = notes(&proof);
+    assert_eq!(result(&proof), ("unverified", "permission_tests"));
+    let told = proof["detail"].as_str().unwrap();
     assert!(
         told.contains("읽기 전용 셸에서 실행했지만 통과하지 못했습니다"),
         "{told}"

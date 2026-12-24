@@ -11,6 +11,8 @@ use std::{collections::BTreeSet, path::Path};
 #[cfg(test)]
 mod tests;
 
+// The project's own check, wherever it is named as open.
+const PROJECT_CHECK: &str = "project-check";
 const OPEN: usize = 8;
 const NOTES: usize = 5;
 const LABEL: usize = 160;
@@ -154,6 +156,15 @@ fn takes_command(check: &Value) -> bool {
         || check["status"] == "passed"
 }
 
+/// The review passed, but the tests of the project have no result.
+struct Untested {
+    // Nothing if no test could say more.
+    cause: Option<&'static str>,
+    command: String,
+    reason: String,
+    told: String,
+}
+
 struct Review<'a> {
     room: &'a Value,
     run: &'a Value,
@@ -223,10 +234,19 @@ impl Review<'_> {
         (failed, missing)
     }
 
-    // Why nobody could confirm a check that takes a command.
-    fn no_command(&self) -> &'static str {
+    // Why nobody could confirm these checks, which take a command.
+    fn no_command(&self, missing: &[Value]) -> &'static str {
         let active = self.proofs.active;
-        if !active && test_permission(self.room, self.run) == Some(false) {
+        // The project has no tests, but the reviewer knows another command.
+        let named = |check: &Value| {
+            let command = check["recheckCommand"].as_str().unwrap_or_default();
+            !command.is_empty() && !project::starts_tests(command)
+        };
+        let unrun = self.proofs.unrun();
+        let unrun = unrun.filter(|unrun| !unrun.command.is_empty() || !missing.iter().any(named));
+        let hindrance = unrun.and_then(|unrun| unrun.hindrance.as_ref());
+        let untried = hindrance.is_none_or(|hindrance| hindrance.untried);
+        if !active && untried && test_permission(self.room, self.run) == Some(false) {
             return "permission_tests";
         }
         let any = |says: fn(&Tally) -> bool| self.proofs.results().any(|(_, tally)| says(tally));
@@ -237,7 +257,7 @@ impl Review<'_> {
             "timeout"
         } else if self.proofs.failing() || any(doubtful) {
             "check_failed"
-        } else if let Some(hindrance) = self.hindrance() {
+        } else if let Some(hindrance) = hindrance {
             hindrance.cause
         } else if !active || any(|tally| !tally.executed) {
             "tests_unavailable"
@@ -246,27 +266,50 @@ impl Review<'_> {
         }
     }
 
-    fn hindrance(&self) -> Option<&Hindrance> {
-        self.proofs.unrun()?.hindrance.as_ref()
-    }
-
     // The project's tests have no result, although the review has one. An agent
     // may still have run them on other files or together with other commands.
-    fn untested(&self) -> Option<String> {
+    fn untested(&self) -> Option<Untested> {
         let Unrun { command, hindrance } = self.proofs.unrun()?;
         let mut results = self.proofs.results();
-        if results.any(|(ran, tally)| ran == command && tally.executed) {
+        if results.any(|(ran, tally)| tally.executed && (command.is_empty() || ran == command)) {
             return None;
         }
-        let mut note = format!("프로젝트 테스트({command}) 결과를 확인하지 못했습니다.");
-        if let Some(Hindrance { reason, .. }) = hindrance {
-            note.push_str(&format!(" {reason}"));
+        // Other tests of the reviewer can prove what the run did.
+        let proves = |tally: &Tally| {
+            let standing = tally.compared.standing;
+            tally.executed && matches!(standing, Standing::Plain | Standing::Excused)
+        };
+        let only_read = !self.proofs.results().any(|(_, tally)| proves(tally));
+        // A run can also take the tests away.
+        let earlier = self.run["testsBefore"]["command"].as_str();
+        let Some(command) = Some(command.as_str())
+            .filter(|command| !command.is_empty())
+            .or(earlier)
+        else {
+            return Some(Untested {
+                cause: None,
+                command: String::new(),
+                reason: String::new(),
+                told: "실행할 테스트가 없어 코드만 읽고 확인했습니다.".into(),
+            });
+        };
+        let reason = hindrance.as_ref().map_or("", |known| &known.reason);
+        let mut told = format!("프로젝트 테스트({command}) 결과를 확인하지 못했습니다.");
+        if !reason.is_empty() {
+            told.push_str(&format!(" {reason}"));
         }
-        let untried = hindrance.as_ref().is_none_or(|hindrance| hindrance.untried);
-        if untried && test_permission(self.room, self.run) == Some(false) {
-            note.push_str(" 테스트·빌드 실행을 허용하면 확인할 수 있습니다.");
+        let cause = self.no_command(&[]);
+        if cause == "permission_tests" {
+            told.push_str(" 테스트·빌드 실행을 허용하면 확인할 수 있습니다.");
         }
-        Some(note)
+        // An answer changes nothing that tests could look at.
+        let due = only_read && self.run["requiresEdit"] == true;
+        Some(Untested {
+            cause: due.then_some(cause),
+            command: command.to_owned(),
+            reason: reason.to_owned(),
+            told,
+        })
     }
 
     // The tests of the project were broken before the first edit, too.
@@ -298,11 +341,13 @@ impl Review<'_> {
         } else if self.judgement.report.is_null() {
             ("unverified", "report_incomplete")
         } else if missing.iter().any(takes_command) {
-            ("unverified", self.no_command())
+            ("unverified", self.no_command(missing))
         } else if self.step["browserRequired"] == true
             && self.step["browserProof"]["status"] != "observed"
         {
             ("unverified", "browser_check")
+        } else if !missing.is_empty() && self.untested().is_some() {
+            ("unverified", self.no_command(missing))
         } else {
             ("unverified", "report_incomplete")
         }
@@ -323,21 +368,24 @@ impl Review<'_> {
                 stats["unreadable"].as_str()?
             ),
             "tests_unavailable" | "timeout" => {
-                let command = &self.proofs.unrun()?.command;
-                let reason = &self.hindrance()?.reason;
-                format!("프로젝트 검사({command}) 결과가 없습니다. {reason}")
+                let Unrun { command, hindrance } = self.proofs.unrun()?;
+                let reason = &hindrance.as_ref()?.reason;
+                match command.as_str() {
+                    "" => reason.clone(),
+                    _ => format!("프로젝트 검사({command}) 결과가 없습니다. {reason}"),
+                }
             }
             "browser_check" => {
                 let look = self.unseen().next()?;
                 screen::unseen(self.room, self.run, self.index, look).to_owned()
             }
-            // A reviewer that blocks without an open check explains it itself.
+            // The words of the reviewer can say that all is well.
             "report_incomplete" if open.is_empty() => {
-                let report = &self.judgement.report;
-                match report["verdict"] == "PASS" {
-                    true => "통과했다는 보고가 실행 기록과 맞지 않습니다.".to_owned(),
-                    false => report["message"].as_str()?.to_owned(),
+                match self.judgement.report["verdict"] == "PASS" {
+                    true => "통과했다는 보고가 실행 기록과 맞지 않습니다.",
+                    false => "검토자가 통과로 판정하지 않았지만 남은 항목을 적지 않았습니다.",
                 }
+                .to_owned()
             }
             _ => return None,
         };
@@ -403,9 +451,25 @@ impl Review<'_> {
             if checks.is_none() {
                 notes.splice(0..0, passes(self.proofs.silent_passes()));
             }
-            notes.extend(self.untested());
-            return json!({"status":"verified","cause":null,"detail":null,"open":[],
-                "notes":notes,"checks":checks});
+            let mut proof = json!({"status":"verified","cause":null,"detail":null,"open":[],
+                "checks":checks});
+            match self.untested() {
+                Some(Untested {
+                    cause: Some(cause),
+                    command,
+                    reason,
+                    told,
+                }) => {
+                    let check = item(PROJECT_CHECK, "check", "프로젝트 검사", &reason, &command);
+                    proof["status"] = json!("unverified");
+                    proof["cause"] = json!(cause);
+                    proof["detail"] = json!(line(&told, DETAIL));
+                    proof["open"] = json!([check]);
+                }
+                known => notes.extend(known.map(|known| known.told)),
+            }
+            proof["notes"] = json!(notes);
+            return proof;
         }
         let (failed, missing) = self.checks();
         let checks = checks.filter(|_| !self.step["reviewStats"]["changedFiles"].is_array());
@@ -514,7 +578,7 @@ fn project_check(run: &Value) -> Option<Value> {
     };
     let summary = tally.summary();
     let evidence = check["detail"].as_str().unwrap_or(&summary);
-    let open = cause.map(|_| item("project-check", "check", "프로젝트 검사", evidence, command));
+    let open = cause.map(|_| item(PROJECT_CHECK, "check", "프로젝트 검사", evidence, command));
     let checks = (tally.total() > 0).then(|| tests(command, &tally));
     let silent = (cause.is_none() && checks.is_none()).then_some(command);
     let passed = passes(silent.into_iter()).map(Value::from);
@@ -538,6 +602,20 @@ fn combine(run: &mut Value) {
         .filter(|s| s["role"] == "review" && s["proof"].is_object())
         .map(|s| s["proof"].clone())
         .collect();
+    let tested: Vec<_> = parts
+        .iter()
+        .filter(|part| part["status"] == "verified")
+        .map(|part| part["checks"]["command"].clone())
+        .collect();
+    for part in &mut parts {
+        // One reviewer can test what another one only read.
+        if let [check] = rows(&part["open"]) {
+            if check["id"] == PROJECT_CHECK && tested.contains(&check["command"]) {
+                *part = json!({"status":"verified","cause":null,"detail":null,"open":[],
+                    "notes":part["notes"],"checks":null});
+            }
+        }
+    }
     parts.extend(project_check(run));
     let Some(worst) = parts.iter().max_by_key(|part| rank(part)) else {
         return;

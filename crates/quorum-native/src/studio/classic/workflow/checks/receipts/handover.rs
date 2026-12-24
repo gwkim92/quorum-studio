@@ -68,8 +68,20 @@ impl Handover {
 /// allowed to run it.
 #[derive(Clone)]
 pub(crate) struct Unrun {
+    /// Empty if the project has none.
     pub(crate) command: String,
     pub(crate) hindrance: Option<Hindrance>,
+}
+
+impl Unrun {
+    /// The check of a project, before anybody ran it.
+    pub(crate) fn of(command: Option<String>) -> Self {
+        let hindrance = command.is_none().then(Hindrance::undeclared);
+        Self {
+            command: command.unwrap_or_default(),
+            hindrance,
+        }
+    }
 }
 
 /// What the host has to say about the project's own check.

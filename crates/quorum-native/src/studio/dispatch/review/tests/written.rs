@@ -204,7 +204,12 @@ async fn a_result_that_cannot_be_used_is_no_secret() {
         .await;
     assert!(round.passed(), "{}", round.step);
     let proof = scene.proof();
-    assert!(notes(&proof).contains("api.js"), "{proof}");
+    assert_eq!(proof["status"], "unverified");
+    assert_eq!(proof["cause"], "source_changed");
+    assert!(
+        proof["detail"].as_str().unwrap().contains("api.js"),
+        "{proof}"
+    );
 }
 
 #[tokio::test]

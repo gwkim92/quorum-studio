@@ -145,6 +145,9 @@ impl<'a> OwnCheck<'a> {
 
     /// One execution. The screen shows how long it has been running.
     pub(super) async fn execute(&self) -> Result<Checked> {
+        if workflow::lacks_script(self.project, &self.command).await {
+            return Err(workflow::NO_SCRIPT);
+        }
         let stop = self.rx.clone();
         let check = Terminal::project_check(self.project, &self.command, true, self.seconds, stop);
         with_clock(check, Duration::from_secs(60), |minutes| {
