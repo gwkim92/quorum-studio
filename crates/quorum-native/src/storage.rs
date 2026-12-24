@@ -67,7 +67,7 @@ struct HostEntry {
     status: Weak<Mutex<StatusSnapshot>>,
 }
 
-type Shared = Arc<Mutex<Group>>;
+pub(crate) type Shared = Arc<Mutex<Group>>;
 static HOSTS: LazyLock<Mutex<HashMap<PathBuf, HostEntry>>> = LazyLock::new(Default::default);
 
 fn host(root: &Path) -> Option<Shared> {
@@ -525,6 +525,20 @@ impl Store {
             save_error: "",
         }
     }
+
+    /// For a project without records. It keeps the common file of the host in
+    /// use, but has no part in it.
+    pub fn none(file: &Path, group: Shared) -> Self {
+        Self {
+            file: file.to_owned(),
+            group,
+            grouped: true,
+            known: String::new(),
+            attempted: String::new(),
+            save_error: "",
+        }
+    }
+
     pub fn open(&mut self, project: &Path, import: bool) -> Result<Option<Value>> {
         let missing = match quorum_files::read(&self.file) {
             Ok(raw) => {

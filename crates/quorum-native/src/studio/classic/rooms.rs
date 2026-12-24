@@ -2919,7 +2919,7 @@ fn change_workspace(c: &Call<'_>, proposed: &Value) -> Result<Value> {
         let mut dst = p.app.try_lock().map_err(|_| "BUSY")?;
         return transfer(&mut src, &mut dst, c.room, c.body, path);
     }
-    Err("PROJECT_MISSING")
+    Err(c.projects.absence(&target))
 }
 
 #[cfg(test)]

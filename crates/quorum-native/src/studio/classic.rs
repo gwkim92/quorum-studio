@@ -348,7 +348,7 @@ impl Request<'_> {
                     return Ok(p);
                 }
             }
-            return Err("PROJECT_MISSING");
+            return Err(self.projects.absence(&target));
         }
         self.projects.resolve(None)
     }
@@ -380,9 +380,9 @@ impl Request<'_> {
         if room.contains(['/', '\0']) || (room.is_empty() && self.path.starts_with("/api/rooms/")) {
             return fail("ROOM_NOT_FOUND");
         }
-        let entry = match self.resolve(&room, root) {
+        let entry = match refusal::scope(async { self.resolve(&room, root) }).await {
             Ok(p) => p,
-            Err(e) => return fail(e),
+            Err((code, details)) => return refuse(code, details),
         };
         let c = Call {
             method: self.method,

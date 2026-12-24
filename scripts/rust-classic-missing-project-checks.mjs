@@ -275,6 +275,55 @@ test('the app starts even when none of its projects can be used', async t => {
   for (const {root} of f.projects) assert.equal(existsSync(store(f, root)), false);
 });
 
+// Conversations without a project have their own records. Nobody registered
+// another project here.
+test('the app starts with its list even when only unreadable general records exist', async t => {
+  const harm = {
+    version: file => writeFileSync(file, seal({...json(file), version: 9})),
+    store: file => rmSync(dirname(file), {recursive: true}),
+  };
+  for (const [reason, damage] of Object.entries(harm)) {
+    const f = fixture(t);
+    const general = join(f.home, 'general'), file = store(f, general);
+    mkdirSync(general, {mode: 0o700});
+    renameSync(dirname(store(f, f.projects[0].root)), dirname(file));
+    edit(file, data => { data.nativeProject = general; });
+    writeFileSync(f.config, JSON.stringify({port: 0, projects: [{root: general, edits: false}]}));
+    const first = await f.start();
+    await first.classic('rooms', {body: {name: 'talk', workspace: ''}, status: 201});
+    await first.close();
+    const original = readFileSync(file, 'utf8');
+    damage(file);
+    const left = existsSync(file) && readFileSync(file, 'utf8');
+
+    const host = await f.start();
+    assert.deepEqual(await host.classic('rooms'), []);
+    const {projects: [row, ...others]} = await host.classic('projects/list');
+    assert.deepEqual(others, []);
+    assert.deepEqual([row.status, row.reason, row.rooms, row.actions], ['missing', reason, 1, ['reopen']]);
+    // A new conversation is refused with the reason, not with a lost one.
+    const refused = await host.classic('rooms', {body: {name: 'new', workspace: ''}, status: 409});
+    assert.equal(refused.code, 'PROJECT_CLOSED');
+    assert.equal(refused.error, row.text);
+    const kept = await host.classic('projects/remove', {body: {id: row.id, confirmed: true}, status: 409});
+    assert.equal(kept.code, 'PROJECT_GENERAL');
+    assert.equal(existsSync(file) && readFileSync(file, 'utf8'), left);
+    assert.deepEqual(json(f.config).projects, [{root: general, edits: false}]);
+    const beside = spawnSync(rustBinary('quorum-native'), ['projects', f.dir], {
+      encoding: 'utf8', timeout: 5000, env: {HOME: f.home, PATH: f.home},
+    });
+    assert.match(beside.stderr, /앱이 실행 중입니다/u);
+
+    if (left) writeFileSync(file, original);
+    const {projects} = await host.classic('projects/reopen', {body: {id: row.id}});
+    assert.deepEqual(projects.map(project => project.status), ['ready']);
+    await host.classic('rooms', {body: {name: 'later', workspace: ''}, status: 201});
+    assert.deepEqual(names(await host.classic('rooms')), ['later', 'talk']);
+    assert.deepEqual(combined(f), ['later', 'talk']);
+    await host.close();
+  }
+});
+
 test('a folder without permission and a link in its place are told apart', async t => {
   if (process.getuid() === 0) return t.skip('root ignores permissions');
   const f = await used(t);

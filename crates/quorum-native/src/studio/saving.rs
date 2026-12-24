@@ -106,7 +106,12 @@ impl Studio {
     // The caller restores the previous value before releasing that lock.
     fn save_current(&mut self) -> Result<()> {
         if self.lock.is_none() {
-            return Err("PROJECT_MISSING");
+            let stand_in = self.folder == Some(folder::Problem::Store);
+            return Err(if stand_in {
+                "PROJECT_CLOSED"
+            } else {
+                "PROJECT_MISSING"
+            });
         }
         // A known failure is retried from outside, without holding the lock.
         let pauses = if self.fault { &[][..] } else { &PAUSES };

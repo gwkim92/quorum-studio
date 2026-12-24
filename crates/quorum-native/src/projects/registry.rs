@@ -4,13 +4,15 @@ use super::{Project, Projects, Selection, folder, folder_key, overlaps};
 use crate::{
     Result,
     installed::grants::{self, Grant},
-    storage,
+    refusal, storage,
     studio::{self, Studio, classic::project_read},
 };
 use folder::Problem;
+use nix::fcntl::{Flock, FlockArg};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::ErrorKind,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -21,6 +23,13 @@ pub(super) struct Closed {
     root: PathBuf,
     edits: bool,
     problem: Problem,
+}
+
+/// An empty project for the time in which none can be opened.
+pub(super) struct StandIn {
+    pub(super) entry: Arc<Project>,
+    /// The lock of an open project tells others that the app is running.
+    _lock: Flock<fs::File>,
 }
 
 struct Row {
@@ -174,14 +183,14 @@ impl Projects {
                 import: None,
             })
             .collect();
-        let _group = storage::register_host(dir, &selections)?;
+        let group = storage::register_host(dir, &selections)?;
         // Requests that name no project go to the first one.
         grants.sort_by_key(|grant| folder::check(&grant.root).is_err());
         for grant in &grants {
             projects.restore(dir, &grant.root, grant.edits)?;
         }
         if projects.entries()?.is_empty() {
-            projects.connect(dir, &general(dir)?, false)?;
+            projects.stand_in(dir, group)?;
         }
         studio::classic::rooms::recover_moves(&projects)?;
         projects.settle().await;
@@ -206,6 +215,47 @@ impl Projects {
         }
     }
 
+    /// There is always a place for conversations without a project. If its own
+    /// records are among those that cannot be opened, the list of projects
+    /// still has to be within reach: an empty project answers in their place,
+    /// and nothing is ever saved in it.
+    fn stand_in(&self, dir: &Path, group: storage::Shared) -> Result<()> {
+        let root = general_root(dir)?;
+        if self.problem(&root)?.is_none() {
+            match general(dir).and_then(|root| self.connect(dir, &root, false)) {
+                Err(_) if !self.closed.lock().map_err(|_| "STATE")?.is_empty() => (),
+                done => return done,
+            }
+        }
+        let place = dir.join("projects");
+        let lock = Flock::lock(
+            fs::File::open(&place).map_err(|_| "DATA_DIR")?,
+            FlockArg::LockExclusiveNonblock,
+        );
+        let store = place.join("none");
+        let app = Studio::stand_in(&store, &root, group);
+        let _ = self.stand_in.set(StandIn {
+            entry: Project::entry(app, folder_key(&root), root, store)?,
+            _lock: lock.map_err(|_| "IN_USE")?,
+        });
+        Ok(())
+    }
+
+    /// Why a registered project is not open.
+    fn problem(&self, root: &Path) -> Result<Option<Problem>> {
+        let closed = self.closed.lock().map_err(|_| "STATE")?;
+        let found = closed.iter().find(|closed| closed.root == root);
+        Ok(found.map(|closed| closed.problem))
+    }
+
+    /// No open project has this folder.
+    pub(crate) fn absence(&self, root: &Path) -> &'static str {
+        match self.problem(root) {
+            Ok(Some(problem)) => refusal::explain("PROJECT_CLOSED", problem.text().to_owned()),
+            _ => "PROJECT_MISSING",
+        }
+    }
+
     fn rows(&self, dir: &Path) -> Result<Vec<Row>> {
         let own = general_root(dir)?;
         let open = self.entries()?;
@@ -225,17 +275,18 @@ impl Projects {
                 moved_to: None,
             });
         }
-        for closed in self.closed.lock().map_err(|_| "STATE")?.iter() {
-            let name = closed.root.file_name().unwrap_or_default();
+        let closed = self.closed.lock().map_err(|_| "STATE")?;
+        for project in closed.iter() {
+            let name = project.root.file_name().unwrap_or_default();
             rows.push(Row {
-                id: folder_key(&closed.root),
+                id: folder_key(&project.root),
                 name: name.to_string_lossy().into_owned(),
-                root: closed.root.clone(),
-                edits: closed.edits,
-                rooms: storage::known_rooms(dir, &closed.root),
-                removable: closed.root != own,
+                root: project.root.clone(),
+                edits: project.edits,
+                rooms: storage::known_rooms(dir, &project.root),
+                removable: open.len() + closed.len() > 1 && project.root != own,
                 mark: None,
-                problem: Some(closed.problem),
+                problem: Some(project.problem),
                 moved_to: None,
             });
         }
@@ -321,7 +372,14 @@ impl Projects {
 
     pub(super) fn remove(&self, dir: &Path, id: &str) -> Result<()> {
         if let Some(index) = self.closed_index(id)? {
+            let open = self.entries()?.len();
             let mut closed = self.closed.lock().map_err(|_| "STATE")?;
+            if closed[index].root == general_root(dir)? {
+                return Err("PROJECT_GENERAL");
+            }
+            if open + closed.len() == 1 {
+                return Err("PROJECT_LAST");
+            }
             grants::remove(dir, &closed[index].root)?;
             let gone = closed.remove(index);
             return storage::forget(dir, &gone.root);
@@ -350,7 +408,19 @@ impl Projects {
     fn reopen(&self, dir: &Path, id: &str) -> Result<()> {
         let index = self.closed_index(id)?.ok_or("PROJECT_MISSING")?;
         let closed = self.closed.lock().map_err(|_| "STATE")?.remove(index);
-        self.restore(dir, &closed.root, closed.edits)
+        // The records may be gone with their folder. The common file or a
+        // backup can still have them, and they need a place to return to.
+        let store = dir.join("projects").join(id);
+        let gone = matches!(store.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound);
+        if gone {
+            let _ = fs::DirBuilder::new().mode(0o700).create(&store);
+        }
+        let done = self.restore(dir, &closed.root, closed.edits);
+        if gone {
+            // Only an empty folder goes again.
+            let _ = fs::remove_dir(&store);
+        }
+        done
     }
 
     fn mark(&self, id: &str) -> Result<Option<String>> {

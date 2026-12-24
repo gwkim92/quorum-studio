@@ -326,15 +326,36 @@ impl Studio {
             fault = true;
         }
         let last_saved = fs::symlink_metadata(&file).and_then(|f| f.modified()).ok();
-        Ok(Arc::new(Mutex::new(Self {
+        let mut app = Self::new(storage, file, project, data);
+        app.lock = Some(lock);
+        app.folder = folder;
+        app.edits = edits;
+        app.fault = fault;
+        app.last_saved = last_saved;
+        Ok(Arc::new(Mutex::new(app)))
+    }
+
+    /// Without records, while no project can be opened.
+    pub(crate) fn stand_in(dir: &Path, project: &Path, group: crate::storage::Shared) -> Shared {
+        let file = dir.join("native-rooms.json");
+        let mut data = json!({"version":1,"rooms":[],"nativeProject":project});
+        classic::media::initialize(&mut data);
+        let storage = crate::storage::Store::none(&file, group);
+        let mut app = Self::new(storage, file, project.to_owned(), data);
+        app.folder = Some(folder::Problem::Store);
+        Arc::new(Mutex::new(app))
+    }
+
+    fn new(storage: crate::storage::Store, file: PathBuf, project: PathBuf, data: Value) -> Self {
+        Self {
             storage,
             tool_access: Default::default(),
             terminal: Default::default(),
-            lock: Some(lock),
+            lock: None,
             file,
             project,
-            folder,
-            edits,
+            folder: None,
+            edits: false,
             data,
             transcripts: Default::default(),
             active: HashMap::new(),
@@ -343,11 +364,11 @@ impl Studio {
             shared_rooms: Vec::new(),
             revision: 1,
             updates: Default::default(),
-            fault,
-            last_saved,
+            fault: false,
+            last_saved: None,
             recovery: Arc::new(tokio::sync::Semaphore::new(1)),
             folders: Default::default(),
-        })))
+        }
     }
 
     fn changed(&mut self) {

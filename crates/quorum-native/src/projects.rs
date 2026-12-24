@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -75,6 +75,8 @@ pub struct Projects {
     pub(crate) updates: Arc<Updates>,
     list: Mutex<Vec<Arc<Project>>>,
     closed: Mutex<Vec<Closed>>,
+    /// Answers the requests that name no project while none can be opened.
+    stand_in: OnceLock<registry::StandIn>,
     /// One change of the list at a time, including its dialogs.
     changing: tokio::sync::Mutex<()>,
     desktop: bool,
@@ -167,7 +169,9 @@ impl Projects {
     pub fn resolve(&self, id: Option<&str>) -> Result<Arc<Project>> {
         let list = self.list.lock().map_err(|_| "STATE")?;
         match id {
-            None => list.first(),
+            None => list
+                .first()
+                .or(self.stand_in.get().map(|other| &other.entry)),
             Some(id) => list.iter().find(|entry| entry.id == id),
         }
         .cloned()

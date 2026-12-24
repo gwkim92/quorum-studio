@@ -50,10 +50,14 @@ async fn change(dir: &Path, words: Vec<String>) -> Result<Value> {
     projects.list(&dir).await
 }
 
-/// The app keeps the records of every open project locked.
+/// The app keeps the records of every open project locked, and their common
+/// folder if it could open none of them.
 fn running(dir: &Path, grants: &[Grant]) -> bool {
-    grants.iter().any(|grant| {
-        let store = dir.join("projects").join(folder_key(&grant.root));
+    let common = dir.join("projects");
+    let stores = grants
+        .iter()
+        .map(|grant| common.join(folder_key(&grant.root)));
+    stores.chain([common.clone()]).any(|store| {
         File::open(store)
             .is_ok_and(|file| Flock::lock(file, FlockArg::LockExclusiveNonblock).is_err())
     })
