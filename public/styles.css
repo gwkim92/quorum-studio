@@ -583,14 +583,14 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 }
 .workspace-head { display: flex; align-items: center; gap: 8px; height: calc(var(--head-h) - 1px); }
 .icon-button.sidebar-open-btn { display: none; }
-/* 목록이 닫혀 있을 때 해결하지 않은 세션의 수입니다. 단추의 오른쪽 위에 겹쳐 다른 것을 밀지 않습니다. */
+/* 목록이 닫혀 있을 때 해결하지 않은 세션의 수입니다. 단추의 오른쪽 위에 겹쳐 다른 것을 밀지 않습니다.
+   오른쪽 끝을 붙박아, 두 자리가 되어도 옆의 세션 이름에 닿지 않고 왼쪽으로 늘어납니다. */
 .menu-count {
   position: absolute;
   top: 0;
-  left: 50%;
+  right: calc(50% - 20px);
   min-width: 18px;
-  margin-left: 2px;
-  padding: 0 5px;
+  padding: 0 3px;
   border-radius: var(--radius-full);
   background: var(--surface-hover);
   color: var(--ink);
