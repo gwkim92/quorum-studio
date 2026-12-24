@@ -143,6 +143,10 @@ const noDiffTexts = {
 };
 export const hasDiff = result => !noDiffTexts[result.kind];
 
+// 내용을 볼 수 없는 파일은 이름 옆에 짧게 적고 긴 까닭은 설명(title)에 둡니다. 다시 읽거나 커밋을 찾아보면 되는 경우는 본문에 적으므로 null입니다.
+const noDiffLabels = { denied: '내용 숨김', binary: '볼 수 없는 파일' };
+export const noDiffLabel = ({ kind, message }) => (noDiffLabels[kind] ? { text: noDiffLabels[kind], title: message || noDiffTexts[kind] } : null);
+
 // 화면 줄이 아니라 원문을 그대로 복사합니다.
 export async function copyDiff(result) {
   try {
@@ -160,8 +164,9 @@ export async function copyDiff(result) {
 }
 
 // 줄 하나에 의견을 적는 칸입니다. 한 번에 하나만 엽니다.
-function commentForm({ lineNo }, add) {
+function commentForm({ lineNo, kind }, add, cancelled) {
   const form = el('form', 'diff-comment-form');
+  Object.assign(form.dataset, { line: String(lineNo), kind });
   const input = el('input', 'diff-comment-input');
   input.type = 'text';
   input.maxLength = 400;
@@ -172,7 +177,10 @@ function commentForm({ lineNo }, add) {
   submit.type = 'submit';
   const cancel = el('button', 'quiet-button', '취소');
   cancel.type = 'button';
-  cancel.addEventListener('click', () => form.remove());
+  cancel.addEventListener('click', () => {
+    form.remove();
+    cancelled?.();
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     const note = input.value.trim();
@@ -182,6 +190,22 @@ function commentForm({ lineNo }, add) {
   });
   form.append(input, submit, cancel);
   return { form, input };
+}
+
+// 쓰던 의견입니다. 파일을 새로 그린 뒤 같은 줄에서 이어 씁니다. 그 줄이 없어졌으면 가장 가까운 앞줄에서 엽니다.
+export function commentDraft(body) {
+  const form = body.querySelector('.diff-comment-form');
+  return form && { line: Number(form.dataset.line), kind: form.dataset.kind, note: form.querySelector('.diff-comment-input').value };
+}
+export function openComment(body, draft) {
+  if (!draft) return;
+  const adds = [...body.querySelectorAll('.diff-comment-trigger')];
+  const at = add => Number(add.dataset.line);
+  const same = adds.filter(add => at(add) === draft.line);
+  const add = same.find(item => item.dataset.kind === draft.kind) || same[0] || adds.filter(item => at(item) < draft.line).at(-1) || adds[0];
+  add?.click();
+  const input = body.querySelector('.diff-comment-input');
+  if (input) input.value = draft.note;
 }
 
 // 의견이 어느 줄의 것인지 말할 때만 두 번호를 다 적습니다. 화면에는 번호 하나만 보입니다.
@@ -210,13 +234,19 @@ function lineParts({ kind, text, label }) {
 
 // 파일 하나의 변경 내용입니다. 줄마다 [번호][+/− 기호][내용] 칸이고, 번호는 바뀐 뒤의 번호(뺀 줄만 바꾸기 전의 번호)입니다.
 // 번호와 기호 칸은 선택·복사되지 않습니다(styles.css). 보일 내용이 없는 파일은 까닭을 적습니다.
-export function diffBody(result, { comments = [], onAddComment, onRemoveComment } = {}) {
+// 의견을 남기는 +는 번호와 내용을 가리지 않게 기호 칸에 뜹니다. 손가락으로는 줄을 누르면(is-picked) 나타납니다.
+export function diffBody(result, { comments = [], onAddComment, onRemoveComment, onCancelComment } = {}) {
   if (!hasDiff(result)) return [el('p', 'diff-empty field-hint', result.message || noDiffTexts[result.kind])];
   const lines = numberDiffLines(diffDisplayLines(result.content).lines);
   const widest = Math.max(0, ...lines.map(line => line.newNo ?? line.oldNo ?? 0));
   const body = el('div', 'diff-lines digits-' + Math.min(6, Math.max(3, String(widest).length)));
   let open;
   let adds = 0;
+  body.addEventListener('click', event => {
+    const row = event.target.closest?.('.diff-line');
+    for (const picked of body.querySelectorAll('.is-picked')) if (picked !== row) picked.classList.remove('is-picked');
+    row?.classList.add('is-picked');
+  });
   for (const line of lines) {
     const { kind, newNo, oldNo } = line;
     const { sign, content, original } = lineParts(line);
@@ -232,11 +262,12 @@ export function diffBody(result, { comments = [], onAddComment, onRemoveComment 
       const add = el('button', 'diff-comment-trigger', '+');
       add.type = 'button';
       add.tabIndex = adds++ ? -1 : 0;
+      Object.assign(add.dataset, { line: String(lineNo), kind });
       add.title = `${lineNo}행에 의견 남기기`;
       add.setAttribute('aria-label', add.title);
       add.addEventListener('click', () => {
         open?.remove();
-        const { form, input } = commentForm({ lineNo }, note => onAddComment({ path: result.path, lineNo, kind, code: content, note }));
+        const { form, input } = commentForm({ lineNo, kind }, note => onAddComment({ path: result.path, lineNo, kind, code: content, note }), onCancelComment);
         open = form;
         row.after(form);
         input.focus();
