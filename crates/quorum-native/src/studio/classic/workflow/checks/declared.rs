@@ -138,7 +138,7 @@ fn recipes(root: &Path) -> impl Iterator<Item = (String, Script)> {
             let own = recipe(&text, program, name)?.join(" ; ");
             Some((
                 format!("{program} {name}"),
-                Script::of(&own, &[text.clone()]),
+                Script::of(&own, std::slice::from_ref(&text)),
             ))
         });
         found.collect::<Vec<_>>()
