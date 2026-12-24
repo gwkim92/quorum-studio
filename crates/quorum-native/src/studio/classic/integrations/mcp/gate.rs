@@ -930,7 +930,8 @@ impl Gate {
         }
         if let Some(why) = ask.why {
             card["capability"] = json!(ask.tool);
-            card["why"] = json!(why);
+            let space = |c: char| c.is_whitespace() && c != '\n';
+            card["why"] = json!(why.replace(space, " "));
         }
         if ask.again {
             card["again"] = json!(true);

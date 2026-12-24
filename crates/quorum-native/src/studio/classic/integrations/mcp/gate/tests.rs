@@ -259,17 +259,19 @@ async fn a_card_spells_out_what_nobody_could_see() {
         gate.test_answer(&card, false, false).unwrap();
         card
     };
-    // These pass as letters or as a part of an emoji.
-    let command = "npm run build\u{3164} \u{2764}\u{fe0f}";
-    let shown = "npm run build\\u{3164} \u{2764}\\u{fe0f}";
+    // These pass as letters or as a part of an emoji. A shell does not split
+    // words at a space that keeps them together.
+    let command = "npm run\u{a0}build\u{3164}\u{3000}x \u{2764}\u{fe0f}";
+    let shown = "npm run\\u{a0}build\\u{3164}\\u{3000}x \u{2764}\\u{fe0f}";
     let raw = json!({"command":command,"cwd":gate.cwd});
     let (_, card) = tokio::join!(gate.test_command(&raw, command, &Value::Null), refuse());
     assert_eq!(card["tool"], shown);
     let (_, card) = tokio::join!(
-        gate.capability("userAction", "Open x\u{ad}\u{3164}"),
+        gate.capability("userAction", "Open\u{a0}x\u{ad}\u{3164}\n10\u{202f}MB"),
         refuse()
     );
-    assert_eq!(card["why"], "Open x\\u{ad}\\u{3164}");
+    // Nothing runs from a sentence, so any space in it is one.
+    assert_eq!(card["why"], "Open x\\u{ad}\\u{3164}\n10 MB");
 }
 
 #[tokio::test]

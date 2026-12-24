@@ -40,9 +40,11 @@ pub(super) fn approved_mcp(c: &Call<'_>) -> Result<Option<String>> {
     project::selection(c)
 }
 
-/// Characters without a picture and those that change the order of others.
+/// Characters without a picture, those that change the order of others, and
+/// spaces that look like an ordinary one but do not part the words of a command.
 fn unseen(c: char) -> bool {
     c.is_control()
+        || c.is_whitespace() && c != ' '
         || matches!(
             c,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
