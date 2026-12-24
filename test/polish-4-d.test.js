@@ -73,8 +73,9 @@ test('D: 받는 곳 선택은 브라우저 기본 화살표 대신 12px 칸, 선
   assert.match(rule(css, '\n.select-chevron'), /position: relative;/, '진행자 선택처럼 select를 마지막 자식으로 가진 요소에 붙이면 같은 모양이 된다');
 });
 
-test('D: 세 팝오버 목록(입력 도구·메시지 동작·상단 ⋯)의 항목은 테두리 없이 왼쪽 정렬이고, 높이는 목록 한 줄(32px)·좁은 화면 44px이다', () => {
-  const head = ':is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),\n.header-more:popover-open > button:where(:not([hidden]))';
+// 변경 보기의 ⋯ 목록(.action-menu)도 같은 모양을 씁니다.
+test('D: 팝오버 목록(입력 도구·메시지 동작·상단 ⋯·변경 보기 ⋯)의 항목은 테두리 없이 왼쪽 정렬이고, 높이는 목록 한 줄(32px)·좁은 화면 44px이다', () => {
+  const head = ':is(.composer-tools, .message-actions, .header-more, .action-menu):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),\n.header-more:popover-open > button:where(:not([hidden]))';
   const item = rule(css, head);
   assert.match(item, /justify-content: flex-start;/);
   assert.match(item, /text-align: left;/);
@@ -84,7 +85,7 @@ test('D: 세 팝오버 목록(입력 도구·메시지 동작·상단 ⋯)의 �
   assert.match(item, /background: transparent;/);
   // hidden 속성과 메시지 구역의 task-pair 숨김 규칙을 이기지 않도록 :where()로 우선순위를 낮춘다.
   assert.doesNotMatch(head.replaceAll(':where(:not([hidden]))', ''), /:not\(\[hidden\]\)/);
-  const list = rule(css, ':is(.composer-tools, .message-actions, .header-more):popover-open');
+  const list = rule(css, ':is(.composer-tools, .message-actions, .header-more, .action-menu):popover-open');
   assert.match(list, /display: grid;/);
   assert.match(list, /background: var\(--surface\);/);
   assert.doesNotMatch(narrowCss, /\.msg-action-btn, \.header-more:popover-open > button:not\(\[hidden\]\) \{[^}]*border: 1px solid/, '좁은 화면에서 항목마다 테두리를 두던 규칙이 없다');

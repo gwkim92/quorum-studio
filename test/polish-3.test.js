@@ -142,19 +142,20 @@ test('D1: Diff 화면은 파일 머리 줄(diff --git, index, ---, +++)을 빼�
   assert.deepEqual(diffDisplayLines('').lines, []);
 });
 
-test('D1: Diff 복사·되돌리기는 화면 줄이 아니라 원문을 그대로 쓴다', () => {
+test('D1: Diff 복사는 화면 줄이 아니라 원문을 그대로 쓴다', () => {
   const diff = readFileSync(new URL('../public/diff.js', import.meta.url), 'utf8');
   assert.match(diff, /navigator\.clipboard\.writeText\(result\.content \|\| ''\)/);
-  assert.match(diff, /onRestore\(result\.path\)/);
 });
 
 test('D1: 가로로 넘치는 Diff는 오른쪽 끝을 흐리고, 끝까지 밀면 흐림을 없앤다', () => {
   const diff = readFileSync(new URL('../public/diff.js', import.meta.url), 'utf8');
   assert.match(diff, /frame\.classList\.toggle\('has-more-right', scroller\.scrollLeft \+ scroller\.clientWidth < scroller\.scrollWidth - 1\)/);
   const fade = rule(css, '.diff-scroll::after');
-  assert.match(fade, /width: 24px; background: linear-gradient\(to right, transparent, var\(--surface-code\)\); pointer-events: none; opacity: 0;/);
+  assert.match(fade, /width: 24px; background: linear-gradient\(to right, transparent, var\(--surface\)\); pointer-events: none; opacity: 0;/, '코드는 패널과 같은 바탕에 놓인다');
   assert.match(css, /\.diff-scroll\.has-more-right::after \{ opacity: 1; \}/);
-  assert.match(rule(css, '.diff-restore-btn'), /margin-left: auto;/, '되돌리기는 줄 오른쪽 끝에 두어 다른 버튼과 16px 이상 떨어진다(4차 C)');
+  // 되돌리기는 파일 머리에서 빠져 메뉴로 갔습니다. 머리 줄에서는 커밋과 16px(간격 8px + 8px) 떨어집니다.
+  assert.match(rule(css, '.changes-actions'), /gap: var\(--space-2\);/);
+  assert.match(rule(css, '.changes-actions > * + .primary'), /margin-inline-start: 8px;/);
 });
 
 test('D1: 파일 경로는 폴더·이름·확장자로 나눠 이름과 확장자는 늘 보이고 두 줄 이내다', () => {
@@ -165,9 +166,6 @@ test('D1: 파일 경로는 폴더·이름·확장자로 나눠 이름과 확장�
   assert.match(rule(css, '.path-code'), /display: flex; flex-wrap: nowrap;/);
   assert.match(rule(css, '.path-dir'), /text-overflow: ellipsis; direction: rtl;/, '폴더는 앞쪽을 말줄임한다');
   assert.doesNotMatch(css, /\.path-(stem|ext|name) \{[^}]*text-overflow/, '이름과 확장자는 줄이지 않는다(4차 C)');
-  assert.match(app, /return pathNode\(path\);/, '변경 파일 목록도 Diff 머리와 같은 규칙을 쓴다');
-  assert.match(html, /<h4>바뀐 파일<\/h4>/);
-  assert.doesNotMatch(html, /클릭하여 Diff 보기/);
 });
 
 test('S1: 좁은 사이드바에서는 로고 부제와 배지를 숨기고, 규칙 4줄 자르기에 말줄임표를 쓰지 않는다', () => {

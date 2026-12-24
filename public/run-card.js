@@ -169,6 +169,11 @@ function actionList(actions, agents) {
     .map(({ id, label, primary = false, confirm = false }) => ({ id, label, primary, confirm }));
 }
 
+// 작업 패널이 변경 보기를 보이는 동안에는 커밋과 되돌리기가 그 머리 줄에 있습니다. 같은 버튼을 두 곳에 두지 않습니다.
+const inPanel = { this: new Set(['commit', 'undo', 'redo']), other: new Set(['commit']) };
+const besidePanel = (list, reading) => list.filter(({ id }) => !inPanel[reading]?.has(id))
+  .map(action => (reading === 'this' ? { ...action, primary: false, ...(action.id === 'view_changes' && { expanded: true }) } : action));
+
 // 결과가 아니라 진행 과정을 말하는 안내입니다. 카드에는 두지 않고 자세히 안에 적습니다.
 const wayNotes = new Set(['작업을 나누지 못해 요청 전체를 한 번에 진행했습니다.']);
 
@@ -252,8 +257,9 @@ const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 호스트가 스스로 이어가는지(outcome.resumes),
 // asked: 답을 받지 못한 채 남은 질문, heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록,
-// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, remote: 원격 접속인지. 그릴 것이 없으면 null입니다.
-export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', remote = false } = {}) {
+// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, remote: 원격 접속인지,
+// reading: 작업 패널에서 이 실행('this')이나 다른 것('other')의 변경을 보고 있는지. 그릴 것이 없으면 null입니다.
+export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', remote = false, reading = '' } = {}) {
   const state = runStateKey(run);
   // 버린 결과는 서버가 어디에 보관했는지와 함께 대화에 한 줄로 적습니다.
   if (cardless.has(state) || run.copy === 'discarded') return null;
@@ -296,7 +302,7 @@ export function runCard(run, { current = false, actions, committable = true, age
       resetText(outcome.resetAt, autoResume), heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',
       ...told, ...undoNotes(run, state, files, { current, list, told }),
     ].filter(Boolean),
-    actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
+    actions: besidePanel(list, reading), agents: agents.map(id => ({ id, name: agentName(id) })),
     refused: stuck ? [] : refusedItems,
     code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
     way: (outcome.notes || []).filter(text => wayNotes.has(text)).join(' '),
@@ -477,6 +483,7 @@ export function createRunCards({ node, button, act }) {
     const waiting = model.busy && !viewOnly.has(action.id);
     const item = button(action.primary ? 'primary' : 'quiet-button', label, () => { if (!waiting) choose(model, action); });
     item.dataset.action = action.id;
+    if (action.expanded) item.setAttribute('aria-expanded', 'true');
     if (waiting) {
       item.setAttribute('aria-disabled', 'true');
       item.title = '지금 하는 실행이 끝나면 누를 수 있습니다.';

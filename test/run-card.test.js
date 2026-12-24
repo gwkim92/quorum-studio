@@ -574,7 +574,7 @@ test('초점을 지키려고 끄지 않은 버튼도 잠긴 것으로 보인다'
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
   const locked = /:is\(([^)]*)\) button\[aria-disabled="true"\]:is\(\*, :hover\) \{([^}]*)\}/u.exec(css);
   // 프로젝트 MCP 카드의 버튼은 목록을 다 볼 때까지 잠겨 있고 제 모양(점선)이 따로 있어, 요청 카드의 버튼 줄만 고릅니다.
-  assert.deepEqual(locked?.[1].split(', '), ['.run-card-actions', '.checkpoint-actions', '.file-picker', '.mcp-permission > .mcp-permission-actions']);
+  assert.deepEqual(locked?.[1].split(', '), ['.run-card-actions', '.changes-actions', '.file-picker', '.mcp-permission > .mcp-permission-actions']);
   assert.match(locked[2], /background: var\(--quiet-fill\);.* color: var\(--muted\);/u, '끈 버튼과 같은 모양');
   assert.doesNotMatch(locked[2], /opacity: 0?\./u, '글자를 흐리지 않는다');
 });
@@ -745,4 +745,16 @@ test('답변 하나의 문제는 받은 내용과 까닭으로 나누고, 코드
   assert.equal(cut('{"name":"할인"}'), '{"name":"할인"}');
   assert.equal(cut('고쳤'), '고쳤');
   assert.equal(replyTrouble({ author: 'claude', text: '', pending: true, failure: { kind: 'timeout' } }), null);
+});
+
+// 커밋 버튼이 카드와 패널에 둘 있으면 어느 쪽이 무엇을 커밋하는지 알 수 없습니다.
+test('패널이 변경 보기를 보이는 동안 카드는 커밋과 되돌리기를 내주고, 보던 버튼으로 패널을 닫는다', t => {
+  installDom(t);
+  const done = run({ outcome: outcome({ files, actions: [{ id: 'commit', primary: true }, { id: 'view_changes' }, { id: 'undo' }] }), undo: { files: 1, undone: 1 } });
+  const names = reading => runCard(done, { current: true, reading }).actions.map(({ id, primary, expanded = false }) => [id, primary, expanded]);
+  assert.deepEqual(names(''), [['commit', true, false], ['view_changes', false, false], ['undo', false, false], ['redo', false, false]]);
+  assert.deepEqual(names('this'), [['view_changes', false, true]]);
+  assert.deepEqual(names('other'), [['view_changes', false, false], ['undo', false, false], ['redo', false, false]], '다른 것을 보고 있으면 커밋만 뺀다');
+  const { card } = mount(runCard(done, { current: true, reading: 'this' }));
+  assert.equal(card().querySelector('[data-action="view_changes"]').getAttribute('aria-expanded'), 'true');
 });

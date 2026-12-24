@@ -1,0 +1,239 @@
+// 변경 보기(changes-ui.js): 파일의 차례와 이름, 차례대로 불러오기, 머리 줄의 버튼, 목록의 키보드, 크게 보기를 실제 화면 조각으로 확인한다.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { createChangesView, openFiles, orderFiles, runFiles } from '../public/changes-ui.js';
+import { diffBody } from '../public/diff.js';
+import { panelWidths } from '../public/layout-rules.js';
+import { MiniElement, button, installDom, node } from './fixtures/mini-dom.js';
+
+const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+MiniElement.prototype.getBoundingClientRect = () => ({ top: 0, height: 0 });
+MiniElement.prototype.hidePopover = function hide() { this.shown = false; };
+const settled = () => new Promise(setImmediate);
+
+// index.html에서 요소 하나를 그대로 옮겨 와 이름이 어긋나면 바로 드러나게 합니다.
+function fromPage(id) {
+  const root = node('div');
+  let at = root;
+  const start = html.lastIndexOf('<', html.indexOf(`id="${id}"`));
+  for (const [tag, close, name, attributes, text] of html.slice(start).matchAll(/<(\/?)([a-z][\w-]*)((?:\s[^<>]*)?)>|([^<]+)/giu)) {
+    if (!name) { if (tag.trim()) at.append(text.trim()); continue; }
+    if (close) at = at.parentElement;
+    else {
+      const element = node(name);
+      for (const [, key, value = ''] of attributes.matchAll(/([\w-]+)(?:="([^"]*)")?/gu)) { element.setAttribute(key, value); if (key === 'hidden') element.hidden = true; }
+      at.append(element);
+      if (!attributes.endsWith('/')) at = element;
+    }
+    if (at === root) return root.firstElementChild;
+  }
+  throw Error(id);
+}
+
+const patch = (path, lines = '@@ -1,2 +1,2 @@\n keep\n-old\n+new') => ({ path, kind: 'diff', content: lines, truncated: false, runId: 'a', undone: false, changedSince: false });
+const row = (path, extra) => ({ path, label: '', added: 1, removed: 1, ...extra });
+const modelOf = (files, extra) => ({ key: 'r:a', title: `파일 ${files.length}개`, state: '', note: '', files, scopes: [], info: true, revision: '1', actions: [{ id: 'undo', label: '되돌리기' }, { id: 'commit', label: '3개 커밋', primary: true }], ...extra });
+
+function mount(t, { load = async path => patch(path), ...on } = {}) {
+  installDom(t);
+  const page = globalThis.document;
+  const pane = node('div');
+  const dialog = fromPage('run-dialog');
+  pane.append(fromPage('studio-run-detail'));
+  page.body.append(pane, dialog);
+  const near = [];
+  const observers = globalThis.IntersectionObserver;
+  let seen;
+  globalThis.IntersectionObserver = class { constructor(callback, options) { seen = callback; near.options = options; } observe(target) { near.push(target); } unobserve() {} disconnect() {} };
+  t.after(() => { globalThis.IntersectionObserver = observers; });
+  const calls = [];
+  const $ = id => page.getElementById(id);
+  const ui = createChangesView({
+    $, node, button, icon: () => node('svg'),
+    openModal(target) { target.open = true; target.focus(); },
+    on: {
+      load: path => { calls.push(['load', path]); return load(path); }, note: () => '', fileActions: () => [], comments: () => [],
+      act: async id => { calls.push(['act', id]); }, scope: id => calls.push(['scope', id]), ...on,
+    },
+  });
+  const view = $('studio-run-detail');
+  view.hidden = false;
+  const heads = () => $('changes-diffs').querySelectorAll('.file-diff');
+  return { ui, $, view, pane, dialog, calls, near, heads, show: (...paths) => seen(paths.map(path => ({ isIntersecting: true, target: near.find(item => item.dataset.path === path) }))) };
+}
+const at = () => document.activeElement;
+
+test('고친 코드를 먼저, 테스트를 뒤에 두고 이름 차례로 늘어놓는다', () => {
+  assert.deepEqual(orderFiles(['test/a.js', 'src/z.js', 'src/b.test.js', 'src/b.js'].map(path => ({ path }))).map(file => file.path), ['src/b.js', 'src/z.js', 'src/b.test.js', 'test/a.js']);
+});
+
+test('실행이 바꾼 파일은 줄 수와 표시 이름을 함께 갖고, 되돌린 파일도 남는다', () => {
+  const run = {
+    changes: { files: [{ path: 'src/new.js', before: '', after: '??' }, { path: 'src/old.js', before: '', after: ' D' }, { path: 'logo.png', before: '', after: ' M' }] },
+    outcome: { files: { list: [{ path: 'src/new.js', status: 'A', added: 6, removed: 0 }, { path: 'src/old.js', status: 'D', added: 0, removed: 2 }, { path: 'logo.png', status: 'M' }] } },
+  };
+  assert.deepEqual(runFiles(run, [{ path: 'src/back.js', undone: true, added: 3, removed: 1 }, { path: 'src/kept.js', undone: false }]), [
+    { path: 'logo.png', label: '', added: 0, removed: 0 }, { path: 'src/back.js', label: '되돌림', undone: true, added: 3, removed: 1 },
+    { path: 'src/new.js', label: '새 파일', added: 6, removed: 0 }, { path: 'src/old.js', label: '삭제', added: 0, removed: 2 },
+  ]);
+  assert.deepEqual(runFiles({ outcome: { files: { list: [{ path: 'a.js', status: 'D', removed: 4 }] } } }), [{ path: 'a.js', label: '삭제', added: 0, removed: 4 }], '바뀐 파일의 기록이 없는 실행은 결과의 목록을 쓴다');
+});
+
+test('커밋 안 한 파일에는 내용을 보일 수 없는 파일도 까닭과 함께 끝에 있다', () => {
+  assert.deepEqual(openFiles({ files: [{ path: 'src/a.js', before: '', after: ' M' }], leftOut: [{ path: '.env', after: ' M', label: '비밀 파일', hidden: true }] }),
+    [{ path: 'src/a.js', label: '', uncounted: true }, { path: '.env', label: '비밀 파일', uncounted: true }]);
+});
+
+test('가까이 온 파일만, 한꺼번에 셋까지, 위에서부터 불러온다', async t => {
+  const waiting = [];
+  const { ui, calls, near, show, heads } = mount(t, { load: path => new Promise(done => { waiting.push(() => done(patch(path))); }) });
+  const paths = ['a', 'b', 'c', 'd', 'e'].map(name => `src/${name}.js`);
+  ui.render(modelOf(paths.map(path => row(path))));
+  assert.equal(near.options.rootMargin, '600px 0px');
+  assert.deepEqual(calls, [], '아직 보이지 않는 파일은 부르지 않는다');
+  show(paths[4], paths[0], paths[1], paths[2], paths[3]);
+  assert.deepEqual(calls.map(([, path]) => path), [paths[4], paths[0], paths[1]]);
+  waiting.shift()();
+  await settled();
+  assert.deepEqual(calls.at(-1), ['load', paths[2]], '하나가 끝나면 남은 것 가운데 위의 것부터');
+  assert.match(heads()[4].textContent, /new/u);
+  assert.match(heads()[0].textContent, /변경 내용을 불러오는 중입니다\./u);
+});
+
+test('한 파일을 불러오지 못해도 다른 파일은 읽을 수 있고, 그 파일만 다시 부른다', async t => {
+  let broken = true;
+  const { ui, show, heads } = mount(t, { load: async path => { if (broken && path === 'src/a.js') throw Error('끊김'); return patch(path); } });
+  ui.render(modelOf([row('src/a.js'), row('src/b.js')]));
+  show('src/a.js', 'src/b.js');
+  await settled();
+  assert.match(heads()[0].textContent, /이 파일의 변경 내용을 불러오지 못했습니다\./u);
+  assert.match(heads()[1].textContent, /new/u);
+  broken = false;
+  await heads()[0].querySelector('.diff-reload').click();
+  await settled();
+  assert.match(heads()[0].textContent, /new/u);
+  assert.equal(at(), heads()[0].querySelector('.file-diff-name'), '누른 버튼이 사라져도 그 파일에 남는다');
+});
+
+test('되돌리거나 커밋한 뒤에는 읽은 파일만 조용히 다시 읽고, 쓰던 의견은 지우지 않는다', async t => {
+  let text = '@@ -1 +1 @@\n-old\n+new';
+  const { ui, show, calls, heads } = mount(t, { load: async path => patch(path, text), addComment() {}, removeComment() {} });
+  const files = [row('src/a.js'), row('src/b.js'), row('src/c.js')];
+  ui.render(modelOf(files));
+  show('src/a.js', 'src/b.js');
+  await settled();
+  const shown = heads()[0].querySelector('.diff-lines');
+  ui.render(modelOf(files));
+  assert.equal(calls.length, 2, '달라진 것이 없으면 다시 묻지 않는다');
+  await heads()[1].querySelector('.diff-comment-trigger').click();
+  heads()[1].querySelector('.diff-comment-input').value = '여기는 왜';
+  ui.render(modelOf(files, { revision: '2' }));
+  await settled();
+  assert.deepEqual(calls.slice(2).map(([, path]) => path), ['src/a.js', 'src/b.js']);
+  assert.equal(heads()[0].querySelector('.diff-lines'), shown, '내용이 같으면 그대로 둔다');
+  text = '@@ -1 +1 @@\n-old\n+newer';
+  ui.render(modelOf(files, { revision: '3' }));
+  await settled();
+  assert.match(heads()[0].textContent, /newer/u);
+  assert.equal(heads()[1].querySelector('.diff-comment-input').value, '여기는 왜');
+});
+
+test('머리 줄은 파일 수와 줄 수, 커밋할 수를 말하고, 휴대폰에서는 되돌리기가 ⋯ 안에 따로 있다', async t => {
+  const { ui, $, calls } = mount(t);
+  ui.render(modelOf([row('src/a.js', { added: 3, removed: 2 }), row('src/b.js', { added: 9, removed: 1 }), row('src/c.js', { added: 5, removed: 5, undone: true })]));
+  assert.equal($('changes-title').textContent, '파일 3개');
+  assert.equal($('changes-counts').textContent, '+12−3', '되돌린 파일은 세지 않는다');
+  assert.deepEqual($('changes-actions').querySelectorAll('button').map(item => [item.textContent, item.className]), [['되돌리기', 'quiet-button'], ['3개 커밋', 'primary']]);
+  const menu = $('changes-menu');
+  await menu.dispatch('beforetoggle', { newState: 'open' });
+  const [wrap, undo, ...rest] = menu.querySelectorAll('button');
+  assert.deepEqual([wrap.textContent, undo.textContent, undo.className, rest.length], ['줄바꿈 켜기', '되돌리기', 'msg-action-btn is-apart', 0], '커밋은 목록에 되풀이하지 않는다');
+  await undo.click();
+  assert.deepEqual(calls, [['act', 'undo']]);
+  ui.render(modelOf([row('src/a.js', { added: 0, removed: 4 })]));
+  assert.equal($('changes-counts').textContent, '−4', '0줄은 적지 않는다');
+});
+
+test('버튼은 처리하는 동안 초점을 잃지 않고 한 번만 일하며, 사라지면 제목이 초점을 받는다', async t => {
+  let done;
+  const { ui, $, calls } = mount(t, { act: id => { calls.push(id); return new Promise((resolve, reject) => { done = { resolve, reject }; }); } });
+  ui.render(modelOf([row('src/a.js')]));
+  const commit = $('changes-actions').querySelector('.primary');
+  commit.focus();
+  commit.click();
+  commit.click();
+  assert.deepEqual([calls, commit.getAttribute('aria-disabled'), Boolean(commit.disabled)], [['commit'], 'true', false]);
+  done.reject(Error('커밋할 변경이 없습니다.'));
+  await settled();
+  assert.deepEqual([$('changes-error').textContent, commit.getAttribute('aria-disabled'), at()], ['커밋할 변경이 없습니다.', null, commit]);
+  commit.click();
+  ui.render(modelOf([row('src/a.js')], { actions: [], state: '커밋함 a1b2c3d' }));
+  assert.equal(at(), $('changes-title'));
+  assert.equal($('changes-state').textContent, '커밋함 a1b2c3d');
+  const elsewhere = node('button');
+  document.body.append(elsewhere);
+  elsewhere.focus();
+  done.resolve();
+  await settled();
+  assert.equal(at(), elsewhere, '그사이 다른 곳으로 옮긴 초점은 뺏지 않는다');
+});
+
+test('파일이 셋보다 많으면 셋과 나머지 수를 보이고, 목록은 Tab 한 번에 지나가며 화살표로 움직인다', async t => {
+  const { ui, $, heads } = mount(t);
+  const files = Array.from({ length: 12 }, (_, i) => row(`src/f${String(i).padStart(2, '0')}.js`));
+  ui.render(modelOf(files.slice(0, 3)));
+  assert.equal($('changes-files').classList.contains('has-many'), false);
+  assert.equal($('changes-files-rest').hidden, true);
+  ui.render(modelOf(files));
+  assert.equal($('changes-files').classList.contains('has-many'), true);
+  assert.equal($('changes-files-rest').textContent, '파일 9개 더 보기');
+  const rows = $('changes-list').querySelectorAll('.changes-file');
+  assert.equal(rows.filter(item => item.tabIndex === 0).length, 1);
+  await $('changes-files-rest').click();
+  assert.deepEqual([$('changes-files').classList.contains('is-open'), at()], [true, rows[3]], '펼치면 새로 보인 첫 줄로');
+  await $('changes-list').dispatch('keydown', { key: 'End', target: rows[3] });
+  assert.equal(at(), rows[11]);
+  await rows[11].click();
+  assert.equal(at(), heads()[11].querySelector('.file-diff-name'), '고르면 그 파일의 머리로 간다');
+});
+
+test('크게 보기는 같은 화면을 창으로 옮기고, 닫으면 그대로 돌아와 누른 버튼에 초점을 둔다', async t => {
+  const { ui, $, view, pane, dialog } = mount(t);
+  ui.render(modelOf([row('src/a.js')]));
+  const expand = $('changes-expand');
+  await expand.click();
+  assert.deepEqual([view.parentElement, dialog.open, expand.getAttribute('aria-label'), at()], [dialog, true, '작게 보기', expand]);
+  document.body.focus();
+  await dialog.close();
+  assert.deepEqual([view.parentElement, expand.getAttribute('aria-label'), at()], [pane, '크게 보기', expand]);
+});
+
+test('바뀐 파일이 없으면 버튼 없이 실행 정보를 펼쳐 보인다', t => {
+  const { ui, $ } = mount(t);
+  ui.render(modelOf([], { title: '실행 정보', actions: [], note: '이 실행은 파일을 바꾸지 않았습니다.' }));
+  assert.equal($('changes-info').hidden, false);
+  assert.equal($('changes-note').textContent, '이 실행은 파일을 바꾸지 않았습니다.');
+  for (const id of ['changes-wrap', 'changes-more', 'changes-expand', 'changes-files']) assert.equal($(id).hidden, true, id);
+  ui.render(modelOf([row('src/a.js')], { key: 'r:b' }));
+  assert.equal($('changes-info').hidden, true, '읽을 변경이 있으면 접어 둔다');
+});
+
+test('글자가 아니거나 비밀이 든 파일은 까닭을 말하고, 줄 번호는 바뀐 뒤의 것 하나만 보인다', t => {
+  installDom(t);
+  const says = kind => diffBody({ path: 'x', kind, content: '' }).map(item => item.textContent).join('');
+  assert.equal(says('binary'), '글자 파일이 아니라서 변경 내용을 보일 수 없습니다.');
+  assert.match(says('denied'), /비밀 정보가 들어 있을 수 있는 파일/u);
+  const [frame, note] = diffBody({ ...patch('src/a.js', '@@ -14,2 +15,3 @@\n keep\n-old\n+new\n+more'), truncated: true });
+  assert.deepEqual(frame.querySelectorAll('.diff-line').map(line => line.children.slice(0, 3).map(cell => cell.textContent)),
+    [['', '', '15–17행'], ['15', '', 'keep'], ['15', '−', 'old'], ['16', '+', 'new'], ['17', '+', 'more']]);
+  assert.match(note.textContent, /앞부분만/u);
+});
+
+test('폭과 접는 기준은 스크립트와 styles.css가 같은 값을 쓴다', () => {
+  const { panelMax, filesBeside, changesNarrow } = panelWidths;
+  assert.ok(css.includes(`body.reads-changes:not([data-inspector-w]) .layout { --inspector-width: ${panelMax}px; }`));
+  assert.ok(css.includes(`@container changes (min-width: ${filesBeside}px) {`));
+  assert.match(css.slice(css.indexOf(`@media (max-width: ${changesNarrow}px) {\n  .changes-bar`)), /#changes-files-toggle \{ display: flex;/);
+});

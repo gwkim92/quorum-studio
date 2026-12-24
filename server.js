@@ -182,6 +182,7 @@ const staticFiles = new Map([
   ['/metrics-ui.js', [join(publicDir, 'metrics-ui.js'), 'text/javascript; charset=utf-8']],
   ['/account-ui.js', [join(publicDir, 'account-ui.js'), 'text/javascript; charset=utf-8']],
   ['/citations-ui.js', [join(publicDir, 'citations-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/changes-ui.js', [join(publicDir, 'changes-ui.js'), 'text/javascript; charset=utf-8']],
   ['/diff-review-ui.js', [join(publicDir, 'diff-review-ui.js'), 'text/javascript; charset=utf-8']],
   ['/diff-rail-ui.js', [join(publicDir, 'diff-rail-ui.js'), 'text/javascript; charset=utf-8']],
   ['/needs-you-ui.js', [join(publicDir, 'needs-you-ui.js'), 'text/javascript; charset=utf-8']],

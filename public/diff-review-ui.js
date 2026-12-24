@@ -1,4 +1,4 @@
-// 변경 내용을 보고 하는 일입니다: 줄마다 의견 남기기, 테스트 파일 숨기기, 되돌리거나 커밋할 파일 고르기.
+// 변경 내용을 보고 하는 일입니다: 줄마다 의견 남기기, 되돌리거나 커밋할 파일 고르기.
 import { changeLabel, pathNode } from './diff.js';
 import { ownWords, quoteText } from './ui-format.js';
 
@@ -18,9 +18,8 @@ export function formatDiffReviewPrompt(comments) {
   return [`변경 내용에 남긴 의견 ${list.length}건을 반영해 고치고 확인해 주세요.`, ...notes].join('\n\n');
 }
 
-export function createDiffReviewController({ $, node, button, getRoomId, onApplyPrompt }) {
+export function createDiffReviewController({ $, node, button, getRoomId, onApplyPrompt, onCleared }) {
   const byRoom = new Map();
-  let hideTests = false;
 
   function listFor(roomId = getRoomId?.()) {
     if (!roomId) return [];
@@ -81,6 +80,7 @@ export function createDiffReviewController({ $, node, button, getRoomId, onApply
   function clearRoom(roomId = getRoomId?.()) {
     listFor(roomId).length = 0;
     renderReviewBar(roomId);
+    onCleared?.();
   }
 
   return {
@@ -89,11 +89,6 @@ export function createDiffReviewController({ $, node, button, getRoomId, onApply
     clearRoom,
     getComments: (roomId, filePath) => listFor(roomId).filter(item => !filePath || item.path === filePath),
     renderReviewBar,
-    isHidingTests: () => hideTests,
-    toggleHideTests() {
-      hideTests = !hideTests;
-      return hideTests;
-    },
   };
 }
 
@@ -143,6 +138,13 @@ export function commitMessage(request) {
 }
 
 const uncommittable = new Set(['special', 'foreign']);
+const canCommit = file => !file.hidden && !uncommittable.has(file.reason);
+
+// 커밋 창이 골라 둘 파일의 수입니다. 창을 열기 전에 커밋 버튼에 적습니다. paths는 이 실행이 바꾼 파일이고, 없으면 커밋하지 않은 파일 모두입니다.
+export function commitCount({ files = [] }, paths) {
+  const mine = paths && new Set(paths);
+  return files.filter(file => canCommit(file) && (!mine || mine.has(file.path))).length;
+}
 
 // 커밋할 파일 한 줄의 설명입니다. 호스트가 알려 준 까닭(label)이 이미 말하는 '새 파일'과 '스테이징'은 되풀이하지 않습니다.
 const commitLabel = file => [
@@ -154,7 +156,7 @@ export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths
   const mine = new Set(paths || files.map(file => file.path));
   const asked = new Set(leftOut);
   const rows = [...files, ...leftOut].map(file => {
-    const disabled = Boolean(file.hidden) || uncommittable.has(file.reason);
+    const disabled = !canCommit(file);
     return {
       path: file.path, label: commitLabel(file), disabled, checked: mine.has(file.path) && !disabled && !asked.has(file),
       note: file.hidden ? '비밀 정보가 들어 있을 수 있어 여기서는 커밋하지 않습니다.' : disabled ? '프로젝트 밖과 연결된 파일이라 커밋할 수 없습니다.' : asked.has(file) ? '내용을 확인한 뒤 커밋하려면 고르세요.' : '',
