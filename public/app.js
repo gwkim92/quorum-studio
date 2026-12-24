@@ -1250,10 +1250,12 @@ function runCardOptions(run) {
     reported: (!run.outcome && reportedCause(room.messages, run)) || toldReason(run),
   };
   if (!current) return shared;
-  const author = room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator;
+  // 실패한 에이전트에게는 다시 맡기지 않습니다. 멈추거나 보류된 담당자는 실패한 것이 아니어서, 함께 하던 에이전트가 세션에서 빠졌으면 직접 이어갑니다.
+  const paused = ['stopped', 'interrupted', 'blocked'].includes(run.outcome?.state);
+  const failed = !paused && (room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator);
   return {
     ...shared, current, asked: openQuestions(run), ...unsettled(run),
-    agents: enabledAgentIds().filter(id => id !== author && !isAgentUnavailable(id) && !isAgentQuotaLimited(id)),
+    agents: enabledAgentIds().filter(id => id !== failed && !isAgentUnavailable(id) && !isAgentQuotaLimited(id)),
     ...(run.outcome ? { enable: lockedPermission(run) } : { actions: legacyActions(run, legacyAbilities(run)) }),
   };
 }

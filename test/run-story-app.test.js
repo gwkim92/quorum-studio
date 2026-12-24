@@ -154,6 +154,21 @@ test('켤 권한이 없거나 켤 수 없는 화면에서는 허용 버튼을 �
   assert.match(context.runCardModels().get('a').next, /Mac에서 허용/u);
 });
 
+// 클로가 고치던 실행을 멈춘 뒤 검토를 맡은 코덱스를 세션에서 빼면, 호스트는 클로가 이어가게 해 주는데 카드에는 이어갈 버튼이 없었습니다.
+test('멈춘 담당자만 세션에 남았으면 그 에이전트로 이어가고, 실패한 담당자는 후보에서 뺀다', t => {
+  const agents = (state, enabled, status = 'stopped') => {
+    const outcome = { version: 1, state, cause: 'stopped_user', open: [], notes: [], commits: [], actions: [{ id: 'switch_agent', primary: true }, { id: 'view_changes' }] };
+    const messages = [{ id: 'u', author: 'user', runId: 'a', text: '고쳐줘' }, { id: 'c', author: 'claude', runId: 'a', text: '', failure: { kind: 'stopped' }, interrupted: true }];
+    const { context } = appWith(t, roomOf({ messages, run: { id: 'a', lineageId: 'a', status, coordinator: 'claude', taskIds: [], outcome } }), { context: { enabledAgentIds: () => enabled } });
+    const model = context.runCardModels().get('a');
+    return [ids(model).includes('switch_agent*'), plain(model.agents.map(({ id }) => id))];
+  };
+  for (const state of ['stopped', 'interrupted', 'blocked']) assert.deepEqual(agents(state, ['claude']), [true, ['claude']], state);
+  assert.deepEqual(agents('stopped', ['claude', 'anti']), [true, ['claude', 'anti']]);
+  assert.deepEqual(agents('failed', ['claude'], 'error'), [false, []], '실패한 담당자에게 다시 맡기지 않는다');
+  assert.deepEqual(agents('failed', ['claude', 'anti'], 'error'), [true, ['anti']]);
+});
+
 // F4: 실패한 답변은 카드가 대신하므로 그 까닭을 카드가 말하지 않으면 어디에도 남지 않습니다.
 test('까닭을 알 수 없는 실패는 답변이 말한 까닭을 카드에 남기고, 지난 실행에서도 지우지 않는다', t => {
   const lost = { id: 'c', author: 'codex', runId: 'a', error: true, text: '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요. (SESSION_LOST)', failure: { kind: 'provider', retryable: true } };
