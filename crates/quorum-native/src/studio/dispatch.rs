@@ -118,6 +118,7 @@ pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>)
     let Err((code, details)) = refusal::scope(run_batch(&shared, &id, rx)).await else {
         return;
     };
+    let (code, details) = moved::cause(&shared, &id, code, details).await;
     let failure = refusal::record(saving::cause(&shared, code), details);
     unfinished::settle(&shared).await;
     let mut pauses = saving::pauses();
@@ -1292,7 +1293,8 @@ impl Attempt<'_> {
         let Some(before) = before else {
             return Ok(!write);
         };
-        let snapshot = undo::finish(before, project, store, touched).await;
+        let place = moved::place(shared, project).await;
+        let snapshot = undo::finish(before, project, &place, store, touched).await;
         let missing = match &snapshot {
             Err(_) => copies::no_way_back(project, touched).await,
             Ok(_) => None,

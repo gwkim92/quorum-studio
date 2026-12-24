@@ -11,6 +11,7 @@ import {dirname, join} from 'node:path';
 import test from 'node:test';
 import {rustBinary} from './rust-binary.mjs';
 import {fixture} from './rust-classic-fixture.mjs';
+import {studio} from './rust-classic-sessions-fixture.mjs';
 
 const mac = process.platform === 'darwin';
 const hash = text => createHash('sha256').update(text).digest('hex');
@@ -96,6 +97,32 @@ test('a folder that disappears while the app runs is named in the failed run', a
   });
   const rooms = await host.classic('rooms');
   assert.equal(rooms.find(room => room.id === f.near.id).projectStatus, 'missing');
+});
+
+test('a folder that moves away under a working agent is named, and its work can still be undone', async t => {
+  const s = await studio(t);
+  const id = await s.room('화면 정리');
+  s.job('alpha',{'shared.txt':'agent\n'});
+  s.hold('alpha');
+  const asked = await s.ask(id,'alpha');
+  await s.ready('alpha');
+  const moved = join(dirname(s.root),'renamed while working');
+  renameSync(s.root,moved);
+  s.release('alpha');
+  const {run, messages} = await s.settled(id,asked);
+  assert.deepEqual([run.status,run.error],['error','PROJECT_FOLDER']);
+  assert.match(messages.at(-1).text,/프로젝트 폴더를 찾을 수 없습니다/u);
+  assert.ok(messages.every(message => !/CLI|저장소가 아닌/u.test(message.text)));
+  assert.ok(!existsSync(s.root));
+  assert.equal(readFileSync(join(moved,'shared.txt'),'utf8'),'agent\n');
+
+  if (!mac) return;
+  const {id:project} = (await s.api('projects/list')).projects.find(row => row.path === s.root);
+  await s.api('projects/relocate',{body:{id:project,workspace:moved}});
+  const {files} = await s.api('rooms/' + id + '/rollback?runId=' + run.id);
+  assert.deepEqual(files.map(file => [file.path,file.touched]),[['shared.txt',true]]);
+  await s.api('rooms/' + id + '/rollback',{body:{runId:run.id}});
+  assert.equal(readFileSync(join(moved,'shared.txt'),'utf8'),'one\ntwo\nthree\nfour\nfive\n');
 });
 
 test('a renamed folder takes its conversations and permissions to the new place', async t => {

@@ -88,7 +88,7 @@ impl Repo {
                     {"type":"tool_use","name":"Edit","input":{"file_path":self.root.join(path)}}]}}),
             );
         }
-        finish(before, &self.root, &self.store, &touched)
+        finish(before, &self.root, &self.root, &self.store, &touched)
             .await
             .unwrap()
             .0

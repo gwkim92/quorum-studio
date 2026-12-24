@@ -283,7 +283,8 @@ fn note(room: &mut Value, text: &str) -> Result<()> {
 pub(super) async fn no_way_back(project: &Path, touched: &undo::Touched) -> Option<String> {
     let paths = touched.names(project);
     let inside = crate::tools::git_bytes(project, &["rev-parse", "--git-dir"], 4096);
-    if inside.await.is_err() {
+    // A folder that is not there any more may well be a repository.
+    if inside.await.is_err() && crate::projects::folder::check(project).is_ok() {
         let text = "Git 저장소가 아닌 폴더라서 에이전트가 바꾼 파일을 앱에서 되돌릴 수 없습니다. 되돌리기를 쓰려면 이 폴더를 Git 저장소로 만드세요.";
         return (!paths.is_empty()).then(|| text.to_owned());
     }

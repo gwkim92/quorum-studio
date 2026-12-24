@@ -1,7 +1,10 @@
 //! The place of a project's records follows from the path of its folder. When
 //! the folder moves, its conversations move along and stay the same.
 use super::*;
-use crate::projects::{folder, folder_key};
+use crate::{
+    projects::{folder, folder_key},
+    refusal,
+};
 
 const RECORDS: &str = "native-rooms.json";
 
@@ -151,6 +154,53 @@ pub(super) async fn folder_ready(shared: &Shared, project: &Path) -> Result<()> 
         Some(folder::Problem::Permission) => Err("PROJECT_ACCESS"),
         Some(_) => Err("PROJECT_FOLDER"),
     }
+}
+
+/// A folder can be renamed or unplugged while a run works in it. Whatever
+/// fails next, such as a program that cannot start there, is only a result.
+pub(super) async fn cause(
+    shared: &Shared,
+    id: &str,
+    code: &'static str,
+    details: refusal::Details,
+) -> (&'static str, refusal::Details) {
+    // These say what the user did, or what an agent needs.
+    let own = matches!(
+        code,
+        "STOPPED"
+            | "SAVE_FAILED"
+            | "LOGIN_REQUIRED"
+            | "QUOTA_LIMIT"
+            | "PERMISSION_REQUIRED"
+            | "PROJECT_FOLDER"
+            | "PROJECT_ACCESS"
+    );
+    let project = shared.lock().ok().and_then(|s| {
+        let room = s.draft_room(id).ok()?;
+        (room["nativeRun"]["withoutWorkspace"] != true).then(|| s.project())
+    });
+    if let Some(project) = project.filter(|_| !own)
+        && let Err(missing @ ("PROJECT_FOLDER" | "PROJECT_ACCESS")) =
+            folder_ready(shared, &project).await
+    {
+        return (missing, Vec::new());
+    }
+    (code, details)
+}
+
+/// Where the project folder is by now, as far as the system can tell.
+pub(super) async fn place(shared: &Shared, folder: &Path) -> PathBuf {
+    let mark = shared.lock().ok().and_then(|s| {
+        let own = s.project() == folder;
+        own.then(|| s.folder_mark()).flatten()
+    });
+    let root = folder.to_owned();
+    let found = classic::project_read(move || {
+        let gone = matches!(folder::check(&root), Err(folder::Problem::Moved));
+        let mark = mark.filter(|_| gone);
+        Ok(mark.and_then(|mark| folder::whereabouts(&root, &mark)))
+    });
+    found.await.ok().flatten().unwrap_or(folder.to_owned())
 }
 
 impl Studio {

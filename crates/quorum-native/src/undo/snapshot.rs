@@ -358,8 +358,10 @@ fn recorded(path: &Path, start: u64) -> Vec<(String, String)> {
 }
 
 /// Returns the record of the step and whether it left everything untouched.
+/// The folder can have another place by now than the one the tools named.
 pub async fn finish(
     before: Result<Snapshot>,
+    named: &Path,
     project: &Path,
     store: &Path,
     touched: &Touched,
@@ -368,7 +370,7 @@ pub async fn finish(
     let after = snapshot(project).await?;
     let history = History::between(project, &before.position, &after.position).await;
     let (project, store) = (project.to_owned(), store.to_owned());
-    let touched = touched.paths(&project);
+    let touched = touched.paths(named);
     tokio::task::spawn_blocking(move || {
         let step = Step {
             project: &project,
