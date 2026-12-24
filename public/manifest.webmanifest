@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Quorum",
   "short_name": "Quorum",
-  "description": "여러 AI 에이전트와 한 채팅방에서 함께 작업하는 로컬 스튜디오",
+  "description": "여러 AI 에이전트와 한 세션에서 함께 작업하는 로컬 스튜디오",
   "lang": "ko",
   "start_url": "/",
   "scope": "/",

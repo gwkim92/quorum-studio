@@ -79,7 +79,7 @@ impl Link {
                     {
                         self.codex_archive = Some(id.clone());
                     }
-                    return Ok((id, reply["model"].clone()));
+                    return Ok((id, reply));
                 }
                 Err("SESSION_UNAVAILABLE") => {
                     // Distinct from the final archive of a replacement thread.
@@ -106,7 +106,7 @@ impl Link {
         if self.options.persist && persisted(thread) {
             self.codex_archive = Some(id.to_owned());
         }
-        Ok((id.to_owned(), reply["model"].clone()))
+        Ok((id.to_owned(), reply))
     }
 
     // Also runs after cancellation and timeout. Consume raw replies only:

@@ -40,6 +40,16 @@ test('상태는 한 규칙으로 정하고 예전 기록도 읽는다', () => {
   assert.equal(needsUser('done'), false);
 });
 
+// 새 호스트도 예전에 저장한 실행은 결과 없이 '완료'라고만 알려 줍니다. 카드는 '고칠 것 있음'인데 상단 바는 '완료'였습니다.
+test('열린 세션의 상태는 결과가 없는 예전 실행에서도 카드와 같은 말을 한다', () => {
+  const old = extra => ({ id: 'r', state: 'done', run: { id: 'a', status: 'done', ...extra } });
+  for (const run of [{ verification: { ok: false } }, { verification: { status: 'not_run' } }, { quality: { ok: false } }, {}]) assert.equal(sessionStateKey(old(run)), runStateKey(old(run).run), JSON.stringify(run));
+  assert.equal(sessionStateKey(old({ verification: { ok: false } })), 'needs_fix');
+  assert.equal(sessionStateKey(old({ verification: { ok: false }, outcome: { state: 'done' } })), 'done', '결과를 보내는 실행은 호스트의 말을 따른다');
+  assert.equal(sessionStateKey({ ...old({}), state: 'reply' }), 'reply');
+  assert.equal(sessionStateKey({ ...old({ verification: { ok: false } }), state: 'accepted' }), 'accepted');
+});
+
 test('이름표에는 빈 말과 오류 코드가 없다', () => {
   for (const [key, value] of Object.entries(RUN_STATES)) if (key !== 'idle') assert.match(value.word, /[가-힣]/u, key);
   for (const [key, value] of Object.entries(RUN_CAUSES)) {

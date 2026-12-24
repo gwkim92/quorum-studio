@@ -116,13 +116,22 @@ export function nativeBrowserAvailable(room) {
     && room.workspace && !room.demo);
 }
 
-const otherWorkScopes = ['taskId', 'fromRoom', 'worktree', 'automationId', 'followupId', 'planId', 'mailId', 'mailCall', 'retry', 'mcp', 'remote', 'preset'];
-
 export function nativeBrowserRequest(room, request) {
-  return nativeBrowserAvailable(room) && room.computerUse === true
-    && request.mode === 'work' && !request.isolate && request.write !== false
-    && otherWorkScopes.every(key => request[key] === undefined)
+  // A request that carries anything besides its text and mode belongs to another scope.
+  const direct = Object.keys(request).every(key => ['mode', 'text'].includes(key) || request[key] === undefined);
+  return nativeBrowserAvailable(room) && room.computerUse === true && direct && request.mode === 'work'
     && typeof request.text === 'string' && request.text.trim() !== '' && !request.text.trimStart().startsWith('/');
+}
+
+// 서버가 문구 없이 오류 코드만 보내면 사람이 읽을 문장으로 바꿉니다. 코드는 error.code에 그대로 남습니다.
+const codeTexts = { RETRY_GRANT: '허용된 권한으로는 이 단계를 이어갈 수 없습니다. 필요한 권한을 허용한 뒤 이어서 진행하세요.' };
+const errorText = ({ error, code }) => (error && error !== code ? error
+  : codeTexts[code] || '요청을 처리하지 못했습니다. 현재 상태를 확인한 뒤 다시 시도하세요.');
+
+// 서버에 닿지 못하면 브라우저마다 다른 영어 문장이 옵니다. 오류의 종류(TypeError)는 그대로 두고 사람이 읽을 문장으로 바꿉니다.
+// 보낸 뒤에 끊겼을 수도 있으므로 보내지 못했다고 하지 않습니다.
+function offline(cause) {
+  throw Object.assign(TypeError('연결이 끊겨 요청을 마치지 못했습니다. 다시 시도하세요.', { cause }), { code: 'OFFLINE' });
 }
 
 export async function api(path, data, options = {}) {
@@ -130,7 +139,7 @@ export async function api(path, data, options = {}) {
     const url = new URL(path, location.origin);
     if (!studioMarker || !path.startsWith('/api/') || url.origin !== location.origin ||
         !url.pathname.startsWith('/api/') || url.pathname.startsWith('/api/local-auth/')) {
-      throw Object.assign(Error('이 요청은 원격 세션에서 사용할 수 없습니다.'), { status: 403 });
+      throw Object.assign(Error('원격 접속에서는 쓸 수 없는 기능입니다. Quorum을 실행 중인 Mac에서 사용하세요.'), { status: 403 });
     }
   } else if (!path.startsWith('/api/local-auth/') && await needsLocalConnect()) {
     announceLocalAuth();
@@ -149,7 +158,7 @@ export async function api(path, data, options = {}) {
     }
     if (method === 'POST' && path.endsWith('/terminal') && data?.command) {
       if (!confirm('현재 프로젝트에서 다음 명령을 실행할까요?\n\n' + data.command)) {
-        throw Error('명령 실행을 취소했습니다.');
+        throw Object.assign(Error('명령 실행을 취소했습니다.'), { code: 'CANCELLED' });
       }
       data = { ...data, confirmed: true };
     }
@@ -163,7 +172,7 @@ export async function api(path, data, options = {}) {
     ...(studioPage ? { credentials: 'same-origin', redirect: 'error', cache: 'no-store' } : {}),
     ...(nativeSession || pairing ? { redirect: 'error', credentials: 'omit' } : {}),
     ...(hasBody ? { body: JSON.stringify(data) } : {}),
-  });
+  }).catch(offline);
   // 첨부 문서도 같은 헤더로 요청합니다. 인증 실패 등 오류 응답은 아래의 공통 JSON 처리를 거칩니다.
   if (response.ok && options.responseType === 'blob') return response.blob();
   const result = await response.json().catch(() => ({}));
@@ -172,7 +181,7 @@ export async function api(path, data, options = {}) {
       studioMarker = '';
       location.replace('/');
     }
-    throw Object.assign(Error('원격 세션이 끝났습니다.'), { status: 401 });
+    throw Object.assign(Error('원격 접속이 끝났습니다.'), { status: 401 });
   }
   if (nativeSession && response.status === 401) {
     throw Object.assign(Error('브라우저 연결이 해제됐습니다. 새로고침한 뒤 다시 연결하세요.'), {status: 401});
@@ -187,6 +196,6 @@ export async function api(path, data, options = {}) {
     location.reload();
     throw Object.assign(Error(result.error || '원격 기기 인증이 필요합니다.'), { status: 401 });
   }
-  if (!response.ok) throw Object.assign(Error(result.error), { status: response.status, code: result.code, continuation: result.continuation });
+  if (!response.ok) throw Object.assign(Error(errorText(result)), { status: response.status, code: result.code, continuation: result.continuation });
   return result;
 }

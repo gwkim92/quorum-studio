@@ -2,18 +2,21 @@
 //! storage directory from the HTTP payload or an imported room's workspace.
 #[cfg(test)]
 mod agent_checks;
+mod changes;
 mod ci;
 mod code;
 mod diagnostics;
 mod git;
 mod github_merge;
 mod github_read;
+mod nested;
 pub(crate) use github_merge::{
     Topic, inspect_merge, inspect_status as inspect_merge_status, merge_topic,
 };
 pub(crate) use github_read::{fetch_branch, repository_status};
 pub(crate) use github_read::{valid_branch, valid_oid};
-pub(crate) use publish::{publish_topic, push_topic};
+pub(crate) use nested::{changed as changed_inside, text as inside};
+pub(crate) use publish::{publish_topic, push_topic, settle as settle_commits};
 
 pub(crate) async fn github_origin(project: &std::path::Path) -> Result<String> {
     check_verification_repo(project).await?;
@@ -29,20 +32,27 @@ pub(crate) async fn github_origin(project: &std::path::Path) -> Result<String> {
     Ok(repo.to_owned())
 }
 
+pub(super) mod copies;
 mod publish;
 mod recovery;
 mod revision;
+mod rollback;
 mod script;
 mod typecheck;
 
 use super::{Call, rooms};
 use crate::{
     Result,
-    studio::{Studio, field, find, message, now},
+    projects::folder,
+    studio::{
+        Studio,
+        admission::{Obstacle, Place},
+        field, find, message, now,
+    },
 };
 pub(crate) use ci::{GhRead, ci};
 pub(crate) use git::fingerprint;
-pub(crate) use recovery::filter_checkpoints;
+pub(crate) use rollback::{filter_checkpoints, notable, settle, undo_state};
 use serde_json::{Value, json};
 
 fn rows(v: &Value) -> &[Value] {
@@ -95,7 +105,7 @@ pub(crate) fn step_cwd_matches(
     let step = &run["steps"][index];
     let expected = step["parallelTree"]["path"]
         .as_str()
-        .filter(|_| step["parallelTree"]["integrated"] != true)
+        .filter(|_| crate::isolation::separate(&step["parallelTree"]))
         .or_else(|| run["worktree"]["path"].as_str());
     let Some(expected) = expected else {
         return false;
@@ -110,19 +120,20 @@ pub(crate) fn step_cwd_matches(
         && cwd.to_str() == Some(expected)
 }
 
-pub(crate) fn agent_grant(
-    s: &Studio,
+/// The room and the step of a turn that is going on in this folder. It says
+/// nothing about what the step may do.
+pub(in crate::studio) fn live_step<'a>(
+    s: &'a Studio,
     id: &str,
     index: usize,
     root: &std::path::Path,
-) -> Result<(CommandScope, tokio::sync::watch::Receiver<bool>)> {
+) -> Result<(&'a Value, &'a Value, &'a crate::studio::Live)> {
     let r = room(s, id)?;
     let run = &r["nativeRun"];
     let step = &run["steps"][index];
     let live = s.active.get(id).ok_or("STALE_RUN")?;
     if !s.edits
         || s.fault
-        || s.changing_checkout()
         || s.remote_room(r)
         || !step_cwd_matches(s, run, index, root)
         || run["status"] != "running"
@@ -135,6 +146,16 @@ pub(crate) fn agent_grant(
     {
         return Err("PERMISSION_REQUIRED");
     }
+    Ok((r, step, live))
+}
+
+pub(crate) fn agent_grant(
+    s: &Studio,
+    id: &str,
+    index: usize,
+    root: &std::path::Path,
+) -> Result<(CommandScope, tokio::sync::watch::Receiver<bool>)> {
+    let (r, step, live) = live_step(s, id, index, root)?;
     if step["role"] == "review"
         && step["write"] == false
         && super::workflow::review_shell_access(r, step, &s.project)
@@ -195,10 +216,12 @@ pub(crate) fn linked_test_roots(
 ) -> Result<Vec<std::path::PathBuf>> {
     let (scope, _) = agent_grant(s, id, index, project)?;
     let r = room(s, id)?;
-    let retry = &r["nativeRun"]["retryScope"];
+    let run = &r["nativeRun"];
+    let retry = &run["retryScope"];
     let (related, _) = verification_roots(s, id)?;
     if scope != CommandScope::ReadOnlyVerify
         || !rooms::access(r, &s.project, "fullAccess")
+        || (run["write"] == true && run["nativeAccess"]["fullAccess"] != true)
         || (retry.is_object() && retry["prior"]["fullAccess"] != true)
     {
         return Ok(Vec::new());
@@ -217,6 +240,33 @@ pub(crate) async fn check_verification_repo(root: &std::path::Path) -> Result<()
         return Err("PERMISSION_REQUIRED");
     }
     git::check(root).await.map_err(|_| "PERMISSION_REQUIRED")
+}
+
+/// The repository of a linked worktree whose registration names this folder.
+pub(crate) fn worktree_repository(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    git::check_registration(root).ok()?;
+    let link = quorum_files::read_bounded(&root.join(".git"), 8192).ok()?;
+    let admin = std::path::Path::new(link.trim_end().strip_prefix("gitdir: ")?);
+    admin.ancestors().nth(2).map(Into::into)
+}
+
+/// Whether the files of a folder belong to the repository that Git finds for
+/// it. Git looks further up when a .git folder is damaged, and a .git file can
+/// name any repository. That one has to name this folder in return: for a
+/// worktree by its registration, for a submodule by its settings.
+pub(crate) async fn own_repository(dir: &std::path::Path) -> bool {
+    let linked = match dir.join(".git").symlink_metadata() {
+        Ok(meta) if meta.is_dir() => false,
+        Ok(meta) if meta.is_file() => true,
+        _ => return false,
+    };
+    let top = git::ask(dir, &["rev-parse", "--show-toplevel"]).await;
+    top.is_ok_and(|top| std::path::Path::new(&top) == dir)
+        && (!linked
+            || worktree_repository(dir).is_some()
+            || git::ask(dir, &["config", "--get", "core.worktree"])
+                .await
+                .is_ok())
 }
 
 fn visible_artifact(a: &Value) -> bool {
@@ -285,18 +335,49 @@ fn save_room(
     Ok(output)
 }
 
-fn controlled(c: &Call<'_>) -> Result<tokio::sync::OwnedSemaphorePermit> {
+/// The folder for something the user does with its files, while no session
+/// edits them. Sessions that only read or work in a private copy go on.
+async fn hold(c: &Call<'_>, folder: &std::path::Path) -> Result<Place> {
+    let place = {
+        let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
+        if !s.edits {
+            return Err("EDIT_DISABLED");
+        }
+        s.retry_persistence()?;
+        if s.active.contains_key(c.room) {
+            return Err(s.busy(Obstacle::Own, c.room));
+        }
+        if c.entry.terminal.running() {
+            return Err(s.busy(Obstacle::Terminal, c.room));
+        }
+        s.folders.line_up(folder, c.room, true)
+    };
+    if place.soon().await {
+        return Ok(place);
+    }
     let s = c.entry.app.lock().map_err(|_| "STATE")?;
-    if !s.edits {
-        return Err("EDIT_DISABLED");
+    Err(s.held(folder))
+}
+
+/// Keeps every session from changing while its records and files change
+/// together.
+struct Alone {
+    _place: Place,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+async fn alone(c: &Call<'_>, folder: &std::path::Path) -> Result<Alone> {
+    let place = hold(c, folder).await?;
+    let s = c.entry.app.lock().map_err(|_| "STATE")?;
+    if s.active.contains_key(c.room) {
+        return Err(s.busy(Obstacle::Own, c.room));
     }
-    if s.fault {
-        return Err("SAVE_FAILED");
-    }
-    if !s.active.is_empty() || c.entry.terminal.running() {
-        return Err("BUSY");
-    }
-    s.recovery.clone().try_acquire_owned().map_err(|_| "BUSY")
+    s.undisturbed()?;
+    let permit = s.recovery.clone().try_acquire_owned().map_err(|_| "BUSY")?;
+    Ok(Alone {
+        _place: place,
+        _permit: permit,
+    })
 }
 
 fn without_project(c: &Call<'_>) -> Result<Value> {
@@ -349,9 +430,7 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
         )
     };
     let project = super::project_read(move || {
-        if project.canonicalize().ok().as_ref() != Some(&project) {
-            return Err("PROJECT");
-        }
+        folder::require(&project)?;
         Ok(project)
     })
     .await?;
@@ -388,7 +467,7 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
             Ok(json!({"compiler":choice}))
         }
         ("POST", "diagnostics") if c.body.get("projectCompiler").is_some() => {
-            let _guard = controlled(c)?;
+            let _place = hold(c, &project).await?;
             {
                 let s = c.entry.app.lock().map_err(|_| "STATE")?;
                 if s.remote_room(room(&s, c.room)?) {
@@ -398,31 +477,39 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
             typecheck::run(&project, c.body).await
         }
         ("POST", "diagnostics") => diagnostics::run(&project).await,
+        ("GET", "diff") if !c.param("runId").is_empty() => {
+            rollback::diff(c, &project, &store, &c.param("path")).await
+        }
         ("GET", "diff") => {
             let target = recovery::target(c, &project, &store, &c.param("worktree")).await?;
             git::diff(&target, &c.param("path")).await
         }
-        ("GET", "worktree-merge") => recovery::worktree(c, &project, &store).await,
-        ("POST", action) => {
-            let _guard = controlled(c)?;
-            match action {
-                "git-commit" => publish::commit(c, &project).await,
-                "git-pr" => publish::pull_request(c, &project, &account).await,
-                "restore-file" => {
-                    let requested = match c.body.get("worktree") {
-                        None => "",
-                        Some(v) => v.as_str().ok_or("INVALID_INPUT")?,
-                    };
-                    let target = recovery::target(c, &project, &store, requested).await?;
-                    publish::restore(&target, c.body).await
-                }
-                "restore-step" | "rollback" => recovery::rollback(c, project, store, _guard).await,
-                "worktree-merge" | "worktree-remove" => {
-                    recovery::worktree(c, &project, &store).await
-                }
-                _ => Err("UNKNOWN_ROUTE"),
-            }
+        ("GET", "rollback") => rollback::files(c, &project, &store).await,
+        ("GET", "worktree-merge") => recovery::worktree(c, &project, &store, ()).await,
+        ("POST", "worktree-keep" | "worktree-discard" | "worktree-remerge") => {
+            copies::act(c, project, store).await
         }
+        ("POST", "git-commit") => {
+            let place = hold(c, &project).await?;
+            publish::commit(c, project, place).await
+        }
+        ("POST", "git-pr") => {
+            let _place = hold(c, &project).await?;
+            publish::pull_request(c, &project, &account).await
+        }
+        ("POST", "restore-file") => {
+            let guard = alone(c, &project).await?;
+            rollback::restore_file(c, project, store, guard).await
+        }
+        ("POST", "restore-step" | "rollback") => {
+            let guard = alone(c, &project).await?;
+            rollback::rollback(c, project, store, guard).await
+        }
+        ("POST", "worktree-merge" | "worktree-remove") => {
+            let guard = std::sync::Arc::new(alone(c, &project).await?);
+            recovery::worktree(c, &project, &store, guard).await
+        }
+        ("POST", _) => Err("UNKNOWN_ROUTE"),
         _ => Err("METHOD"),
     }
 }
@@ -434,11 +521,10 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
     let (read, write) = match c.action {
         "git-info" | "git-workflow" | "tree" | "file" | "files" | "symbols" | "diff"
         | "daemons" | "artifacts" => (true, false),
-        "worktree-merge" => (true, true),
-        "worktree-remove" | "restore-step" | "restore-file" | "rollback" | "git-commit"
-        | "git-pr" | "diagnostics" | "terminal" | "daemons/stop" | "artifacts/delete" => {
-            (false, true)
-        }
+        "worktree-merge" | "rollback" => (true, true),
+        "worktree-remove" | "worktree-keep" | "worktree-discard" | "worktree-remerge"
+        | "restore-step" | "restore-file" | "git-commit" | "git-pr" | "diagnostics"
+        | "terminal" | "daemons/stop" | "artifacts/delete" => (false, true),
         _ => return None,
     };
     if !((read && c.method == "GET") || (write && c.method == "POST")) {
@@ -486,6 +572,9 @@ mod tests {
             "git-commit",
             "worktree-merge",
             "worktree-remove",
+            "worktree-keep",
+            "worktree-discard",
+            "worktree-remerge",
             "restore-file",
             "rollback",
             "restore-step",
@@ -506,9 +595,18 @@ mod tests {
         entry.app.lock().unwrap().edits = true;
         c.body = &Value::Null;
         assert_eq!(route(&c).await, Some(Err("CONFIRM_REQUIRED")));
-        let permit = controlled(&c).unwrap();
+        let project = entry.app.lock().unwrap().project();
+        // An earlier save failed. Undo and commit try to save again.
+        {
+            let mut s = entry.app.lock().unwrap();
+            let data = s.data.clone();
+            s.commit(data).unwrap();
+            s.fault = true;
+        }
+        let guard = alone(&c, &project).await.unwrap();
+        assert!(!entry.app.lock().unwrap().fault);
         assert_eq!(route(&c).await, Some(Err("BUSY")));
-        drop(permit);
+        drop(guard);
         assert!(!entry.terminal.running());
     }
 }

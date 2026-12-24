@@ -4,7 +4,7 @@ export const sharingLabels={
   REMOTE_LIMIT:"연결 기기는 최대 50대입니다. 기존 기기의 연결을 해제하세요.",
   REMOTE_URL:'공유할 HTTPS 주소를 확인하세요. 주소에 경로나 쿼리를 넣을 수 없습니다.',
   REMOTE_TOKEN:'Cloudflare 고정 주소와 터널 토큰을 확인하세요.',
-  REMOTE_CONFIG:'저장한 원격 연결 설정과 파일 권한을 확인하세요.',
+  REMOTE_CONFIG:'저장한 원격 접속 설정과 파일 권한을 확인하세요.',
   REMOTE_MISSING:'선택한 연결 프로그램을 설치한 다음 다시 확인하세요.',
   REMOTE_PUBLIC:'터널 시작을 확인하지 못했습니다. CLI 설치와 연결 상태를 확인하세요. ngrok은 로그인 설정이 필요합니다.',
   REMOTE_PUBLIC_CONFIRM:'인터넷 공개 범위를 확인한 뒤 연결하세요.',
@@ -35,7 +35,7 @@ export function mountSharing({api,node,current,rooms}){
   const panel=node('dialog','','native-tools native-share');
   const title=node('h2','원격 접속');
   const provider=node('select');
-  provider.setAttribute('aria-label','원격 연결 방법');
+  provider.setAttribute('aria-label','원격 접속 방법');
   const choices={
     tailscale:['Tailscale · 비공개','https://tailscale.com/download'],
     cloudflared:['Cloudflare Tunnel · 인터넷 공개','https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/'],
@@ -117,7 +117,7 @@ export function mountSharing({api,node,current,rooms}){
     guide.hidden=installed;
     toggle.hidden=!installed || result.otherActive===true;
     toggle.textContent=running?'공유 종료':isPublic?'인터넷 공개 연결 시작':'비공개 연결 시작';
-    status.textContent=result.otherActive?'다른 프로젝트에서 원격 연결을 사용 중입니다. 그 프로젝트에서 공유를 종료하세요.':
+    status.textContent=result.otherActive?'다른 프로젝트에서 원격 접속을 사용 중입니다. 그 프로젝트에서 공유를 종료하세요.':
       running?result.url:installed?'연결 꺼짐':sharingLabels.REMOTE_MISSING;
   }
   provider.onchange=()=>{error.textContent=fixedInput.value=token.value='';showProvider(lastStatus);};

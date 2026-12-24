@@ -2,6 +2,8 @@
 //! agent process registry are separate. A reload never starts a job.
 mod agent;
 mod gh_guard;
+mod left;
+mod words;
 use crate::{
     Result,
     studio::{
@@ -14,6 +16,7 @@ pub(crate) use agent::{
     is_automatic_check, is_read_only_verify_command, read_bounded, requests_inventory,
     review_check, review_checksum, review_test, summarize_test_run, workflow_document,
 };
+pub(crate) use left::{RoomPrograms, settle};
 use quorum_process::child;
 use serde_json::{Value, json};
 use std::{
@@ -28,6 +31,9 @@ use tokio::{
     sync::{oneshot, watch},
 };
 use uuid::Uuid;
+pub(crate) use words::{
+    joins_commands, leaves_folder, only_names_secrets, single_command, typed_text, unwrap_shell,
+};
 
 const OUTPUT_BYTES: usize = 64 * 1024;
 const HISTORY: usize = 20;
@@ -43,6 +49,7 @@ struct Session {
     cancel: Option<watch::Sender<bool>>,
     entries: VecDeque<Entry>,
     managed: Vec<agent::Managed>,
+    left: Vec<left::Left>,
 }
 
 struct Entry {
@@ -134,6 +141,7 @@ impl Terminal {
                 .filter(|job| job.room == room)
                 .map(|job| job.summary(30)),
         );
+        jobs.extend(state.left_in(room));
         Ok(json!({"daemons":jobs}))
     }
 
@@ -141,6 +149,9 @@ impl Terminal {
         if let Ok(mut s) = self.0.lock() {
             if let Some(job) = s.managed.iter_mut().find(|job| job.matches(room, id)) {
                 return Ok(job.stop());
+            }
+            if let Some(ending) = self.end_left(&mut s, room, id) {
+                return Ok(ending);
             }
         }
         self.scoped(app, json!({"action":"stop","id":id}), Some(room), None)?;
@@ -374,11 +385,9 @@ fn blocked(source: &str) -> bool {
             .first()
             .and_then(|s| s.rsplit('/').next())
             .unwrap_or("");
-        let sensitive = fields.iter().any(|f| {
-            let base = f.rsplit('/').next().unwrap_or("");
-            base == ".env"
-                || (base.starts_with(".env.") && !matches!(base, ".env.example" | ".env.sample"))
-        });
+        let sensitive = fields
+            .iter()
+            .any(|f| crate::agent::is_secret_file(f.rsplit('/').next().unwrap_or("")));
         match command {
             "sudo" | "doas" | "su" | "shutdown" | "reboot" | "mkfs" | "fdisk" | "diskutil"
             | "poweroff" | "halt" => true,

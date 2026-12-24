@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { connectPreflight } from '../public/project-recovery.js';
 import { failureKind, runLabel } from '../public/ui-format.js';
-import { composeStage, resultBadge } from '../public/layout-rules.js';
+import { resultBadge } from '../public/layout-rules.js';
 import { retryGroups, retrySummary } from '../public/feed-groups.js';
 
 // Exercise the controller with a tiny DOM and the same GET/POST boundary as the native app.
@@ -70,8 +70,8 @@ test('점검은 로컬 프로젝트에만 요청하고 권한, 필수 항목과 
   assert.equal(calls.length, 1);
   assert.match($('open-preflight').textContent, /필수 1건/);
   await $('open-preflight').onclick();
-  assert.match(text(), /Codex 프로젝트 안에서 실행 · 테스트 셸 허용/);
-  assert.match(text(), /Antigravity 호스트 실행 명령 도구만 허용/);
+  assert.match(text(), /Codex 프로젝트 안에서 실행 · 테스트·빌드 실행 허용/);
+  assert.match(text(), /Antigravity Mac에서 직접 실행 명령 도구만 허용/);
   assert.match(text(), /Claude Code 사용 불가 로그인 확인/);
   assert.match(text(), /Git 필수 · 누락 HEAD를 확인하세요/);
   await $('preflight-refresh').onclick();
@@ -79,19 +79,31 @@ test('점검은 로컬 프로젝트에만 요청하고 권한, 필수 항목과 
   assert.ok(calls.every(([path, body]) => path === '/rooms/local/preflight' && !body));
 });
 
+test('고른 MCP 서버를 자동 작업에 연결하지 않으면 이유와 함께 알린다', async () => {
+  const { ui, info, text, $ } = fixture();
+  info.mcp = { connected: false, detail: '명령 없이 보낸 요청에는 연결하지 않습니다.' };
+  await ui.sync();
+  await ui.open();
+  assert.match(text(), /MCP 서버 연결 안 함 명령 없이 보낸 요청에는 연결하지 않습니다/);
+  assert.match($('open-preflight').textContent, /필수 1건/, 'it is information, not something to fix');
+  info.mcp = null;
+  await $('preflight-refresh').onclick();
+  assert.doesNotMatch(text(), /MCP 서버/);
+});
+
 test('항상 허용은 현재 세션과 프로젝트에 명시적인 별도 확인을 요구하고 해제할 수 있다', async () => {
   const { ui, room, calls, find, text, $ } = fixture();
   await ui.sync();
   await ui.open();
-  assert.equal(find('이 세션에서 Mac 실행 항상 허용').tag, 'summary');
+  assert.equal(find('이 세션에서 항상 허용').tag, 'summary');
   assert.match(text(), /네트워크, 셸에 전체 접근/);
   assert.equal(ui.alwaysHost(), false);
   const allow = find('항상 허용 확정');
   await allow.click();
   await allow.click();
   assert.equal(ui.alwaysHost(), true);
-  assert.match($('open-preflight').textContent, /Mac 항상 허용/);
-  assert.equal(find('이 작업에 한 번 허용하고 재시도'), undefined);
+  assert.match($('open-preflight').textContent, /Mac에서 직접 실행 항상 허용/);
+  assert.equal(find('한 번 허용하고 이어서 진행'), undefined);
   await find('항상 허용 해제').click();
   assert.equal(ui.alwaysHost(), false);
   assert.deepEqual(calls.filter(([, body]) => body), [true, false].map(alwaysHost => [
@@ -99,9 +111,9 @@ test('항상 허용은 현재 세션과 프로젝트에 명시적인 별도 확�
   ]));
 });
 
-test('호스트 재시도는 서버가 허용한 한 작업과 실행에만 승인을 전달한다', async () => {
+test('Mac에서 직접 실행하는 재시도는 서버가 허용한 한 작업과 실행에만 승인을 전달한다', async () => {
   const { ui, info, calls, accepted, find, state, $ } = fixture();
-  const label = '이 작업에 한 번 허용하고 재시도';
+  const label = '한 번 허용하고 이어서 진행';
   info.canSetHost = false;
   await ui.sync();
   await ui.open('step2');
@@ -129,7 +141,7 @@ test('자동 재개는 서버에서 점검 가능한 조건이 있을 때만 설
   await $('preflight-refresh').onclick();
   await find('조건 충족 시 한 번 재개').click();
   assert.match($('open-preflight').textContent, /자동 재개 대기/);
-  assert.equal(find('이 작업에 한 번 허용하고 재시도'), undefined);
+  assert.equal(find('한 번 허용하고 이어서 진행'), undefined);
   await find('자동 재개 취소').click();
   assert.doesNotMatch($('open-preflight').textContent, /자동 재개 대기/);
   assert.deepEqual(calls.map(([, body]) => body).filter(Boolean), [{ runId: 'run', watch: true }, { runId: 'run', watch: false }]);
@@ -174,6 +186,4 @@ test('이전 승인 오류도 원인에 따라 외부 조건, 계획 오류, 권
   assert.equal(runLabel({ status: 'error', failure: { kind: 'plan' } }), '계획 오류');
   const run = { status: 'blocked', failure: { kind: 'project' } };
   assert.equal(runLabel(run), '보류 · 프로젝트 점검 필요');
-  assert.deepEqual(composeStage({ run }), { text: '보류 · 프로젝트 점검 필요', held: true, error: false });
-  assert.match(composeStage({ run, tasks: [{ status: 'blocked' }] }).text, /프로젝트 점검 필요/);
 });

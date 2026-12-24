@@ -1,6 +1,7 @@
 // Exercise the installed host with the fixture's private HOME, projects and
 // PATH. Only the mock providers below can receive prompts or status probes.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -8,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fixture} from './rust-classic-fixture.mjs';
 
 async function providers(t) {
-  const {home, projects, start} = fixture(t);
+  const {dir, home, projects, start} = fixture(t);
   const mock = (name, script) => writeFileSync(join(home, name), '#!/bin/sh\n' + script, {mode:0o700});
   mock('agy', String.raw`
     case "$*" in
@@ -54,7 +55,9 @@ async function providers(t) {
         /bin/cat >/dev/null
         printf '%s\n' "$*" >> "$HOME/turns"
         echo 'API Error: 429 Too Many Requests' >&2
-        /bin/cat "$HOME/answer";;
+        # The host stops this program at the first failure row, so take the file away before that.
+        if /bin/mv "$HOME/first" "$HOME/spent" 2>/dev/null; then /bin/cat "$HOME/spent"
+        else /bin/cat "$HOME/answer"; fi;;
       *) exit 1;;
     esac`);
   const {classic} = await start();
@@ -80,7 +83,12 @@ async function providers(t) {
     }
     assert.fail('No provider turn result');
   }
-  return {send, classic, lines};
+  const stored = id => {
+    const store = createHash('sha256').update(workspace).digest('hex');
+    const {rooms} = JSON.parse(readFileSync(join(dir, 'projects', store, 'native-rooms.json'), 'utf8'));
+    return rooms.find(room => room.id === id).nativeRun;
+  };
+  return {send, classic, lines, home, workspace, stored};
 }
 
 test('status warnings, discovered model IDs and per-profile efforts survive room dispatch', async t => {
@@ -110,12 +118,46 @@ test('direct dispatch checks model support and ignores stale stderr after a type
   const {send, lines} = await providers(t);
   assert.doesNotMatch(await send('claude', 'demo@v1', 'high'), /--effort/);
   assert.deepEqual(lines('discovery'), ['init']);
-  for (const failure of [
-    {result:'connect ECONNREFUSED 127.0.0.1:1429'},
-    {result:'Request failed: disk quota exceeded'},
-    {api_error_status:401,error:'authentication_failed',result:'Invalid API key, unable to check quota'},
+  for (const [failure, expected] of [
+    [{result:'connect ECONNREFUSED 127.0.0.1:1429'}, 'PROVIDER_ERROR'],
+    [{result:'Request failed: disk quota exceeded'}, 'PROVIDER_ERROR'],
+    [{api_error_status:401,error:'authentication_failed',result:'Invalid API key, unable to check quota'}, 'LOGIN_REQUIRED'],
   ]) {
-    await send('claude', 'sonnet', '', {is_error:true,...failure}, 'PROVIDER_ERROR');
+    await send('claude', 'sonnet', '', {is_error:true,...failure}, expected);
   }
   await send('claude', 'sonnet', '', {is_error:true,api_error_status:429}, 'QUOTA_LIMIT');
+});
+
+test('a briefly overloaded provider is asked again and a lasting failure keeps its words', async t => {
+  const {classic, lines, home, workspace, stored} = await providers(t);
+  const rows = (file, ...list) => writeFileSync(join(home, file), list.map(row => JSON.stringify(row) + '\n').join(''));
+  const room = await classic('rooms', {body:{name:'Busy', workspace}, status:201});
+  const path = 'rooms/' + room.id;
+  async function ask(status) {
+    await classic(path + '/message', {body:{text:'@클로 문서 확인', mode:'discuss'}, status:202});
+    let view;
+    for (const end = Date.now() + 40000; Date.now() < end; await delay(50)) {
+      view = await classic(path);
+      if (view.run?.status === status) return view;
+      assert.notEqual(view.run?.status, status === 'done' ? 'error' : 'done');
+    }
+    assert.fail('No provider turn result: ' + JSON.stringify(view.run));
+  }
+
+  rows('first', {type:'result', is_error:true, api_error_status:529, result:'API Error: 529 Overloaded'});
+  rows('answer', {type:'result', result:'확인했습니다.'});
+  const answered = await ask('done');
+  assert.equal(answered.messages.at(-1).text, '확인했습니다.');
+  assert.deepEqual(answered.messages.at(-1).trace.map(row => [row.kind, row.label]), [['waiting','다시 시도']]);
+  assert.equal(lines('turns').length, 2);
+
+  // The CLI has already waited for a minute by itself, so the host does not.
+  rows('answer',
+    {type:'system', subtype:'api_retry', attempt:9, retry_delay_ms:60000, error_status:null, error:'server_error'},
+    {type:'assistant', error:'server_error', message:{content:[{type:'text', text:'API Error: Unable to connect to API (ENOTFOUND)'}]}});
+  const failed = await ask('error');
+  assert.equal(failed.run.error, 'OFFLINE');
+  assert.match(failed.messages.at(-1).text, /인터넷 연결을 확인/);
+  assert.equal(lines('turns').length, 3);
+  assert.equal(stored(room.id).steps.at(-1).errorDetail, 'API Error: Unable to connect to API (ENOTFOUND)');
 });

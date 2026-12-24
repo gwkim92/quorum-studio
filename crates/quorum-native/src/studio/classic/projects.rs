@@ -17,6 +17,7 @@ use crate::{
 pub(crate) use coordination::{admission, finish, pin};
 pub(crate) use followups::{sync as sync_followup, tick as tick_followups};
 pub(crate) use jobs::{automations, detached_jobs};
+pub(super) use reports::offset;
 pub(crate) use reports::{record_decision, weight};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -88,6 +89,9 @@ fn clean_line(v: &Value) -> String {
         .collect()
 }
 fn secret(s: &str) -> bool {
+    if crate::source::contains_credential(s) {
+        return true;
+    }
     let lower = s.to_lowercase();
     let flat = lower.split_whitespace().collect::<String>();
     [
@@ -245,7 +249,7 @@ fn step_title(t: &Value) -> String {
     }
     match text(&t["role"]) {
         "plan" => "계획",
-        "review" => "검증",
+        "review" => "검토",
         "work" => "작업",
         _ => "제목 생략",
     }

@@ -179,7 +179,7 @@ async function exercise(t, scenario) {
       const events = existsSync(log) ? readFileSync(log,'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
       const detail = JSON.stringify({error:room.run.error,events});
       if (!retried && (scenario === 'retry' || scenario === 'revoked')) {
-        assert.equal(room.run.error, 'REVIEW_BLOCKED', detail);
+        assert.equal(room.run.outcome.code, 'REVIEW_BLOCKED', detail);
         assert.equal(room.run.reviewProgress.browser, 'not_run');
         assert.deepEqual(events, ['write','restricted-browser']);
         const failed = room.messages.findLast(m => m.runId === runId && m.failure?.retryable);
@@ -200,7 +200,9 @@ async function exercise(t, scenario) {
         runId = next.runId;
         continue;
       }
-      assert.equal(room.run.status, success ? 'done' : 'error', detail);
+      const {state, cause} = room.run.outcome;
+      assert.deepEqual([room.run.status, state, cause],
+        success ? ['done','done',null] : ['done','unverified','browser_check'], detail);
       assert.equal(room.messages.some(m => m.runId === runId && m.reviewPassed), success, detail);
       assert.equal(events.filter(e => e === 'write').length, 1, detail);
       assert.ok(events.includes(['denied','missing-url'].includes(scenario) ? 'no-browser' : 'restricted-browser'), detail);

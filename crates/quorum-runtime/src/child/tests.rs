@@ -107,6 +107,66 @@ async fn early_exit_cleans_up_a_stubborn_descendant_holding_stdout() {
     assert_eof(child.stdout).await;
 }
 
+// A helper that has exited stays in the group until its own parent collects it.
+// The test process is that parent here, so the moment is under its control.
+fn dead_helper(group: Pid) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let mut helper = std::process::Command::new("/usr/bin/true")
+        .process_group(group.as_raw())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // End of file on its only pipe: the helper has left user space.
+    std::io::Read::read_to_end(&mut helper.stdout.take().unwrap(), &mut Vec::new()).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    helper
+}
+
+#[tokio::test]
+async fn dead_helpers_never_hide_the_status_of_a_finished_command() {
+    for collected in [true, false] {
+        let mut child = shell("printf ready; read -r line; exit 7");
+        ready(&mut child).await;
+        let mut helper = dead_helper(child.guard.group.unwrap());
+        child.stdin.write_all(b"done\n").await.unwrap();
+        assert_eq!(child.guard.leader().await.unwrap().code(), Some(7));
+        let started = Instant::now();
+        let collector = collected.then(|| {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                helper.wait().unwrap();
+            })
+        });
+        let status = timeout(TEST_LIMIT, child.guard.stop())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert!(child.guard.group.is_none());
+        assert_eq!(started.elapsed() < TERM_GRACE, collected);
+        if let Some(collector) = collector {
+            collector.join().unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_group_that_died_before_the_stop_reports_the_real_status() {
+    let mut child = shell("printf ready; read -r line; exit 7");
+    ready(&mut child).await;
+    let mut helper = dead_helper(child.guard.group.unwrap());
+    child.stdin.write_all(b"done\n").await.unwrap();
+    // Nothing has waited for the leader yet, so every member of the group is a zombie.
+    std::thread::sleep(Duration::from_millis(200));
+    let status = timeout(TEST_LIMIT, child.guard.stop())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.code(), Some(7));
+    helper.wait().unwrap();
+}
+
 #[tokio::test]
 async fn dropping_guard_releases_pipes_without_affecting_other_groups() {
     let mut a = shell("trap '' TERM; printf ready; exec /bin/sleep 20");
@@ -163,4 +223,19 @@ async fn reaper_terminates_active_groups_on_eof_and_skips_untracked_or_forbidden
             .code(),
         Some(5)
     );
+}
+
+#[test]
+fn reaper_keeps_watching_a_group_until_it_is_gone() {
+    use std::os::unix::process::CommandExt;
+    let mut leader = std::process::Command::new("/usr/bin/true")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let group = leader.id() as i32;
+    std::thread::sleep(Duration::from_millis(200));
+    // Dead but not collected: the group still exists and could not be signalled.
+    assert!(reaper::remains(group, None));
+    leader.wait().unwrap();
+    assert!(!reaper::remains(group, None));
 }

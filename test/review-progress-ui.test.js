@@ -39,7 +39,7 @@ test('review results, measured usage and evidence update in place through a fail
   assert.equal(label.textContent, '검토 2/4 통과 · 미확인 2건 · 요구사항 1/3 확인 · 브라우저 확인 필요');
   assert.deepEqual([progress.hidden, progress.value, progress.max], [false, 2, 4]);
   assert.equal(usage.textContent, '누적 1분 1초 · 보고된 비용 0.000041 USD');
-  assert.equal(panel.lastElementChild.textContent, '토큰 입력 15,000 · 출력 740 · 검증 명령 2회 실행 · 검증 결과 1건 재사용');
+  assert.equal(panel.lastElementChild.textContent, '토큰 입력 15,000 · 출력 740 · 테스트 2회 실행 · 테스트 결과 1건 재사용');
   panel.open = true;
   renderReviewProgress(host, { id: 'one', status: 'error', reviewProgress: {
     ...reviewProgress, passed: 3, pending: 0, failed: 1, browser: 'observed',
@@ -50,7 +50,7 @@ test('review results, measured usage and evidence update in place through a fail
   assert.equal(label.textContent, '검토 3/4 통과 · 실패 1건 · 요구사항 1/3 확인');
   assert.equal(progress.value, 3);
   assert.equal(usage.textContent, '누적 2분 1초 · 토큰 입력 15,000 · 출력 740');
-  assert.equal(panel.lastElementChild.textContent, '브라우저 실행 확인 · 검증 명령 2회 실행 · 검증 결과 1건 재사용 · 수정 전에도 실패한 검사 1건 · 수정 후 새로 실패한 검사 2건 · 비교 불가 3건');
+  assert.equal(panel.lastElementChild.textContent, '브라우저 실행 확인 · 테스트 2회 실행 · 테스트 결과 1건 재사용 · 수정 전에도 실패한 검사 1건 · 수정 후 새로 실패한 검사 2건 · 비교 불가 3건');
 });
 
 test('completed reviews distinguish missing, zero and fractional usage without estimating costs', t => {
@@ -91,6 +91,6 @@ test('review scope distinguishes suggested tests, partial coverage and browser p
   const details = host.firstElementChild.lastElementChild.textContent;
   assert.match(details, /승인된 범위만 확인한 요구사항 1건/);
   assert.match(details, /파일이 변경/);
-  assert.match(details, /관련 검사 3개 추천 · 전체 검증 필요/);
+  assert.match(details, /관련 검사 3개 추천 · 전체 테스트 필요/);
   assert.doesNotMatch(details, /통과/);
 });

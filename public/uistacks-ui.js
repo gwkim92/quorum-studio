@@ -2,6 +2,7 @@
 // Strict CSP 준수: DOM createElement / createElementNS만 사용하며 인라인 CSS 접근을 하지 않습니다.
 
 import { elapsedLabel } from './ui-format.js';
+import { RUN_STATES, stateInfo } from './run-state.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -24,64 +25,65 @@ export function normalizeStatusKind(status) {
   return 'queued';
 }
 
+const ring = attrs => svgEl('circle', { cx: 8, cy: 8, r: 6.25, ...attrs });
+const stroke = d => svgEl('path', { d });
+const dot = cy => svgEl('circle', { cx: 8, cy, r: 0.65, fill: 'currentColor', stroke: 'none' });
+// 색을 구분하지 못해도 알아볼 수 있게 상태마다 모양이 다릅니다.
+const stateShapes = {
+  done: () => [ring(), stroke('M5.25 8.2 7.1 10.05 10.9 6.25')],
+  unverified: () => [ring({ 'stroke-dasharray': '2.4 2.2' }), stroke('M5.25 8.2 7.1 10.05 10.9 6.25')],
+  running: () => [svgEl('circle', { cx: 8, cy: 8, r: 6, class: 'us-spinner-track' }), svgEl('path', { d: 'M8 2a6 6 0 0 1 6 6', class: 'us-spinner-arc' })],
+  failed: () => [ring(), stroke('M5.75 5.75 10.25 10.25M10.25 5.75 5.75 10.25')],
+  approval: () => [stroke('M8 2.25 13.75 12.75H2.25L8 2.25Z'), stroke('M8 6.25v3'), dot(11)],
+  reply: () => [ring(), stroke('M6.3 6.6a1.75 1.75 0 1 1 2.5 1.6c-.5.25-.8.55-.8 1.1'), dot(11.2)],
+  review: () => [ring(), stroke('M8 4.9v3.5'), dot(10.9)],
+  blocked: () => [ring(), stroke('M6.5 6v4M9.5 6v4')],
+  stopped: () => [ring(), svgEl('rect', { x: 5.75, y: 5.75, width: 4.5, height: 4.5, rx: 0.75, fill: 'currentColor', stroke: 'none' })],
+  queued: () => [ring({ r: 5.75, 'stroke-dasharray': '2.4 2.2' })],
+  idle: () => [],
+};
+
+// status는 run-state.js의 상태 이름입니다. 작업 기록에만 있는 예전 값은 가까운 상태로 읽습니다.
 export function createStatusIcon(status, size = 14) {
-  const kind = normalizeStatusKind(status);
+  const info = Object.hasOwn(RUN_STATES, status || '') ? RUN_STATES[status] : null;
+  const kind = info ? info.icon : normalizeStatusKind(status);
   const wrap = document.createElement('span');
   wrap.className = `us-status-icon is-${kind}`;
+  wrap.dataset.icon = kind;
+  if (info) wrap.dataset.tone = info.tone;
   wrap.setAttribute('aria-hidden', 'true');
-
   const svg = svgEl('svg', {
-    viewBox: '0 0 16 16',
-    width: size,
-    height: size,
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': '1.6',
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-    'aria-hidden': 'true',
+    viewBox: '0 0 16 16', width: size, height: size, fill: 'none', stroke: 'currentColor',
+    'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
   });
-
-  if (kind === 'done') {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 6.25 }),
-      svgEl('path', { d: 'M5.25 8.2 7.1 10.05 10.9 6.25' }),
-    );
-  } else if (kind === 'running') {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 6, class: 'us-spinner-track' }),
-      svgEl('path', { d: 'M8 2a6 6 0 0 1 6 6', class: 'us-spinner-arc' }),
-    );
-  } else if (kind === 'failed') {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 6.25 }),
-      svgEl('path', { d: 'M5.75 5.75 10.25 10.25M10.25 5.75 5.75 10.25' }),
-    );
-  } else if (kind === 'approval') {
-    svg.append(
-      svgEl('path', { d: 'M8 2.25 13.75 12.75H2.25L8 2.25Z' }),
-      svgEl('path', { d: 'M8 6.25v3' }),
-      svgEl('circle', { cx: 8, cy: 11, r: 0.65, fill: 'currentColor', stroke: 'none' }),
-    );
-  } else if (kind === 'review') {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 6.25 }),
-      svgEl('path', { d: 'M8 4.9v3.5' }),
-      svgEl('circle', { cx: 8, cy: 10.9, r: 0.65, fill: 'currentColor', stroke: 'none' }),
-    );
-  } else if (kind === 'stopped') {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 6.25 }),
-      svgEl('rect', { x: 5.75, y: 5.75, width: 4.5, height: 4.5, rx: 0.75, fill: 'currentColor', stroke: 'none' }),
-    );
-  } else {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 5.75, 'stroke-dasharray': '2.4 2.2' }),
-    );
-  }
-
+  svg.append(...stateShapes[kind]());
   wrap.append(svg);
   return wrap;
+}
+
+// 상태 하나를 어디서나 같은 그림·말·색으로 그립니다. text는 상태에 덧붙일 것이 있을 때의 글이고,
+// quiet이면 옆의 글이 같은 말을 하므로 그림만 보이고 말은 화면 읽기 프로그램에만 남깁니다.
+export function createStateMark(key, { size = 14, text = '', quiet = false } = {}) {
+  const info = stateInfo(key);
+  const mark = document.createElement('span');
+  mark.className = 'state-mark';
+  mark.dataset.state = key;
+  mark.dataset.tone = info.tone;
+  const word = document.createElement('span');
+  word.className = 'state-word' + (quiet ? ' sr-only' : '');
+  word.textContent = text || info.word;
+  mark.append(createStatusIcon(key, size), word);
+  return mark;
+}
+
+// 목록 한 줄의 오른쪽 끝에 붙는 상태 말입니다. 그림은 줄 앞에 이미 있습니다.
+export function createStatePill(key) {
+  const info = stateInfo(key);
+  const pill = document.createElement('span');
+  pill.className = 'state-pill';
+  pill.dataset.tone = info.tone;
+  pill.textContent = info.word;
+  return pill;
 }
 
 const STAGE_DEFS = [
@@ -220,12 +222,12 @@ function reviewParts(p) {
     usage.push('보고된 비용 ' + (p.costUsd > 0 && p.costUsd < 1e-8 ? '0.00000001 USD 미만' : amount + ' USD'));
   }
   if (tokens.length) (hasCost ? more : usage).push('토큰 ' + tokens.join(' · '));
-  if (positive(p.executed)) more.push(`검증 명령 ${p.executed}회 실행`);
-  if (positive(p.reused)) more.push(`검증 결과 ${p.reused}건 재사용`);
+  if (positive(p.executed)) more.push(`테스트 ${p.executed}회 실행`);
+  if (positive(p.reused)) more.push(`테스트 결과 ${p.reused}건 재사용`);
   const scope = p.impact;
   if (positive(scope?.changedFiles) && positive(scope.candidates)) {
     more.push(`변경 파일 ${scope.changedFiles}개에서 관련 검사 ${scope.candidates}개 추천`);
-    if (scope.requiresFull === true) more.push('전체 검증 필요');
+    if (scope.requiresFull === true) more.push('전체 테스트 필요');
   }
   const baseline = p.baseline;
   if (positive(baseline?.existing)) more.push(`수정 전에도 실패한 검사 ${baseline.existing}건`);
@@ -426,99 +428,69 @@ export function createCopyIconButton({
   return btn;
 }
 
-export function attachInlineTitleEdit({ titleEl, canEdit, getCurrentName, onSave } = {}) {
-  if (!titleEl || titleEl.dataset.inlineEditReady === '1') return;
+export function attachInlineTitleEdit({ titleEl, canEdit, getCurrentName, onSave }) {
+  if (titleEl.dataset.inlineEditReady === '1') return;
   titleEl.dataset.inlineEditReady = '1';
   titleEl.classList.add('us-inline-title');
 
   let editing = false;
   let saving = false;
 
-  const syncEditableAttr = () => {
-    const allowed = typeof canEdit === 'function' ? Boolean(canEdit()) : true;
+  // 제목(h1) 안의 단추입니다. 바꿀 수 없을 때에도 제목으로는 읽히도록 단추만 끕니다.
+  function sync() {
+    const allowed = Boolean(canEdit());
     titleEl.classList.toggle('is-editable', allowed);
-    if (allowed) {
-      titleEl.tabIndex = 0;
-      titleEl.setAttribute('role', 'button');
-      titleEl.title = '클릭하여 채팅방 이름 수정';
-    } else {
-      titleEl.removeAttribute('tabindex');
-      titleEl.removeAttribute('role');
-      titleEl.removeAttribute('title');
-    }
-  };
+    titleEl.disabled = !allowed;
+    titleEl.title = allowed ? '클릭하면 세션 이름을 바꿉니다' : '';
+  }
 
-  syncEditableAttr();
-
-  const startEdit = () => {
-    if (editing || saving) return;
-    if (typeof canEdit === 'function' && !canEdit()) return;
+  function startEdit() {
+    if (editing || saving || !canEdit()) return;
     editing = true;
-    const original = String((typeof getCurrentName === 'function' ? getCurrentName() : titleEl.textContent) || '').trim();
+    const original = String(getCurrentName() || '').trim();
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'us-inline-edit-input';
     input.value = original;
-    input.maxLength = 80;
-    input.setAttribute('aria-label', '채팅방 이름 수정');
+    input.maxLength = 48;
+    input.setAttribute('aria-label', '세션 이름');
 
     titleEl.hidden = true;
     titleEl.after(input);
     input.focus();
     input.select();
 
-    let closed = false;
-    const finish = async commit => {
-      if (closed) return;
-      closed = true;
-      const next = input.value.trim();
-      input.remove();
-      titleEl.hidden = false;
+    async function finish(commit, { byKey = false } = {}) {
+      if (!editing) return;
       editing = false;
-      syncEditableAttr();
+      const next = input.value.trim();
+      titleEl.hidden = false;
+      sync();
+      if (byKey) titleEl.focus();
+      input.remove();
       if (!commit || !next || next === original) return;
       saving = true;
       titleEl.classList.add('is-saving');
       try {
-        await onSave?.(next);
+        await onSave(next);
       } finally {
         saving = false;
         titleEl.classList.remove('is-saving');
       }
-    };
+    }
 
     input.addEventListener('keydown', event => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        finish(true);
-      } else if (event.key === 'Escape') {
-        event.preventDefault();
-        finish(false);
-      }
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Enter' && event.key !== 'Escape') return;
+      event.preventDefault();
+      finish(event.key === 'Enter', { byKey: true });
     });
     input.addEventListener('blur', () => finish(true));
-  };
+  }
 
   titleEl.addEventListener('click', startEdit);
-  titleEl.addEventListener('keydown', event => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      startEdit();
-    }
-  });
-
-  return { sync: syncEditableAttr };
-}
-
-export function ringBellButton(btn) {
-  if (!btn) return;
-  btn.classList.remove('is-ringing');
-  requestAnimationFrame(() => {
-    btn.classList.add('is-ringing');
-  });
-  const clear = () => btn.classList.remove('is-ringing');
-  btn.addEventListener('animationend', clear, { once: true });
-  setTimeout(clear, 950);
+  sync();
+  return { sync };
 }
 
 export function createTreeIcon(type, expanded = false) {

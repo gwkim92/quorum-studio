@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Update an existing per-user Quorum LaunchAgent. Keep the host app immutable."""
+"""Update an existing per-user Quorum LaunchAgent. Keep the host app immutable.
+
+An agent that starts an engine outside of the default folders is updated in
+place: its settings and its data folder stay, only the engine file changes.
+"""
 import fcntl
 import hashlib
 import http.client
@@ -7,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess as sp
 import sys
@@ -25,6 +30,10 @@ DOMAIN = f"gui/{os.getuid()}"
 SERVICE = f"{DOMAIN}/{LABEL}"
 IDENTITY = "studio.quorum.host"
 BIN = Path(__file__).resolve().parents[1] / "target/release"
+ENGINE = "quorum-native"
+# A release backup made by this installer, and how many of them stay.
+BACKUP = re.compile(r"\d{8}-host-[a-z0-9_]{8}")
+KEPT = 2
 
 
 def require(value, message):
@@ -47,11 +56,38 @@ def private(path):
 
 
 def write(path, content):
+    # The settings can be a link into somebody's own folder. Keep it a link.
+    if path.exists() and path.read_bytes() == content:
+        return
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         f.write(content)
         f.flush()
         os.fsync(f.fileno())
     os.replace(f.name, path)
+
+
+def agent():
+    """The launch agent, its data folder, and the engine that it starts itself.
+
+    There is no such engine in the default folders. There the launcher starts
+    the release that the channel names."""
+    p = plistlib.loads(PLIST.read_bytes())
+    args = p.get("ProgramArguments") or []
+    require(p.get("Label") == LABEL and not p.get("Program"), "Unexpected launch agent")
+    if args == [str(LAUNCHER)]:
+        return p, DATA, None
+    require(len(args) == 3 and args[1] == "host" and Path(args[0]).name == ENGINE
+            and Path(args[0]).is_absolute() and Path(args[2]).is_absolute(),
+            "Unexpected launch arguments")
+    engine, data = Path(args[0]), Path(args[2])
+    if data == DATA and engine.parent.parent == ROOT / "releases":
+        return p, DATA, None
+    # A link stays a link. The program behind it is replaced.
+    return p, data, engine.resolve()
+
+
+def verify(exe):
+    sp.run(["/usr/bin/codesign", "--verify", "--strict", str(exe)], check=True)
 
 
 def install_launcher():
@@ -82,9 +118,14 @@ def install_launcher():
     return digest(LAUNCHER)
 
 
-def stage_engine():
-    src = BIN / "quorum-native"
+def built_engine():
+    src = BIN / ENGINE
     require(src.is_file() and not src.is_symlink(), "Build quorum-native in target/release first")
+    return src
+
+
+def stage_engine():
+    src = built_engine()
     sha = digest(src)
     tag = "sha256-" + sha
     releases = ROOT / "releases"
@@ -95,22 +136,44 @@ def stage_engine():
         with tempfile.TemporaryDirectory(dir=releases) as tmp:
             staged = Path(tmp) / tag
             staged.mkdir(mode=0o700)
-            item = staged / "quorum-native"
+            item = staged / ENGINE
             shutil.copyfile(src, item)
             item.chmod(0o700)
             staged.rename(release)
     private(release)
-    exe = release / "quorum-native"
+    exe = release / ENGINE
     require(not exe.is_symlink() and exe.is_file() and digest(exe) == sha, "Bad engine digest")
-    sp.run(["/usr/bin/codesign", "--verify", "--strict", str(exe)], check=True)
+    verify(exe)
     return {"release": tag, "sha256": sha}
+
+
+def check_own_engine(engine):
+    """Everything that could fail after the service has stopped is checked before."""
+    require(engine.is_file() and engine.stat().st_uid == os.getuid()
+            and os.access(engine.parent, os.W_OK), f"Cannot replace the engine at {engine}")
+    src = built_engine()
+    verify(src)
+    if src.samefile(engine):
+        print("The agent starts this build itself. There is no earlier engine to go back to.")
+    return {"sha256": digest(src)}
+
+
+def place(source, engine):
+    """macOS stops a program whose file was changed in place, so this is a new file."""
+    if source.samefile(engine):
+        return
+    with tempfile.TemporaryDirectory(dir=engine.parent) as tmp:
+        staged = Path(tmp) / engine.name
+        shutil.copyfile(source, staged)
+        staged.chmod(engine.stat().st_mode & 0o777 | 0o700)
+        os.replace(staged, engine)
 
 
 def service_port():
     # Match installed::bootstrap::port_override, not the caller's environment.
-    env = plistlib.loads(PLIST.read_bytes()).get("EnvironmentVariables", {})
-    override = env.get("PORT", "")
-    port = json.loads((DATA / "host.json").read_bytes()).get("port", 4387)
+    p, data, _ = agent()
+    override = p.get("EnvironmentVariables", {}).get("PORT", "")
+    port = json.loads((data / "host.json").read_bytes()).get("port", 4387)
     if override != "":
         require(isinstance(override, str) and override.isascii() and override.isdecimal(),
                 "Invalid LaunchAgent PORT")
@@ -133,39 +196,85 @@ def version():
         c.close()
 
 
+def saved_rooms(data):
+    for p in (data / "projects").glob("*/native-rooms.json"):
+        try:
+            yield from json.loads(p.read_bytes())["rooms"]
+        except (OSError, ValueError, KeyError, TypeError):
+            # The host cannot open these records either. Nothing runs in them.
+            print("Unreadable records", p.parent.name, flush=True)
+
+
 def idle():
     v = version()
     require(v["runningRooms"] == 0 and v["runningTerminals"] == 0, "Quorum is busy")
-    for p in (DATA / "projects").glob("*/native-rooms.json"):
-        for r in json.loads(p.read_bytes())["rooms"]:
-            require((r.get("nativeRun") or {}).get("status") != "running", "Active run")
-            for key in ["automations", "scheduled", "transfers", "jobs"]:
-                require(not any(x.get("status") in ("running", "starting", "transferring")
-                                for x in (r.get(key) or []) if isinstance(x, dict)), "Active " + key)
+    for r in saved_rooms(agent()[1]):
+        require((r.get("nativeRun") or {}).get("status") != "running", "Active run")
+        for key in ["automations", "scheduled", "transfers", "jobs"]:
+            require(not any(x.get("status") in ("running", "starting", "transferring")
+                            for x in (r.get(key) or []) if isinstance(x, dict)), "Active " + key)
     return v
 
 
+def discard(backup):
+    """Copied folders can be read-only, such as those of package caches."""
+    for folder, names, _ in os.walk(backup):
+        for name in names:
+            path = Path(folder, name)
+            if not path.is_symlink():
+                path.chmod(0o700)
+    shutil.rmtree(backup)
+
+
 def snapshot():
+    _, data, engine = agent()
     root = ROOT / "release-backups"
     root.mkdir(mode=0o700, exist_ok=True)
     private(root)
     backup = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-host-"), dir=root))
-    shutil.copyfile(PLIST, backup / "previous.plist")
-    if CHANNEL.exists():
-        shutil.copyfile(CHANNEL, backup / CHANNEL.name)
-    sp.run(["/bin/cp", "-cRp", str(DATA), str(backup / "data")], check=True)
+    try:
+        shutil.copyfile(PLIST, backup / "previous.plist")
+        if CHANNEL.exists():
+            shutil.copyfile(CHANNEL, backup / CHANNEL.name)
+        if engine and not engine.samefile(BIN / ENGINE):
+            shutil.copyfile(engine, backup / ENGINE)
+        sp.run(["/bin/cp", "-cRp", str(data), str(backup / "data")], check=True)
+    except BaseException:
+        discard(backup)
+        raise
     print("Backup", backup, flush=True)
     return backup
 
 
+def ours(backup):
+    """Made by this installer, and nobody added anything since."""
+    if not BACKUP.fullmatch(backup.name) or backup.is_symlink() or not backup.is_dir():
+        return False
+    names = {item.name for item in backup.iterdir()}
+    return ({"previous.plist", "data"} <= names <= {"previous.plist", "data", CHANNEL.name, ENGINE}
+            and backup.stat().st_uid == os.getuid())
+
+
+def prune():
+    """Every backup is a full copy of the data. Only the newest ones stay."""
+    _, data, engine = agent()
+    used = [path.resolve() for path in (data, engine) if path]
+    made = filter(ours, (ROOT / "release-backups").resolve().iterdir())
+    for old in sorted(made, key=lambda path: path.stat().st_birthtime, reverse=True)[KEPT:]:
+        # Somebody may have gone back to a backup by starting from it.
+        if any(path.is_relative_to(old) for path in used):
+            continue
+        try:
+            discard(old)
+            print("Removed backup", old, flush=True)
+        except OSError as error:
+            print("Could not remove backup", old, error, flush=True)
+
+
 def configuration():
-    p = plistlib.loads(PLIST.read_bytes())
-    args = p["ProgramArguments"]
-    require(p.get("Label") == LABEL and not p.get("Program"), "Unexpected launch agent")
-    legacy = (len(args) == 3 and args[1:] == ["host", str(DATA)]
-              and Path(args[0]).name == "quorum-native"
-              and Path(args[0]).parent.parent == ROOT / "releases")
-    require(legacy or args == [str(LAUNCHER)], "Unexpected launch arguments")
+    p, _, engine = agent()
+    if engine:
+        return PLIST.read_bytes()
     p.update(ProgramArguments=[str(LAUNCHER)], WorkingDirectory=str(ROOT),
              AssociatedBundleIdentifiers=[IDENTITY])
     return plistlib.dumps(p)
@@ -195,13 +304,20 @@ def restore(backup):
     else:
         CHANNEL.unlink(missing_ok=True)
     write(PLIST, (backup / "previous.plist").read_bytes())
+    own = agent()[2]
+    if own and (backup / ENGINE).exists():
+        place(backup / ENGINE, own)
     sp.run(["launchctl", "bootstrap", DOMAIN, str(PLIST)], check=True)
 
 
 def activate(engine, config, backup):
     require(stopped(), "Old service still loaded")
     try:
-        write(CHANNEL, json.dumps(engine).encode())
+        own = agent()[2]
+        if own:
+            place(BIN / ENGINE, own)
+        else:
+            write(CHANNEL, json.dumps(engine).encode())
         write(PLIST, config)
         sp.run(["launchctl", "bootstrap", DOMAIN, str(PLIST)], check=True)
     except Exception:
@@ -242,26 +358,41 @@ def activate(engine, config, backup):
     raise RuntimeError("Could not verify startup. Check Quorum Host and macOS permission prompts.")
 
 
+def current(engine, config, before):
+    """Does the service run this engine with these settings already?"""
+    own = agent()[2]
+    if own:
+        selected = digest(own) == engine["sha256"]
+    else:
+        selected = CHANNEL.is_file() and json.loads(CHANNEL.read_bytes()) == engine
+    return (selected and before["runtimeVersion"].endswith("+" + engine["sha256"][:12])
+            and plistlib.loads(PLIST.read_bytes()) == plistlib.loads(config))
+
+
 def update():
-    for folder in (ROOT, DATA):
+    _, data, own = agent()
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for folder in (ROOT, data):
         private(folder)
     with (ROOT / "update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         config = configuration()
-        engine = stage_engine()
-        print("Quorum Host SHA-256", install_launcher(), flush=True)
+        if own:
+            engine = check_own_engine(own)
+        else:
+            engine = stage_engine()
+            print("Quorum Host SHA-256", install_launcher(), flush=True)
         before = idle()
-        if (CHANNEL.is_file() and json.loads(CHANNEL.read_bytes()) == engine
-                and before["runtimeVersion"].endswith("+" + engine["sha256"][:12])
-                and plistlib.loads(PLIST.read_bytes()) == plistlib.loads(config)):
+        if current(engine, config, before):
             print("Already up to date")
             return
         backup = snapshot()
-        pid = int((DATA / "host.pid").read_text())
+        pid = int((data / "host.pid").read_text())
         require(idle()["startedAt"] == before["startedAt"], "Host changed during backup")
         sp.run(["launchctl", "bootout", SERVICE], check=True)
         wait_stopped(pid)
         activate(engine, config, backup)
+        prune()
 
 
 if __name__ == "__main__":

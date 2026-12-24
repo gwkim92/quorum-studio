@@ -4,7 +4,7 @@ use super::*;
 use std::cmp::Reverse;
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-pub(super) fn offset() -> UtcOffset {
+pub(in crate::studio::classic) fn offset() -> UtcOffset {
     // The standalone build has no timezone database. Capture the user's
     // current offset, just as the native schedule dialog does.
     let Ok(out) = std::process::Command::new("/bin/date").arg("+%z").output() else {

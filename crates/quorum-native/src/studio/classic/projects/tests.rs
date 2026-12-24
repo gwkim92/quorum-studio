@@ -227,3 +227,20 @@ fn only_an_approved_local_verification_command_holds_dependencies() {
         json!({"ok":true,"command":"npm test","exitCode":0,"runId":"written"});
     assert!(admission(data, "b", &root, true).is_ok());
 }
+
+#[test]
+fn a_project_keeps_no_secret_in_any_form() {
+    let slack = format!("xoxb-{}", "12ab".repeat(8));
+    for text in [
+        r#"{"password": "hunter2hunter2"}"#,
+        "DB_PASSWD=hunter2hunter2",
+        "PGPASSWORD hunter2hunter2",
+        slack.as_str(),
+    ] {
+        let text = json!(format!("로그인을 고친다. {text}"));
+        assert_eq!(clean(&text, 1200, true), Err("INVALID_INPUT"), "{text}");
+        assert_eq!(clean_line(&text), "", "{text}");
+    }
+    let harmless = json!("비밀번호는 8자 이상으로 받는다.");
+    assert_eq!(clean(&harmless, 1200, true), Ok(harmless.as_str().unwrap()));
+}

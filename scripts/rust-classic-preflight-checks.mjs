@@ -6,8 +6,8 @@ import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fixture} from './rust-classic-fixture.mjs';
 
-async function waitRoom(api, path, done) {
-  for(let n=0;n<500;n++){
+async function waitRoom(api, path, done, tries=500) {
+  for(let n=0;n<tries;n++){
     const room=await api(path);
     if(done(room)) return room;
     await delay(60);
@@ -68,7 +68,8 @@ test('preflight: check the declared inputs before dispatch, then resume once whe
   await classic(endpoint,{body:{watch:true,runId}});
   assert.equal((await classic(endpoint)).watching,true);
   writeFileSync(join(workspace,'ready.txt'),'ready');
-  const resumed=await waitRoom(classic,path,r=>r.run?.id!==runId && r.run?.status!=='running');
+  // The host looks every 15 seconds, and later on a busy machine.
+  const resumed=await waitRoom(classic,path,r=>r.run?.id!==runId && r.run?.status!=='running',2000);
   assert.ok(resumed.messages.some(m=>m.retryOf===runId));
   assert.equal((await classic(endpoint)).watching,false);
   assert.equal(readFileSync(record,'utf8'),'x');

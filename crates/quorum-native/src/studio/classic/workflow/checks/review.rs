@@ -611,7 +611,7 @@ mod tests {
     fn review_is_bounded_and_local_only() {
         assert!(excerpt("a", "a").is_none());
         assert!(excerpt("", &"a".repeat(10000)).unwrap().chars().count() <= 1600);
-        assert!(excerpt("", "api_key = example\n").is_none());
+        assert!(excerpt("", "api_key = 9f86d081884c7d65\n").is_none());
         for path in [
             ".env",
             "../x",

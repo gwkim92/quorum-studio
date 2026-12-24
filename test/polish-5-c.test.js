@@ -89,12 +89,12 @@ test('5C: Diff 줄은 옛 번호·새 번호·기호·내용 칸이고, 번호�
   assert.match(rule(css, '.diff-no'), /color: var\(--muted\);[^}]*text-align: right;/);
   // 1ch는 12px 고정폭 글자에서 7.2px 안팎이므로 네 자리여도 (4ch + 6px) × 2 = 70px 안팎입니다.
   assert.match(css, /\.diff-lines\.digits-4 \{ --diff-no-w: calc\(4ch \+ 6px\); \}/);
-  assert.match(diff, /navigator\.clipboard\.writeText\(result\.content \|\| ''\)/, 'Diff 복사는 원문 그대로');
+  assert.match(diff, /navigator\.clipboard\.writeText\(result\.content \|\| ''\)/, '복사는 원문 그대로');
   assert.match(diff, /row\.title = text;/, '바꾼 구간 머리의 원문은 title에 둔다');
 });
 
 test('5C: Diff 도구 줄 버튼은 모두 조용한 버튼이고 되돌리기와 높이가 같다', () => {
-  assert.match(diff, /el\('button', 'quiet-button diff-copy', 'Diff 복사'\)/);
+  assert.match(diff, /el\('button', 'quiet-button diff-copy', '복사'\)/);
   // 풀 리뉴얼: 크게 보기 버튼도 ⤢ 기호 대신 .quiet-button.has-icon + 인라인 SVG 아이콘을 쓴다.
   assert.match(diff, /el\('button', 'quiet-button has-icon diff-expand'\)/);
   assert.match(diff, /popoutIcon\(\)/);

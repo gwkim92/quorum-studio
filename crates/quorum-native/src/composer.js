@@ -108,7 +108,7 @@ export function mountComposer({
       ['plan', '파일을 수정하지 않고 실행 계획 제안'],
       ['discuss', '읽기 전용으로 답변'],
       ['new', '새 세션', actions.create],
-      ['search', '통합 검색', actions.search],
+      ['search', '검색', actions.search],
       ['accounts', '에이전트 계정 연결', actions.connect],
       ['tools', 'MCP와 Git 확인', actions.inspect],
       ['remote', '원격 접속', actions.sharing],

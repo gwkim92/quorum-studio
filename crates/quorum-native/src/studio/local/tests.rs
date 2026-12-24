@@ -28,6 +28,31 @@ fn fixture_in(tmp: tempfile::TempDir) -> (tempfile::TempDir, Shared, PathBuf, Va
     (tmp, app, project, run)
 }
 
+#[test]
+fn a_session_that_brings_its_result_in_takes_no_permission_from_another_one() {
+    let (_tmp, app, project, mut run) = fixture();
+    let mut grant = json!({"workspace":project,"fullAccess":false,"allowTestShell":true});
+    run["steps"][0] = json!({"role":"review","write":false,"status":"running","agent":"codex"});
+    run["nativeAccess"] = grant.clone();
+    grant["roomId"] = json!("one");
+    grant["computerUse"] = json!(true);
+    let mut s = app.lock().unwrap();
+    s.data["rooms"][0]["nativeRun"] = run;
+    s.data["rooms"][0]["nativeClassicAccess"] = grant;
+    s.active.insert(
+        "two".to_owned(),
+        Live::new(tokio::sync::watch::channel(false).0),
+    );
+    for stage in ["review", "preparing", "merging", "cleanup"] {
+        s.data["rooms"][1]["nativeRun"] = json!({"id":"other","status":"running","stage":stage});
+        assert_eq!(s.changing_checkout(), stage != "review", "{stage}");
+        let (scope, _) = devtools::agent_grant(&s, "one", 0, &project).expect(stage);
+        assert_eq!(scope, devtools::CommandScope::ReadOnlyVerify);
+        #[cfg(target_os = "macos")]
+        browser_run(&s, "one", &project).expect(stage);
+    }
+}
+
 #[tokio::test]
 async fn memory_is_durable_room_only_and_rechecked_at_call_time() {
     let (_tmp, app, project, run) = fixture();
@@ -46,8 +71,8 @@ async fn memory_is_durable_room_only_and_rechecked_at_call_time() {
         json!({"note":" "}),
         json!({"note":"😀".repeat(141)}),
         json!({"note":"sk-123456789012"}),
-        json!({"note":"GH_TOKEN = mock"}),
-        json!({"note":"{\"password\":\"mock\"}"}),
+        json!({"note":"GH_TOKEN = 9f86d081884c7d65"}),
+        json!({"note":"{\"password\":\"hunter2hunter2\"}"}),
         json!({"note":"-----BEGIN OPENSSH PRIVATE KEY-----"}),
         json!({"note":"test","category":"bad"}),
         json!({"note":"test","author":"user"}),

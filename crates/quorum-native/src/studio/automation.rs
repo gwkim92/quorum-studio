@@ -19,18 +19,24 @@ pub(super) fn clock() -> i64 {
 // Copying a store, changing the owner or replacing the project directory must
 // never turn a saved instruction into authority on the new workspace.
 pub(super) fn scope(file: &Path, project: &Path) -> Result<String> {
+    let folders = [file.parent().ok_or("DATA_DIR")?, project];
+    bound(folders, folders)
+}
+
+// The scope of these folders under the names they have or had.
+fn bound(names: [&Path; 2], folders: [&Path; 2]) -> Result<String> {
     let mut hash = Sha256::new();
     hash.update(
         std::env::var_os("HOME")
             .unwrap_or_default()
             .as_encoded_bytes(),
     );
-    for path in [file.parent().ok_or("DATA_DIR")?, project] {
+    for (name, path) in names.into_iter().zip(folders) {
         let meta = path.symlink_metadata().map_err(|_| "WRONG_PROJECT")?;
         if !meta.is_dir() || path.canonicalize().as_deref().ok() != Some(path) {
             return Err("WRONG_PROJECT");
         }
-        hash.update(path.as_os_str().as_encoded_bytes());
+        hash.update(name.as_os_str().as_encoded_bytes());
         hash.update(meta.uid().to_le_bytes());
         hash.update(meta.dev().to_le_bytes());
         hash.update(meta.ino().to_le_bytes());
@@ -77,7 +83,11 @@ pub(super) fn reopen(room: &mut Value, file: &Path, project: &Path) -> Result<()
         room["followup"]["status"] = json!("stopped");
         room["followup"]["reason"] = json!("이전 실행 기록을 확인하세요.");
     }
-    if room["nativeAutomations"].is_array() && room["nativeScheduleScope"] != scope(file, project)?
+    // While the folder is away nothing can be decided. A job never starts
+    // without its own check of the scope.
+    let current = scope(file, project);
+    if room["nativeAutomations"].is_array()
+        && current.is_ok_and(|current| room["nativeScheduleScope"] != current)
     {
         detach_classic(room)?;
         room["nativeAutomations"] = json!([]);
@@ -332,6 +342,26 @@ fn approved(room: &Value, job: &Value) -> bool {
     job["mode"].is_string()
         && job["classicGrant"].is_string()
         && job["classicGrant"] == approval(room, job)
+}
+/// The same store and project folder have new names. Only a job that was
+/// approved for exactly these folders stays approved.
+pub(super) fn rebind(room: &mut Value, old: [&Path; 2], new: [&Path; 2]) -> Result<()> {
+    let known = room["nativeScheduleScope"] == bound(old, new)?;
+    let valid: Vec<_> = room["nativeAutomations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|job| known && approved(room, job))
+        .collect();
+    room["workspace"] = json!(new[1].to_str().ok_or("PROJECT")?);
+    if known {
+        room["nativeScheduleScope"] = json!(bound(new, new)?);
+    }
+    for index in (0..valid.len()).filter(|i| valid[*i]) {
+        let grant = approval(room, &room["nativeAutomations"][index]);
+        room["nativeAutomations"][index]["classicGrant"] = json!(grant);
+    }
+    Ok(())
 }
 fn writes(job: &Value) -> bool {
     (matches!(job["mode"].as_str(), Some("work" | "team"))
@@ -676,11 +706,7 @@ impl Studio {
     }
 
     fn job_busy(&self, id: &str, job: &Value) -> bool {
-        if job["classicGrant"].is_string() {
-            self.admit(id, writes(job), false, None) == Err("BUSY")
-        } else {
-            !self.idle()
-        }
+        self.admit(id, writes(job), None) == Err("BUSY")
     }
 
     fn job_blocked(
@@ -707,8 +733,7 @@ impl Studio {
             && run["status"] != "done"
             && !(reviewed
                 && room["acknowledgedFailureRunId"].is_string()
-                && room["acknowledgedFailureRunId"] == run["id"]
-                && !run["worktree"].is_object()))
+                && room["acknowledgedFailureRunId"] == run["id"]))
             || (reviewed && room["plan"]["status"] == "pending")
         {
             Some("held")
@@ -738,7 +763,7 @@ impl Studio {
             return Ok(());
         }
         let mut s = shared.lock().map_err(|_| "STATE")?;
-        if s.fault || s.recovery.available_permits() == 0 {
+        if s.retry_persistence().is_err() || s.recovery.available_permits() == 0 {
             return Ok(());
         }
         if !classic_sweep {
@@ -949,6 +974,42 @@ mod tests {
     }
 
     #[test]
+    fn only_a_job_approved_for_the_same_folders_follows_them_to_new_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let [store, project] = ["store", "project"].map(|name| base.join(name));
+        let [new_store, new_project] = ["new store", "new project"].map(|name| base.join(name));
+        fs::create_dir(&store).unwrap();
+        fs::create_dir(&project).unwrap();
+        let mut room = json!({"id":"r","workspace":project,
+            "nativeScheduleScope":scope(&store.join("file"), &project).unwrap(),
+            "nativeAutomations":[{"id":"a","mode":"work"},{"id":"b","mode":"work","classicGrant":"x"}]});
+        let grant = approval(&room, &room["nativeAutomations"][0]);
+        room["nativeAutomations"][0]["classicGrant"] = json!(grant);
+        fs::rename(&store, &new_store).unwrap();
+        fs::rename(&project, &new_project).unwrap();
+        let (old, new) = ([&*store, &*project], [&*new_store, &*new_project]);
+
+        let mut copied = room.clone();
+        copied["nativeScheduleScope"] = json!("of another store");
+        rebind(&mut copied, old, new).unwrap();
+        assert_eq!(copied["nativeScheduleScope"], "of another store");
+        assert!(!approved(&copied, &copied["nativeAutomations"][0]));
+
+        rebind(&mut room, old, new).unwrap();
+        assert_eq!(room["workspace"], json!(new_project));
+        let current = scope(&new_store.join("file"), &new_project).unwrap();
+        assert_eq!(room["nativeScheduleScope"], current);
+        assert!(approved(&room, &room["nativeAutomations"][0]));
+        assert!(!approved(&room, &room["nativeAutomations"][1]));
+        reopen(&mut room, &new_store.join("file"), &new_project).unwrap();
+        assert_eq!(room["nativeAutomations"].as_array().unwrap().len(), 2);
+        fs::remove_dir(&new_project).unwrap();
+        reopen(&mut room, &new_store.join("file"), &new_project).unwrap();
+        assert_eq!(room["nativeAutomations"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
     fn paired_rooms_skip_claims_and_cannot_launch_or_retry() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
@@ -1017,6 +1078,30 @@ mod tests {
         assert_eq!(room["automations"][0]["wasEnabled"], true);
         assert!(room["automations"][0]["classicGrant"].is_null());
         assert_eq!(room["automations"][0]["mode"], "work");
+    }
+
+    #[test]
+    fn looking_at_a_failed_run_does_not_release_the_job_that_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let app = Studio::open(&dir.path().join("data"), &project, true, None).unwrap();
+        let s = app.lock().unwrap();
+        let mut room = json!({"id":"r","workspace":s.project,"enabledAgents":["claude"]});
+        let body = json!({"name":"update","prompt":"edit","schedule":"hourly","offsetMinutes":0,
+            "provider":"claude","confirmed":true});
+        s.stage_classic_job(&mut room, &body, "work", true, &["claude"], None)
+            .unwrap();
+        room["nativeRun"] = json!({"id":"run","status":"failed"});
+        let blocked = |room: &Value| {
+            let job = &room["nativeAutomations"][0];
+            s.job_blocked("r", room, job, approved(room, job))
+        };
+        assert_eq!(blocked(&room), Some("held"));
+        room["seenRunId"] = json!("run");
+        assert_eq!(blocked(&room), Some("held"));
+        room["acknowledgedFailureRunId"] = json!("run");
+        assert_eq!(blocked(&room), None);
     }
 
     #[test]

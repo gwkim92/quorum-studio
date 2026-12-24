@@ -21,7 +21,7 @@ test('diagnostics-ui formats runtime diagnostics rows and provider capabilities 
     sse: { connections: 3, eventsSent: 15, backpressureDrops: 0 },
   });
   const map = Object.fromEntries(rows);
-  assert.match(map['저장 엔진'], /sqlite-wal.*방 4.*이벤트 42/);
+  assert.match(map['저장 엔진'], /sqlite-wal.*세션 4.*이벤트 42/);
   assert.match(map['Codex 세션 풀'], /적중 5.*미스 2.*대기 1/);
   assert.match(map['절전 방지'], /유지 중 \(활성 2\)/);
   assert.match(map['한도 자동 복구'], /활성 \(재개 1건\)/);
@@ -34,9 +34,7 @@ test('diagnostics-ui formats runtime diagnostics rows and provider capabilities 
     nativeComputerUse: true,
     mcpTransport: 'cli-override',
   });
-  assert.match(capText, /스트리밍/);
-  assert.match(capText, /네이티브 컴퓨터 사용/);
-  assert.match(capText, /MCP\(cli-override\)/);
+  assert.equal(capText, '실시간 출력 · 대화 이어가기 · 정해진 형식으로 답변 · 컴퓨터 사용 · MCP', '내부에서 쓰는 전달 방식 이름은 보이지 않는다');
 
   const appended = [];
   const badge = { className: '', textContent: '' };

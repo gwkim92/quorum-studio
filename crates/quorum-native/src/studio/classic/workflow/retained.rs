@@ -106,7 +106,6 @@ pub(super) fn offer(room: &Value, n: &mut Value, pending_wt: &Value, project: &P
         "remainingSteps": remaining_steps,
         "tasks": pending_tasks,
     });
-    n["approvalOffered"] = json!(false);
 }
 
 // Re-evaluate the offered ID under the commit lock. The proposal is not a grant.
@@ -138,7 +137,9 @@ pub(super) fn reset_step(step: &mut Value) -> Result<()> {
         "error",
         "waitingFor",
         "resultStatus",
+        "untested",
         "incomplete",
+        "asked",
         "trace",
         "health",
     ] {
@@ -181,7 +182,10 @@ pub(super) fn publish(
     resumed["stopping"] = json!(false);
     resumed["retry"] = json!(true);
     resumed["deciding"] = json!(false);
-    resumed["steerClosed"] = json!(false);
+    steering::reopen(&mut resumed)?;
+    steering::take_over(&mut resumed, n)?;
+    earlier_files::take_over(&mut resumed, n);
+    commit::inherit(&mut resumed, n);
     bind_settings(room, &mut resumed, &s.project, false, false)?;
     let admission = projects::admission(&s.data, id, &s.project, true)?;
     if admission["brief"]["revision"] != n["projectRevision"] {
@@ -193,5 +197,6 @@ pub(super) fn publish(
     notice["retryOf"] = old_id;
     array(&mut room["messages"])?.push(notice);
     room["nativeRun"] = resumed;
+    earlier_files::settle(room, &s.media_root());
     sync(room)
 }

@@ -7,7 +7,7 @@ use super::Call;
 use crate::{Result, accounts, profiles, tools};
 pub(in crate::studio) use allowance::Evidence;
 pub(crate) use notifications::{
-    enable_notifications, notifications_supported, notify_approval, notify_finished,
+    enable_notifications, notifications_supported, notify_approval, notify_finished, notify_silence,
 };
 pub(crate) use probes::offers_effort;
 use serde_json::{Value, json};
@@ -219,6 +219,11 @@ pub(in crate::studio) fn limited(run: &Value, agent: &str) -> bool {
         .is_some_and(|v| v.matches_run(run, agent) && v.remaining() == Some(0.0))
 }
 
+fn last_link<'a>(cache: &'a accounts::ConnectionSnapshots, id: &'static str) -> Option<&'a Value> {
+    let snap = cache.get(&(id, true)).or_else(|| cache.get(&(id, false)))?;
+    Some(&snap.2)
+}
+
 pub(super) fn unavailable(accounts: &accounts::Accounts) -> Vec<&'static str> {
     let Ok(cache) = accounts.snapshots.try_lock() else {
         return vec![];
@@ -226,10 +231,20 @@ pub(super) fn unavailable(accounts: &accounts::Accounts) -> Vec<&'static str> {
     AGENTS
         .into_iter()
         .filter(|id| {
-            let snap = cache.get(&(id, true)).or_else(|| cache.get(&(id, false)));
-            snap.is_some_and(|(_, _, link)| link["installed"] == false || link["loggedIn"] == false)
+            last_link(&cache, id)
+                .is_some_and(|link| link["installed"] == false || link["loggedIn"] == false)
         })
         .collect()
+}
+
+/// What the installed Codex can do and brings along. Nothing as long as
+/// nobody has looked at its connection.
+pub(super) fn codex_traits(accounts: &accounts::Accounts) -> Value {
+    let Ok(cache) = accounts.snapshots.try_lock() else {
+        return Value::Null;
+    };
+    let link = last_link(&cache, "codex").unwrap_or(&Value::Null);
+    json!({"hidesSecrets":link["hidesSecrets"],"ownServers":link["ownServers"]})
 }
 
 // An in-flight quota error names no particular window. Observe the actual

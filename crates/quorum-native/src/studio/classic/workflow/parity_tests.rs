@@ -213,18 +213,23 @@ fn action_and_write_intent_must_agree_and_invalid_responses_never_create_tasks()
         json!({"action":"team","write":false}),
         json!({"action":"answer","write":true,"message":"x"}),
         json!({"action":"work","write":true,"tasks":[{"agent":"codex","title":"x","instruction":"x"}]}),
+        json!({"action":"work","write":true,"tasks":[{"agent":"codex","title":"x","instruction":"x","phase":"implement","scope":"external"}]}),
+        json!({"action":"plan","write":false,"tasks":[]}),
     ] {
         let mut r = room();
         turn(&mut r, "마저 부탁합니다");
         decision(&mut r, 0, &bad.to_string(), None).unwrap();
         assert!(r["nativeRun"]["decisionRetry"].is_string());
-        assert_eq!(
-            decision(&mut r, 0, &bad.to_string(), None),
-            Err("INVALID_RESPONSE")
+        decision(&mut r, 0, &bad.to_string(), None).unwrap();
+        let run = &r["nativeRun"];
+        assert!(
+            matches!(run["action"].as_str(), Some("ask" | "answer")),
+            "{bad}"
         );
-        assert_eq!(r["nativeRun"]["write"], false);
+        assert!(!rows(&run["steps"]).iter().any(|st| st["write"] == true));
+        assert_eq!(run["write"], false);
         assert_eq!(rows(&r["tasks"]).len(), 1);
-        assert_eq!(rows(&r["messages"]).len(), 1);
+        assert!(!rows(&r["messages"]).iter().any(|m| m["text"] == "x"));
     }
 }
 
@@ -273,7 +278,14 @@ fn isolated_question_ends_before_checkout_and_late_steering_keeps_review() {
         {"stepId":"review","role":"review","agent":"claude","write":false,"status":"done","dependsOn":["edit"]}]});
     assert!(follow_steering(&mut r["nativeRun"]).unwrap());
     r["nativeRun"]["steps"][2]["status"] = json!("running");
-    steer_decision(&mut r, 2, r#"{"message":"report","write":false}"#, None).unwrap();
+    steer_decision(
+        &mut r,
+        2,
+        r#"{"message":"report","write":false}"#,
+        None,
+        true,
+    )
+    .unwrap();
     let steps = rows(&r["nativeRun"]["steps"]);
     assert_eq!(steps[3]["role"], "review");
     assert_eq!(steps[3]["agent"], "claude");
@@ -435,11 +447,11 @@ fn quota_checkpoint_is_bound_to_the_original_step_and_first_automatic_retry() {
 
 #[test]
 fn terminal_notices_without_partial_output_distinguish_stops_from_failures() {
-    for (status, reason, kind, stopped) in [
-        ("stopped", "STOPPED", "stopped", true),
-        ("stopped", "INTERRUPTED", "stopped", true),
-        ("stopped", "SAVE_FAILED", "unknown", false),
-        ("failed", "TIMEOUT", "timeout", false),
+    for (status, reason, kind, cause, stopped) in [
+        ("stopped", "STOPPED", "stopped", "stopped_user", true),
+        ("stopped", "INTERRUPTED", "stopped", "interrupted", true),
+        ("stopped", "SAVE_FAILED", "unknown", "unknown", false),
+        ("failed", "TIMEOUT", "timeout", "timeout", false),
     ] {
         let mut r = room();
         r["nativeRun"] = json!({"classic":true,"id":"attempt","status":status,"error":reason,
@@ -452,7 +464,12 @@ fn terminal_notices_without_partial_output_distinguish_stops_from_failures() {
         let row = &r["messages"][0];
         assert_eq!(row["interrupted"], stopped, "{reason}");
         assert_eq!(row["error"], !stopped, "{reason}");
-        assert_eq!(row["failure"], json!({"kind":kind,"retryable":true}));
+        assert_eq!(
+            row["failure"],
+            json!({"kind":kind,"code":reason,"cause":cause,"retryable":true})
+        );
+        // The code belongs in the details, never in the sentence.
+        assert!(!row["text"].as_str().unwrap().contains(reason));
         assert_eq!(row["runId"], "attempt");
         assert_eq!(row["taskId"], "task");
         assert!(!completed_exchange(row));
@@ -606,7 +623,14 @@ fn steering_and_repairs_are_bounded_and_recheck_edits() {
     assert_eq!(n["steps"][4]["role"], "steer");
     n["steps"][4]["status"] = json!("running");
     let mut r = json!({"nativeRun":n,"messages":[]});
-    steer_decision(&mut r, 4, r#"{"write":true,"message":"문서 변경"}"#, None).unwrap();
+    steer_decision(
+        &mut r,
+        4,
+        r#"{"write":true,"message":"문서 변경"}"#,
+        None,
+        true,
+    )
+    .unwrap();
     let n = &mut r["nativeRun"];
     assert_eq!(n["steps"][4]["write"], true);
     assert_eq!(n["steps"][5]["role"], "review");
@@ -616,7 +640,14 @@ fn steering_and_repairs_are_bounded_and_recheck_edits() {
     assert!(follow_steering(n).unwrap());
     assert_eq!(n["steps"][6]["write"], false);
     n["steps"][6]["status"] = json!("running");
-    steer_decision(&mut r, 6, r#"{"write":false,"message":"검토 결과"}"#, None).unwrap();
+    steer_decision(
+        &mut r,
+        6,
+        r#"{"write":false,"message":"검토 결과"}"#,
+        None,
+        true,
+    )
+    .unwrap();
     assert_eq!(r["messages"][1]["text"], "검토 결과");
     let n = &mut r["nativeRun"];
     assert_eq!(n["steps"][6]["status"], "done");
@@ -1106,6 +1137,18 @@ fn coordinator_hints_surface_solo_streak_discussion_gap_and_limited_agents() {
     assert!(!calm_prompt.contains("주의(사용 한도 도달)"));
 }
 
+/// An unfinished copy adds a way to go on with it and takes none away.
+const BESIDE_PENDING_COPY: [&str; 8] = [
+    "answer",
+    "ask",
+    "resume",
+    "consult",
+    "consensus",
+    "plan",
+    "work",
+    "team",
+];
+
 #[test]
 fn pending_worktree_can_answer_or_auto_resume_or_continue_without_blocking() {
     let data = tempfile::tempdir().unwrap();
@@ -1167,7 +1210,7 @@ fn pending_worktree_can_answer_or_auto_resume_or_continue_without_blocking() {
         let body = json!({"text": "지금 어디까지 진행됐어?", "mode": "auto"});
         let mut n = prepare(&r, &body, true, &project).unwrap();
         automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
-        assert_eq!(automatic_turn::offered(&n), vec!["answer", "ask", "resume"]);
+        assert_eq!(automatic_turn::offered(&n), BESIDE_PENDING_COPY);
         assert!(n["pendingWorktree"]["remainingSteps"] == 2);
         assert_eq!(n["resumable"].as_array().unwrap().len(), 2);
         assert_eq!(n["resumable"][0]["id"], "t2");
@@ -1501,10 +1544,7 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
         let mut n = prepare(&r, &body, true, &project).unwrap();
         automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
         assert_eq!(n["pendingWorktreeReviewOnly"], true);
-        assert_eq!(
-            automatic_turn::offered(&n),
-            vec!["answer", "ask", "resume", "work"]
-        );
+        assert_eq!(automatic_turn::offered(&n), BESIDE_PENDING_COPY);
         let mut prompt = String::new();
         automatic_turn::prompt(&n, &mut prompt);
         assert!(prompt.contains("검토 보류된 격리 작업 사본 보존 중"));
@@ -1593,6 +1633,41 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
         assert_eq!(resumed["steps"][2]["dependsOn"], json!(["t1", "fix-t1"]));
         assert_eq!(resumed["nativeAccess"]["allowTestShell"], true);
         assert!(resumed["appendWorktreeSteps"].is_null());
+    }
+
+    // Unrelated work leaves the reviewed copy alone. Its result waits on the
+    // list of the room, and nothing of it is part of the new run.
+    {
+        let mut s = app.lock().unwrap();
+        let mut r = room_fixture();
+        let body = json!({"text": "다른 화면을 새로 만들어줘", "mode": "auto"});
+        let mut n = prepare(&r, &body, true, &project).unwrap();
+        automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
+        n["id"] = json!("run-new");
+        n["batch"] = json!("batch-new");
+        n["status"] = json!("running");
+        n["profiles"] = json!({"codex":"default","claude":"default","anti":"default"});
+        r["nativeRun"] = n;
+        s.data["rooms"] = json!([r]);
+        let rev =
+            projects::admission(&s.data, "r", &project, true).unwrap()["brief"]["revision"].clone();
+        s.data["rooms"][0]["nativeRun"]["projectRevision"] = rev;
+        let work =
+            json!({"action":"work","write":true,"taskId":"new","message":"새 화면을 만듭니다.",
+            "tasks":[{"agent":"codex","stepId":"n1","title":"새 화면","instruction":"화면 추가",
+                "phase":"implement","scope":"workspace","dependsOn":[],"computerUse":false}]})
+            .to_string();
+        automatic_turn::commit_decision(&mut s, "r", 0, &work, None).unwrap();
+        let mut room = s.data["rooms"][0].clone();
+        let current = &room["nativeRun"];
+        assert_eq!(current["id"], "run-new");
+        assert_eq!(current["batch"], "batch-new");
+        assert!(current["worktree"].is_null() && current["appendWorktreeSteps"].is_null());
+        assert_eq!(room["savedTrees"][0]["runId"], "run-old");
+        assert_eq!(room["savedTrees"][0]["request"], "원래 요청");
+        assert_eq!(room["history"][0]["id"], "run-old");
+        restore_pending_worktree(&mut room).unwrap();
+        assert_eq!(room["nativeRun"]["id"], "run-new");
     }
 
     // A blocked peer must neither stall the new writer nor disappear
@@ -1707,7 +1782,7 @@ fn pending_worktree_host_review_uses_its_step_id_without_creating_a_task() {
     };
     assert_eq!(
         automatic_turn::offered(&arm(&r, false)),
-        vec!["answer", "ask"]
+        vec!["answer", "ask", "consult", "consensus", "plan"]
     );
     for (pointer, value) in [
         ("/nativeRun/steps/1/write", json!(true)),
@@ -1726,7 +1801,8 @@ fn pending_worktree_host_review_uses_its_step_id_without_creating_a_task() {
                 .any(|t| t["hostReview"] == true),
             "{pointer}"
         );
-        assert!(!automatic_turn::offered(&n).contains(&"work"), "{pointer}");
+        // An edit is new work then. It never goes into this copy.
+        assert_eq!(n["pendingWorktreeReviewOnly"], false, "{pointer}");
     }
     let recheck = json!({"action":"resume","taskId":"final-review","write":false}).to_string();
     let fix = json!({"action":"work","write":true,"tasks":[{
@@ -1736,10 +1812,7 @@ fn pending_worktree_host_review_uses_its_step_id_without_creating_a_task() {
     .to_string();
     for (proposal, verify_only) in [(&recheck, true), (&fix, false)] {
         let mut n = arm(&r, true);
-        assert_eq!(
-            automatic_turn::offered(&n),
-            vec!["answer", "ask", "resume", "work"]
-        );
+        assert_eq!(automatic_turn::offered(&n), BESIDE_PENDING_COPY);
         assert_eq!(n["resumable"][0]["id"], "final-review");
         assert_eq!(n["resumable"][0]["canEdit"], false);
         n["status"] = json!("running");
@@ -2045,9 +2118,10 @@ fn chat_temporary_roles_and_explicit_participants_scope_cross_review_without_mut
         assert_eq!(retried["deciding"], true);
         assert!(retried["temporaryRoles"].is_null());
         assert_ne!(retried["mode"], json!("consensus"));
-        assert_eq!(
-            automatic_turn::commit_decision(&mut s, "r-temp", 0, &bad.to_string(), None),
-            Err("INVALID_RESPONSE")
-        );
+        automatic_turn::commit_decision(&mut s, "r-temp", 0, &bad.to_string(), None).unwrap();
+        let answering = &s.data["rooms"][0]["nativeRun"];
+        assert_eq!(answering["mode"], json!("discuss"));
+        assert!(answering["temporaryRoles"].is_null());
+        assert_eq!(rows(&answering["steps"]).len(), 1);
     }
 }

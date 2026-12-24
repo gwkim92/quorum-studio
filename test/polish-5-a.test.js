@@ -80,9 +80,9 @@ test('5A: 아바타 아래 세로선은 메시지마다 긋지 않고, 펼친 �
   assert.match(rule(css, '.message-retries-list'), /border-inline-start: 2px solid var\(--line\);/);
 });
 
-test('5A: 메시지 안 글자 버튼(작업 카드 동작, 코드 복사)은 공용 조용한 버튼 클래스를 쓴다', () => {
-  assert.match(app, /button\('message-task task-pair quiet-button', '스플릿 보기'/);
-  assert.match(app, /button\('message-task task-pair quiet-button', '이어서 지시'/);
+test('5A: 메시지 안 글자 버튼(작업 동작, 코드 복사)은 공용 조용한 버튼 클래스를 쓴다', () => {
+  assert.match(app, /button\('message-task task-pair quiet-button', '작업 대화 열기'/);
+  assert.match(app, /button\('message-task task-pair task-continue quiet-button', '이어서 지시'/);
   assert.match(markdown, /copyButton\.className = 'code-copy quiet-button';/);
   const task = rule(css, '.message-task');
   assert.doesNotMatch(task, /background|padding|font-size|border-radius/, '모양은 .quiet-button이 정한다');
@@ -95,12 +95,8 @@ test('5A: 작업 라벨·시스템 한 줄 알림은 12px 이상, 보조 색(--m
   assert.match(system, /font-size: 12px;/);
 });
 
-test('5A 통합: 실패 종류 글자는 --ink이고, 빨간색은 꾸밈 아이콘이 맡으며 화면 읽기 프로그램은 "실패:"를 읽는다', () => {
-  assert.match(rule(css, '.message-failure-kind'), /color: var\(--ink\);/, '라이트 테마 붉은 바탕에서도 4.5:1 이상');
-  assert.match(rule(css, '.message-failure-icon'), /width: 14px; height: 14px;[^}]*color: var\(--red\);/);
-  assert.match(css, /\.message-failure\.is-stopped :is\(\.message-failure-icon, \.message-failure-sr\) \{ display: none; \}/, '멈춘 응답은 실패 표시가 없다');
-  assert.match(app, /line\.append\(failureIcon\(\), node\('span', 'sr-only message-failure-sr', '실패: '\), node\('span', 'message-failure-kind'\)/);
-  assert.match(app, /'aria-hidden': 'true', focusable: 'false'/, '아이콘은 화면 읽기 프로그램이 건너뛴다');
+test('5A 통합: 카드의 까닭 글자는 --ink이고, 아이콘은 DOM으로 만든다', () => {
+  assert.match(rule(css, '.run-card-title'), /color: var\(--ink\);/, '라이트 테마에서도 4.5:1 이상');
   assert.doesNotMatch(app, /innerHTML = '<svg/, '아이콘은 DOM으로 만든다(CSP)');
 });
 
@@ -124,12 +120,6 @@ test('5A2: 스플릿 보기·이어서 지시·코드 복사에 구역 선택자
   assert.match(rule(css, '.code-block-header'), /padding: 3px 8px 3px 11px;/, '머리 높이는 35px 안팎 그대로');
 });
 
-test('5A2: 확인할 내용 카드는 제목만 강조색이고 질문 문장은 본문 색(--body)이다', () => {
-  assert.match(rule(css, '.message-questions'), /color: var\(--body\);/);
-  assert.doesNotMatch(rule(css, '.message-questions'), /color: var\(--accent-ink\);/);
-  assert.match(css, /\n\.message-questions > strong \{ color: var\(--accent-ink\); \}/);
-  assert.match(app, /questions\.replaceChildren\(node\('strong', '', '확인할 내용'\), options\);/, '제목은 카드 바로 아래 strong');
-  const option = rule(css, '.question-option');
-  assert.match(option, /border: 1px solid var\(--accent-border\);/, '선택지 버튼 모양은 그대로');
-  assert.match(option, /color: var\(--accent-ink\);/);
+test('5A2: 확인할 내용 카드의 제목은 카드 바로 아래 strong이다(색은 run-story-replies에서 본다)', () => {
+  assert.match(app, /questions\.replaceChildren\(node\('strong', '', '확인할 내용'\), options\);/);
 });

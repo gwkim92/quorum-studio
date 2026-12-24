@@ -1,14 +1,13 @@
 // Each tab displays one project at a time. Project the visible room data into
 // the same sidebar, inbox and command palette used by the regular client.
-import { createSidebarController, projectIcons } from './sidebar-ui.js';
-import { renderNeedsYouInbox } from './needs-you-ui.js';
+import { createSettingsHub, createSidebarController, projectIcons } from './sidebar-ui.js';
+import { collectNeedsYouItems } from './needs-you-ui.js';
 import { createSearchController } from './search-ui.js';
 import { foldQuery, highlightParts, snippetAround } from './markdown-text.js';
 
 const $ = id => document.getElementById(id);
 const pathBase = path => path.split('/').filter(Boolean).at(-1) || path;
 const mailKinds = {message:'메시지', request:'작업 요청', result:'결과 전달'};
-const attentionLabels = {failed:'실패', review:'확인 필요'};
 const themes = ['system', 'light', 'dark'];
 const date = new Intl.DateTimeFormat('ko-KR', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
 const runDate = value => Number.isFinite(Date.parse(value)) ? date.format(new Date(value)) : '';
@@ -28,9 +27,9 @@ function relativeAge(value) {
 function summary(room, workspace, projectName, name = room.name) {
   const status = room.run?.status;
   const unread = room.messages.filter(m => m.mail?.unread && m.mail.to === room.id).length;
-  const attention = status === 'failed' ? 'failed' : status === 'stopped' ? 'review' : '';
+  const attention = status === 'failed' ? 'failed' : '';
   return {
-    id:room.id, name, workspace, projectName, status, attention, mail:{unread},
+    id:room.id, name, workspace, projectName, status, error:room.run?.error, attention, mail:{unread},
     updatedAt:room.messages.at(-1)?.at || room.updatedAt || room.createdAt,
   };
 }
@@ -106,8 +105,8 @@ export function mountNavigation({
     create();
   }
   const sidebar = createSidebarController({
-    $, node:element, button, renderOtherProjects, pathBase, relativeAge, attentionLabels, collapsedProjects,
-    projectKeyForRoom:r => r.workspace, saveCollapsedProjects, renderNeedsYouInbox,
+    $, node:element, button, renderOtherProjects, pathBase, relativeAge, collapsedProjects,
+    projectKeyForRoom:r => r.workspace, saveCollapsedProjects,
     getRooms:() => rooms, getRoom:current, selectRoom,
     agentIds:['codex','claude','anti'], t:() => '일반',
     openModal(dialog) {
@@ -117,13 +116,22 @@ export function mountNavigation({
   });
   $('open-create').onclick = openCreate;
   $('sidebar-engines').onclick = connect;
-  $('open-mcp').onclick = inspect;
-  $('open-remote').onclick = sharing;
-  $('open-storage').onclick = backup;
   $('sidebar-engines').title = '에이전트 계정 연결';
   $('sidebar-engines').setAttribute('aria-label', '에이전트 계정 연결');
-  $('open-mcp').title = 'MCP 및 Git';
-  $('open-mcp').setAttribute('aria-label', 'MCP 및 Git');
+  // Accounts, tools, sharing and backups have their own dialogs in this client,
+  // so those entries of the settings list hand over instead of changing the pane.
+  const settings = $('app-settings');
+  for (const [id, open] of [['settings-tab-connections', connect], ['open-mcp', inspect], ['open-remote', sharing], ['open-storage', backup]]) {
+    $(id).addEventListener('click', event => {
+      event.stopImmediatePropagation();
+      settings.close();
+      open();
+    });
+  }
+  $('settings-tab-notify').hidden = $('open-run-metrics').hidden = true;
+  $('locale-switcher').parentElement.hidden = true;
+  const hub = createSettingsHub(settings, dialog => dialog.showModal());
+  $('open-app-settings').onclick = () => hub.show($('display-settings'));
 
   function save(change) {
     savePreferences(change).catch(error => {
@@ -166,11 +174,14 @@ export function mountNavigation({
     $('project-rename-dialog').close();
   };
   $('collapse-sidebar').onclick = () => {
-    classes.add('sidebar-collapsed');
-    save({sidebarCollapsed:true});
+    if (!narrow.matches) {
+      classes.add('sidebar-collapsed');
+      save({sidebarCollapsed:true});
+    }
     panel(false);
     $('toggle-rooms').focus();
   };
+  $('skip-to-draft').onclick = () => { panel(false); $('draft').focus(); };
   $('toggle-rooms').onclick = () => {
     if (narrow.matches) {
       panel(!classes.contains('show-rooms'));
@@ -190,7 +201,7 @@ export function mountNavigation({
   const palette = createSearchController({
     $, node:element, button, selectRoom, runDate, highlightParts,
     statusText:(el, text) => { el.textContent = text; },
-    getRooms:() => rooms, api:path => searchVisible(getState(), rooms, path),
+    getRooms:() => rooms, getRoom:current, api:path => searchVisible(getState(), rooms, path),
     people:{user:{name:'나'}, mail:{name:'세션 메시지'}, codex:{name:'Codex'}, claude:{name:'Claude'}, anti:{name:'Antigravity'}},
     getQuickActions:() => [
       {label:'새 세션', run:openCreate},
@@ -231,7 +242,7 @@ export function mountNavigation({
     $('pb-path').textContent = workspace;
     const totals = [
       ['전체 세션', rooms.length], ['진행 중', rooms.filter(r => r.status === 'running').length],
-      ['확인 필요', rooms.filter(r => r.attention).length], ['읽지 않은 메시지', unread()],
+      ['확인 필요', collectNeedsYouItems(rooms).length], ['읽지 않은 메시지', unread()],
     ];
     $('pb-totals').replaceChildren(...totals.map(([title, n]) => {
       const item = node('div', title);
@@ -377,7 +388,7 @@ export function mountNavigation({
     sidebar.renderRooms();
     if (!rooms.length) {
       const first = button('project-toggle', '', openCreate);
-      first.append(...projectIcons(true),node('span',alias || pathBase(workspace),'project-name'));
+      first.append(projectIcons(true)[1], node('span', alias || pathBase(workspace), 'project-name'));
       first.title = workspace;
       first.append(node('span', '＋ 새 세션', 'session-time'));
       $('rooms').prepend(first);

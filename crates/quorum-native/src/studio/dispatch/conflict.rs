@@ -16,7 +16,9 @@ pub(super) struct Turn<'a> {
 pub(super) struct Scope {
     binding: String,
     related: Vec<PathBuf>,
+    records: Option<PathBuf>,
     local_only: bool,
+    touched: undo::Touched,
 }
 
 impl Scope {
@@ -24,7 +26,9 @@ impl Scope {
         Self {
             binding,
             related: options.related_workspaces.clone(),
+            records: options.records.clone(),
             local_only: !options.full_access && !options.host_access && options.resume.is_none(),
+            touched: options.touched.clone(),
         }
     }
 
@@ -53,7 +57,6 @@ impl Scope {
         if !self.current(t, room)
             || !s.edits
             || s.fault
-            || s.changing_checkout()
             || s.remote_room(room)
             || room["workspace"].as_str() != s.project.to_str()
             || !classic::devtools::step_cwd_matches(&s, &room["nativeRun"], t.index, t.project)
@@ -79,6 +82,9 @@ impl Scope {
             workspace_only: true,
             model: t.run["preferredModels"][agent].as_str().map(str::to_owned),
             effort: t.run["preferredEfforts"][agent].as_str().map(str::to_owned),
+            records: self.records.clone(),
+            no_web_search: true,
+            touched: self.touched.clone(),
             ..Default::default()
         };
         let registered = self.access(t)?;

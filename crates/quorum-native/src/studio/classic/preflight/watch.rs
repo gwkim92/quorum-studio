@@ -141,7 +141,7 @@ pub(super) fn status(s: &Studio, r: &Value, report: &Report) -> Value {
     let can_watch = !waiting.is_empty() && eligible(s, r);
     let reason = if can_watch || w.is_some() {
         format!(
-            "{} 확인 후 제한된 권한으로 남은 단계를 한 번 재개합니다. 라이선스·기기 연결은 별도 확인이 필요합니다.",
+            "{} 확인 후 제한된 권한으로 남은 작업을 한 번 재개합니다. 라이선스·기기 연결은 별도 확인이 필요합니다.",
             waiting.join(", ")
         )
     } else {

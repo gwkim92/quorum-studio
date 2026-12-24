@@ -4,7 +4,7 @@
 use super::{
     Result, Value,
     git::{self, git},
-    rows,
+    json, rows,
 };
 use std::{collections::BTreeSet, path::Path};
 
@@ -122,6 +122,11 @@ impl Move {
             head: head.into(),
             parent: parent.into(),
         })
+    }
+
+    /// For whoever finds the restored files after a crash.
+    pub(super) fn note(&self) -> Value {
+        json!({"branch":self.branch,"from":self.head,"to":self.parent})
     }
 
     pub(super) async fn transition(&self, root: &Path, undo: bool) -> Result<()> {

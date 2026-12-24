@@ -453,6 +453,14 @@ pub async fn diagnose(name: &str) -> Result<Value> {
 
 pub async fn git(project: &Path, diff: bool) -> Result<Value> {
     let mut args = vec![];
+    let mut withheld = Vec::new();
+    if diff {
+        withheld = crate::file_rule::withheld(project, "HEAD").await?;
+    }
+    let without = withheld
+        .iter()
+        .map(|name| format!(":(exclude,literal){name}"));
+    let without: Vec<_> = without.collect();
     if diff {
         args.extend([
             "diff",
@@ -462,49 +470,56 @@ pub async fn git(project: &Path, diff: bool) -> Result<Value> {
             "HEAD",
             "--",
             ".",
-            ":(exclude,glob)**/.env*",
-            ":(exclude,glob)**/*.key",
-            ":(exclude,glob)**/*.pem",
         ]);
+        args.extend(without.iter().map(String::as_str));
     } else {
         args.extend([
             "status",
             "--porcelain=v1",
             "--branch",
             "--untracked-files=normal",
+            // These are added below, with the changes inside them.
+            "--ignore-submodules=all",
             "--",
             ".",
         ]);
     }
-    let (out, truncated) = git_bytes(project, &args, 512 * 1024).await?;
+    let (mut out, truncated) = git_bytes(project, &args, 512 * 1024).await?;
+    for name in withheld {
+        let row = format!("{name}: 비밀 정보가 들어 있을 수 있어 내용을 표시하지 않습니다.\n");
+        out.extend(row.into_bytes());
+    }
+    out.extend(crate::studio::classic::devtools::inside(project, diff).await);
     Ok(json!({"text":String::from_utf8_lossy(&out),"truncated":truncated}))
 }
 
 pub async fn git_bytes(project: &Path, tail: &[&str], limit: u64) -> Result<(Vec<u8>, bool)> {
+    let args = crate::git_call::reading(project, tail).await?;
+    git_output(project, &args, limit).await
+}
+
+// For reading a repository only. A missing object must not start a download, or
+// the program that the repository names for one.
+pub(crate) async fn git_output(
+    project: &Path,
+    args: &[String],
+    limit: u64,
+) -> Result<(Vec<u8>, bool)> {
     let mut cmd = Command::new(locate("git")?);
     cmd.env_clear()
         .env("LANG", "C")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
-    let mut args = vec![
-        "--no-pager",
-        "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.untrackedCache=false",
-        "-c",
-        "core.quotePath=false",
-    ];
-    args.extend_from_slice(tail);
-    let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .arg("--no-optional-locks");
     let child::AgentChild {
         stdin,
         stdout,
         mut stderr,
         mut guard,
-    } = child::spawn_command(cmd, &args, project).map_err(|_| "CLI_START")?;
+    } = child::spawn_command(cmd, args, project).map_err(|_| "CLI_START")?;
     drop(stdin);
     tokio::spawn(async move {
         let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;

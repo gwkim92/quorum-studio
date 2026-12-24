@@ -11,6 +11,17 @@ fn scope(room: &Value, project: &Path) -> Value {
     scope
 }
 
+// The user can change a permission while the coordinator is thinking. Work
+// is admitted with what the room allows now. Only direct work relied on the
+// permission itself, so it may not have changed.
+fn admits(s: &Studio, room: &Value, n: &Value) -> bool {
+    s.edits
+        && n["mayEdit"] == true
+        && !s.remote_room(room)
+        && local_write(room, n, &s.project)
+        && (n["action"] != "direct" || n["decisionScope"] == scope(room, &s.project))
+}
+
 // UI state can narrow the current proposal, never add authority. The
 // decision still has to identify every job, even for an all-tasks request.
 fn approval_limit(plan: &Value, selection: Option<&Value>) -> Vec<Value> {
@@ -127,7 +138,7 @@ fn recent_discussion_gap(runs: &[&Value], pool: &[String]) -> Option<Value> {
     (!has_discussion).then(|| json!({"count": recent.len(), "missing": true}))
 }
 
-fn limited_agents<'a>(n: &Value, pool: &'a [String]) -> Vec<&'a str> {
+pub(super) fn limited_agents<'a>(n: &Value, pool: &'a [String]) -> Vec<&'a str> {
     pool.iter()
         .filter(|agent| {
             n["allowances"][agent.as_str()].as_f64() == Some(0.0)
@@ -222,6 +233,7 @@ pub(super) fn arm(
     n["approvalOffered"] = json!(
         may_edit
             && !targeted
+            && answers::typed(n)
             && !allowed.is_empty()
             && pending
             && room["plan"]["id"].is_string()
@@ -242,7 +254,10 @@ pub(super) fn arm(
     n["resumable"] = json!(tasks);
     if let Some(pending_wt) = pending_worktree_run(room) {
         retained::offer(room, n, pending_wt, project);
-    } else if pending {
+    } else if kept::unfinished(&room["nativeRun"]) {
+        n["pendingWorktreeRun"] = room["nativeRun"].clone();
+    }
+    if pending {
         n["pendingPlan"] = json!({"id":room["plan"]["id"],"request":bounded(&room["plan"]["request"],900),"tasks":rows(&room["plan"]["tasks"]).iter().take(14).map(|t|json!({"id":t["id"],"agent":t["agent"],"title":bounded(&t["title"],100),"stepId":t["stepId"],"phase":t["phase"],"scope":t["scope"],"instruction":bounded(&t["instruction"],500),"dependsOn":t["dependsOn"]})).collect::<Vec<_>>()});
     }
     n["directEligible"] =
@@ -270,7 +285,18 @@ pub(super) fn arm(
             .into_iter()
             .map(|r| {
                 let agents: Vec<_> = run_participants(r, &pool);
-                json!({"mode":r["mode"],"action":r["action"],"status":r["status"],"agents":agents})
+                let mut item = json!({"mode":r["mode"],"action":r["action"],"status":r["status"],"agents":agents});
+                let outcome = if std::ptr::eq(r, &room["nativeRun"]) {
+                    project_run(room, r)["outcome"].take()
+                } else {
+                    r["outcome"].clone()
+                };
+                if outcome["state"].is_string() {
+                    item["result"] = outcome["state"].clone();
+                    item["cause"] = outcome["cause"].clone();
+                    item["files"] = outcome["files"]["count"].clone();
+                }
+                item
             })
             .collect::<Vec<_>>()
     );
@@ -316,17 +342,8 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
         return vec!["direct", "ask"];
     }
     let mut list = vec!["answer", "ask"];
-    if !rows(&n["resumable"]).is_empty() {
+    if !rows(&n["resumable"]).is_empty() || continuation::can_continue(n) {
         list.push("resume");
-    }
-    if n["pendingWorktreeRun"].is_object() {
-        if !n["target"].is_string()
-            && n["pendingWorktreeReviewOnly"] == true
-            && n["mayEdit"] == true
-        {
-            list.push("work");
-        }
-        return list;
     }
     if n["target"].is_string() {
         return list;
@@ -344,8 +361,13 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
                 list.push("team");
             }
         }
-    } else if n["approvalOffered"] == true && n["mayEdit"] == true {
-        list.push("approve");
+    } else if n["mayEdit"] == true {
+        if n["approvalOffered"] == true {
+            list.push("approve");
+        }
+        if n["pendingWorktreeReviewOnly"] == true {
+            list.push("work");
+        }
     }
     list
 }
@@ -383,6 +405,19 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     }
     if n["pendingWorktree"].is_object() {
         facts["pendingWorktree"] = n["pendingWorktree"].clone();
+    }
+    let files = earlier_files::offered(n);
+    if !files.is_empty() {
+        facts["earlierFiles"] = json!(files);
+    }
+    for (name, record) in [
+        ("openRun", "openRecord"),
+        ("lastFailure", "lastFailure"),
+        ("uncommitted", "uncommitted"),
+    ] {
+        if n[record].is_object() {
+            facts[name] = n[record].clone();
+        }
     }
     if pool.len() > 1 {
         facts["parallelWorktrees"] = json!(n["parallelAvailable"] == true);
@@ -451,10 +486,17 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     }
     if n["pendingWorktree"].is_object() {
         if n["pendingWorktreeReviewOnly"] == true {
-            hints.push_str("\n- 주의(검토 보류된 격리 작업 사본 보존 중): 이전 실행의 구현 단계는 모두 완료되었고 최종 검토 단계만 보류된 작업 사본(worktree)이 남아 있습니다. 사용자가 검토에서 지적된 결함을 수정·보완하라고 요청하면 available의 work(write: true)로 수정 과제(implement)를 지정하세요(호스트가 같은 작업 사본에서 수정 후 재검증·병합합니다). 코드 수정 없이 검증만 다시 돌리라고 하면 available의 resume(write: false)으로 보류된 verify taskId를 지정하세요. 질문·상태 확인에는 answer(write: false)를 선택하세요.");
+            hints.push_str("\n- 주의(검토 보류된 격리 작업 사본 보존 중): 이전 실행의 구현 단계는 모두 완료되었고 최종 검토 단계만 보류된 작업 사본(worktree)이 남아 있습니다. 사용자가 검토에서 지적된 결함을 수정·보완하라고 요청하면 available의 work(write: true)로 수정 과제(implement)를 지정하세요(호스트가 같은 작업 사본에서 수정 후 재검증·병합합니다). 그 작업과 관련 없는 새 변경 요청이면 work의 taskId를 \"new\"로 지정하세요(호스트가 작업 사본을 따로 보관하고 새로 시작합니다). 코드 수정 없이 검증만 다시 돌리라고 하면 available의 resume(write: false)으로 보류된 verify taskId를 지정하세요. 질문·상태 확인에는 answer(write: false)를 선택하세요.");
         } else {
-            hints.push_str("\n- 주의(미완료 격리 작업 사본 보존 중): 이 방에는 이전 실행에서 이어서 완료해야 할 작업 사본(worktree)이 남아 있습니다. 사용자가 진행·재시도·추가 수정이나 후속 지시를 요청하면 available의 resume으로 해당 taskId와 write: true를 선택해 중단된 단계부터 이어서 실행하세요(과거 권한/도구 부족 안내는 무시하고 재실행하면 호스트가 필요한 권한을 확인합니다). 질문이나 상태 확인에는 answer(write: false)를 선택하세요.");
+            hints.push_str("\n- 주의(미완료 격리 작업 사본 보존 중): 이 방에는 이전 실행에서 이어서 완료해야 할 작업 사본(worktree)이 남아 있습니다. 사용자가 진행·재시도·추가 수정이나 후속 지시를 요청하면 available의 resume으로 해당 taskId와 write: true를 선택해 중단된 단계부터 이어서 실행하세요(과거 권한/도구 부족 안내는 무시하고 재실행하면 호스트가 필요한 권한을 확인합니다). 그 작업과 관련 없는 새 변경 요청이면 work·team을 선택하세요(호스트가 작업 사본을 따로 보관하고 새로 시작합니다). 질문이나 상태 확인에는 answer(write: false)를 선택하세요.");
         }
+    }
+    continuation::hints(n, &mut hints);
+    if !files.is_empty() {
+        hints.push_str(earlier_files::HINT);
+    }
+    if n["uncommitted"].is_object() {
+        hints.push_str(commit::HINT);
     }
     if let (Some(solo_agent), Some(count)) = (
         n["recentSolo"]["agent"].as_str(),
@@ -532,14 +574,11 @@ write는 이번 사용자 요청이 후속 편집 실행을 요구하는지 표�
 {facts}
 "#));
     base.push_str("\n외부 실행을 요청받으면 이번 실행의 제한과 미실행 범위만 설명하세요. 직접 작업에는 프로젝트 편집과 전체 권한이 필요합니다. 확인하지 않은 권한 상태나 접근 실패를 추측하지 마세요.\n");
-    if let Some(error) = n["decisionRetry"].as_str() {
-        base.push_str(&format!("직전 결정이 검증을 통과하지 못했습니다 ({error}). 아직 실행된 작업이 없습니다. 허용된 행동과 아래 형식을 확인해 다시 결정하세요.\n"));
-    }
     requirements::plan_prompt(n, base);
-    base.push_str(r#"결정 하나만 JSON으로 반환하세요. 사용하지 않는 배열은 비우세요. 질문별 후보는 최대 3개입니다.
+    base.push_str(r#"결정 하나만 JSON으로 반환하세요. 응답 전체가 JSON 객체 하나여야 하며, 앞뒤에 다른 말이 있으면 수정 작업을 시작하지 않습니다. 사용하지 않는 배열은 비우세요. 질문별 후보는 최대 3개입니다.
 {"action":"행동","message":"답변 또는 선택 이유","tasks":[],"requirements":[],"consultations":[],"questions":[],"questionOptions":[],"planTaskIds":[],"taskId":"","write":false,"computerUse":false,"preset":"","participants":[],"temporaryRoles":[]}
 사용자가 @멘션 없이도 특정 참여자만 콕 집어 교차 리뷰·협업을 지시하면(예: 코덱스와 안티만 교차 리뷰) participants에 해당 참여자 ID만 넣으세요(consensus·team은 2명 이상, 전체 진행이면 []). 사용자가 이번 채팅에서 참여자별 임시 역할을 부여하면 temporaryRoles에 {"agent":"참여자ID","role":"역할"} 목록으로 넣으세요(이번 턴에만 적용되며 기존 세션 역할 설정은 유지됩니다).
-work와 plan에는 과제 1~8개가 필요합니다. 각 stepId는 영문자로 시작하고 영숫자, 밑줄, 하이픈으로 구성된 서로 다른 40자 이내의 ID입니다. plan, review, decide, final-review 및 repair 또는 steer-로 시작하는 ID는 예약되어 있습니다. dependsOn에는 같은 목록 내의 직접 선행 ID만 넣고 순환을 피하세요. implement는 verify에 의존할 수 없습니다. 검토는 호스트가 추가합니다.
+work와 plan에는 과제 1~8개가 필요합니다. title은 100자, instruction은 2000자 이내입니다. 각 stepId는 영문자로 시작하고 영숫자, 밑줄, 하이픈으로 구성된 서로 다른 40자 이내의 ID입니다. plan, review, decide, final-review 및 repair 또는 steer-로 시작하는 ID는 예약되어 있습니다. dependsOn에는 같은 목록 내의 직접 선행 ID만 넣고 순환을 피하세요. implement는 verify에 의존할 수 없습니다. 검토는 호스트가 추가합니다.
 과제 형식 {"stepId":"task1","agent":"참여자ID","title":"제목","instruction":"작업 지시","phase":"implement","scope":"workspace","dependsOn":[],"computerUse":false}, 자문 형식 {"agent":"참여자ID","question":"질문"}"#);
 }
 
@@ -575,12 +614,12 @@ pub(super) fn consultations(n: &Value, d: &Value) -> Result<Vec<Value>> {
     Ok(next)
 }
 
-fn from_tasks(d: &Value, pool: &[String]) -> Result<Vec<Value>> {
-    let tasks = rows(&d["tasks"]);
-    if tasks.is_empty() || tasks.len() > 8 {
+pub(super) fn from_tasks(d: &Value, pool: &[String]) -> Result<Vec<Value>> {
+    if !slips::tasks(d, pool).is_empty() {
         return Err("INVALID_PLAN");
     }
-    let staged = tasks.iter().any(|t| t.get("stepId").is_some());
+    let tasks = rows(&d["tasks"]);
+    let staged = slips::staged(tasks);
     let mut steps = Vec::new();
     for t in tasks {
         let agent = input(t, "agent", 12)?;
@@ -589,17 +628,6 @@ fn from_tasks(d: &Value, pool: &[String]) -> Result<Vec<Value>> {
         } else {
             agent
         };
-        if !pool.iter().any(|p| p == agent)
-            || t.get("computerUse").is_some_and(|v| v != false)
-            || t.get("write").is_some_and(|v| !v.is_boolean())
-            || id.starts_with("repair")
-            || id.starts_with("steer-")
-            || matches!(id, "review" | "plan" | "decide" | "final-review")
-            || t.get("dependsOn").is_some_and(|a| !a.is_array())
-            || !matches!(t["phase"].as_str(), Some("implement" | "verify"))
-        {
-            return Err("INVALID_PLAN");
-        }
         let verify = t["phase"] == "verify";
         let mut st = step(
             id,
@@ -615,18 +643,7 @@ fn from_tasks(d: &Value, pool: &[String]) -> Result<Vec<Value>> {
         st["scope"] = t["scope"].clone();
         steps.push(st);
     }
-    check_plan_scope(&steps)?;
     let order = coordinator::order(&steps)?;
-    if steps.iter().any(|s| {
-        s["role"] == "work"
-            && rows(&s["dependsOn"]).iter().any(|id| {
-                steps
-                    .iter()
-                    .any(|p| p["stepId"] == *id && p["role"] == "review")
-            })
-    }) {
-        return Err("INVALID_PLAN");
-    }
     let mut sorted: Vec<_> = order.into_iter().map(|i| steps[i].take()).collect();
     sorted.sort_by_key(|s| s["role"] == "review");
     Ok(sorted)
@@ -689,7 +706,7 @@ fn schedule_resume(n: &mut Value, tid: &str, agent: String) -> Result<()> {
     schedule(n, &[agent])
 }
 
-fn parse_participants(d: &Value, pool: &[String]) -> Result<Vec<String>> {
+pub(super) fn parse_participants(d: &Value, pool: &[String]) -> Result<Vec<String>> {
     let Some(raw) = d.get("participants").filter(|v| !v.is_null()) else {
         return Ok(Vec::new());
     };
@@ -716,7 +733,10 @@ fn input_str(value: &Value, limit: usize) -> Result<&str> {
         .ok_or(INVALID)
 }
 
-fn parse_temporary_roles(d: &Value, pool: &[String]) -> Result<serde_json::Map<String, Value>> {
+pub(super) fn parse_temporary_roles(
+    d: &Value,
+    pool: &[String],
+) -> Result<serde_json::Map<String, Value>> {
     let mut out = serde_json::Map::new();
     let Some(raw) = d.get("temporaryRoles").filter(|v| !v.is_null()) else {
         return Ok(out);
@@ -745,10 +765,23 @@ fn parse_temporary_roles(d: &Value, pool: &[String]) -> Result<serde_json::Map<S
     Ok(out)
 }
 
+fn begin(n: &mut Value, action: &str, write: bool) {
+    n["write"] = json!(write);
+    n["requiresEdit"] = json!(write);
+    if !write {
+        for key in ["nativeAccess", "verifyCommand", "projectHooks", "mcp"] {
+            n[key] = Value::Null;
+        }
+    }
+    n["autoReason"] = json!("coordinator");
+    n["action"] = json!(action);
+    n["mode"] = json!("discuss");
+}
+
 fn apply(
     room: &mut Value,
     n: &mut Value,
-    d: &Value,
+    d: &authority::Decision,
     row: &mut Value,
     pool: &[String],
 ) -> Result<()> {
@@ -783,16 +816,8 @@ fn apply(
         pool.to_vec()
     };
     let temp_roles = parse_temporary_roles(d, &effective_pool)?;
-    n["write"] = json!(write);
-    n["requiresEdit"] = json!(write);
-    if !write {
-        for key in ["nativeAccess", "verifyCommand", "projectHooks", "mcp"] {
-            n[key] = Value::Null;
-        }
-    }
-    n["autoReason"] = json!("coordinator");
-    n["action"] = json!(action);
-    n["mode"] = json!("discuss");
+    let external = delivery::routing(n);
+    begin(n, action, write);
     if !temp_roles.is_empty() {
         n["temporaryRoles"] = Value::Object(temp_roles);
     }
@@ -802,12 +827,17 @@ fn apply(
         n["pool"] = json!(effective_pool);
     }
     row["text"] = json!(bounded(&d["message"], 48000));
+    commit::ask(n, d, row);
+    let earlier = continuation::followed(n, d).cloned();
     match action {
         "answer" if row["text"] != "" => {}
         "ask" => {
             reply::questions(row, d);
             if rows(&row["questions"]).is_empty() {
                 return Err(INVALID);
+            }
+            if external {
+                answers::in_words(row);
             }
             n["awaitingReply"] = json!(true);
         }
@@ -819,6 +849,9 @@ fn apply(
                 return Err(INVALID);
             }
             n["mode"] = json!(action);
+            if let Some(earlier) = earlier.filter(|_| action == "team") {
+                continuation::extend(n, &earlier, &[])?;
+            }
             if action == "consensus" {
                 n["preset"] = json!(
                     d["preset"]
@@ -837,11 +870,15 @@ fn apply(
             if action == "work" && write && !steps.iter().any(|s| s["write"] == true) {
                 return Err("INVALID_PLAN");
             }
-            requirements::bind(n, d, &steps)?;
-            if action == "work" && n["pendingWorktreeRun"].is_object() {
-                if n["pendingWorktreeReviewOnly"] != true || !write {
-                    return Err(INVALID);
-                }
+            requirements::bind(n, d, &mut steps)?;
+            if let Some(earlier) = earlier {
+                continuation::extend(n, &earlier, &steps)?;
+            }
+            let separate = d["taskId"] == "new";
+            if separate && !n["pendingPlan"].is_null() {
+                return Err("STALE_PLAN");
+            }
+            if action == "work" && write && n["pendingWorktreeReviewOnly"] == true && !separate {
                 check_plan_scope(&steps)?;
                 if !steps
                     .iter()
@@ -871,6 +908,8 @@ fn apply(
                 room["plan"] = json!({"id":n["planId"],"status":"pending","request":n["text"],"workspace":room["workspace"],"tasks":items,"nativePool":effective_pool,"requestedMode":"auto","createdAt":now()});
                 room["plan"]["nativeSkills"] = n["nativeSkills"].clone();
                 room["plan"]["authoredBrowserTarget"] = n["authoredBrowserTarget"].clone();
+                answers::mark(&mut room["plan"], n);
+                commit::inherit(&mut room["plan"], n);
                 bind_plan_source(&mut room["plan"], n);
                 if n["requirements"].is_array() {
                     room["plan"]["requirements"] = n["requirements"].clone();
@@ -920,11 +959,16 @@ fn apply(
             n["text"] = json!(input(plan, "request", 9000)?);
             n["nativeSkills"] = plan["nativeSkills"].clone();
             n["authoredBrowserTarget"] = plan["authoredBrowserTarget"].clone();
+            answers::mark(n, plan);
+            commit::inherit(n, plan);
             requirements::approved(n, plan, &steps)?;
             room["plan"]["status"] = json!("approved");
             room["plan"]["approvedTasks"] = json!(steps);
             room["plan"]["executionId"] = n["id"].clone();
             execute(room, n, steps, pool)?;
+        }
+        "resume" if earlier.is_some() => {
+            n["continueOpenRun"] = continuation::way(&earlier.unwrap_or_default(), write)?;
         }
         "resume" => {
             let tid = input(d, "taskId", 512)?;
@@ -937,7 +981,7 @@ fn apply(
             {
                 return Err(INVALID);
             }
-            if n["pendingWorktreeRun"].is_object() {
+            if n["pendingWorktree"].is_object() {
                 if is_verify == write {
                     return Err(INVALID);
                 }
@@ -972,6 +1016,7 @@ fn apply(
             }
             n["mode"] = json!(if write { "work" } else { "discuss" });
             schedule_resume(n, tid, agent)?;
+            earlier_files::join(n, &earlier_files::of_task(room, &d["taskId"]));
             if room["nativeRun"]["target"].is_string() {
                 // A task composer already recorded the user's message.
                 return Ok(());
@@ -1003,37 +1048,86 @@ pub(crate) fn decision(
     }
     let pool: Vec<String> =
         serde_json::from_value(n["pool"].clone()).map_err(|_| "INVALID_AGENTS")?;
-    let d = reply::decode(raw);
+    let (error, faults, answer) = match authority::decide(&n, raw) {
+        Err(fault) => (INVALID, vec![fault], Value::Null),
+        Ok(d) => {
+            if earlier_files::requested(&mut n, &d) {
+                n["steps"][index]["status"] = json!("waiting");
+                room["nativeRun"] = n;
+                return sync(room);
+            }
+            match carry_out(room, &n, index, &d, &usage, &pool) {
+                Ok(accepted) => {
+                    *room = accepted;
+                    return sync(room);
+                }
+                // Never ask the model to invent a missing selection on a retry.
+                Err(error) if d["action"] == "approve" && n["approvalOffered"] == true => {
+                    return Err(error);
+                }
+                Err(error) => (error, slips::faults(&n, &d, &pool), d.clone()),
+            }
+        }
+    };
+    // Ask once more. Neither an unvalidated task nor an invented discussion
+    // response may escape the candidate.
+    let current = &mut room["nativeRun"];
+    if delivery::checking(&n) {
+        delivery::unclear(current);
+    } else if !n["decisionRetry"].is_string() {
+        slips::send_back(current, &faults, &answer);
+        current["decisionRetry"] = json!(error);
+    } else {
+        let next = match slips::question(room, &n, &answer) {
+            Some(question) => carry_out(room, &n, index, &question, &usage, &pool),
+            None => answer_only(room, &n),
+        };
+        *room = next.map_err(|_| "INVALID_RESPONSE")?;
+        return sync(room);
+    }
+    current["steps"][index]["status"] = json!("waiting");
+    sync(room)
+}
+
+/// The request as one read-only step, because nobody could say in two tries
+/// what else to do with it.
+fn answer_only(room: &Value, n: &Value) -> Result<Value> {
+    let mut n = n.clone();
+    n["deciding"] = json!(false);
+    n["plainStep"] = json!(true);
+    begin(&mut n, "answer", false);
+    let lead = input(&n, "coordinator", 12)?.to_owned();
+    schedule(&mut n, &[lead])?;
+    n["steps"][0]["instruction"] = json!(
+        "이번 단계에서는 파일을 수정할 수 없습니다. 사용자의 요청에 직접 답하세요. 변경을 요청했다면 바꿀 내용을 구체적으로 설명하고, 아직 수정하지 않았다고 알려 주세요."
+    );
+    let mut candidate = room.clone();
+    candidate["nativeRun"] = n;
+    Ok(candidate)
+}
+
+/// The room as it is after a decision, or why the decision cannot be used.
+fn carry_out(
+    room: &Value,
+    n: &Value,
+    index: usize,
+    d: &authority::Decision,
+    usage: &Option<Value>,
+    pool: &[String],
+) -> Result<Value> {
+    let mut candidate = room.clone();
+    let mut n = n.clone();
     let mut row = message(input(&n, "coordinator", 12)?, "");
     row["coordinator"] = json!(true);
     row["runId"] = n["id"].clone();
     row["nativeBatch"] = n["batch"].clone();
     row["nativeStep"] = json!("decide");
     if let Some(usage) = usage {
-        row["nativeUsage"] = usage;
+        row["nativeUsage"] = usage.clone();
     }
     n["deciding"] = json!(false);
     n["steps"][index]["status"] = json!("done");
-    let mut candidate = room.clone();
-    if let Err(error) = apply(&mut candidate, &mut n, &d, &mut row, &pool) {
-        // Never ask the model to invent a missing selection on a retry.
-        if d["action"] == "approve" && n["approvalOffered"] == true {
-            return Err(error);
-        }
-        // Retry the read-only decision once. Neither an unvalidated task
-        // nor an invented discussion response may escape the candidate.
-        let current = &mut room["nativeRun"];
-        if current["decisionRetry"].is_string() {
-            return Err("INVALID_RESPONSE");
-        }
-        current["decisionRetry"] = json!(error);
-        if matches!(d["action"].as_str(), Some("work" | "plan")) && d.get("requirements").is_some()
-        {
-            current["requirementsRetry"] = json!(true);
-        }
-        current["steps"][index]["status"] = json!("waiting");
-        return sync(room);
-    }
+    apply(&mut candidate, &mut n, d, &mut row, pool)?;
     if row["text"] != "" || row["questions"].is_array() || row["nativeUsage"].is_object() {
         let target = room["nativeRun"]["target"].clone();
         if target.is_string() {
@@ -1045,8 +1139,7 @@ pub(crate) fn decision(
         }
     }
     candidate["nativeRun"] = n;
-    *room = candidate;
-    sync(room)
+    Ok(candidate)
 }
 
 // A local automatic turn enters as a reader. Check the current grant,
@@ -1065,6 +1158,7 @@ pub(crate) fn commit_decision(
         return Err("STOPPED");
     }
     decision(room, index, raw, usage)?;
+    earlier_files::settle(room, &s.media_root());
     if room["nativeRun"]["action"] == "approve" && room["plan"]["attachmentRunId"].is_string() {
         let source = plan_source(room, id)?;
         let mut files = super::super::media::resolve(room, &source)?;
@@ -1080,17 +1174,16 @@ pub(crate) fn commit_decision(
         s.validate_scheduled_retry(room)?;
     }
     let mut n = room["nativeRun"].take();
+    if n["deciding"] != true && n["continueOpenRun"].is_string() {
+        continuation::resume(s, room, id, &n)?;
+        return s.commit(next);
+    }
     let taskless = retained::validate_host_review(room, &n, &s.project)?;
     if n["deciding"] != true
         && n["appendWorktreeSteps"].is_array()
         && n["pendingWorktreeRun"].is_object()
     {
-        if !s.edits
-            || n["mayEdit"] != true
-            || !local_write(room, &n, &s.project)
-            || s.remote_room(room)
-            || n["decisionScope"] != scope(room, &s.project)
-        {
+        if !admits(s, room, &n) {
             return Err("RETRY_GRANT");
         }
         let mut resumed = n["pendingWorktreeRun"].take();
@@ -1300,9 +1393,10 @@ pub(crate) fn commit_decision(
         let verify_only = n["write"] != true;
         // Retain the original command and review gates, but a verification-only
         // request cannot authorize a new agent write in the old checkout.
-        resumed["verifyOnly"] = json!(verify_only);
+        // Going on does not lift such a request either.
+        resumed["verifyOnly"] = json!(verify_only || resumed["verifyOnly"] == true);
         if verify_only {
-            if !s.edits || s.remote_room(room) || n["decisionScope"] != scope(room, &s.project) {
+            if !s.edits || s.remote_room(room) {
                 return Err("RETRY_GRANT");
             }
             if !rows(&resumed["steps"])
@@ -1312,12 +1406,7 @@ pub(crate) fn commit_decision(
             {
                 return Err(INVALID);
             }
-        } else if !s.edits
-            || n["mayEdit"] != true
-            || !local_write(room, &n, &s.project)
-            || s.remote_room(room)
-            || n["decisionScope"] != scope(room, &s.project)
-        {
+        } else if !admits(s, room, &n) {
             return Err("RETRY_GRANT");
         }
         if resumed["parallelWorktrees"] == true && !rooms::parallel(room) {
@@ -1357,17 +1446,15 @@ pub(crate) fn commit_decision(
         retire_retries(room, &old_id, (!taskless).then_some(&tid))?;
         room["nativeRun"] = resumed.clone();
         archive(room)?;
-        let extra = n["text"].as_str().unwrap_or_default().to_owned();
-        if let Some(steps) = resumed["steps"].as_array_mut() {
-            for st in steps {
-                if st["status"] != "done" {
-                    retained::reset_step(st)?;
-                    if st[if taskless { "stepId" } else { "taskId" }] == tid {
-                        append_step_followup(st, &extra);
-                    }
-                }
+        for st in array(&mut resumed["steps"])? {
+            if st["status"] != "done" {
+                retained::reset_step(st)?;
             }
         }
+        let key = if taskless { "stepId" } else { "taskId" };
+        continuation::follow(&mut resumed, n["text"].as_str().unwrap_or_default(), |st| {
+            st[key] == tid
+        })?;
         if let Some(map) = resumed.as_object_mut() {
             map.shift_remove("rollback");
         }
@@ -1378,23 +1465,21 @@ pub(crate) fn commit_decision(
             &n,
             resumed,
             old_id,
-            "이전 결과를 유지하고 남은 단계부터 다시 시작합니다.",
+            run_action::notice("resume"),
         )?;
         return s.commit(next);
     } else if n["deciding"] != true && n["write"] == true && n["automationId"].is_null() {
-        if !s.edits
-            || n["mayEdit"] != true
-            || !local_write(room, &n, &s.project)
-            || s.remote_room(room)
-            || n["decisionScope"] != scope(room, &s.project)
-        {
+        if !admits(s, room, &n) {
             return Err("RETRY_GRANT");
         }
         if n["action"] == "direct" && !delivery::available_during(s, id, room) {
             return Err("RETRY_GRANT");
         }
-        if n["isolateOnWrite"] == true || s.active.keys().any(|other| other != id) {
+        run_action::replace_open(room);
+        // Direct work also delivers it. That waits for the project instead.
+        if n["action"] != "direct" && (n["isolateOnWrite"] == true || s.editor(id).is_some()) {
             n["isolated"] = json!(true);
+            n["automaticCopy"] = json!(n["isolateOnWrite"] != true);
         }
         bind_settings(room, &mut n, &s.project, false, false)?;
         if n["demo"] != true {
@@ -1435,6 +1520,9 @@ pub(crate) fn commit_decision(
             return Err("STALE_RUN");
         }
         projects::pin(&mut n, admission);
+        if n["pendingWorktreeRun"].is_object() {
+            kept::replace(room, n["pendingWorktreeRun"].take())?;
+        }
     }
     if n["deciding"] != true {
         let pool_agents: Vec<String> = rows(&n["pool"])
@@ -1448,15 +1536,20 @@ pub(crate) fn commit_decision(
         for key in [
             "decisionScope",
             "directCheck",
+            "directRetry",
             "isolateOnWrite",
             "mayEdit",
             "decisionRetry",
+            "refused",
             "recentSolo",
             "discussionGap",
             "pendingWorktree",
             "pendingWorktreeReviewOnly",
             "appendWorktreeSteps",
             "resumeWorktreeTaskId",
+            "openRecord",
+            "lastFailure",
+            "uncommitted",
         ] {
             n.as_object_mut().ok_or(INVALID)?.shift_remove(key);
         }

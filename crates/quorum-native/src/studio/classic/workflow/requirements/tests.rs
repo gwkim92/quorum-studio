@@ -33,9 +33,6 @@ fn report(ids: &[&str]) -> Value {
 #[test]
 fn automatic_omissions_are_corrected_before_any_task_is_materialized() {
     for (field, value) in [
-        ("id", json!("edit")),
-        ("id", json!("R1")),
-        ("id", json!("repair2")),
         ("source", json!("S1")),
         ("source", json!("Unrelated sentence")),
         ("criterion", json!(" ")),
@@ -60,6 +57,36 @@ fn automatic_omissions_are_corrected_before_any_task_is_materialized() {
             room["nativeRun"]["steps"][1]["requirementIds"],
             json!(["R1", "R2"])
         );
+    }
+}
+
+#[test]
+fn a_name_that_is_already_taken_is_never_kept() {
+    for name in [
+        json!("edit"),
+        json!("R1"),
+        json!("repair2"),
+        json!("기준 2"),
+        json!(7),
+    ] {
+        // A decision that edits goes back to its author first.
+        let mut room = room();
+        let mut proposal = work();
+        proposal["requirements"][1]["id"] = name;
+        decision(&mut room, 0, &proposal.to_string(), None).unwrap();
+        assert_eq!(room["nativeRun"]["decisionRetry"], INVALID_PLAN);
+        decision(&mut room, 0, &proposal.to_string(), None).unwrap();
+        let run = &room["nativeRun"];
+        assert_eq!(run["steps"][1]["requirementIds"], json!(["R1", "R2"]));
+        assert_eq!(run["requirements"][1]["criterion"], "button works");
+        assert_eq!(browser_ids(run, &run["steps"][1]), ["R2"]);
+        // A team plans within what it already may do.
+        let mut team = json!({"classic":true,"mode":"team","write":true,"text":run["text"],
+            "steps":[{"stepId":"plan","role":"plan","agent":"codex"}]});
+        let plan = slips::plan(&team, &proposal.to_string());
+        let mut steps = [step("edit", "codex", "work", "x", &[], true)];
+        bind(&mut team, &reply::decode(&plan), &mut steps).unwrap();
+        assert_eq!(team["requirements"][1]["id"], "R2");
     }
 }
 
@@ -160,7 +187,7 @@ fn an_appended_fix_keeps_old_checks_and_renames_conflicting_ids() {
 }
 
 #[test]
-fn planning_correction_is_bounded_and_cannot_downgrade_to_legacy() {
+fn what_two_plans_leave_out_is_given_to_the_last_editor_and_checked_on_its_own() {
     let mut run = room()["nativeRun"].take();
     run["steps"][0]["role"] = json!("plan");
     let mut steps = [
@@ -179,20 +206,69 @@ fn planning_correction_is_bounded_and_cannot_downgrade_to_legacy() {
     assert!(!admit_plan(&mut run, 0, &proposal.to_string(), &mut steps).unwrap());
     assert_eq!(run["steps"][0]["status"], "waiting");
     assert!(run.get("requirements").is_none());
-    assert_eq!(
-        admit_plan(&mut run, 0, &proposal.to_string(), &mut steps),
-        Err(INVALID_PLAN)
-    );
-    proposal
+    let refused = run.clone();
+    assert!(admit_plan(&mut run, 0, &work().to_string(), &mut steps).unwrap());
+    assert_eq!(steps[1]["requirementIds"], json!(["R1", "R2"]));
+    assert_eq!(steps[0]["instruction"], "save settings");
+    // Without any list the older, weaker format is no way out either.
+    let mut unlisted = proposal.clone();
+    unlisted
         .as_object_mut()
         .unwrap()
         .shift_remove("requirements");
+    for plan in [proposal, unlisted] {
+        let (mut run, mut steps) = (refused.clone(), steps.clone());
+        assert!(admit_plan(&mut run, 0, &plan.to_string(), &mut steps).unwrap());
+        let listed: Vec<_> = rows(&run["requirements"])
+            .iter()
+            .map(|r| (r["criterion"].as_str().unwrap(), r["stepIds"].clone()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("요청 내용: Save file.cfg.", json!(["edit"])),
+                ("요청 내용: 按鈕也要能使用。", json!(["edit"]))
+            ]
+        );
+        assert_eq!(steps[1]["requirementIds"], json!(["added-1", "added-2"]));
+        let work = steps[0]["instruction"].as_str().unwrap();
+        assert!(work.starts_with("save settings\n"));
+        assert!(work.contains("Save file.cfg.") && work.contains("按鈕也要能使用。"));
+    }
+}
+
+#[test]
+fn a_list_that_stays_wrong_keeps_what_can_be_checked() {
+    let mut run = room()["nativeRun"].take();
+    slips::send_back(&mut run, &[], &Value::Null);
+    let edit = |id: &str| step(id, "codex", "work", &format!("do {id}"), &[], true);
+    let mut steps = [edit("edit"), edit("toggle"), edit("help")];
+    let proposal = json!({"requirements":[
+        {"id":"R1","source":"S1","criterion":"","stepIds":["edit"],"browser":"true"},
+        {"id":"R2","source":"S9","criterion":"looks right","stepIds":["gone"],"browser":false,"skip":true},
+        "not a requirement"
+    ]});
+    bind(&mut run, &proposal, &mut steps).unwrap();
+    let list: Vec<_> = rows(&run["requirements"])
+        .iter()
+        .map(|r| json!([r["id"], r["criterion"], r["stepIds"], r["browser"]]))
+        .collect();
     assert_eq!(
-        admit_plan(&mut run, 0, &proposal.to_string(), &mut steps),
-        Err(INVALID_PLAN)
+        list,
+        [
+            json!(["R1", "Save file.cfg.", ["edit"], true]),
+            json!(["R2", "looks right", ["help"], false]),
+            json!(["added-1", "요청 내용: 按鈕也要能使用。", ["help"], false]),
+            json!(["added-2", "과제: do toggle", ["toggle"], false]),
+        ]
     );
-    assert!(admit_plan(&mut run, 0, &work().to_string(), &mut steps).unwrap());
-    assert_eq!(steps[1]["requirementIds"], json!(["R1", "R2"]));
+    // It is checked against everything, because nobody knows which part it meant.
+    assert_eq!(run["requirements"][1]["source"], run["text"]);
+    assert!(
+        rows(&run["requirements"])
+            .iter()
+            .all(|r| r.get("skip").is_none())
+    );
 }
 
 #[test]
@@ -257,6 +333,24 @@ fn clarification_requires_both_the_original_request_and_the_latest_answer() {
     let current = "가".repeat(1900);
     let long = json!({"priorRequest":"initial","priorAnswers":[utf16_prefix(&current,1800)],"text":current});
     assert_eq!(sources(&long), ["initial", &current]);
+}
+
+#[test]
+fn a_quotation_belongs_to_the_words_about_it() {
+    let parts = |text: &str| sources(&json!({"text":text}));
+    assert_eq!(
+        parts("> 어느 화면을 고칠까요?\n\n결제 화면"),
+        ["> 어느 화면을 고칠까요?\n결제 화면"]
+    );
+    assert_eq!(
+        parts("합계를 고쳐줘\n> 첫 줄. 둘째 문장\n> 다음 줄\n이 부분은 빼줘. 테스트도 추가해"),
+        [
+            "합계를 고쳐줘",
+            "> 첫 줄. 둘째 문장\n> 다음 줄\n이 부분은 빼줘.",
+            "테스트도 추가해"
+        ]
+    );
+    assert_eq!(parts("고쳐줘\n> 오류 문구"), ["고쳐줘", "> 오류 문구"]);
 }
 
 #[test]

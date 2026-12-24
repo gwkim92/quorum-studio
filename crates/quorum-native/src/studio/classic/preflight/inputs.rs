@@ -350,9 +350,9 @@ fn inspect_files(root: &Path) -> Result<Report> {
             "tool",
             name,
             if ok {
-                "호스트 실행 파일 확인"
+                "이 Mac에서 실행 파일을 찾았습니다."
             } else {
-                "호스트에서 실행 파일을 찾지 못했습니다."
+                "이 Mac에서 실행 파일을 찾지 못했습니다. 설치한 뒤 다시 확인하세요."
             },
             if ok { "pass" } else { "missing" },
             true,

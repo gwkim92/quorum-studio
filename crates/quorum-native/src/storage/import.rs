@@ -1,6 +1,8 @@
 //! Import is explicitly selected by the owner. JSON can describe a project
 //! but cannot add a grant, choose a new folder, or resume an execution.
 use super::*;
+use crate::studio::classic::{rooms, workflow::shown_run};
+use sha2::{Digest, Sha256};
 use std::io::ErrorKind;
 
 pub(crate) fn prepare_import(source: &Path, selections: &mut [Selection]) -> Result<()> {
@@ -203,23 +205,61 @@ pub(crate) fn import_room(room: &mut Value) -> Result<()> {
         records::recover(&mut data, &now())?;
         *room = data["rooms"][0].take();
     }
-    // Keep historical records visible, without importing active native grants.
-    if room["nativeRun"]["id"].is_string() {
-        let mut old = room["nativeRun"].clone();
-        if matches!(old["status"].as_str(), Some("running" | "stopping")) {
-            old["status"] = json!("stopped");
-            old["endedAt"] = json!(now());
-        }
-        let id = old["id"].clone();
-        if room["history"].is_null() {
-            room["history"] = json!([]);
-        }
-        let history = room["history"].as_array_mut().ok_or("INVALID_STORE")?;
-        if !history.iter().any(|r| r["id"] == id) {
-            history.push(old);
+    archive_run(room)
+}
+
+// Keep historical records visible, without importing active native grants or
+// what only the former host knew about the run.
+fn archive_run(room: &mut Value) -> Result<()> {
+    if !room["nativeRun"]["id"].is_string() {
+        return Ok(());
+    }
+    let run = &mut room["nativeRun"];
+    if matches!(run["status"].as_str(), Some("running" | "stopping")) {
+        run["status"] = json!("stopped");
+        run["endedAt"] = json!(now());
+    }
+    let last = rooms::run(room);
+    if room["history"].is_null() {
+        room["history"] = json!([]);
+    }
+    let history = room["history"].as_array_mut().ok_or("INVALID_STORE")?;
+    match history.iter_mut().find(|run| run["id"] == last["id"]) {
+        Some(known) => *known = last,
+        None => history.push(last),
+    }
+    Ok(())
+}
+
+/// A session in a file for the user. Nobody can go on with a run from there,
+/// so the latest one is a part of the history, as after an import.
+pub(crate) fn share_room(room: &mut Value) -> Result<()> {
+    archive_run(room)?;
+    let fields = room.as_object_mut().ok_or("INVALID_STORE")?;
+    for run in ["nativeRun", "nativeOpenRun", "nativeKeptRuns", "savedTrees"] {
+        fields.shift_remove(run);
+    }
+    let earlier = fields.get_mut("previousSessions");
+    for place in earlier.and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(run) = place.get_mut("nativeRun") {
+            *run = shown_run(run);
         }
     }
     Ok(())
+}
+
+/// A complete backup of the host, as the user gets it.
+pub(crate) fn share(text: &str) -> Result<String> {
+    let mut backup = quorum_store::validate_backup(text).map_err(|_| "INVALID_BACKUP")?;
+    let data = backup["data"].as_object_mut().ok_or("INVALID_BACKUP")?;
+    data.shift_remove("nativeCopies");
+    let rooms = backup["data"]["rooms"].as_array_mut();
+    for room in rooms.ok_or("INVALID_BACKUP")? {
+        share_room(room)?;
+    }
+    let data = quorum_store::stringify(&backup["data"]);
+    backup["sha256"] = json!(format!("{:x}", Sha256::digest(data)));
+    Ok(quorum_store::stringify(&backup))
 }
 
 #[cfg(test)]

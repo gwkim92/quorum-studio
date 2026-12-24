@@ -58,7 +58,8 @@ if(!review){
     assert.fail('Timed out waiting for the mock review');
   };
   const first=await result(await classic(path+'/message',{body:{mode:'work',isolate:true,text:'@클로 결과를 작성해줘'},status:202}));
-  assert.equal(first.run.error,'REVIEW_BLOCKED');
+  assert.equal(first.run.outcome.code,'REVIEW_BLOCKED');
+  assert.equal(first.run.outcome.state,'unverified');
   assert.equal(existsSync(join(workspace,'result.txt')),false);
   symlinkSync(binary('npm'),join(home,'npm'));
   const blocked=first.messages.findLast(m=>m.failure?.retryable);

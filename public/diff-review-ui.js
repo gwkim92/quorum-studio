@@ -1,4 +1,6 @@
-// Inline diff review comments + test-file filter (strict CSP safe).
+// 변경 내용을 보고 하는 일입니다: 줄마다 의견 남기기, 테스트 파일 숨기기, 되돌리거나 커밋할 파일 고르기.
+import { changeLabel, pathNode } from './diff.js';
+import { ownWords, quoteText } from './ui-format.js';
 
 export function isTestFilePath(filePath) {
   return /(\.(test|spec)\.[^./\\]+$|[\\/]__tests__[\\/]|^tests?[\\/])/iu.test(String(filePath || ''));
@@ -7,12 +9,13 @@ export function isTestFilePath(filePath) {
 export function formatDiffReviewPrompt(comments) {
   const list = Array.isArray(comments) ? comments.filter(c => c && c.path && c.note) : [];
   if (!list.length) return '';
-  const lines = list.map((c, idx) => {
-    const loc = `${c.path}${c.lineNo ? ':' + c.lineNo : ''}`;
-    const snippet = c.code ? ` — \`${String(c.code).trim().slice(0, 80)}\`` : '';
-    return `${idx + 1}. \`${loc}\`${snippet}\n   리뷰 코멘트: ${String(c.note).trim()}`;
+  // 파일 이름과 코드는 인용으로 두고 의견만 사용자의 말로 적습니다.
+  const notes = list.map(c => {
+    const place = c.path + (c.lineNo ? ':' + c.lineNo : '');
+    const code = String(c.code || '').trim().slice(0, 80);
+    return quoteText(code ? place + '\n' + code : place) + '\n\n' + String(c.note).trim();
   });
-  return `아래 Diff 리뷰 코멘트 ${list.length}건을 반영해 수정하고 검증해 주세요:\n\n${lines.join('\n')}`;
+  return [`변경 내용에 남긴 의견 ${list.length}건을 반영해 고치고 확인해 주세요.`, ...notes].join('\n\n');
 }
 
 export function createDiffReviewController({ $, node, button, getRoomId, onApplyPrompt }) {
@@ -42,11 +45,11 @@ export function createDiffReviewController({ $, node, button, getRoomId, onApply
       const prompt = formatDiffReviewPrompt(list);
       if (prompt) onApplyPrompt?.(prompt);
     });
-    const clearBtn = button('quiet-button', '코멘트 비우기', () => {
+    const clearBtn = button('quiet-button', '의견 비우기', () => {
       clearRoom(roomId);
     });
     bar.replaceChildren(
-      node('span', 'diff-review-count', `Diff 인라인 리뷰 ${list.length}건 준비됨`),
+      node('span', 'diff-review-count', `변경 내용에 남긴 의견 ${list.length}건`),
       applyBtn,
       clearBtn,
     );
@@ -91,5 +94,187 @@ export function createDiffReviewController({ $, node, button, getRoomId, onApply
       hideTests = !hideTests;
       return hideTests;
     },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// 되돌리거나 커밋할 파일 고르기
+
+const undoEffects = { add: '새 파일 · 되돌리면 삭제', delete: '지운 파일 · 되돌리면 복구' };
+const names = files => files.slice(0, 5).map(file => file.path).join(', ') + (files.length > 5 ? ` 외 ${files.length - 5}개` : '');
+
+// 서버가 가진 실행 기록(GET rollback)에서 되돌릴 수 있는 파일을 고릅니다. 에이전트가 바꿨다는 기록이 있는 파일만 미리 골라 둡니다.
+export function undoChoices({ files = [], unrecorded = [], commits = [] }) {
+  const left = files.filter(file => !file.undone).map(file => ({
+    path: file.path, added: file.added, removed: file.removed, label: undoEffects[file.kind] || '', maybeMine: file.maybeMine,
+    checked: !file.maybeMine && !file.changedSince, disabled: Boolean(file.changedSince),
+    note: file.changedSince ? '실행이 끝난 뒤 다시 바뀌어 되돌릴 수 없습니다.' : '',
+  }));
+  return {
+    title: '되돌릴 파일 고르기',
+    lead: '고른 파일만 이 실행 전 내용으로 되돌립니다. 되돌린 뒤에도 ‘되돌리기 취소’로 다시 바꿀 수 있습니다.',
+    groups: [
+      { title: '이 실행이 바꾼 파일', files: left.filter(file => !file.maybeMine) },
+      { title: '내가 바꿨을 수 있는 파일', hint: '에이전트가 바꿨다는 기록이 없어 골라 두지 않았습니다.', files: left.filter(file => file.maybeMine) },
+    ],
+    notes: [
+      unrecorded.length ? `이전 내용을 저장하지 못해 되돌릴 수 없는 파일: ${names(unrecorded)}` : '',
+      commits.length ? `이 실행 중에 생긴 커밋 ${commits.length}개는 그대로 남습니다. 되돌린 내용은 커밋하지 않은 변경이 됩니다.` : '',
+    ].filter(Boolean),
+    verb: count => `파일 ${count}개 되돌리기`,
+  };
+}
+
+// 파일마다 되돌릴 수 없는 호스트에서는 무엇이 바뀌는지 목록으로 보이고 실행 전체를 되돌립니다.
+export function wholeRunChoice(files) {
+  return {
+    title: '실행 전체 되돌리기', whole: true,
+    lead: '이 실행이 시작된 뒤 바뀐 파일을 모두 실행 전 내용으로 되돌립니다. 실행하는 동안 직접 고친 내용이 있으면 함께 사라지며, 되돌린 뒤에는 취소할 수 없습니다.',
+    groups: [{ title: '바뀌는 파일', files: files.map(file => ({ path: file.path, label: changeLabel(file) })) }],
+    notes: [], verb: () => '실행 전체 되돌리기',
+  };
+}
+
+// 요청에서 사용자가 쓴 첫 줄을 커밋 메시지로 제안합니다. 보내기 전에 고칠 수 있습니다.
+export function commitMessage(request) {
+  const line = ownWords(request).split('\n')[0].trim();
+  return line.length > 72 ? line.slice(0, 71).trimEnd() + '…' : line;
+}
+
+const uncommittable = new Set(['special', 'foreign']);
+
+// workflow: GET git-workflow의 응답, paths: 이 실행이 바꾼 파일(없으면 모두 고릅니다), earlier: 실행 전부터 커밋하지 않은 변경이 있었는지
+export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths, request = '', earlier = false } = {}) {
+  const mine = new Set(paths || files.map(file => file.path));
+  const asked = new Set(leftOut);
+  const rows = [...files, ...leftOut].map(file => {
+    const disabled = Boolean(file.hidden) || uncommittable.has(file.reason);
+    return {
+      path: file.path, label: [changeLabel(file), file.label].filter(Boolean).join(' · '), disabled, checked: mine.has(file.path) && !disabled && !asked.has(file),
+      note: file.hidden ? '비밀 정보가 들어 있을 수 있어 여기서는 커밋하지 않습니다.' : disabled ? '프로젝트 밖과 연결된 파일이라 커밋할 수 없습니다.' : asked.has(file) ? '내용을 확인한 뒤 커밋하려면 고르세요.' : '',
+    };
+  });
+  return {
+    title: '커밋할 파일 고르기',
+    lead: `고른 파일만 ${branch || '지금'} 브랜치에 커밋합니다.`,
+    message: { label: '커밋 메시지', value: commitMessage(request), max: 500 },
+    groups: [
+      { title: paths ? '이 실행이 바꾼 파일' : '커밋하지 않은 변경', files: rows.filter(file => mine.has(file.path)) },
+      { title: '그 밖의 변경', files: rows.filter(file => !mine.has(file.path)) },
+    ],
+    notes: earlier ? ['이 실행 전부터 커밋하지 않은 변경이 있었습니다. 같은 파일에 있던 예전 변경도 함께 커밋됩니다.'] : [],
+    verb: count => `파일 ${count}개 커밋`,
+  };
+}
+
+const rowLimit = 300;
+
+// 고른 파일로 한 가지 일을 하는 창을 여는 함수를 만듭니다. act({ files, message })가 실패하면 창을 닫지 않고 까닭을 보입니다.
+// closed는 창을 치운 뒤에 부릅니다. 창을 연 버튼이 그사이 사라졌으면 초점을 둘 곳을 여기서 정합니다.
+export function createFilePicker({ node, button, openModal }) {
+  function counts({ added, removed }) {
+    const element = node('span', 'pick-counts');
+    if (Number.isFinite(added)) element.append(node('span', 'diff-stat is-add', '+' + added));
+    if (Number.isFinite(removed)) element.append(node('span', 'diff-stat is-del', '−' + removed));
+    return element;
+  }
+
+  function fileRow(file, whole) {
+    const row = node(whole ? 'div' : 'label', 'pick-row');
+    if (!whole) {
+      const box = node('input', 'pick-box');
+      Object.assign(box, { type: 'checkbox', value: file.path, checked: file.checked, disabled: file.disabled });
+      row.append(box);
+    }
+    const line = node('span', 'pick-line');
+    line.append(pathNode(file.path), ...(file.label ? [node('span', 'pick-label', file.label)] : []), counts(file));
+    row.append(line);
+    if (file.note) row.append(node('span', 'pick-note', file.note));
+    return row;
+  }
+
+  // 파일 묶음 하나입니다. 고를 파일이 여럿이면 한꺼번에 고르거나 빼는 버튼을 둡니다.
+  function fileGroup({ title, hint, files }, whole, changed) {
+    const element = node('fieldset', 'pick-group');
+    element.append(node('legend', 'pick-title', `${title} ${files.length}개`));
+    if (hint) element.append(node('p', 'field-hint', hint));
+    element.append(...files.slice(0, rowLimit).map(file => fileRow(file, whole)));
+    if (files.length > rowLimit) element.append(node('p', 'field-hint', `목록이 길어 ${files.length - rowLimit}개는 보이지 않습니다.`));
+    const boxes = [...element.querySelectorAll('.pick-box')].filter(box => !box.disabled);
+    const all = () => boxes.every(box => box.checked);
+    const toggle = button('quiet-button pick-all', '', () => {
+      const checked = !all();
+      for (const box of boxes) box.checked = checked;
+      changed();
+    });
+    if (boxes.length > 1) element.append(toggle);
+    return { element, boxes, sync: () => { toggle.textContent = all() ? '모두 빼기' : '모두 고르기'; } };
+  }
+
+  function messageField({ label, value, max }) {
+    const wrap = node('label', 'pick-message', label);
+    const input = node('input');
+    Object.assign(input, { type: 'text', value, maxLength: max, required: true, name: 'message' });
+    wrap.append(input);
+    return { wrap, input };
+  }
+
+  return choice => {
+    const dialog = node('dialog', 'work-dialog file-picker');
+    dialog.tabIndex = -1;
+    dialog.setAttribute('aria-labelledby', 'file-picker-title');
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      choice.closed?.();
+    });
+    const title = node('h2', '', choice.title);
+    title.id = 'file-picker-title';
+    const head = node('div', 'dialog-header');
+    head.append(title);
+
+    const form = node('form', 'pick-form');
+    const body = node('div', 'dialog-content');
+    const alert = node('p', 'form-error');
+    alert.setAttribute('role', 'alert');
+    const send = node('button', 'primary');
+    send.type = 'submit';
+    let busy = false;
+    const groups = choice.groups.filter(group => group.files.length).map(group => fileGroup(group, choice.whole, () => sync()));
+    const picked = () => groups.flatMap(group => group.boxes).filter(box => box.checked).map(box => box.value);
+    const field = choice.message && messageField(choice.message);
+    function sync() {
+      const count = picked().length;
+      send.textContent = choice.verb(count);
+      send.disabled = !(choice.whole || count) || Boolean(field && !field.input.value.trim());
+      // 보내는 동안에는 잠갔다는 표시만 합니다. 꺼 버리면 초점이 사라져, 실패한 뒤 다시 누를 자리를 잃습니다.
+      if (busy) send.setAttribute('aria-disabled', 'true');
+      else send.removeAttribute('aria-disabled');
+      for (const group of groups) group.sync();
+    }
+    body.append(node('p', 'pick-lead', choice.lead), ...(field ? [field.wrap] : []), ...groups.map(group => group.element), ...choice.notes.map(text => node('p', 'field-hint', text)));
+    const actions = node('div', 'dialog-actions');
+    actions.append(button('quiet-button', '취소', () => dialog.close()), send);
+    form.append(body, alert, actions);
+    form.addEventListener('input', sync);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (busy) return;
+      busy = true;
+      alert.textContent = '';
+      sync();
+      try {
+        await choice.act({ files: choice.whole ? undefined : picked(), message: field?.input.value.trim() });
+        dialog.close();
+      } catch (error) {
+        alert.textContent = error.message;
+      } finally {
+        busy = false;
+        sync();
+      }
+    });
+    dialog.append(head, form);
+    document.body.append(dialog);
+    sync();
+    openModal(dialog);
   };
 }

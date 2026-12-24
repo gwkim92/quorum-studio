@@ -27,7 +27,7 @@ pub(crate) fn read(spec: &Value, network: bool) -> Result<Pairs> {
 }
 pub(super) fn validate(pairs: &Pairs, network: bool) -> Result<()> {
     if pairs.len() > if network { 20 } else { 30 } {
-        return Err("CUSTOM_INPUT");
+        return Err("CUSTOM_PAIRS");
     }
     let mut names = HashSet::new();
     for (k, v) in pairs {
@@ -42,7 +42,7 @@ pub(super) fn validate(pairs: &Pairs, network: bool) -> Result<()> {
             || v.contains("${")
             || v.chars().any(char::is_control)
         {
-            return Err("CUSTOM_INPUT");
+            return Err("CUSTOM_PAIRS");
         }
         if network {
             if !v.is_ascii() && v != MASK
@@ -64,7 +64,7 @@ pub(super) fn validate(pairs: &Pairs, network: bool) -> Result<()> {
                         | "TRAILER"
                 )
             {
-                return Err("CUSTOM_INPUT");
+                return Err("CUSTOM_PAIRS");
             }
         } else if matches!(
             upper.as_str(),
@@ -96,7 +96,7 @@ pub(super) fn validate(pairs: &Pairs, network: bool) -> Result<()> {
         .iter()
         .any(|s| upper.starts_with(s))
         {
-            return Err("CUSTOM_INPUT");
+            return Err("CUSTOM_PAIRS");
         }
     }
     Ok(())

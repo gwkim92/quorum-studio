@@ -99,9 +99,14 @@ async function provider(){
   const tools=args[args.indexOf('--tools')+1];
   const config=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.quorum_local;
   const done=result=>console.log(JSON.stringify({type:'result',result}));
-  if(!config)return done('{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"result.txt:1"}]}');
+  const passed='{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","basis":"inspection","evidence":"result.txt:1","verificationId":"","recheckCommand":"","recheckCwd":""}],"findings":[]}';
+  const reviewer=!tools.includes('Edit');
+  if(!config){
+    if(reviewer)fs.writeFileSync(process.env.HOME+'/reviewer','[]');
+    return done(passed);
+  }
   const record=value=>fs.appendFileSync(process.env.HOME+'/attempts',JSON.stringify(value)+'\n');
-  record([tools,config.args[0]]);
+  if(!reviewer)record([tools,config.args[0]]);
   const p=require('node:child_process').spawn(config.command,config.args,{stdio:['pipe','pipe','ignore']});
   const reader=require('node:readline').createInterface({input:p.stdout})[Symbol.asyncIterator]();
   let id=0;
@@ -116,6 +121,10 @@ async function provider(){
     await ask('initialize',{protocolVersion:'2025-06-18'});
     p.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
     const names=(await ask('tools/list',{})).tools.map(t=>t.name);
+    if(reviewer){
+      fs.writeFileSync(process.env.HOME+'/reviewer',JSON.stringify(names));
+      return done(passed);
+    }
     if(!names.includes('quorum_report_result') || names.includes('quorum_submit_decision'))throw Error('scope');
     if(tools.includes('Bash')){
       if(!text.includes('중단된 지점'))throw Error('continuation expected');
@@ -169,7 +178,12 @@ for(const choice of ['once','remember','deny','status']){
     if(body.allow){
       assert.equal(log.length,3);
       assert.ok(log[2][0].includes('Bash'));
+      // The review of the same run can use what the user keeps for the room.
+      if(body.remember)assert.ok(JSON.parse(readFileSync(join(f.home,'reviewer'),'utf8')).includes('quorum_run_command'));
       assert.equal(end.run.status,'done');
+      // This card names no check, so only a kept permission reaches the review.
+      const reviewer=JSON.parse(readFileSync(join(f.home,'reviewer'),'utf8'));
+      assert.deepEqual([card.checks,reviewer.includes('quorum_run_command')],[[],body.remember]);
       assert.equal(end.brief.goal,'검사 목표');
       assert.ok(end.messages.some(row=>row.text===(choice==='status'?'담당자가 이 단계의 완료를 보고했습니다.':'승인된 단계 완료')));
       const memory=await classic(path+'/markdown-memory');

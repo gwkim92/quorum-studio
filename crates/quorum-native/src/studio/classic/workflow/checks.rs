@@ -46,9 +46,9 @@ fn hook_grant(shared: &Shared, id: &str, n: &Value, cmd: &str) -> bool {
     {
         return false;
     }
-    let grant = current_access(room, live, &s.project);
+    let grant = held_access(room, live, &s.project);
     (n["verifyCommand"] == cmd && rooms::verification(room) == cmd)
-        || grant == n["nativeAccess"]
+        || grant.is_object()
             && ["allowTestShell", "fullAccess"].iter().any(|key| {
                 grant[*key] == true
                     && (!n["retryScope"].is_object() || n["retryScope"]["prior"][*key] == true)
@@ -217,8 +217,21 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize, enabled: &[String]) ->
     } else {
         owner
     };
-    let key = format!("repair-quality-{}", count + 1);
+    // A round the user asked for keeps the earlier repair steps in the plan.
+    let number = rows(&n["steps"])
+        .iter()
+        .filter_map(|s| {
+            s["stepId"]
+                .as_str()?
+                .strip_prefix("repair-quality-")?
+                .parse()
+                .ok()
+        })
+        .max()
+        .unwrap_or(count);
+    let key = format!("repair-quality-{}", number.max(count) + 1);
     let report = json!({"verification":n["verification"],"outputs":n["quality"]});
+    let peer = json!(owner);
     let mut fix = step(
         &key,
         next,
@@ -235,6 +248,10 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize, enabled: &[String]) ->
         return Ok(false);
     }
     fix["dependsOn"] = steps[index]["dependsOn"].clone();
+    // Nobody reviews their own fix.
+    if steps[index]["agent"] == fix["agent"] {
+        steps[index]["agent"] = peer;
+    }
     link_repair(&mut steps[index], &key, None)?;
     steps.insert(index, fix);
     n["qualityRepairs"] = json!(count + 1);

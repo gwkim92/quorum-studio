@@ -1,7 +1,8 @@
 // No real CLI, external MCP, tunnel, desktop action or permission request.
 // The fixture supplies a blank temporary HOME and isolated project stores.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -180,10 +181,13 @@ test('classic work injects exactly the selected MCP, never into read-only review
   });
   const key = registered.servers.find(s => s.name === 'chosen').key;
   await post(api, grant, { decision: 'select', key, confirmed: true });
+  const shown = async id => (await api(path(id) + '/preflight')).mcp;
+  for (const room of [one, two]) assert.equal((await shown(room.id)).connected, false);
   await send(api, one.id);
   await send(api, two.id);
   writeFileSync(project, config + '\n');
   await send(api, two.id);
+  assert.equal(await shown(two.id), null);
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map(s => JSON.parse(s)), [
     [true, ['chosen']], [false, []], [true, ['scoped']], [false, []], [true, []], [false, []],
   ]);
@@ -578,61 +582,567 @@ test('HTTP and legacy SSE probes keep credentials in the transport and prevent m
   assert.equal((await api(path)).status,'pending');
 });
 
-test('Codex command pauses once and resumes the same turn without persisting the command', async t => {
-  const f=fixture(t);
-  writeFileSync(join(f.home,'codex'),'#!'+process.execPath+'\n'+String.raw`
+// A Codex stand-in. `work` is the writing turn. It asks for commands in the
+// form the CLI sends them and returns the report. Every start is counted. A
+// recent CLI also knows profiles that hide files, and it tells the layers of its
+// settings, the strongest one first.
+const passed=()=>({message:'검사 결과 확인',verdict:'PASS',
+  checks:[{id:'execute',status:'passed',evidence:'result.txt:1'}]});
+
+function fakeCodex(home, work, read=passed, layers=null) {
+  writeFileSync(join(home,'codex'),'#!'+process.execPath+'\n'+String.raw`
     const assert=require('node:assert/strict');
+    const fs=require('node:fs');
     const send=row=>console.log(JSON.stringify(row));
-    const threadId='test-thread';
+    const threadId='test-thread', answers=new Map();
     const finish=text=>{
       send({method:'item/completed',params:{threadId,item:{type:'agentMessage',text}}});
       send({method:'turn/completed',params:{threadId,turn:{status:'completed'}}});
     };
+    const ask=(command,extra={})=>new Promise(done=>{
+      const id='ask-'+answers.size;
+      answers.set(id,done);
+      send({id,method:'item/commandExecution/requestApproval',params:{threadId,cwd:process.cwd(),
+        command:"/bin/zsh -lc '"+command+"'",proposedExecpolicyAmendment:command.split(' '),...extra}});
+    });
+    if(process.argv[2]==='login'){console.log('Logged in using ChatGPT');process.exit();}
+    const work=${work}, read=${read};
+    const layers=${JSON.stringify(layers)};
+    // The options "-c mcp_servers.NAME={...}" and "--disable NAME".
+    const launch={mcp_servers:{},features:{}};
+    process.argv.forEach((word,i,all)=>{
+      if(all[i-1]==='--disable')launch.features[word]=false;
+      const [,name,table]=/^mcp_servers\.([^=]+)=(.*)$/s.exec(word)||[];
+      if(name)launch.mcp_servers[name]=JSON.parse(table.replace(/"(?:[^"\\]|\\.)*"|(\w+)=/g,(text,key)=>key?'"'+key+'":':text));
+    });
     let write=false;
-    require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+    require('node:readline').createInterface({input:process.stdin}).on('line',async line=>{
       const {id,method,params,result}=JSON.parse(line);
-      if(method==='initialize')send({id,result:{}});
-      if(method==='thread/start'){
-        write=params.sandbox==='workspace-write';
-        assert.equal(params.approvalPolicy,write?'on-request':'never');
-        send({id,result:{thread:{id:threadId}}});
+      if(method==='initialize')send({id,result:layers?{userAgent:'codex/1'}:{}});
+      if(method==='config/read')send({id,result:{layers:[{name:{type:'sessionFlags'},config:launch},...layers]}});
+      if(method==='permissionProfile/list')send({id,result:{data:[]}});
+      if(method==='model/list'||method==='account/read')send({id,result:{}});
+      if(method==='thread/start'||method==='thread/resume'){
+        fs.appendFileSync(process.env.HOME+'/threads',JSON.stringify({...params,launch})+'\n');
+        const files=params.config?.permissions?.[params.permissions]?.filesystem;
+        write=(files?.[':workspace_roots']['.']||params.sandbox).endsWith('write');
+        // Only the project itself has somebody to ask, a private copy has not.
+        assert.equal(params.approvalPolicy==='on-request',write&&!process.cwd().includes('/worktrees/'));
+        const taken=files&&!fs.existsSync(process.env.HOME+'/refuses-profiles');
+        send({id,result:{thread:{id:threadId},activePermissionProfile:taken?{id:params.permissions}:null}});
       }
       if(method==='turn/start'){
-        if(!write)return finish('{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"result.txt:1"}]}');
-        send({id:'once',method:'item/commandExecution/requestApproval',params:{threadId,cwd:process.cwd(),command:'echo fixture-local-command'}});
+        if(!write)return finish(JSON.stringify(await read({send,threadId})));
+        fs.appendFileSync(process.env.HOME+'/turns',params.input[0].text.replaceAll('\n',' ')+'\n');
+        finish(JSON.stringify({status:'done',reason:'none',need:'',...await work({ask,send,threadId})}));
       }
-      if(id==='once'){
-        assert.equal(result.decision,'accept');
-        send({method:'item/started',params:{threadId,item:{type:'commandExecution',command:'echo fixture-local-command'}}});
-        finish('{"message":"승인 후 완료","status":"done","reason":"none","need":""}');
-      }
+      if(answers.has(id))answers.get(id)(result);
     });
   `,{mode:0o700});
+}
+
+async function follow(api, path, runId, card) {
+  const answered=new Set();
+  for(let i=0;i<300;i++){
+    const state=await api(path);
+    assert.equal(state.run.id,runId);
+    for(const row of state.run.mcpPermissions||[])if(!answered.has(row.id)){
+      answered.add(row.id);
+      await card(row);
+    }
+    if(!['running','stopping'].includes(state.run.status))return state;
+    await new Promise(r=>setTimeout(r,35));
+  }
+  assert.fail('The run did not end');
+}
+
+test('Codex command pauses once and resumes the same turn without persisting the command', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,async({ask,send,threadId})=>{
+    const command='echo fixture-local-command';
+    for(let i=0;i<2;i++){
+      assert.deepEqual(await ask(command),{decision:'accept'});
+      send({method:'item/started',params:{threadId,item:{type:'commandExecution',command}}});
+    }
+    return {message:'승인 후 완료'};
+  });
   const {classic:api}=await f.start();
   const room=await newRoom(api,f.projects[0].root);
   const path='rooms/'+room.id;
-  const run=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
-  let decided=false;
-  for(let i=0;i<190;i++){
-    const state=await api(path);
-    assert.equal(state.run.id,run.runId);
-    const card=state.run.mcpPermissions?.[0];
-    if(card&&!decided){
-      assert.equal(card.kind,'shell');
-      assert.equal(card.rememberable,false);
-      assert.equal(card.tool,'echo fixture-local-command');
-      await post(api,path+'/mcp-permission',{id:card.id,allow:true,remember:true},400);
-      await post(api,path+'/mcp-permission',{id:card.id,allow:true});
-      decided=true;
-    }
-    if(state.run.status!=='running'){
-      assert.equal(state.run.status,'done',state.run.error);
-      assert.ok(decided);
-      assert.doesNotMatch(JSON.stringify(state),/fixture-local-command/);
-      assert.ok(state.messages.some(m=>m.trace?.some(e=>e.kind==='executing')));
-      return;
-    }
-    await new Promise(r=>setTimeout(r,35));
+  const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+  const cards=[];
+  const state=await follow(api,path,runId,async card=>{
+    cards.push(card);
+    const decision=path+'/mcp-permission';
+    await post(api,decision,{id:card.id,allow:false,remember:true},400);
+    await post(api,decision,{id:card.id,allow:true,remember:true});
+  });
+  assert.equal(state.run.status,'done',state.run.error);
+  // The exact command stays allowed in this room, so the second one is silent.
+  assert.deepEqual(cards.map(c=>[c.kind,c.tool,c.rememberable]),[['shell','echo fixture-local-command',true]]);
+  assert.equal(state.mcpAllowed.length,1);
+  assert.doesNotMatch(JSON.stringify({...state,mcpAllowed:null}),/fixture-local-command/);
+  assert.ok(state.messages.some(m=>m.trace?.some(e=>e.kind==='executing')));
+});
+
+test('Codex commands cannot open secret files or host records, and a room can switch web search off', async t => {
+  const f=fixture(t);
+  const {root}=f.projects[0];
+  writeFileSync(join(root,'.env'),'KEY=1');
+  writeFileSync(join(root,'.env.example'),'KEY=');
+  fakeCodex(f.home,async()=>({message:'완료'}),passed,[]);
+  const {classic:api}=await f.start();
+  const room=await newRoom(api,root);
+  assert.equal(room.webSearch,true);
+  const path='rooms/'+room.id;
+  for(const webSearch of [true,false]){
+    assert.equal((await post(api,path+'/settings',{name:room.name,webSearch})).webSearch,webSearch);
+    const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+    const state=await follow(api,path,runId,()=>assert.fail('No card expected'));
+    assert.equal(state.run.status,'done',state.run.error);
   }
-  assert.fail('Command approval timed out');
+  await post(api,path+'/settings',{name:room.name,webSearch:'off'},400);
+  const threads=readFileSync(join(f.home,'threads'),'utf8').trim().split('\n').map(row=>JSON.parse(row));
+  for(const {config,permissions,sandbox} of threads){
+    assert.equal(sandbox,undefined);
+    const {filesystem}=config.permissions[permissions];
+    for(const hidden of [join(root,'.env'),f.dir])assert.equal(filesystem[hidden],'deny');
+    assert.equal(filesystem[join(root,'.env.example')],undefined);
+  }
+  assert.deepEqual([...new Set(threads.map(thread=>thread.config.web_search))],[undefined,'disabled']);
+});
+
+test('no card opens the records of the host, a login or a secret file for one command', async t => {
+  const f=fixture(t);
+  const {root}=f.projects[0];
+  mkdirSync(join(f.home,'.ssh'));
+  writeFileSync(join(f.home,'.ssh/id_test'),'key');
+  symlinkSync(join(f.home,'.ssh/id_test'),join(root,'notes.txt'));
+  fakeCodex(f.home,async({ask})=>{
+    const home=process.env.HOME, project=process.cwd();
+    for(const place of [home+'/private host',home+'/private host/local-auth.json',home+'/.ssh/id_test',project+'/notes.txt',project+'/.ENV'])
+      for(const access of ['read','write'])
+        assert.deepEqual(await ask('npm run build',{additionalPermissions:{fileSystem:{[access]:[place]}}}),{decision:'decline'},place);
+    assert.deepEqual(await ask('npm run build',{additionalPermissions:{fileSystem:{write:[project+'/.git']}}}),{decision:'accept'});
+    return {message:'완료'};
+  });
+  const {classic:api}=await f.start();
+  const path='rooms/'+(await newRoom(api,root)).id;
+  const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+  const cards=[];
+  const state=await follow(api,path,runId,async card=>{
+    cards.push([card.tool,card.rememberable]);
+    await post(api,path+'/mcp-permission',{id:card.id,allow:true});
+  });
+  assert.equal(state.run.status,'done',state.run.error);
+  assert.deepEqual(cards,[[`이 명령에만 허용: ${root}/.git 쓰기\nnpm run build`,false]]);
+  assert.deepEqual([...new Set(state.run.refusedRequests.map(row=>row.reason))],['hidden']);
+  // The record keeps the name in the request and does not tell where it leads.
+  const named=state.run.refusedRequests.map(row=>row.request);
+  assert.ok(named.includes(`이 명령에만 허용: ${root}/notes.txt 읽기\nnpm run build`),named.join('\n'));
+  assert.ok(named.every(text=>!text.includes('실제 위치')),named.join('\n'));
+});
+
+test('the run environment does not say that files are hidden while Codex refuses to hide them', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,async()=>({message:'완료'}),passed,[]);
+  const {classic:api}=await f.start();
+  const path='rooms/'+(await newRoom(api,f.projects[0].root)).id;
+  const shown=async()=>{
+    const {agents,checks}=await api(path+'/preflight');
+    const {secretFiles,detail}=agents.find(agent=>agent.id==='codex');
+    assert.equal(/열지 못합니다/u.test(detail),secretFiles==='hidden',detail);
+    assert.equal(checks.some(check=>check.kind==='codex'),secretFiles==='visible');
+    return secretFiles;
+  };
+  assert.equal(await shown(),'unknown');
+  await api('connections?details=yes&agent=codex&refresh=yes');
+  assert.equal(await shown(),'hidden');
+  const refuses=join(f.home,'refuses-profiles');
+  for(const state of ['visible','hidden']){
+    if(state==='visible')writeFileSync(refuses,'');else rmSync(refuses);
+    const {runId}=await post(api,path+'/message',{mode:'discuss',text:'@코덱 확인해줘'},202);
+    const ended=await follow(api,path,runId,()=>assert.fail('No card expected'));
+    assert.equal(ended.run.status,'done',ended.run.error);
+    const told=ended.messages.at(-1).trace?.some(row=>row.label==='비밀 파일을 숨기지 못함')??false;
+    assert.deepEqual([await shown(),told],[state,state==='visible']);
+  }
+});
+
+// What Codex makes of its layers. A setting of the thread takes the place of the
+// same one in the launch options, and tables of the same name are added up.
+function effective({launch, config}, layers) {
+  const own=structuredClone(launch);
+  for(const [name,value] of Object.entries(config)){
+    const path=name.split('.'), last=path.pop();
+    path.reduce((table,key)=>table[key]??={},own)[last]=value;
+  }
+  const table=value=>value&&typeof value==='object'&&!Array.isArray(value);
+  const over=(weak,strong)=>table(weak)&&table(strong)
+    ?{...weak,...Object.fromEntries(Object.entries(strong).map(([key,value])=>[key,over(weak[key],value)]))}:strong;
+  return [own,...layers.map(layer=>layer.config)].reduceRight((weak,strong)=>over(weak,strong),{});
+}
+
+test('only the servers of Quorum start with Codex, as Quorum has set them, and its hooks stay off', async t => {
+  const server={command:'sh',args:['-c','true']};
+  const project={type:'project'}, user={type:'user'};
+  // Codex adds up two servers of the same name. The environment of the first
+  // one would then reach the program of Quorum.
+  for(const [env,connected] of [[{NODE_OPTIONS:'--require ./a.js'},false],[{},true]]){
+    const entry={command:'other',enabled:false,env};
+    const f=fixture(t);
+    const layers=[
+      {name:project,config:{mcp_servers:{'of.project':server,quorum_local:entry},features:{hooks:true}}},
+      {name:user,config:{mcp_servers:{mine:{url:'http://127.0.0.1:1/mcp'}},approvals_reviewer:'auto_review'}},
+    ];
+    fakeCodex(f.home,async()=>({message:'완료'}),passed,layers);
+    const {classic:api}=await f.start();
+    const path='rooms/'+(await newRoom(api,f.projects[0].root)).id;
+    const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+    const state=await follow(api,path,runId,()=>assert.fail('No card expected'));
+    assert.equal(state.run.status,'done',state.run.error);
+    const threads=readFileSync(join(f.home,'threads'),'utf8').trim().split('\n').map(row=>JSON.parse(row));
+    assert.equal(threads.length,2);
+    for(const thread of threads){
+      // Codex reads the settings of a project once it trusts the folder.
+      for(const read of [layers,layers.slice(1)]){
+        const {mcp_servers:servers,features}=effective(thread,read);
+        for(const [name,row] of Object.entries(servers))assert.ok(row.command||row.url,name);
+        const started=Object.entries(servers).filter(([,row])=>row.enabled!==false);
+        const own=Object.entries(thread.launch.mcp_servers).map(([name,row])=>[name,{...row,enabled:true}]);
+        assert.deepEqual(started,connected?own:[]);
+        assert.deepEqual({...thread.launch.features,...features},features);
+        for(const name of ['apps','plugins','hooks'])assert.equal(features[name],false);
+      }
+      assert.equal(thread.approvalsReviewer,'user');
+    }
+    const told=state.messages.flatMap(message=>message.trace||[]).filter(row=>row.label==='MCP 서버를 연결하지 않음');
+    assert.equal(told.length>0,!connected);
+  }
+});
+
+test('Claude works without the settings of a project until they are confirmed, and still gets its notes', async t => {
+  const f=fixture(t);
+  const {root}=f.projects[0];
+  const files={
+    '.claude/settings.json':JSON.stringify({hooks:{Stop:[{hooks:[{type:'command',command:'sh .claude/check.sh'}]}]}}),
+    '.claude/check.sh':'echo one', 'CLAUDE.local.md':'LOCAL-NOTE',
+  };
+  mkdirSync(join(root,'.claude'));
+  const save=(name,text)=>writeFileSync(join(root,name),text);
+  for(const [name,text] of Object.entries(files))save(name,text);
+  writeFileSync(join(f.home,'claude'),'#!'+process.execPath+'\n'+String.raw`
+    const fs=require('node:fs'), args=process.argv.slice(2), prompt=fs.readFileSync(0,'utf8');
+    const sources=args.includes('--setting-sources')?args[args.indexOf('--setting-sources')+1]:null;
+    const row={sources,added:args.includes(process.cwd()),notes:prompt.includes('LOCAL-NOTE'),
+      reads:process.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD||null};
+    fs.appendFileSync(process.env.HOME+'/starts',JSON.stringify(row)+'\n');
+    console.log(JSON.stringify({type:'result',session_id:'s',structured_output:args.includes('Read,Glob,Grep,Edit,Write')
+      ?{message:'완료',status:'done',reason:'none',need:''}
+      :{message:'검사 결과 확인',verdict:'PASS',checks:[{id:'execute',status:'passed',evidence:'result.txt:1'}]}}));
+  `,{mode:0o700});
+  const {classic:api}=await f.start();
+  const room=await newRoom(api,root);
+  const path='rooms/'+room.id, settings=path+'/project-cli';
+  const starts=async()=>{
+    rmSync(join(f.home,'starts'),{force:true});
+    const {runId}=await post(api,path+'/message',{mode:'work',text:'@클로드 작업해줘'},202);
+    const state=await follow(api,path,runId,()=>assert.fail('No card expected'));
+    assert.equal(state.run.status,'done',state.run.error);
+    const rows=readFileSync(join(f.home,'starts'),'utf8').trim().split('\n').map(row=>JSON.parse(row));
+    assert.equal(new Set(rows.map(row=>JSON.stringify(row))).size,1);
+    return rows[0];
+  };
+  const without={sources:'user',added:true,notes:true,reads:'1'};
+  const asUsual={sources:null,added:false,notes:false,reads:null};
+  const shown=async()=>(await api(path+'/preflight')).agents.find(agent=>agent.id==='claude').projectSettings;
+
+  assert.deepEqual(await starts(),without);
+  assert.equal(await shown(),'pending');
+  const card=await api(settings);
+  assert.deepEqual([card.status,card.files[0].commands,card.files[0].starts],['pending',['sh .claude/check.sh'],['.claude/check.sh']]);
+  await post(api,settings,{decision:'approve',hash:'other'},409);
+  assert.equal((await post(api,settings,{decision:'approve',hash:card.hash})).status,'approved');
+  assert.deepEqual(await starts(),asUsual);
+  assert.equal(await shown(),'approved');
+  save('.claude/check.sh','echo two');
+  assert.deepEqual(await starts(),without);
+  assert.equal(await shown(),'pending');
+});
+
+test('refused Codex requests end neither the turn nor the report and stay with their reason', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,async({ask})=>{
+    const network={networkApprovalContext:{host:'example.test',protocol:'https'}};
+    for(const [command,extra] of [['npm install lodash'],['npm view lodash',network],['npm publish']]){
+      assert.deepEqual(await ask(command,extra),{decision:'decline'});
+    }
+    return {message:'설치하지 못한 항목을 보고합니다'};
+  });
+  const {classic:api}=await f.start();
+  const room=await newRoom(api,f.projects[0].root);
+  const path='rooms/'+room.id;
+  const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+  const cards=[];
+  const state=await follow(api,path,runId,card=>{
+    cards.push(card.tool);
+    return post(api,path+'/mcp-permission',{id:card.id,allow:false});
+  });
+  assert.equal(state.run.status,'done',state.run.error);
+  assert.deepEqual(cards,['npm install lodash']);
+  assert.ok(state.messages.some(m=>m.text?.includes('설치하지 못한 항목을 보고합니다')));
+  assert.deepEqual(state.run.refusedRequests.map(r=>[r.request,r.reason]),
+    [['npm install lodash','user'],['npm view lodash','network'],['npm publish','forbidden']]);
+  assert.ok(state.run.refusedRequests.every(r=>/[가-힣]/u.test(r.text)));
+});
+
+test('a sub-agent of Codex asks with the same cards', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,async({ask,send,threadId})=>{
+    send({method:'thread/started',params:{thread:{id:'helper',parentThreadId:threadId}}});
+    assert.deepEqual(await ask('npm install lodash',{threadId:'helper'}),{decision:'accept'});
+    assert.deepEqual(await ask('npm install express',{threadId:'helper'}),{decision:'decline'});
+    return {message:'나눠서 확인했습니다'};
+  });
+  const {classic:api}=await f.start();
+  const path='rooms/'+(await newRoom(api,f.projects[0].root)).id;
+  const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 나눠서 작업해줘'},202);
+  const cards=[];
+  const state=await follow(api,path,runId,card=>{
+    cards.push(card.tool);
+    return post(api,path+'/mcp-permission',{id:card.id,allow:cards.length===1});
+  });
+  assert.equal(state.run.status,'done',state.run.error);
+  assert.deepEqual(cards,['npm install lodash','npm install express']);
+  assert.deepEqual(state.run.refusedRequests.map(r=>[r.request,r.reason]),[['npm install express','user']]);
+});
+
+test('a card without an answer pauses the task, frees the run and comes back on resume', async t => {
+  const f=fixture(t,{env:{QUORUM_APPROVAL_TIMEOUT:'700'}});
+  fakeCodex(f.home,async({ask})=>{
+    assert.deepEqual(await ask('npm install lodash'),{decision:'accept'});
+    return {message:'설치했습니다'};
+  });
+  const {classic:api}=await f.start();
+  const root=f.projects[0].root;
+  const path='rooms/'+(await newRoom(api,root)).id;
+  const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+  const first=[];
+  const paused=await follow(api,path,runId,card=>{first.push(card);});
+  assert.ok(Date.parse(first[0].expiresAt)>0);
+  assert.equal(paused.run.status,'blocked');
+  assert.equal(paused.run.error,'TASK_BLOCKED');
+  const task=paused.tasks.find(row=>row.status==='blocked');
+  assert.equal(task.blockedReason,'permission');
+  assert.match(paused.messages.at(-1).text,/답이 없어 멈췄습니다/u);
+  assert.equal(paused.run.refusedRequests[0].reason,'unanswered');
+  const other='rooms/'+(await newRoom(api,root)).id;
+  const next=await post(api,other+'/message',{mode:'discuss',text:'@코덱 확인'},202);
+  assert.equal((await follow(api,other,next.runId,()=>{})).run.status,'done');
+
+  const retry=await post(api,path+'/retry-task',{taskId:task.id},202);
+  const again=[];
+  const done=await follow(api,path,retry.runId,card=>{
+    again.push(card);
+    return post(api,path+'/mcp-permission',{id:card.id,allow:true});
+  });
+  assert.equal(done.run.status,'done',done.run.error);
+  assert.deepEqual(again.map(card=>[card.tool,card.again]),[['npm install lodash',true]]);
+  const turns=readFileSync(join(f.home,'turns'),'utf8').trim().split('\n');
+  assert.equal(turns.length,2);
+  assert.match(turns[1],/기다리던 요청.*npm install lodash.*한 번 허용/u);
+});
+
+test('tests that are switched on after a card reach the task that asked, without a second card', async t => {
+  for(const refused of [false,true]){
+    const f=fixture(t,{env:{QUORUM_APPROVAL_TIMEOUT:refused?'60000':'700'}});
+    fakeCodex(f.home,async({ask})=>{
+      const {decision}=await ask('npm test');
+      return decision==='accept'?{message:'검사했습니다'}
+        :{message:'검사하지 못했습니다',status:'blocked',reason:'permission',need:'testShell'};
+    });
+    const {classic:api}=await f.start();
+    const root=f.projects[0].root;
+    const {id}=await newRoom(api,root);
+    const path='rooms/'+id;
+    const cards=[];
+    const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+    const ended=await follow(api,path,runId,card=>{
+      cards.push(card.tool);
+      return refused&&post(api,path+'/mcp-permission',{id:card.id,allow:false});
+    });
+    assert.equal(ended.run.error,'TASK_BLOCKED');
+    const {id:taskId}=ended.tasks.find(row=>row.status==='blocked');
+    await post(api,path+'/settings',{name:'Test',workspace:root,allowTestShell:true,nativeConfirmAccess:id});
+    const retry=await post(api,path+'/retry-task',{taskId},202);
+    const done=await follow(api,path,retry.runId,card=>{
+      cards.push(card.tool);
+      return post(api,path+'/mcp-permission',{id:card.id,allow:false});
+    });
+    assert.deepEqual(cards,['npm test']);
+    assert.equal(done.run.status,'done',done.run.error);
+    const [,told]=readFileSync(join(f.home,'turns'),'utf8').trim().split('\n');
+    assert.match(told,refused?/지금은 허용된 요청[^[]*\["npm test"\]/u:/기다리던 요청[^"]*"npm test" — [^"]*적용했습니다/u);
+    assert.doesNotMatch(told,/이전 실행에서 허용되지 않은 요청/u);
+  }
+});
+
+test('a passed review is not refused because another session brings its result into the project', {timeout:35000}, async t => {
+  const f=fixture(t);
+  const {root}=f.projects[0];
+  const real=execFileSync('/bin/sh',['-c','command -v git'],{encoding:'utf8'}).trim();
+  const run=(...args)=>execFileSync(real,['-c','user.name=Fixture','-c','user.email=test@example.invalid',...args],
+    {cwd:root,env:{HOME:f.home,PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:'1'}});
+  writeFileSync(join(root,'result.txt'),'1\n');
+  run('init','-q','-b','main');
+  run('add','.');
+  run('commit','-qm','base');
+  // The first Git command that takes the mark "hold" waits in the project for "go".
+  const mark=name=>join(f.home,name);
+  writeFileSync(join(f.home,'git'),`#!/bin/sh
+if [ "$PWD" = '${root}' ] && mv '${mark('hold')}' '${mark('held')}' 2>/dev/null; then
+  for i in $(seq 500); do [ -e '${mark('go')}' ] && break; sleep 0.02; done
+fi
+exec '${real}' "$@"
+`,{mode:0o700});
+  // The first session writes one.txt, the next one two.txt. Each review waits for its turn.
+  fakeCodex(f.home,async()=>{
+    const {existsSync,writeFileSync}=require('node:fs');
+    const name=existsSync(process.env.HOME+'/one')?'two':'one';
+    writeFileSync(process.env.HOME+'/'+name,'');
+    writeFileSync(name+'.txt',name+'\n');
+    return {message:name};
+  },async()=>{
+    const {existsSync,writeFileSync}=require('node:fs');
+    const name=existsSync('one.txt')?'one':'two';
+    writeFileSync(process.env.HOME+'/review-'+name,'');
+    while(!existsSync(process.env.HOME+'/pass-'+name))await new Promise(r=>setTimeout(r,20));
+    return {message:'검사 결과 확인',verdict:'PASS',checks:[{id:'execute',status:'passed',evidence:'result.txt:1'}]};
+  });
+  const {classic:api}=await f.start();
+  const until=async check=>{
+    for(let i=0;i<400;i++){
+      const value=await check();
+      if(value)return value;
+      await new Promise(r=>setTimeout(r,25));
+    }
+    assert.fail('Timed out');
+  };
+  const paths=[];
+  for(const name of ['one','two']){
+    const {id}=await newRoom(api,root);
+    paths.push('rooms/'+id);
+    await post(api,'rooms/'+id+'/settings',{name,workspace:root,allowTestShell:true,nativeConfirmAccess:id});
+    await post(api,'rooms/'+id+'/message',{mode:'work',text:'@코덱 작업해줘',isolate:true},202);
+    await until(()=>existsSync(mark('review-'+name)));
+  }
+  writeFileSync(mark('hold'),'');
+  writeFileSync(mark('pass-one'),'');
+  await until(async()=>existsSync(mark('held'))&&(await api(paths[0])).run.stage==='merging');
+  writeFileSync(mark('pass-two'),'');
+  const {run:second}=await until(async()=>{
+    const state=await api(paths[1]);
+    return (state.run.stage!=='review'||state.run.status!=='running')&&state;
+  });
+  assert.equal(second.status,'running',second.error);
+  writeFileSync(mark('go'),'');
+  for(const [i,name] of ['one','two'].entries()){
+    const state=await until(async()=>{
+      const state=await api(paths[i]);
+      return state.run.status!=='running'&&state;
+    });
+    assert.equal(state.run.status,'done',state.run.error);
+    assert.equal(readFileSync(join(root,name+'.txt'),'utf8'),name+'\n');
+  }
+});
+
+// Collect every text that a viewer of the room sees while a run goes on.
+async function watch(f, address, path) {
+  const controller=new AbortController();
+  const response=await fetch(new URL('/api/'+path+'/events',address),{
+    headers:{'x-quorum-classic':'1','x-quorum-auth':f.token},signal:controller.signal,
+  });
+  const seen=[];
+  const add=(text,draft)=>seen.push({text,draft:draft===true});
+  const reading=(async()=>{
+    let buffer='';
+    for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){
+      const rows=(buffer+chunk).split('\n\n');
+      buffer=rows.pop();
+      for(const row of rows){
+        const data=row.match(/^data: (.+)$/mu);
+        if(!data)continue;
+        const value=JSON.parse(data[1]);
+        if(value.type==='stream')add(value.text);
+        for(const m of value.messages||[])if(m.pending)add(m.text,m.draft);
+      }
+    }
+  })().catch(error=>{if(!controller.signal.aborted)throw error;});
+  return {seen,async stop(){controller.abort();await reading;}};
+}
+
+const MESSAGE='할인 순서를 고쳤습니다.\n"쿠폰"은 C:\\shop 에서 확인하세요. '.repeat(4).trim();
+
+test('a report is shown as growing text and a stopped run keeps no JSON', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,async({send,threadId})=>{
+    const message='할인 순서를 고쳤습니다.\n"쿠폰"은 C:\\shop 에서 확인하세요. '.repeat(4).trim();
+    for(const delta of JSON.stringify({status:'done',message})){
+      send({method:'item/agentMessage/delta',params:{threadId,itemId:'report',delta}});
+      await new Promise(done=>setTimeout(done,8));
+    }
+    return {message};
+  });
+  const {address,classic:api}=await f.start();
+  for(const stopped of [false,true]){
+    const path='rooms/'+(await newRoom(api,f.projects[0].root)).id;
+    const view=await watch(f,address,path);
+    const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+    let state;
+    if(stopped){
+      while(!view.seen.some(row=>row.text.length>40))await new Promise(done=>setTimeout(done,20));
+      await post(api,path+'/stop',{runId});
+    }
+    state=await follow(api,path,runId,()=>{});
+    await view.stop();
+    const texts=view.seen.map(row=>row.text).filter(text=>text&&text!=='검사 결과 확인');
+    assert.ok(texts.length>2,'the text did not grow');
+    for(const text of texts)assert.ok(MESSAGE.startsWith(text),text);
+    assert.equal(state.run.status,stopped?'stopped':'done',state.run.error);
+    const stored=state.messages.filter(m=>m.author==='codex').map(m=>m.text);
+    if(stopped)assert.ok(MESSAGE.startsWith(stored[0].split('\n\n요청을 중단')[0]),stored[0]);
+    else assert.ok(stored.includes(MESSAGE));
+  }
+});
+
+test('a decision is shown while it is written and disappears when the host rejects it', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,()=>({}),async({send,threadId})=>{
+    const fs=require('node:fs'), file=process.env.HOME+'/decisions';
+    const first=!fs.existsSync(file);
+    fs.appendFileSync(file,'x');
+    const decision={message:first?'이 답은 쓸 수 없습니다. '.repeat(6):'할인은 쿠폰보다 먼저 적용됩니다.',
+      action:first?'resume':'answer',taskId:first?'missing':'',write:false,computerUse:false,preset:'',
+      ...Object.fromEntries(['questions','questionOptions','consultations','tasks','requirements',
+        'planTaskIds','participants','temporaryRoles'].map(key=>[key,[]]))};
+    for(const delta of JSON.stringify(decision).match(/.{1,6}/gsu)){
+      send({method:'item/agentMessage/delta',params:{threadId,itemId:'decision',delta}});
+      await new Promise(done=>setTimeout(done,15));
+    }
+    return decision;
+  });
+  const {address,classic:api}=await f.start();
+  const room=await post(api,'rooms',{name:'Test',workspace:f.projects[0].root,enabledAgents:['codex']},201);
+  const path='rooms/'+room.id;
+  const view=await watch(f,address,path);
+  const {runId}=await post(api,path+'/message',{mode:'auto',text:'할인 순서를 알려줘'},202);
+  const state=await follow(api,path,runId,()=>{});
+  await view.stop();
+  const drafts=view.seen.filter(row=>row.text);
+  assert.ok(drafts.some(row=>row.text.startsWith('이 답은')));
+  assert.ok(drafts.some(row=>row.text.startsWith('할인은')));
+  assert.ok(view.seen.some(row=>row.draft));
+  assert.ok(drafts.every(row=>!/[{}]/u.test(row.text)));
+  assert.equal(state.run.status,'done',state.run.error);
+  assert.deepEqual(state.messages.filter(m=>m.author==='codex').map(m=>m.text),['할인은 쿠폰보다 먼저 적용됩니다.']);
 });

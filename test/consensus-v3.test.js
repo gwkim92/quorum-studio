@@ -263,8 +263,6 @@ test('public/quorum-ui.js complies with strict CSP, server registers all ES modu
     readFile(new URL('../server.js', import.meta.url), 'utf8'),
   ]);
   assert.doesNotMatch(quorumSrc, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText|innerHTML\s*=/);
-  assert.match(quorumSrc, /quorum-meter/);
-  assert.match(quorumSrc, /ledger-details/);
   assert.match(quorumSrc, /window\.confirm/);
   assert.match(htmlSrc, /id="open-decisions"/);
   assert.match(htmlSrc, /id="open-reputation"/);

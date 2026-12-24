@@ -276,7 +276,7 @@ mod tests {
         );
         assert!(registration(&body, &Value::Null, true).is_ok());
         body["headers"] = json!({"Host":"private"});
-        assert_eq!(registration(&body, &Value::Null, true), Err("CUSTOM_INPUT"));
+        assert_eq!(registration(&body, &Value::Null, true), Err("CUSTOM_PAIRS"));
         assert!(
             candidate(
                 "sample",

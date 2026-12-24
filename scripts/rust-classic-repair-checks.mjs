@@ -135,7 +135,9 @@ test('correct total',()=>assert.equal(total,1));
   const detail = JSON.stringify({error:room.run?.error,stop:room.run?.reviewStop,events});
   const steps = ['plan','edit','review','correction'];
   assert.equal(room.run?.id,runId,detail);
-  assert.equal(room.run.status,blocked ? 'error' : 'done',detail);
+  // A finding needs a fix. Without one the finished edit only lacks proof.
+  assert.equal(room.run.status,injectFinding ? 'blocked' : 'done',detail);
+  assert.equal(room.run.outcome.state,injectFinding ? 'needs_fix' : blocked ? 'unverified' : 'done',detail);
   assert.deepEqual(events.map(e => e.step),blocked ? steps : [...steps,'repair1','review'],detail);
   assert.equal(room.messages.some(m => m.runId === runId && m.reviewPassed),!blocked);
   for (const review of events.filter(e => e.requiredCheckIds)) {
@@ -152,9 +154,9 @@ test('correct total',()=>assert.equal(total,1));
   assert.equal(readFileSync(ledger,'utf8'),'export const entries = [];\nentries.push(1);\nexport const total = '+
     (blocked ? '0' : 'entries.length')+';\n');
   if (blocked) {
-    assert.equal(room.run.error,'REVIEW_BLOCKED');
+    assert.equal(room.run.outcome.code,'REVIEW_BLOCKED');
     assert.equal(room.run.reviewStop,injectFinding ? 'pending' : 'evidence',detail);
-    assert.ok(room.messages.some(m => m.error && m.text.includes(room.run.failure.hint)),detail);
+    assert.ok(room.messages.some(m => m.error && m.failure?.cause === room.run.outcome.cause),detail);
     if (denied) assert.ok(retry.error);
     else assert.equal(retry.exitCode,0,detail);
     assert.equal(existsSync(attempts),false);

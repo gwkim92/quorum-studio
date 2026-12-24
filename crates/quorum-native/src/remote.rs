@@ -852,7 +852,9 @@ mod tests {
             {"name":"shared","id":"expected","messages":[{"text":"announcement","mail":{"id":"private"},"deviceName":"Phone",
             "attachments":[{"id":"visible","path":"private"}]}],
             "tasks":[{"title":"ticket","messages":[{"attachments":[{"id":"task-file"}]}]}],
-            "run":{"status":"running","profile":"private"},"checkpoints":["private"],"partial":"typing"}
+            "run":{"status":"running","profile":"private","checkOutput":"private","error":"private",
+            "steps":[{"agent":"codex","title":"private","later":"private"}],"later":{"steps":["private"]}},
+            "checkpoints":["private"],"partial":"typing"}
         ],"revision":1});
         let snapshot = project(&raw, &device).unwrap();
         assert!(!snapshot.to_string().contains("private"));

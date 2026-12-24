@@ -60,7 +60,7 @@ test('리뉴얼: 스플릿 보기 전송 버튼은 콤팩트 원형 아이콘 �
 test('리뉴얼: 기록 · Diff 탭은 목록-상세 드릴다운과 의미별 변경 상태 배지를 쓴다', () => {
   assert.match(html, /id="studio-run-back"/);
   assert.match(app, /\$\('studio-run-back'\)\.onclick =/);
-  assert.match(app, /if \(section\) section\.hidden = Boolean\(run\);/);
+  assert.match(app, /\$\('history-section'\)\.hidden = !detail\.hidden;/, '실행 하나든 커밋하지 않은 변경이든 상세를 열면 목록 자리에 보인다');
   for (const cls of ['is-add', 'is-del', 'is-mod', 'is-cleared']) {
     assert.match(app, new RegExp("change-badge " + cls));
     assert.match(css, new RegExp('\\.changes-list \\.change-badge\\.' + cls));
@@ -90,20 +90,4 @@ test('리뉴얼: 이전 시도 접힘 알약은 점선 대신 실선 알약이�
   assert.doesNotMatch(html, /\sstyle="/);
   assert.doesNotMatch(app, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText/);
   assert.doesNotMatch(diff, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText/);
-});
-
-test('리뉴얼 회귀: 넓은 화면의 상단 바 더 보기(⋯) 버튼은 .icon-button 규칙에 밀리지 않고 숨는다', () => {
-  // .icon-button { display: inline-grid } 가 같은 우선순위의 .header-more-trigger { display: none } 뒤에 있으면 넓은 화면에서도 버튼이 보인다.
-  const narrowStart = css.indexOf('@media (max-width: 620px)');
-  const narrowCss = css.slice(narrowStart, css.indexOf('\n}\n', narrowStart));
-  const iconAt = css.indexOf('\n.icon-button {');
-  assert.notEqual(iconAt, -1, '.icon-button 기본 규칙이 있어야 한다');
-  assert.match(rule(css, '\n.icon-button'), /display: inline-grid;/);
-  const hide = /\n([^\s{}][^{}]*header-more-trigger[^{}]*) \{ display: none; \}/u.exec(css);
-  assert.ok(hide, '미디어 쿼리 밖에 더 보기 버튼을 숨기는 규칙이 있어야 한다');
-  const classes = selector => (selector.match(/\.[\w-]+/gu) || []).length;
-  assert.ok(classes(hide[1]) > 1 || hide.index > iconAt, `숨김 규칙(${hide[1]})이 .icon-button보다 우선해야 한다`);
-  const show = /\n {2}([^{}]*header-more-trigger[^{}]*) \{ display: inline-grid;/u.exec(narrowCss);
-  assert.ok(show, '좁은 화면에서는 더 보기 버튼을 다시 보인다');
-  assert.ok(classes(show[1]) >= classes(hide[1]), '좁은 화면 규칙이 넓은 화면 숨김 규칙보다 약하지 않다');
 });

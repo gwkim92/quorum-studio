@@ -88,7 +88,9 @@ async function simulatedClaude({ executable, home, url }) {
         for (const name of ['quorum_browser_open', 'quorum_screenshot']) {
           const reply = await rpc('tools/call', { name, arguments: { url: address } });
           assert.equal(reply.result?.isError, true);
-          assert.deepEqual(reply.result.content, [{ type: 'text', text: 'BROWSER_URL' }]);
+          const [code, reason, ...rest] = reply.result.content;
+          assert.deepEqual([code, rest], [{ type: 'text', text: 'BROWSER_URL' }, []]);
+          assert.match(reason.text, /[가-힣].*(세요|니다)\.$/);
         }
       }
       const unopened = await rpc('tools/call', { name: 'quorum_browser_inspect', arguments: { capture: false } });

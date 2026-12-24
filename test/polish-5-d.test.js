@@ -16,16 +16,16 @@ const block = (source, head) => {
 };
 const narrowCss = block(css, '@media (max-width: 620px)');
 
-test('5D2: 조용한 버튼은 테두리가 투명하고 쉬는 상태 배경이 --quiet-fill이며, 28px·좌우 9px·모서리 6px·12.5px·640 글자다', () => {
+test('5D2: 조용한 버튼은 테두리가 투명하고 쉬는 상태 배경이 --quiet-fill이며, 28px·좌우 9px·공용 모서리·13px·500 글자다', () => {
   const base = rule(css, '.quiet-button');
   assert.match(base, /min-height: var\(--control-h\);/);
   assert.match(base, /padding: 0 9px;/);
   assert.match(base, /border: 1px solid transparent;/, '테두리 두께는 남겨 높이를 지키고 색만 투명');
   assert.match(base, /background: var\(--quiet-fill\);/, '쉬는 상태 배경으로 라벨과 구분');
-  assert.match(base, /border-radius: 6px;/);
-  assert.match(base, /font-size: 12\.5px;/);
-  // 풀 리뉴얼: 12.5px 한글 뭉침을 없애기 위해 font-weight를 580으로 다듬었다.
-  assert.match(base, /font-weight: 580;/);
+  // 개편: 모서리·글자 크기·굵기는 공용 눈금(--radius-sm, --font-sm, 500)에서 읽는다.
+  assert.match(base, /border-radius: var\(--radius-sm\);/);
+  assert.match(base, /font-size: var\(--font-sm\);/);
+  assert.match(base, /font-weight: 500;/);
   const hover = rule(css, '.quiet-button:hover:not(:disabled)');
   assert.match(hover, /background: var\(--surface-hover\);/);
   assert.match(hover, /color: var\(--ink\);/);
@@ -48,10 +48,7 @@ test('5D2: 아이콘이 붙은 조용한 버튼은 쉬는 상태 배경도 투�
   assert.ok(css.indexOf('.quiet-button.has-icon {') > css.indexOf('.quiet-button {'), '아이콘 규칙이 기본 규칙 뒤에 와서 배경을 덮는다');
 });
 
-test('5D2: 켜진 상태(알림 켜짐, 복사됨)만 강조 테두리를 보이고 기본 규칙보다 뒤에 있다', () => {
-  const notify = css.match(/\n\.notify-button\.is-active, \.notify-button\.is-active:hover:not\(:disabled\) \{[^}]*\}/)?.[0] || '';
-  assert.match(notify, /border-color: var\(--accent-border\);/);
-  assert.ok(css.indexOf(notify) > css.indexOf('.quiet-button.has-icon {'), '알림 켜짐이 아이콘 규칙 뒤');
+test('5D2: 켜진 상태(복사됨)만 강조 테두리를 보인다', () => {
   assert.match(rule(css, '.diff-header-actions .quiet-button.copied'), /border-color: var\(--accent-border\);/);
 });
 
@@ -70,14 +67,14 @@ test('5D: 작업을 대상으로 고른 입력 영역은 음수 여백 없이 �
 });
 
 test('5D: 좁은 화면 세 목록의 가림막은 다크 테마에서 창 가림막과 같은 값이고 라이트는 그대로다', () => {
-  assert.match(narrowCss, /\.message-actions::backdrop, \.header-more::backdrop, \.composer-tools::backdrop \{ background: rgba\(7, 10, 15, 0\.42\); \}/);
-  assert.match(narrowCss, /:root\[data-theme="dark"\] :is\(\.message-actions, \.header-more, \.composer-tools\)::backdrop \{ background: rgba\(7, 10, 15, 0\.56\); \}/);
-  assert.match(narrowCss, /@media \(prefers-color-scheme: dark\) \{\n\s+:root:is\(\[data-theme="system"\], :not\(\[data-theme\]\)\) :is\(\.message-actions, \.header-more, \.composer-tools\)::backdrop \{ background: rgba\(7, 10, 15, 0\.56\); \}/);
+  assert.match(narrowCss, /\.message-actions::backdrop, \.anchored::backdrop, \.composer-tools::backdrop \{ background: rgba\(7, 10, 15, 0\.42\); \}/);
+  assert.match(narrowCss, /:root\[data-theme="dark"\] :is\(\.message-actions, \.anchored, \.composer-tools\)::backdrop \{ background: rgba\(7, 10, 15, 0\.56\); \}/);
+  assert.match(narrowCss, /@media \(prefers-color-scheme: dark\) \{\n\s+:root:is\(\[data-theme="system"\], :not\(\[data-theme\]\)\) :is\(\.message-actions, \.anchored, \.composer-tools\)::backdrop \{ background: rgba\(7, 10, 15, 0\.56\); \}/);
   assert.match(css, /dialog::backdrop \{ background: rgba\(7, 10, 15, 0\.56\);/, '창 가림막과 같은 값');
 });
 
-test('5D: 입력 아래 안내 줄 글자는 입력란 글자와 같은 세로줄 안에 있다', () => {
-  assert.match(rule(css, '.composer-meta'), /padding: 6px 16px 0;/, '넓은 화면: 테두리 1 + 여백 10 + 입력란 5');
+test('5D: 입력창 위 안내 줄 글자는 입력란 글자와 같은 세로줄 안에 있다', () => {
+  assert.match(rule(css, '.composer-meta'), /padding: 0 16px 6px;/, '넓은 화면: 테두리 1 + 여백 10 + 입력란 5');
   assert.match(narrowCss, /\n  \.composer-meta \{ padding-inline: 12px; \}/, '620px 이하: 테두리 1 + 여백 6 + 입력란 5');
   assert.match(rule(css, '.composer-meta'), /color: var\(--muted\);/);
 });
@@ -94,12 +91,12 @@ test('5D: 넓은 화면 도구 줄의 대상 선택·스플릿 보기·공용으
   assert.match(rule(css, '.primary.send'), /width: 32px; height: 32px;/);
 });
 
-test('5D2: + 버튼은 테두리 없이 --quiet-fill 배경이고, 컴퓨터 사용이 켜졌을 때만 강조 테두리다', () => {
+test('5D2: + 버튼은 테두리 없이 --quiet-fill 배경이고, 컴퓨터 사용이 켜졌을 때만 테두리가 생긴다', () => {
   const plus = rule(css, '.composer-toolbar .composer-tools-trigger');
   assert.match(plus, /border-color: transparent;/);
   assert.match(plus, /background: var\(--quiet-fill\);/);
   assert.match(rule(css, '.composer-toolbar .composer-tools-trigger:hover'), /background: var\(--surface-hover\);/);
-  assert.match(css, /\.composer:has\(#computer-use:checked, #computer-use-label\.active\) \.composer-tools-trigger \{ border-color: var\(--accent-border\);/);
+  assert.match(rule(css, '.composer:has(#computer-use:checked) .composer-tools-trigger'), /border-color: var\(--ink\);/);
 });
 
 test('5D2: 620px 이하 작업 대상 입력 영역의 둘째 줄은 보내기를 오른쪽 끝에 둔다', () => {

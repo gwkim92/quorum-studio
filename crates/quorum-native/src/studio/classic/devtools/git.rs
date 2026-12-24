@@ -1,13 +1,24 @@
 //! Derive all path choices from the granted checkout. A single exact, literal
 //! path is required for a diff or restore, never a directory or a pathspec.
-use super::{Result, Value, code, json};
-use crate::{tools, undo};
+use super::{
+    Result, Value,
+    changes::{self, Entry, entries, summary},
+    code, json, nested,
+};
+use crate::{
+    file_rule::{self, Known, Reason},
+    git_call,
+    projects::folder,
+    refusal, tools, undo,
+};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 pub(super) const GIT: &str = "GIT";
+const NOT_THE_ROOT: &str = "GIT_ROOT_REQUIRED";
 const LIMIT: u64 = 4 * 1024 * 1024;
 
+/// Complete on its own: the commands of a reviewer start with these as well.
 pub(super) const OPTIONS: &[&str] = &[
     "--literal-pathspecs",
     "--no-optional-locks",
@@ -31,14 +42,28 @@ pub(super) const OPTIONS: &[&str] = &[
     "commit.gpgSign=false",
 ];
 
-async fn bytes(root: &Path, args: &[&str], limit: u64) -> Result<(Vec<u8>, bool)> {
+pub(super) async fn bytes(root: &Path, args: &[&str], limit: u64) -> Result<(Vec<u8>, bool)> {
     tools::git_bytes(root, &[OPTIONS, args].concat(), limit).await
 }
 
+/// A list that was cut off could hide a change.
+pub(super) fn too_large() -> &'static str {
+    let text = "변경 목록이 너무 커서 읽지 못했습니다. 터미널에서 Git 상태를 확인하세요.";
+    refusal::explain("TOO_LARGE", text.into())
+}
+
 pub(super) async fn git(root: &Path, args: &[&str]) -> Result<String> {
-    let (data, truncated) = bytes(root, args, LIMIT).await?;
+    text(bytes(root, args, LIMIT).await?)
+}
+
+/// Asks a second time before a failure counts.
+pub(super) async fn ask(root: &Path, args: &[&str]) -> Result<String> {
+    text(git_call::ask(root, &[OPTIONS, args].concat(), LIMIT).await?)
+}
+
+fn text((data, truncated): (Vec<u8>, bool)) -> Result<String> {
     if truncated {
-        return Err("TOO_LARGE");
+        return Err(too_large());
     }
     String::from_utf8(data)
         .map(|s| s.strip_suffix('\n').unwrap_or(&s).to_owned())
@@ -47,16 +72,21 @@ pub(super) async fn git(root: &Path, args: &[&str]) -> Result<String> {
 
 pub(super) async fn check(root: &Path) -> Result<()> {
     let checkout = root.to_owned();
-    super::super::project_read(move || {
-        if checkout.canonicalize().ok().as_ref() != Some(&checkout) {
-            return Err("PROJECT");
-        }
-        check_registration(&checkout)
+    let (place, inside) = super::super::project_read(move || {
+        folder::require(&checkout)?;
+        let place = check_registration(&checkout);
+        let inside = checkout.ancestors().any(|dir| dir.join(".git").exists());
+        Ok((place, inside))
     })
     .await?;
+    if place == Err(NOT_THE_ROOT) && !inside {
+        let text = "Git 저장소가 아닌 폴더입니다. 저장소를 만들고 첫 커밋을 한 뒤 다시 시도하세요.";
+        refusal::explain(NOT_THE_ROOT, text.into());
+    }
+    place?;
     let top = git(root, &["rev-parse", "--show-toplevel"]).await?;
     if Path::new(&top) != root {
-        return Err("GIT_ROOT_REQUIRED");
+        return Err(NOT_THE_ROOT);
     }
     let keys = git(root, &["config", "--name-only", "--list", "-z"]).await?;
     for key in keys.split_terminator('\0') {
@@ -76,7 +106,12 @@ pub(super) async fn check(root: &Path) -> Result<()> {
                     | "core.gitproxy"
             )
         {
-            return Err("WORKTREE_UNSAFE");
+            // The address inside such a name can hold a login.
+            let name = if key.starts_with("url.") { "url" } else { &key };
+            let text = format!(
+                "이 저장소의 Git 설정은 앱에서 다룰 수 없습니다. 터미널에서 직접 진행하세요. 해당 설정: {name}"
+            );
+            return Err(refusal::explain("WORKTREE_UNSAFE", text));
         }
     }
     Ok(())
@@ -86,7 +121,7 @@ pub(super) async fn check(root: &Path) -> Result<()> {
 // index and refs of an unrelated repository. Require both worktree links.
 pub(super) fn check_registration(root: &Path) -> Result<()> {
     let marker = root.join(".git");
-    let meta = marker.symlink_metadata().map_err(|_| "GIT_ROOT_REQUIRED")?;
+    let meta = marker.symlink_metadata().map_err(|_| NOT_THE_ROOT)?;
     if meta.is_dir() {
         return Ok(());
     }
@@ -113,7 +148,18 @@ pub(super) fn check_registration(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Every changed path, including repositories inside the project with a slash
+/// at their end.
 pub(super) async fn raw_status(root: &Path) -> Result<String> {
+    let mut raw = listed(root).await?;
+    for folder in nested::changed(root).await? {
+        raw.push_str(&format!(" M {folder}/\0"));
+    }
+    Ok(raw)
+}
+
+/// What one repository says about its own files.
+pub(super) async fn listed(root: &Path) -> Result<String> {
     git(
         root,
         &[
@@ -130,44 +176,25 @@ pub(super) async fn raw_status(root: &Path) -> Result<String> {
     .await
 }
 
-fn summary(raw: &str) -> Value {
-    let mut files = Vec::new();
-    let mut staged = Vec::new();
-    let mut unstaged = Vec::new();
-    let mut untracked = Vec::new();
-    let mut skipped = 0;
-    let mut truncated = false;
-    for row in raw.split_terminator('\0') {
-        if files.len() == 10_000 {
-            truncated = true;
-            break;
-        }
-        let Some(path) = row.get(3..).filter(|p| code::allowed(p)) else {
-            skipped += 1;
-            continue;
-        };
-        let Some(xy) = row.get(..2) else { continue };
-        let other = xy == "??";
-        let in_index = !other && !xy.starts_with(' ');
-        let in_tree = !other && !xy.ends_with(' ');
-        if other {
-            untracked.push(path);
-        }
-        if in_index {
-            staged.push(path);
-        }
-        if in_tree {
-            unstaged.push(path);
-        }
-        files.push(
-            json!({"path":path,"status":xy.trim(),"after":xy,"before":"",
-            "staged":in_index,"unstaged":in_tree,"untracked":other}),
-        );
-    }
-    json!({"files":files,"staged":staged,"unstaged":unstaged,"untracked":untracked,
-        "dirtyCount":files.len(),"changedCount":files.len(),"hasChanges":!files.is_empty(),
-        "stagedCount":staged.len(),"unstagedCount":unstaged.len(),"untrackedCount":untracked.len(),
-        "skippedSensitive":skipped,"truncated":truncated})
+/// The changed files, each looked at on the disk once.
+pub(super) async fn inspected<'a>(root: &Path, raw: &'a str) -> Result<Vec<Entry<'a>>> {
+    let paths = changes::rows(raw).map(|(_, path)| path);
+    let known = Known::read(root, "HEAD", paths).await?;
+    let found: Vec<_> = entries(raw, &known).collect();
+    let (folder, text) = (root.to_owned(), raw.to_owned());
+    let reasons: Vec<_> = super::super::project_read(move || {
+        let found = entries(&text, &known).map(|entry| entry.inspect(&folder).reason);
+        Ok(found.collect())
+    })
+    .await?;
+    let mut seen = BTreeSet::new();
+    Ok(found
+        .into_iter()
+        .zip(reasons)
+        .map(|(entry, reason)| Entry { reason, ..entry })
+        // A file that was only taken out of the index has a second row.
+        .filter(|entry| seen.insert(entry.path))
+        .collect())
 }
 
 fn worktrees(raw: &str, root: &Path, allowed: &[String]) -> Vec<Value> {
@@ -231,7 +258,7 @@ async fn digest(root: &Path, raw: &str) -> Result<Value> {
 pub(crate) async fn fingerprint(root: &Path) -> Result<Value> {
     match check(root).await {
         Ok(()) => digest(root, &raw_status(root).await?).await,
-        Err("GIT" | "CLI_MISSING" | "GIT_ROOT_REQUIRED") => {
+        Err(GIT | "CLI_MISSING" | NOT_THE_ROOT) => {
             Ok(json!({"isGit":false,"head":"","diffHash":""}))
         }
         Err(e) => Err(e),
@@ -274,7 +301,7 @@ fn draft(files: &[Value], branch: &str) -> Value {
 }
 
 pub(super) fn empty() -> Value {
-    let mut view = summary("");
+    let mut view = summary(std::iter::empty());
     view.as_object_mut().unwrap().extend(
         json!({"isGit":false,"branch":"","worktrees":[],
         "head":"","diffHash":"","defaultBranch":"","hasRemote":false,"aheadCount":0,
@@ -289,7 +316,7 @@ pub(super) fn empty() -> Value {
 pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> Result<Value> {
     match check(root).await {
         Ok(()) => (),
-        Err("GIT" | "CLI_MISSING" | "GIT_ROOT_REQUIRED") => return Ok(empty()),
+        Err(GIT | "CLI_MISSING" | NOT_THE_ROOT) => return Ok(empty()),
         Err(e) => return Err(e),
     }
     let (raw, branch) = tokio::try_join!(raw_status(root), async {
@@ -299,7 +326,7 @@ pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> 
                 .unwrap_or_else(|_| "HEAD".into()),
         )
     })?;
-    let mut result = summary(&raw);
+    let mut result = summary(inspected(root, &raw).await?.into_iter());
     result["isGit"] = json!(true);
     result["branch"] = json!(branch);
     if workflow {
@@ -372,7 +399,9 @@ pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> 
             .map(|dir| crate::isolation::available(&trees, root, dir))
             .unwrap_or_default();
         result["worktrees"] = json!(worktrees(&trees, root, &allowed));
-        result["files"].as_array_mut().ok_or(GIT)?.truncate(40);
+        for list in ["files", "leftOut"] {
+            result[list].as_array_mut().ok_or(GIT)?.truncate(40);
+        }
     }
     Ok(result)
 }
@@ -397,8 +426,12 @@ pub(super) fn no_diff(path: &str, kind: &str) -> Value {
 }
 
 pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
-    if !code::allowed(path) {
+    // Hidden whatever the history says. The rest is decided below.
+    if !file_rule::readable(path, true) {
         return Ok(no_diff(path, "denied"));
+    }
+    if path.ends_with('/') {
+        return Ok(no_diff(path, "unavailable"));
     }
     check(root).await?;
     let status = git(
@@ -415,27 +448,29 @@ pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
         ],
     )
     .await?;
-    let mut rows = status.split_terminator('\0');
-    let Some(row) = rows.next() else {
-        return Ok(no_diff(path, "empty"));
+    let rows = inspected(root, &status).await?;
+    let entry = match rows.as_slice() {
+        [] => return Ok(no_diff(path, "empty")),
+        [entry] if entry.path == path => *entry,
+        _ => return Ok(no_diff(path, "unavailable")),
     };
-    if row.get(3..) != Some(path) || rows.next().is_some() {
-        return Ok(no_diff(path, "unavailable"));
-    }
-    if code::size(root, path).is_none()
-        && !matches!(root.join(path).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-    {
+    if matches!(
+        entry.reason,
+        Some(Reason::Secret | Reason::Foreign | Reason::Special)
+    ) {
         return Ok(no_diff(path, "denied"));
     }
-    let (kind, raw, truncated) = if row.starts_with("?? ") {
-        let Some(size) = code::size(root, path) else {
-            return Ok(no_diff(path, "unavailable"));
-        };
-        if size > 512 * 1024 {
-            return Ok(no_diff(path, "unavailable"));
-        }
-        let Ok(source) = undo::read_text(root, path, 512 * 1024) else {
-            return Ok(no_diff(path, "binary"));
+    // For a file that is only announced, the index has no content either.
+    let (kind, raw, truncated) = if entry.untracked() || entry.status == " A" {
+        let source = match root.join(path).read_link() {
+            Ok(target) => target.to_string_lossy().into_owned(),
+            Err(_) => match code::regular_size(root, path) {
+                None | Some(524_289..) => return Ok(no_diff(path, "unavailable")),
+                Some(_) => match undo::changed_text(root, path, 512 * 1024) {
+                    Ok(source) => source,
+                    Err(_) => return Ok(no_diff(path, "binary")),
+                },
+            },
         };
         let lines = source.lines().collect::<Vec<_>>();
         let raw = format!(
@@ -502,18 +537,170 @@ mod tests {
         assert_eq!(check_registration(&linked), Err("WORKTREE_UNSAFE"));
     }
     #[test]
-    fn staged_unstaged_and_untracked_counts_are_independent() {
-        let result = summary("MM src/test.rs\0 M a b\0?? c\0?? .env\0A  secret.key\0");
-        assert_eq!(result["stagedCount"], 1);
-        assert_eq!(result["unstagedCount"], 2);
-        assert_eq!(result["untrackedCount"], 1);
-        assert_eq!(result["skippedSensitive"], 2);
-        assert_eq!(result["files"][1]["path"], "a b");
-        assert_eq!(
-            draft(result["files"].as_array().unwrap(), "main")["title"],
-            "Update test.rs, a b, c"
-        );
+    fn a_draft_names_the_first_files() {
+        let raw = "MM src/test.rs\0 M a b\0?? c\0";
+        let view = summary(entries(raw, &Known::default()));
+        let draft = draft(view["files"].as_array().unwrap(), "main");
+        assert_eq!(draft["title"], "Update test.rs, a b, c");
     }
+
+    /// Three files that the rule judges by the history, and an ordinary one.
+    const FILES: [&str; 4] = [".npmrc", ".mcp.json", "prod.tfvars", "notes.txt"];
+
+    /// What the app says about these files: which a commit takes by itself,
+    /// how the others are marked, the answer to picking each one, and whether
+    /// their diff shows what is in them.
+    async fn told(root: &Path) -> [[String; 4]; 4] {
+        let raw = raw_status(root).await.unwrap();
+        let entries = inspected(root, &raw).await.unwrap();
+        let view = summary(entries.iter().copied());
+        let find = |key: &str, path: &str| {
+            let rows = view[key].as_array().unwrap();
+            let mut rows = rows.iter().filter(|row| row["path"] == path);
+            let row = rows.next().cloned();
+            assert!(rows.next().is_none(), "{path} has two rows");
+            row
+        };
+        let plain = changes::selection(entries.clone(), &json!({}));
+        let plain: Vec<_> = plain.map_or(vec![], |(taken, _)| {
+            taken.iter().map(|entry| entry.path.to_owned()).collect()
+        });
+        let mut diffs = Vec::new();
+        for path in FILES {
+            let shown = diff(root, path).await.unwrap();
+            let text = shown["content"].as_str().unwrap().contains("token");
+            diffs.push(if text {
+                "shown".into()
+            } else {
+                code_of(&shown["kind"])
+            });
+        }
+        [
+            FILES.map(|path| {
+                let taken = plain.iter().any(|name| name == path);
+                assert_eq!(find("files", path).is_some(), taken, "{path}");
+                if taken { "taken" } else { "waits" }.to_owned()
+            }),
+            FILES.map(|path| {
+                let row = find("files", path).or(find("leftOut", path)).unwrap();
+                code_of(&row["reason"])
+            }),
+            FILES.map(|path| {
+                let picked = changes::selection(entries.clone(), &json!({"files":[path]}));
+                picked.err().unwrap_or("ok").to_owned()
+            }),
+            diffs.try_into().unwrap(),
+        ]
+    }
+
+    fn code_of(value: &Value) -> String {
+        value.as_str().unwrap_or("-").to_owned()
+    }
+
+    #[tokio::test]
+    async fn only_the_history_decides_whatever_the_index_says() {
+        use crate::git_call::tests::{repository, run};
+        type Step = (&'static str, fn(&Path));
+        fn write(root: &Path, text: &str) {
+            for name in FILES {
+                std::fs::write(root.join(name), text).unwrap();
+            }
+        }
+        fn remove(root: &Path) {
+            for name in FILES {
+                std::fs::remove_file(root.join(name)).unwrap();
+            }
+        }
+        fn git_all(root: &Path, args: &[&str]) {
+            run(root, &[args, &["--"], &FILES].concat());
+        }
+        let new: [Step; 5] = [
+            ("??", |_| ()),
+            (" A", |root| git_all(root, &["add", "--intent-to-add"])),
+            ("A ", |root| git_all(root, &["add"])),
+            ("AM", |root| {
+                git_all(root, &["add"]);
+                write(root, "token two\n");
+            }),
+            ("AD", |root| {
+                git_all(root, &["add"]);
+                remove(root);
+            }),
+        ];
+        for commits in [false, true] {
+            for (state, step) in new {
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path().canonicalize().unwrap();
+                if commits {
+                    repository(&root);
+                } else {
+                    run(&root, &["init", "-q", "-b", "main"]);
+                }
+                write(&root, "token one\n");
+                step(&root);
+                let gone = state == "AD";
+                let raw = raw_status(&root).await.unwrap();
+                assert!(changes::rows(&raw).all(|(found, _)| found == state));
+                let own = if gone { "staged" } else { "automation" };
+                let plain = if gone { "staged" } else { "-" };
+                let picked = if gone { "COMMIT_UNSAFE" } else { "ok" };
+                let secret = "COMMIT_SECRET";
+                let expected = [
+                    [
+                        "waits",
+                        "waits",
+                        "waits",
+                        if gone { "waits" } else { "taken" },
+                    ],
+                    ["secret", own, "secret", plain],
+                    [secret, picked, secret, picked],
+                ];
+                let found = told(&root).await;
+                assert_eq!(found[..3], expected, "{state:?}, commits: {commits}");
+                assert_eq!([&found[3][0], &found[3][2]], ["denied"; 2], "{state:?}");
+                if !gone {
+                    assert_eq!([&found[3][1], &found[3][3]], ["shown"; 2], "{state:?}");
+                }
+            }
+        }
+
+        // What the last commit has is an ordinary file in every state.
+        let known: [Step; 5] = [
+            (" M", |_| ()),
+            ("M ", |root| git_all(root, &["add"])),
+            ("MM", |root| {
+                git_all(root, &["add"]);
+                write(root, "token three\n");
+            }),
+            (" D", remove),
+            ("D ", |root| {
+                git_all(root, &["rm", "-q", "--cached"]);
+            }),
+        ];
+        for (state, step) in known {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            std::fs::create_dir_all(&root).unwrap();
+            write(&root, "token one\n");
+            repository(&root);
+            write(&root, "token two\n");
+            step(&root);
+            let raw = raw_status(&root).await.unwrap();
+            assert!(changes::rows(&raw).any(|(found, _)| found == state));
+            // Only taken out of the index: a commit would bring it back.
+            let staged = state == "D ";
+            let mark = |plain| if staged { "staged" } else { plain };
+            let expected = [
+                [if staged { "waits" } else { "taken" }; 4],
+                [mark("-"), mark("automation"), mark("-"), mark("-")],
+                [if staged { "COMMIT_UNSAFE" } else { "ok" }; 4],
+            ];
+            let found = told(&root).await;
+            assert_eq!(found[..3], expected, "{state:?}");
+            assert_eq!(found[3], ["shown"; 4], "{state:?}");
+        }
+    }
+
     #[test]
     fn ref_names_and_worktrees_cannot_expand_the_grant() {
         assert!(valid_ref("fiture/my-branch"));

@@ -1,15 +1,17 @@
 //! Authenticated checks for the current local project. Passive inspection
 //! never grants capabilities or runs a command supplied by a repository.
+mod clis;
 mod inputs;
 #[cfg(test)]
 mod tests;
 mod watch;
 
-use super::{Call, accounts, rooms, workflow};
+use super::{Call, accounts, integrations, rooms, workflow};
 use crate::{
     Result,
     studio::{Shared, Studio, find, uuid},
 };
+use clis::Clis;
 use inputs::{Report, inspect};
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -63,7 +65,7 @@ fn host_setting(s: &mut Studio, id: &str, body: &Value) -> Result<Value> {
     Ok(json!({"alwaysHost":enabled}))
 }
 
-fn capabilities(s: &Studio, r: &Value, unavailable: &[&str]) -> Vec<Value> {
+fn capabilities(s: &Studio, r: &Value, unavailable: &[&str], clis: &Clis) -> Vec<Value> {
     let run = &r["nativeRun"];
     let grant = rooms::host_access(r, &s.project) && s.edits;
     let manual = s.edits && rooms::access(r, &s.project, "fullAccess");
@@ -93,11 +95,11 @@ fn capabilities(s: &Studio, r: &Value, unavailable: &[&str]) -> Vec<Value> {
         };
         let mut detail = match access {
             "unavailable" => "설치와 로그인을 확인하세요.",
-            "readOnly" => "현재 편집과 호스트 실행을 사용할 수 없습니다.",
-            "host" if agent=="anti" => "호스트 명령 도구를 통해 실행합니다. CLI 자체의 제한은 유지됩니다.",
+            "readOnly" => "지금은 파일 편집과 Mac에서 직접 실행을 사용할 수 없습니다.",
+            "host" if agent=="anti" => "Quorum의 명령 도구로 Mac에서 직접 실행합니다. Antigravity 자체의 제한은 그대로입니다.",
             "host" => "이 세션의 로컬 작업에서 Mac 앱과 시스템 서비스에 접근할 수 있습니다.",
-            _ if manual => "자동 작업은 프로젝트 안에서 실행됩니다. 직접 지정한 /work 작업에는 전체 접근을 허용했습니다.",
-            _ => "호스트 실행에 별도 승인이 필요합니다. 기기와 화면 접근이 제한될 수 있습니다.",
+            _ if manual => "자동 작업은 프로젝트 안에서 실행합니다. /work로 직접 맡긴 작업은 전체 권한으로 실행합니다.",
+            _ => "Mac에서 직접 실행하려면 별도 승인이 필요합니다. 기기와 화면 접근은 제한될 수 있습니다.",
         }.to_owned();
         if active.is_some() {
             detail.insert_str(0, "현재 단계 · ");
@@ -108,7 +110,7 @@ fn capabilities(s: &Studio, r: &Value, unavailable: &[&str]) -> Vec<Value> {
                 && t["blockedReason"] != "dependency"
         }) {
             if grant && workflow::can_retry_with_host(s, r, t) {
-                detail.push_str(" 보류된 단계를 다시 시도하면 호스트 실행이 적용됩니다.");
+                detail.push_str(" 보류된 단계를 다시 시도하면 Mac에서 직접 실행합니다.");
             } else if grant {
                 detail.push_str(" 보류된 단계는 항상 허용 대상에 포함되지 않습니다.");
             } else if t["nativeSession"]["write"] == true
@@ -117,25 +119,42 @@ fn capabilities(s: &Studio, r: &Value, unavailable: &[&str]) -> Vec<Value> {
                 detail.push_str(" 이 단계에 저장된 실행은 프로젝트 범위입니다.");
             }
         }
-        agents.push(json!({"id":agent,"access":access,"detail":detail,"testShell":!readonly && access!="unavailable" && (shell || full)}));
+        let mut row = json!({"id":agent,"access":access,"detail":detail,"testShell":!readonly && access!="unavailable" && (shell || full)});
+        clis.describe(&mut row, r, manual);
+        agents.push(row);
     }
     agents
 }
 
+/// Servers that the user has chosen for the room reach explicit work only.
+fn mcp_servers(chosen: bool, run: &Value) -> Value {
+    if run["status"] == "running" && run["mcp"].is_string() {
+        json!({"connected":true,"detail":"이번 실행에서 파일을 편집하는 에이전트에 연결합니다."})
+    } else if chosen {
+        json!({"connected":false,"detail":"명령 없이 보낸 요청에는 연결하지 않습니다. 필요하면 /work, /team으로 요청하거나 계획을 승인하세요."})
+    } else {
+        Value::Null
+    }
+}
+
 pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
     let shared = &c.entry.app;
-    let root = {
+    let (root, related, records) = {
         let mut s = shared.lock().map_err(|_| "STATE")?;
-        let _ = room(&s, c.room)?;
+        let related = rooms::related_workspaces(room(&s, c.room)?, &s.project);
         if c.method == "POST" && c.body.get("alwaysHost").is_some() {
             return host_setting(&mut s, c.room, c.body);
         }
         if c.method == "POST" && c.body["watch"] == false {
             return watch::cancel(&mut s, c.room, &c.body["runId"]);
         }
-        s.project()
+        let records = s.file.parent().map(Path::to_owned);
+        (s.project(), related, records)
     };
     let report = inspect(&root).await?;
+    let clis = Clis::look(root.clone(), related, records, c.accounts).await;
+    // A choice that has changed since is reported where it was made.
+    let chosen = integrations::approved_mcp(c).is_ok_and(|choice| choice.is_some());
     let mut down = accounts::unavailable(c.accounts);
     for id in ["codex", "anti", "claude"] {
         if crate::agent::program(id)
@@ -164,8 +183,11 @@ pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
     out["runId"] = r["nativeRun"]["id"].clone();
     out["alwaysHost"] = json!(rooms::host_access(r, &root) && s.edits);
     out["canSetHost"] = json!(can_set(&s, r));
-    out["agents"] = json!(capabilities(&s, r, &down));
-    out["checks"] = Value::Array(report.checks);
+    out["agents"] = json!(capabilities(&s, r, &down, &clis));
+    out["mcp"] = mcp_servers(chosen, &r["nativeRun"]);
+    let mut checks = report.checks;
+    checks.extend(clis.checks(&workflow::enabled(r)));
+    out["checks"] = Value::Array(checks);
     Ok(out)
 }
 

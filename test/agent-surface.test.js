@@ -400,7 +400,7 @@ test('approval card explains configs Quorum cannot check', () => {
   assert.equal(opaqueShape([]), null);
   assert.equal(opaqueShape([{ server: 'x', reasons: [] }]), null);
   const shape = opaqueShape([{ server: 'tool', reasons: ['script', 'shell'] }]);
-  assert.equal(shape.title, '이 명령은 작업 폴더의 코드를 실행할 수 있고, 무엇이 실행되는지 Quorum이 확인하지 못합니다.');
+  assert.equal(shape.title, '이 명령은 프로젝트의 코드를 실행할 수 있고, 무엇이 실행되는지 Quorum이 확인하지 못합니다.');
   assert.deepEqual(shape.items, ['tool: 패키지 스크립트 실행 (package.json의 명령) · 셸에 문자열로 넘긴 명령']);
   assert.match(shape.note, /믿을 수 있을 때만 연결하세요/u);
 });

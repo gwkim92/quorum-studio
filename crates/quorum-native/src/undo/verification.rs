@@ -95,7 +95,38 @@ pub(crate) async fn verification_stamp(project: &Path) -> Result<String> {
 }
 
 async fn listing(project: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    git(project, &[devtools::VERIFY_GIT_OPTIONS, args].concat()).await
+    let args = [devtools::VERIFY_GIT_OPTIONS, args].concat();
+    let (data, truncated) = git_bytes(project, &args, 8 * 1024 * 1024).await?;
+    if truncated {
+        return Err(TOO_LARGE);
+    }
+    Ok(data)
+}
+
+// Metadata only: never follow a link or open an excluded file.
+fn skipped_stats(project: &Path, paths: &BTreeSet<String>) -> Option<[u8; 32]> {
+    if paths.len() > 20_000 {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    for path in paths {
+        let (dir, name) = parent_no_links(project, path).ok()?;
+        let st = fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW).ok()?;
+        if SFlag::from_bits_truncate(st.st_mode) != SFlag::S_IFREG || st.st_nlink != 1 {
+            return None;
+        }
+        hash.update(path.as_bytes());
+        hash.update([0]);
+        hash.update(st.st_dev.to_le_bytes());
+        hash.update(st.st_ino.to_le_bytes());
+        hash.update(st.st_mode.to_le_bytes());
+        hash.update(st.st_size.to_le_bytes());
+        hash.update(st.st_mtime.to_le_bytes());
+        hash.update(st.st_mtime_nsec.to_le_bytes());
+        hash.update(st.st_ctime.to_le_bytes());
+        hash.update(st.st_ctime_nsec.to_le_bytes());
+    }
+    Some(hash.finalize().into())
 }
 
 // The index already covers clean blobs and records deletions. Git emits a

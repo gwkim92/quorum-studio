@@ -1,7 +1,7 @@
 //! Build the volatile part of a room response without retaining grants,
 //! pending replies or task state in the shared transcript.
 use super::*;
-use crate::studio::classic::devtools;
+use crate::studio::{classic::devtools, kept};
 
 pub(super) fn current_view(s: &Studio, id: &str, r: &Value, history: &MessageInfo) -> Value {
     let mut out = fields(
@@ -10,13 +10,21 @@ pub(super) fn current_view(s: &Studio, id: &str, r: &Value, history: &MessageInf
     );
     out["workspace"] = json!(workspace(s, r));
     out["demo"] = json!(r["demo"] == true);
+    out["webSearch"] = json!(r["webSearch"] != false);
+    out["silenceLimit"] = json!(super::super::silence::minutes(r));
     out["coordinator"] = json!(coordinator(r));
     capabilities(s, id, r, &mut out);
     agents_and_run(s, id, r, history, &mut out);
-    run_history(r, &mut out);
+    let open = workflow::open_run(s, r);
+    out["state"] = json!(state(r, &out["run"], &open));
+    run_history(r, &open, &mut out);
+    if open.is_object() {
+        out["openRun"] = open;
+    }
     out["tasks"] = tasks(s, id, r);
     out["automations"] = projects::automations(r);
     out["artifacts"] = devtools::artifacts(r);
+    out["savedTrees"] = kept::listed(r);
     let mail = media::summary(&s.data, r);
     if !mail["version"].is_null() {
         out["mailVersion"] = mail["version"].clone();
@@ -83,7 +91,14 @@ fn agents_and_run(s: &Studio, id: &str, r: &Value, history: &MessageInfo, out: &
         }
     }
     out["run"] = run(r);
+    workflow::offer(s, r, &mut out["run"]);
     s.tool_access.project(r, &mut out["run"]);
+    if let Some(other) = s.waiting_for(r) {
+        out["run"]["waitingFor"] = other;
+    }
+    if let Some(files) = kept::uncommitted(r) {
+        out["run"]["uncommitted"] = files;
+    }
     out["mcpAllowed"] = s.tool_access.allowed(r);
     out["messages"] = json!([]);
     if out["nativeEditable"] == true && out["fullAccess"] == true && out["computerUse"] != true {
@@ -111,7 +126,7 @@ fn agents_and_run(s: &Studio, id: &str, r: &Value, history: &MessageInfo, out: &
     }
 }
 
-fn run_history(r: &Value, out: &mut Value) {
+fn run_history(r: &Value, open: &Value, out: &mut Value) {
     if out["plan"]["status"] == "pending" && !pending_plan(r) {
         out["plan"] = Value::Null;
     }
@@ -138,16 +153,21 @@ fn run_history(r: &Value, out: &mut Value) {
     // The native store archives the latest run on the next submission. Make
     // the same terminal record searchable and selectable immediately.
     let current = &out["run"];
-    if current["id"].is_string()
+    let recorded = history.iter_mut().find(|h| h["id"] == current["id"]);
+    if let Some(entry) = recorded {
+        *entry = current.clone();
+    } else if current["id"].is_string()
         && matches!(
             current["status"].as_str(),
             Some("done" | "partial" | "error" | "blocked" | "stopped")
         )
-        && !history.iter().any(|h| h["id"] == current["id"])
     {
         history.push(current.clone());
     }
     devtools::filter_checkpoints(r, &mut history);
+    for entry in history.iter_mut().filter(|h| h["id"] != current["id"]) {
+        workflow::settle_archived(r, open, entry);
+    }
     out["history"] = Value::Array(history);
 }
 
@@ -182,7 +202,15 @@ fn live_replies(s: &Studio, id: &str, r: &Value, out: &mut Value) {
             let mut pending = json!({"id":format!("{id}-{index}-stream"), "text":text, "pending":true,
                 "author":step["agent"].as_str().unwrap_or("system"),"runId":out["run"]["id"],"at":out["run"]["startedAt"]});
             pending["trace"] = step["trace"].clone();
+            if live.composing.contains(&index) {
+                pending["composing"] = json!(true);
+            }
             workflow::mark_discussion(&r["nativeRun"], step, &mut pending);
+            let draft = workflow::draft_step(&r["nativeRun"], step);
+            if draft {
+                pending["draft"] = json!(true);
+                pending["coordinator"] = json!(true);
+            }
             if pending["opinion"] == true || pending["coordinator"] == true {
                 pending["lineageId"] = r["nativeRun"]["batch"].clone();
             }
@@ -196,11 +224,17 @@ fn live_replies(s: &Studio, id: &str, r: &Value, out: &mut Value) {
                     out["run"]["progress"][agent]["messageId"] = pending["id"].clone();
                 }
             }
+            // A decision about one task has no task of its own.
+            let owner = if draft {
+                &r["nativeRun"]["target"]
+            } else {
+                &step["taskId"]
+            };
             if let Some(task) = out["tasks"]
                 .as_array_mut()
                 .unwrap()
                 .iter_mut()
-                .find(|t| t["id"] == step["taskId"])
+                .find(|t| t["id"] == *owner)
             {
                 pending["taskId"] = task["id"].clone();
                 task["messages"]

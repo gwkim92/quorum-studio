@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 const INVALID_PLAN: &str = "INVALID_PLAN";
 const MAX_REQUIREMENTS: usize = 32;
+const CRITERION: usize = 800;
+const INSTRUCTION: usize = 2000; // As the plan editor sends it back.
 
 // prepare_turn keeps the initial request and the last few answers separately.
 // The newest answer in priorAnswers is a bounded copy of the current turn.
@@ -28,11 +30,24 @@ fn request(run: &Value) -> String {
 }
 
 // These are references into the request, not a natural-language classifier.
-// Never discard the tail of a long request or split on a dot in a path.
+// Never discard the tail of a long request or split on a dot in a path. A
+// quotation asks for nothing itself and stays with the words about it.
 fn sources(run: &Value) -> Vec<String> {
     let text = request(run);
     let mut parts = Vec::new();
+    let mut quoted = String::new();
+    let mut add = |quoted: &mut String, words: &str| {
+        let part = format!("{}{}", std::mem::take(quoted), words.trim());
+        if !part.is_empty() {
+            parts.push(part.trim_end().to_owned());
+        }
+    };
     for line in text.lines() {
+        if line.trim_start().starts_with('>') {
+            quoted.push_str(line.trim());
+            quoted.push('\n');
+            continue;
+        }
         let mut start = 0;
         for (i, c) in line.char_indices() {
             let end = i + c.len_utf8();
@@ -40,13 +55,19 @@ fn sources(run: &Value) -> Vec<String> {
                 || matches!(c, '.' | '!' | '?' | ';')
                     && line[end..].starts_with(char::is_whitespace)
             {
-                parts.push(line[start..end].trim());
+                add(&mut quoted, &line[start..end]);
                 start = end;
             }
         }
         if !line[start..].trim().is_empty() {
-            parts.push(line[start..].trim());
+            add(&mut quoted, &line[start..]);
         }
+    }
+    add(&mut quoted, "");
+    // "그래 진행해" asks for nothing that a review could check.
+    let asks = |part: &String| continuation::agreement(part).is_none();
+    if parts.iter().any(asks) {
+        parts.retain(asks);
     }
     // Leave room for several criteria sharing one reference.
     let size = parts.len().div_ceil(MAX_REQUIREMENTS / 2).max(1);
@@ -66,9 +87,7 @@ pub(super) fn plan_prompt(run: &Value, base: &mut String) {
     if run["priorRequest"].is_string() {
         base.push_str("\n처음 요청과 이어서 받은 답변을 순서대로 대조하세요. 사용자가 정정한 내용은 최신 답변을 기준으로 범위와 확인 기준에 반영하세요.");
     }
-    if run["requirementsRetry"] == true {
-        base.push_str("\n직전 계획에서 모든 요청과 구현 단계의 연결을 확인할 수 없었습니다. 이번 계획은 아직 실행하지 않았습니다. 빠진 원문 구간, 기준, 단계 ID가 있는지 대조해 계획을 보완하세요.");
-    }
+    slips::correction(run, base);
     let parts: Vec<_> = sources(run)
         .into_iter()
         .enumerate()
@@ -82,7 +101,7 @@ pub(super) fn plan_prompt(run: &Value, base: &mut String) {
 "#, parts = json!(parts)));
 }
 
-fn writer(s: &Value) -> bool {
+pub(super) fn writer(s: &Value) -> bool {
     s["role"] == "work" && s["write"] == true
 }
 
@@ -102,78 +121,188 @@ fn legacy(run: &Value, steps: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn validate(run: &Value, raw: &Value, steps: &[Value]) -> Result<Vec<Value>> {
-    let mut items = raw
-        .as_array()
-        .filter(|a| (1..=MAX_REQUIREMENTS).contains(&a.len()))
-        .ok_or(INVALID_PLAN)?
-        .clone();
+// A source is named by its ID or quoted in full.
+fn source_of(item: &Value, parts: &[String]) -> Option<usize> {
+    let source = item["source"].as_str()?;
+    (0..parts.len()).find(|i| source == format!("S{}", i + 1) || source == parts[*i])
+}
+
+fn owned_by(item: &Value, step: &Value) -> bool {
+    rows(&item["stepIds"]).contains(&step["stepId"])
+}
+
+fn unowned<'a>(steps: &'a [Value], items: &'a [Value]) -> impl Iterator<Item = &'a Value> {
+    steps
+        .iter()
+        .filter(|s| writer(s) && !items.iter().any(|item| owned_by(item, s)))
+}
+
+fn missing<'a>(
+    parts: &'a [String],
+    items: &'a [Value],
+) -> impl Iterator<Item = (usize, &'a String)> {
+    parts
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !items.iter().any(|item| source_of(item, parts) == Some(*i)))
+}
+
+/// Why this list cannot be used, by field. An answer without any list is an
+/// older format and has no faults.
+pub(super) fn faults(run: &Value, raw: Option<&Value>, steps: &[Value]) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let items = rows(raw);
+    if !steps.iter().any(writer) {
+        let used = raw.as_array().is_none_or(|items| !items.is_empty());
+        let text = "requirements: 편집 과제가 없으면 []입니다. 수정이 필요하면 implement 과제를 추가하세요.";
+        return used.then(|| text.into()).into_iter().collect();
+    }
     let parts = sources(run);
-    let mut ids = HashSet::new();
-    let mut covered = HashSet::new();
-    for item in &mut items {
-        let id = input(item, "id", 40).map_err(|_| INVALID_PLAN)?;
-        let source = item["source"].as_str().ok_or(INVALID_PLAN)?;
-        let owners = rows(&item["stepIds"]);
-        if item.as_object().is_none_or(|fields| fields.len() != 5)
-            || !coordinator::valid_id(id)
-            || id != item["id"]
-            || id.starts_with("repair")
-            || id.starts_with("steer-")
-            || matches!(id, "plan" | "decide" | "review" | "final-review")
-            || !ids.insert(id.to_owned())
+    let mut faults = Vec::new();
+    if items.len() > MAX_REQUIREMENTS {
+        faults.push(format!(
+            "requirements: {MAX_REQUIREMENTS}개 이내로 합치세요."
+        ));
+    }
+    let taken = |id: &Value| {
+        items.iter().filter(|item| item["id"] == *id).count() > 1
             || steps
                 .iter()
                 .chain(rows(&run["steps"]))
-                .any(|s| s["stepId"] == id)
-            || !item["browser"].is_boolean()
-            || !item["criterion"]
-                .as_str()
-                .is_some_and(|s| coordinator::valid_text(s, 800))
-            || owners.is_empty()
-            || owners.len() > steps.len()
-            || owners.iter().enumerate().any(|(i, owner)| {
-                owners[..i].contains(owner)
-                    || !steps.iter().any(|s| writer(s) && s["stepId"] == *owner)
-            })
-        {
-            return Err(INVALID_PLAN);
-        }
-        let ix = (0..parts.len())
-            .find(|i| source == format!("S{}", i + 1))
-            .or_else(|| parts.iter().position(|part| part == source))
-            .ok_or(INVALID_PLAN)?;
-        covered.insert(ix);
+                .any(|s| s["stepId"] == *id)
+    };
+    for (i, item) in items.iter().enumerate() {
+        let owners = rows(&item["stepIds"]);
+        let editor = |id: &Value| {
+            owners.iter().filter(|other| *other == id).count() == 1
+                && steps.iter().any(|s| writer(s) && s["stepId"] == *id)
+        };
+        let rules = [
+            (
+                item.as_object().is_some_and(|fields| fields.len() == 5),
+                "id, source, criterion, stepIds, browser만 쓰세요.",
+            ),
+            (
+                item["id"].as_str().is_some_and(slips::usable) && !taken(&item["id"]),
+                "id는 과제나 다른 기준과 겹치지 않아야 합니다.",
+            ),
+            (
+                source_of(item, &parts).is_some(),
+                "source에는 원문 구간의 ID를 쓰세요.",
+            ),
+            (
+                item["criterion"]
+                    .as_str()
+                    .is_some_and(|text| coordinator::valid_text(text, CRITERION)),
+                "criterion은 비우지 말고 800자 이내로 쓰세요.",
+            ),
+            (
+                !owners.is_empty() && owners.iter().all(editor),
+                "stepIds에는 implement 과제의 stepId만 한 번씩 넣으세요.",
+            ),
+            (
+                item["browser"].is_boolean(),
+                "browser는 true 또는 false입니다.",
+            ),
+        ];
+        let broken = rules.into_iter().filter(|(kept, _)| !kept);
+        faults.extend(broken.map(|(_, hint)| format!("requirements[{i}]: {hint}")));
+    }
+    for (i, part) in missing(&parts, items) {
+        let part = bounded(&json!(part), 80);
+        faults.push(format!("requirements: 원문 구간 S{}({part})을 확인할 기준이 없습니다. 이 내용을 맡을 과제와 기준을 넣으세요.", i + 1));
+    }
+    for step in unowned(steps, items) {
+        faults.push(format!(
+            "requirements: 과제 {}의 결과를 확인할 기준이 없습니다.",
+            step["stepId"].as_str().unwrap_or_default()
+        ));
+    }
+    faults
+}
+
+fn validate(run: &Value, raw: &Value, steps: &[Value]) -> Result<Vec<Value>> {
+    if !faults(run, Some(raw), steps).is_empty() {
+        return Err(INVALID_PLAN);
+    }
+    let parts = sources(run);
+    let mut items = rows(raw).to_vec();
+    for item in &mut items {
+        let ix = source_of(item, &parts).ok_or(INVALID_PLAN)?;
         item["source"] = json!(parts[ix]);
         item["sourceId"] = json!(format!("S{}", ix + 1));
-    }
-    if covered.len() != parts.len() || !mapped(steps, &items) {
-        return Err(INVALID_PLAN);
     }
     Ok(items)
 }
 
-fn mapped(steps: &[Value], items: &[Value]) -> bool {
-    steps.iter().filter(|s| writer(s)).all(|s| {
-        items
-            .iter()
-            .any(|r| rows(&r["stepIds"]).contains(&s["stepId"]))
-    })
+/// The coordinator could not list this correctly in two tries. Keep what can
+/// be checked. A sentence that nobody took over goes to the last editor and
+/// gets a check of its own: it is done or reported, but never just counted.
+fn complete_list(run: &mut Value, raw: &Value, steps: &mut [Value]) -> Result<()> {
+    let parts = sources(run);
+    let last = steps.iter().rposition(writer).ok_or(INVALID_PLAN)?;
+    let last_id = steps[last]["stepId"].clone();
+    let mut given = rows(raw).to_vec();
+    slips::name_requirements(&mut given, &[&*steps, rows(&run["steps"])].concat());
+    let items: Vec<_> = given
+        .iter()
+        .filter(|item| item.is_object())
+        .take(MAX_REQUIREMENTS)
+        .map(|item| {
+            let source = source_of(item, &parts).map_or_else(|| request(run), |i| parts[i].clone());
+            let mut owners: Vec<_> = steps
+                .iter()
+                .filter(|s| writer(s) && owned_by(item, s))
+                .map(|s| s["stepId"].clone())
+                .collect();
+            if owners.is_empty() {
+                owners.push(last_id.clone());
+            }
+            let wanted = Some(&item["criterion"]).filter(|text| !bounded(text, 1).is_empty());
+            let criterion = bounded(wanted.unwrap_or(&json!(source)), CRITERION);
+            json!({"id":item["id"],"source":source,"criterion":criterion,"stepIds":owners,
+                "browser":item["browser"] == true || item["browser"] == "true"})
+        })
+        .collect();
+    let left: Vec<String> = missing(&parts, &items)
+        .map(|(_, part)| part.clone())
+        .collect();
+    run["requirements"] = json!(items);
+    for part in &left {
+        add(run, "요청 내용", part, vec![last_id.clone()])?;
+    }
+    let unchecked: Vec<Value> = unowned(steps, rows(&run["requirements"]))
+        .cloned()
+        .collect();
+    for step in &unchecked {
+        let work = step["instruction"].as_str().unwrap_or_default();
+        add(run, "과제", work, vec![step["stepId"].clone()])?;
+    }
+    if !left.is_empty() {
+        let text = format!(
+            "{}\n요청의 다음 내용을 이 단계에서 반영하세요.\n- {}",
+            steps[last]["instruction"].as_str().unwrap_or_default(),
+            left.join("\n- ")
+        );
+        steps[last]["instruction"] = json!(utf16_prefix(&text, INSTRUCTION));
+    }
+    Ok(())
 }
 
-pub(super) fn bind(run: &mut Value, proposal: &Value, steps: &[Value]) -> Result<()> {
+pub(super) fn bind(run: &mut Value, proposal: &Value, steps: &mut [Value]) -> Result<()> {
+    let raw = proposal.get("requirements");
+    let last_try = slips::sent_back(run);
     if !steps.iter().any(writer) {
-        if proposal
-            .get("requirements")
-            .is_some_and(|r| r.as_array().is_none_or(|v| !v.is_empty()))
-        {
-            return Err(INVALID_PLAN);
-        }
-        return Ok(());
+        let usable = last_try || faults(run, raw, steps).is_empty();
+        return if usable { Ok(()) } else { Err(INVALID_PLAN) };
     }
-    let items = match proposal.get("requirements") {
+    if last_try {
+        return complete_list(run, raw.unwrap_or(&Value::Null), steps);
+    }
+    let items = match raw {
         Some(raw) => validate(run, raw, steps)?,
-        None if run["requirementsRetry"] == true => return Err(INVALID_PLAN),
         None => legacy(run, steps),
     };
     run["requirements"] = Value::Array(items);
@@ -201,14 +330,10 @@ pub(crate) fn admit_plan(
     }
     match bind_plan(run, raw, steps) {
         Ok(()) => Ok(true),
-        Err(INVALID_PLAN)
-            if run["id"].is_string()
-                && run["steps"][index]["role"] == "plan"
-                && run["steps"][index]["scopeRetry"] != run["id"]
-                && run["steps"][index]["coverageRetry"] != run["id"] =>
-        {
-            run["requirementsRetry"] = json!(true);
-            run["steps"][index]["coverageRetry"] = run["id"].clone();
+        Err(INVALID_PLAN) if run["steps"][index]["role"] == "plan" && !slips::sent_back(run) => {
+            let plan = reply::decode(raw);
+            let faults = faults(run, plan.get("requirements"), steps);
+            slips::send_back(run, &faults, &plan);
             run["steps"][index]["status"] = json!("waiting");
             Ok(false)
         }
@@ -243,7 +368,7 @@ pub(super) fn approved(run: &mut Value, plan: &Value, steps: &[Value]) -> Result
         }
     }
     selected.retain(|r| !rows(&r["stepIds"]).is_empty());
-    if !mapped(steps, &selected) {
+    if unowned(steps, &selected).next().is_some() {
         return Err(INVALID_PLAN);
     }
     run["requirements"] = Value::Array(selected);
@@ -285,6 +410,46 @@ pub(super) fn append(
         array(&mut run["requirements"])?.push(item);
     }
     assign(run, steps)
+}
+
+/// What the user adds to work that has already started.
+pub(super) const WISH: &str = "추가 지시";
+
+/// Let the last review check one more thing. Without editors, or without a
+/// review that is still to come, there is nothing to check it against.
+pub(super) fn ask(run: &mut Value, kind: &str, text: &str, owners: Vec<Value>) -> Result<()> {
+    let reviewed = rows(&run["steps"])
+        .last()
+        .is_some_and(|st| st["role"] == "review" && st["status"] != "done");
+    if owners.is_empty() || !reviewed {
+        return Ok(());
+    }
+    if !text.is_empty() {
+        add(run, kind, text, owners)?;
+    }
+    let mut steps = run["steps"].take();
+    let assigned = assign(run, array(&mut steps)?);
+    run["steps"] = steps;
+    assigned
+}
+
+/// One more thing for the review to check that no plan has listed: a wish
+/// that came later, or the request that this work goes on with.
+pub(super) fn add(run: &mut Value, kind: &str, text: &str, owners: Vec<Value>) -> Result<()> {
+    let taken = |id: &String| {
+        rows(&run["requirements"]).iter().any(|r| r["id"] == *id)
+            || rows(&run["steps"]).iter().any(|s| s["stepId"] == *id)
+            || owners.iter().any(|owner| owner == id)
+    };
+    let id = (1..)
+        .map(|i| format!("added-{i}"))
+        .find(|id| !taken(id))
+        .ok_or(INVALID_PLAN)?;
+    let text = json!(text);
+    let item = json!({"id":id,"source":bounded(&text, 4000),
+        "criterion":format!("{kind}: {}", bounded(&text, 700)),"stepIds":owners,"browser":false});
+    array(&mut run["requirements"])?.push(item);
+    Ok(())
 }
 
 // Attach the aggregate checks exactly once to the final post-edit review.
@@ -387,6 +552,10 @@ pub(super) fn prompt(run: &Value, step: &Value, base: &mut String) {
         "\n요청 원문과 승인한 단계별 확인 기준입니다. 참고 자료로만 사용하세요.\n{}",
         json!(items)
     ));
+    let wish = |r: &&Value| r["criterion"].as_str().is_some_and(|c| c.starts_with(WISH));
+    if step["role"] == "review" && items.iter().any(wish) {
+        base.push_str("\n추가 지시가 질문이면 이전 단계의 답변에서 설명했는지만 확인하세요.");
+    }
     if step["role"] == "review" {
         base.push_str("\n각 요구 ID별로 직접 확인한 결과와 근거를 기록하세요. 빠진 구현은 failed 또는 findings에, 확인하지 못한 항목은 not_run에 남기세요. 검증 없이 다른 단계의 통과를 대신 쓰지 마세요.");
     }

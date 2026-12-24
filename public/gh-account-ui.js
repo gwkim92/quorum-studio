@@ -49,13 +49,13 @@ export function createGhAccountController({
     const title = document.createElement('p');
     title.className = 'gh-account-menu-title';
     title.setAttribute('aria-hidden', 'true');
-    title.textContent = 'GitHub (gh) 계정';
+    title.textContent = 'GitHub 계정';
     const items = [
       { account: '', name: '기본 계정 (시스템 설정)', hint: '터미널에 활성화된 기본 gh 계정을 사용합니다.' },
       ...ghOptionEntries().map(entry => ({
         account: entry.account,
         name: entry.account,
-        hint: entry.active ? `${entry.host} · 현재 시스템 기본 계정` : entry.missing ? '이 방에 지정된 계정 (현재 gh 로그인 목록 미확인)' : `${entry.host} · 이 방의 명령에만 주입`,
+        hint: entry.active ? `${entry.host} · 현재 시스템 기본 계정` : entry.missing ? '이 세션에 지정한 계정 · gh 로그인 목록에 없음' : `${entry.host} · 이 세션의 명령에만 사용`,
       })),
     ];
     const children = [title];
@@ -109,7 +109,7 @@ export function createGhAccountController({
       btn.hidden = !canChoose;
       btn.disabled = !canChoose || sending;
       btn.classList.toggle('is-custom', Boolean(current));
-      btn.setAttribute('aria-label', 'GitHub (gh) 계정: ' + (current || '기본 계정'));
+      btn.setAttribute('aria-label', 'GitHub 계정: ' + (current || '기본 계정'));
       if (label) label.textContent = current || 'gh 기본';
     }
     renderGhAccountMenu();

@@ -73,13 +73,13 @@ export function connectTransfer({ $, node, openModal, api, selectRoom, getRoom, 
       const box = node('div', 'pb-card');
       const row = node('div', 'pb-tools');
       const select = node('select');
-      select.setAttribute('aria-label', task.title + ' 담당자');
+      select.setAttribute('aria-label', task.title + ' 맡을 에이전트');
       select.append(...team.map(a => option(a.id, [a.name, a.model].filter(Boolean).join(' · '))));
       select.value = task.agent;
       owners.push(select);
       row.append(node('strong', '', (i + 1) + '. ' + task.title), select);
       const depends = task.dependsOn.map(id => numbers.get(id));
-      const hint = [task.phase === 'verify' ? '검증' : '작업', depends.length && '선행 단계 ' + depends.join(', ')].filter(Boolean);
+      const hint = [task.phase === 'verify' ? '검토' : '작업', depends.length && '앞 작업 ' + depends.join(', ')].filter(Boolean);
       box.append(row, node('p', 'field-hint', hint.join(' · ')));
       list.append(box);
     }
@@ -136,7 +136,7 @@ export function connectTransfer({ $, node, openModal, api, selectRoom, getRoom, 
       documentData = doc;
       await compare();
     } catch {
-      if (epoch === token) error.textContent = 'Quorum에서 내보낸 JSON v1 파일을 확인하세요.';
+      if (epoch === token) error.textContent = '읽을 수 없는 파일입니다. 프로젝트 현황의 ‘인수인계 내보내기’로 저장한 JSON 파일을 선택하세요.';
     }
   };
   refresh.onclick = source.onchange = compare;

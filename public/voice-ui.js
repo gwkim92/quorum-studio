@@ -21,7 +21,7 @@ export function createVoiceInput({
   function syncUi(listening, preview = '') {
     if (triggerBtn) {
       triggerBtn.setAttribute('aria-pressed', String(listening));
-      triggerBtn.textContent = listening ? '음성 듣는 중…' : '음성으로 입력';
+      triggerBtn.lastElementChild.textContent = listening ? '음성 듣는 중…' : '음성으로 입력';
       triggerBtn.classList.toggle('is-listening', listening);
     }
     if (liveBarEl) liveBarEl.hidden = !listening;

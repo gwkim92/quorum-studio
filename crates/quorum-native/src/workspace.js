@@ -18,16 +18,10 @@ export function mountWorkspace({node,label,projects,getState,current,report,api,
   const telemetry=$('telemetry-bar');
   const host=$('room-coordinator-select');
   const title=$('room-title');
-  const mobile=matchMedia('(max-width:620px)');
-  function placeTelemetry(){
-    hide(more);
-    if(mobile.matches)more.prepend(telemetry);
-    else document.querySelector('.workspace-head').append(telemetry);
-  }
-  placeTelemetry();
-  mobile.addEventListener('change',placeTelemetry);
   more.addEventListener('click',e=>{if(e.target.closest('button'))hide(more);});
-  $('header-more-trigger').setAttribute('aria-label','더 보기 · 진행자, 사용량, 통합 검색 및 설정');
+  $('open-team-panel').hidden=false;
+  $('open-team-tab').onclick=()=>{hide($('team-popover'));openInspector('team');};
+  $('open-panel-mobile').onclick=()=>$('toggle-inspector').click();
   document.addEventListener('click',e=>{
     const id=e.target.closest('[data-close]')?.dataset.close;
     if(id && $(id)?.open)$(id).close();
@@ -45,8 +39,9 @@ export function mountWorkspace({node,label,projects,getState,current,report,api,
   }
   settings.replaceChildren(...['name','workspace','coordinator'].map(name=>valueOf(settings,name).closest('label')), $('settings-path-hint'),access,shortcuts,$('settings-error'),controls);
   const automation=mountAutomation({node,label,getState,current,api,refresh,report,shortcuts});
-  $('create-gh-account-wrap').hidden=true;
-  $('create-project-picks').hidden=true;
+  // This client asks for a name and a coordinator only; it does not read the other fields.
+  for(const id of ['create-project-picks','create-request-wrap','create-participants','create-gh-account-wrap','create-allow-tests','create-options-summary'])$(id).hidden=true;
+  valueOf(newForm,'name').placeholder='예: 결제 오류 조사';
   const path=valueOf(newForm,'workspace');
   path.closest('.field').querySelector('.optional').textContent='선택한 프로젝트';
   for(const field of [host,valueOf(newForm,'coordinator'),valueOf(settings,'coordinator')]){
@@ -72,7 +67,7 @@ export function mountWorkspace({node,label,projects,getState,current,report,api,
     $('create-error').textContent=$('settings-error').textContent='';
     $('settings-path-hint').textContent='이 세션의 프로젝트는 생성할 때 지정한 폴더로 고정됩니다.';
     access.textContent=getState().edits?'편집 권한과 Git 사본 사용은 입력창에서 요청마다 선택합니다.':'읽기 전용으로 연 프로젝트입니다.';
-    if(!room)projects.populate();
+    if(!room){projects.populate();$('create-options').open=true;}
     form.closest('dialog').showModal();
     valueOf(form,'name').focus();
   }
@@ -193,7 +188,7 @@ export function mountWorkspace({node,label,projects,getState,current,report,api,
       branch.hidden=!name || !line.startsWith('## ');
       branch.textContent='⑂ '+name;
       branch.title='Git · '+name;
-      changes.textContent=rest.length?'변경 경로 '+rest.length+(truncated?'개 이상':'개'):'작업 폴더가 깨끗합니다.';
+      changes.textContent=rest.length?'변경 경로 '+rest.length+(truncated?'개 이상':'개'):'커밋할 변경이 없습니다.';
     }catch{branch.hidden=true;}
     finally{checking=checkGit.disabled=false;}
   }

@@ -1,14 +1,51 @@
 // Pure formatting & sizing helpers extracted from app.js (strict CSP safe).
+import { runStateKey, stateInfo } from './run-state.js';
 
-export const taskStates = {
-  queued: '대기 중',
-  running: '진행 중',
-  done: '완료',
-  error: '실패',
-  blocked: '보류 · 확인 필요',
-  stopped: '중단됨',
-  unverified: '확인 필요',
-};
+// 작업 기록의 status를 화면 상태 이름으로 바꿉니다. 말은 run-state.js에서만 정합니다.
+const taskStateKeys = { error: 'failed', waiting: 'queued', partial: 'needs_fix' };
+export const taskStateKey = status => taskStateKeys[status] || status;
+export const taskStates = Object.fromEntries(['queued', 'waiting', 'running', 'done', 'error', 'blocked', 'stopped', 'unverified']
+  .map(status => [status, stateInfo(taskStateKey(status)).word]));
+
+export const agentNames = { anti: '안티', claude: '클로', codex: '코덱' };
+export const agentName = id => agentNames[id] || id || '';
+export const permissionNames = { testShell: '테스트·빌드 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용' };
+export const permissionLabel = id => (permissionNames[id] ? permissionNames[id].replace(/ 권한$/u, '') + ' 권한' : '');
+
+// 이름 뒤의 조사는 끝소리를 보고 고릅니다. 한글로 끝나지 않는 이름은 받침이 없는 것으로 봅니다.
+function finalSound(name) {
+  const code = (name.at(-1)?.codePointAt(0) ?? 0) - 0xac00;
+  return code >= 0 && code <= 11171 ? code % 28 : 0;
+}
+const rieul = 8;
+export const withGa = name => name + (finalSound(name) ? '이' : '가');
+export const withRo = name => name + ([0, rieul].includes(finalSound(name)) ? '로' : '으로');
+
+// 다른 사람(에이전트, 파일, 도구)이 쓴 글을 요청에 넣을 때는 인용으로 넣습니다. 호스트는 인용한 줄을 사용자의 말로 읽지 않습니다.
+// 입력창에 넣으면 줄바꿈이 되는 글자가 여럿이므로 모두 나눠 줄마다 표시합니다.
+export const quoteText = text => String(text ?? '').trim().split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/u).map(line => ('> ' + line).trimEnd()).join('\n');
+// 인용 표시만 지웁니다. 요청을 제목처럼 한 줄로 보일 때 씁니다.
+export const unquoted = text => String(text ?? '').replace(/^ {0,3}> ?/gmu, '');
+// 요청에서 인용한 글과 터미널 출력을 뺀, 사용자가 직접 쓴 말입니다.
+export const ownWords = text => String(text ?? '').replace(/^(`{3,})[^\n]*\n[\s\S]*?^\1$/gmu, '').replace(/^\[(?:인용|터미널 출력)[^\n]*\]$/gmu, '').replace(/^\s*>.*$/gmu, '').trim();
+
+const oneLine = text => String(text ?? '').replace(/[\s\u0085]+/gu, ' ').trim();
+// 질문은 인용으로, 고른 답은 사용자의 말로 입력창의 글에 넣습니다. 같은 질문의 다른 후보를 고르면 답만 바꾸고, 직접 고쳐 쓴 답은 두고 아래에 더합니다.
+// end는 넣은 답이 끝나는 자리입니다.
+export function draftAnswer(draft, question, answer, options = []) {
+  const quote = quoteText(question).split('\n');
+  const lines = draft.trim() ? draft.trimEnd().split('\n') : [];
+  let asked = lines.findIndex((_, index) => quote.every((line, offset) => lines[index + offset] === line));
+  if (asked < 0) asked = lines.push(...(lines.length ? [''] : []), ...quote) - quote.length;
+  const from = asked + quote.length + 1;
+  if (lines[from - 1] !== '') lines.splice(from - 1, 0, '');
+  let to = from;
+  while (lines[to]?.trim() && !lines[to].startsWith('>')) to++;
+  const written = oneLine(lines.slice(from, to).join(' '));
+  const at = written && !options.some(option => oneLine(option) === written) ? to : from;
+  lines.splice(at, to - at, oneLine(answer));
+  return { text: lines.join('\n'), end: lines.slice(0, at + 1).join('\n').length };
+}
 
 export const shortDate = new Intl.DateTimeFormat('ko-KR', {
   month: 'numeric',
@@ -34,17 +71,6 @@ export function relativeAge(iso, t, nowMs = Date.now()) {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-export function sessionDotClass(value) {
-  if (['running', 'stopping'].includes(value.status)) return 'is-running';
-  if (value.attention === 'approval') return 'is-approval';
-  if (value.attention === 'reply') return 'is-reply';
-  if (value.attention === 'failed') return 'is-failed';
-  if (value.attention === 'blocked') return 'is-review';
-  if (value.attention === 'review') return 'is-review';
-  if (value.pendingPlan) return 'is-plan';
-  return 'is-idle';
-}
-
 export function elapsedLabel(milliseconds) {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
   if (seconds < 60) return seconds + '초';
@@ -52,22 +78,21 @@ export function elapsedLabel(milliseconds) {
   return Math.floor(seconds / 3600) + '시간 ' + Math.floor((seconds % 3600) / 60) + '분';
 }
 
+// 실행 기록·검색 결과의 상태 말입니다. 결과가 없는 예전 기록은 보류·계획 오류의 까닭까지 적습니다.
 export function runLabel(run) {
-  if (run.status === 'blocked') return blockedLabel(run);
-  if (run.failure?.kind === 'plan') return '계획 오류';
-  if (run.planId) return '계획 검토';
-  if (run.awaitingReply) return '사용자 답변 대기';
-  if (run.status === 'done') return '완료';
-  if (run.status === 'stopped') return '중단됨';
-  return '확인 필요';
+  if (!run.outcome) {
+    if (run.status === 'blocked') return blockedLabel(run);
+    if (run.failure?.kind === 'plan') return '계획 오류';
+  }
+  return stateInfo(runStateKey(run)).word;
 }
 
-export function blockedLabel(item) {
+function blockedLabel(item) {
   const reason = item?.blockedReason || item?.failure?.kind;
   if (reason === 'permission') return '보류 · 실행 권한 필요';
   if (reason === 'external') return '보류 · 외부 조건 확인';
   if (reason === 'project') return '보류 · 프로젝트 점검 필요';
-  if (reason === 'dependency') return '선행 단계 대기';
+  if (reason === 'dependency') return '앞 작업을 기다림';
   if (reason === 'conflict') return '보류 · 변경 충돌';
   if (reason === 'tool') return '보류 · 도구 오류';
   return '보류 · 확인 필요';
@@ -97,13 +122,12 @@ export function isBlockedFailure(entry) {
     || (entry?.blockedReason === 'conflict' && failureKind(entry) === 'conflict');
 }
 
-// A prior reply is display evidence only. Never change permissions, retry
-// eligibility, execution status or auto-resume based on an agent's prose.
-const verificationIssues = {
-  SOURCE_NOT_STABLE: ['소스 상태 확인 실패', '검사 전후에 같은 소스를 사용했는지 확인하지 못했습니다.', '작업 폴더의 파일과 Git 상태가 안정된 뒤 검사를 다시 실행하세요.'],
-  SKIPPED_TESTS: ['검사 누락', '건너뛴 테스트가 있습니다.', '실행 기록에서 제외된 항목과 실행 조건을 확인하세요.'],
-  INCOMPLETE_REPORT: ['검사 결과 누락', '검사 결과가 불완전합니다.', '실행 기록에서 검사 종료 여부와 보고서 형식을 확인하세요.'],
-  CHECK_FAILED: ['검사 실패', '통과하지 못한 검사가 있습니다.', '실행 기록에서 실패한 검사와 출력을 확인한 뒤 다시 검증하세요.'],
+// 에이전트의 앞선 보고는 보여 줄 근거일 뿐입니다. 그 글로 권한, 다시 시도, 실행 상태, 자동 재개를 바꾸지 않습니다.
+const checkCauses = {
+  SOURCE_NOT_STABLE: '검사 전후에 같은 소스를 사용했는지 확인하지 못했습니다.',
+  SKIPPED_TESTS: '건너뛴 테스트가 있습니다.',
+  INCOMPLETE_REPORT: '검사 결과가 불완전합니다.',
+  CHECK_FAILED: '통과하지 못한 검사가 있습니다.',
 };
 
 function blockerExcerpt(text) {
@@ -115,73 +139,56 @@ function blockerExcerpt(text) {
   return line.length > 140 ? line.slice(0, 139) + '…' : line;
 }
 
-function failureGuide(code, report, run) {
-  const review = code === 'REVIEW_BLOCKED';
-  if (!review && !['TASK_BLOCKED', 'TASK_UNVERIFIED', 'VERIFY_FAILED', 'VERIFY_INCOMPLETE'].includes(code)) return;
-  if (review && run?.reviewStop && !['source_unreadable', 'pending', 'evidence', 'blocked'].includes(run.reviewStop)) {
-    // A specific host decision (for example a missing browser check) takes
-    // precedence over an unrelated issue mentioned in the review report.
-    return { label: '검토 미완료', action: '' };
-  }
+const reportedStops = ['source_unreadable', 'pending', 'evidence', 'blocked'];
+function causeOf(code, report, run) {
+  if (!['REVIEW_BLOCKED', 'TASK_BLOCKED', 'TASK_UNVERIFIED', 'VERIFY_FAILED', 'VERIFY_INCOMPLETE'].includes(code)) return '';
+  // 호스트가 정한 까닭(예: 화면 확인 없음)이 검토 보고에 적힌 다른 문제보다 먼저입니다.
+  if (code === 'REVIEW_BLOCKED' && run.reviewStop && !reportedStops.includes(run.reviewStop)) return '';
   const text = typeof report?.text === 'string' ? report.text.slice(0, 16000) : '';
   const excerpt = blockerExcerpt(text);
-  if (code === 'TASK_BLOCKED' && excerpt) {
-    return { label: '담당자 보고', cause: excerpt, action: '보고된 조건을 해결한 뒤 보류된 단계부터 다시 실행하세요.' };
-  }
-  const reason = run?.verification?.reason || text.match(/\b(SOURCE_NOT_STABLE|SKIPPED_TESTS|INCOMPLETE_REPORT|CHECK_FAILED)\b/u)?.[1];
+  if (code === 'TASK_BLOCKED' && excerpt) return excerpt;
   const readError = /resource deadlock avoided|mmap failed|unknown system error -11\b/iu.exec(text);
-  if (run?.reviewStop === 'source_unreadable' || readError) {
+  if (run.reviewStop === 'source_unreadable' || readError) {
     const context = readError ? text.slice(Math.max(0, readError.index - 180), readError.index + 80) : '';
-    const cloud = /\bdataless\b/iu.test(context);
     const file = context.match(/`(?:[^\n`]*\/)?([\p{L}\d_.-]{1,85}\.[a-z\d]{1,10})`/iu)?.[1];
-    const detail = cloud ? '이 기기에 파일 내용이 없어 읽지 못했습니다.' : '작업 폴더의 파일을 읽지 못했습니다.';
-    return {
-      label: cloud ? '로컬 파일 필요' : '파일 읽기 실패',
-      cause: (file ? file + ' · ' : '') + detail,
-      action: cloud ? '프로젝트 파일을 로컬에 내려받고 Git 상태를 확인한 뒤 다시 검증하세요.'
-        : '파일 접근 권한과 동기화 상태를 확인한 뒤 로컬에서 다시 검증하세요.',
-    };
+    return (file ? file + ' · ' : '') + (/\bdataless\b/iu.test(context) ? '이 기기에 파일 내용이 없어 읽지 못했습니다.' : '프로젝트 폴더의 파일을 읽지 못했습니다.');
   }
-  if (Object.hasOwn(verificationIssues, reason)) {
-    const [label, cause, action] = verificationIssues[reason];
-    return { label, cause, action };
-  }
-  if (excerpt) return { label: '담당자 보고', cause: excerpt, action: '보고된 문제를 해결한 뒤 다시 검증하세요.' };
-  if (review) return { label: '검토 미완료', action: run?.reviewStop ? '' : '실행 기록에서 통과하지 못한 검사와 누락된 근거를 확인하세요.' };
-  if (code !== 'TASK_BLOCKED') return { label: code === 'VERIFY_FAILED' ? '검사 실패' : '검증 미완료', action: '' };
+  const reason = run.verification?.reason || text.match(/\b(SOURCE_NOT_STABLE|SKIPPED_TESTS|INCOMPLETE_REPORT|CHECK_FAILED)\b/u)?.[1];
+  return Object.hasOwn(checkCauses, reason) ? checkCauses[reason] : excerpt;
 }
 
-// Pair each failure with the last reply on its exact attempt, never with
-// another task, agent, retry (same lineage), or an ordinary chat message.
-export function failureGuides(entries, run) {
+// 실패한 실행의 까닭으로, 같은 시도(에이전트·작업·단계)가 실패하기 바로 앞에 남긴 보고를 찾습니다. 보고 하나는 한 번만 씁니다.
+export function reportedCause(entries, run) {
+  if (!['error', 'failed', 'blocked', 'partial'].includes(run?.status)) return '';
   const reports = new Map();
-  const byEntry = new Map();
-  let current;
+  let cause = '';
   for (const entry of entries) {
-    if (!entry?.runId || !entry.author || entry.author === 'system' || entry.author === 'user') continue;
-    const report = !entry.error && !entry.failure && (['blocked', 'unverified', 'error'].includes(entry.taskStatus) || entry.reviewPassed === false);
-    if (!report && !entry.failure && !reports.size) continue;
-    const key = JSON.stringify([entry.runId, entry.author, entry.taskId, entry.stepId]);
+    if (entry?.runId !== run.id || !entry.author || entry.author === 'system' || entry.author === 'user') continue;
+    const key = JSON.stringify([entry.author, entry.taskId, entry.stepId]);
     const prior = reports.get(key);
     reports.delete(key);
     if (entry.interrupted || entry.pending) continue;
-    if (report && (entry.taskId || entry.stepId)) {
-      reports.set(key, entry);
+    if (!entry.error && !entry.failure) {
+      const reported = ['blocked', 'unverified', 'error'].includes(entry.taskStatus) || entry.reviewPassed === false;
+      if (reported && (entry.taskId || entry.stepId)) reports.set(key, entry);
       continue;
     }
     if (entry.error !== true || !entry.failure) continue;
     const code = entry.failure.code || /\(([A-Z_]+)\)\s*$/u.exec(entry.text || '')?.[1];
-    const active = run?.id === entry.runId && ['error', 'failed', 'blocked', 'partial'].includes(run.status) && run.error === code;
-    const guide = failureGuide(code, prior, active ? run : undefined);
-    if (guide) byEntry.set(entry, { ...guide, code });
-    if (active) current = guide;
+    if (code === run.error) cause = causeOf(code, prior, run);
   }
-  return { byEntry, current };
+  return cause;
 }
 
 export function runDate(startedAt) {
   const time = Date.parse(startedAt);
   return Number.isFinite(time) ? shortDate.format(time) : '';
+}
+
+// 오늘 일은 시각만, 다른 날 일은 날짜까지 적습니다.
+export function dayTime(at, now = new Date()) {
+  const text = runDate(at);
+  return text && new Date(at).toDateString() === now.toDateString() ? text.split(' ').at(-1) : text;
 }
 
 // 같은 분에 끝난 작업끼리 구분할 때 쓰는 초 단위 시각입니다(예: 12. 11. 17:40:12).
@@ -208,9 +215,8 @@ export function modelText(model, isDemo = false) {
   return source ? model.id + ' · ' + source : model.id;
 }
 
-export function snapInspectorWidth(px, viewportWidth = 1200) {
-  const maxAllowed = Math.max(320, Math.min(860, viewportWidth - 340));
-  const clamped = Math.max(320, Math.min(maxAllowed, px));
-  const step = 320 + Math.round((clamped - 320) / 12) * 12;
-  return Math.max(320, Math.min(860, step));
+// 끌어서 정한 패널 너비를 styles.css가 아는 값(368~860px, 12px 간격)으로 맞춥니다. room은 대화를 560px 남기고 패널이 쓸 수 있는 폭입니다.
+export function snapInspectorWidth(px, room = 860) {
+  const steps = Math.floor((Math.min(px, room) - 368 + 6) / 12);
+  return 368 + 12 * Math.max(0, Math.min(41, steps));
 }

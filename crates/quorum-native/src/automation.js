@@ -6,7 +6,7 @@ const when = ms => new Date(ms).toLocaleString('ko-KR', {
 });
 const roles = {plan:'계획',work:'읽기',edit:'편집',review:'검토'};
 const skipped = {
-  remote:'원격 세션',busy:'다른 작업 실행 중',held:'이전 작업이 미완료',
+  remote:'원격 접속 중',busy:'다른 작업 실행 중',held:'이전 작업이 미완료',
   missed:'실행 시각 경과',scope:'프로젝트 변경',invalid:'계정 또는 입력 확인 필요',
 };
 const periods = new Map([
@@ -71,12 +71,12 @@ export function mountAutomation({node,label,getState,current,api,refresh,report,
   const evidence=node('div','','native-routing-rows');
   const changes=node('div','','native-routing-rows');
   routing.append(toggle,node('p','이 세션에서 같은 역할과 계정, 최근 확인된 모델의 기록을 비교합니다. 최근 30일 동안 에이전트별로 최대 30건까지 반영합니다.','field-hint'),
-    node('p','응답 성공률, 성공한 작업의 소요 시간, CLI가 보고한 컨텍스트 사용량을 봅니다. 남은 계정 한도는 추정하지 않습니다. 비교 대상 중 한쪽에 기록이 3건 이상 있고 점수 차이가 7점 이상일 때만 배정을 바꿉니다. 직접 선택한 진행자·담당자와 재시도 단계는 유지합니다.','field-hint'),changes,evidence);
+    node('p','응답 성공률, 성공한 작업의 소요 시간, CLI가 보고한 컨텍스트 사용량을 봅니다. 남은 계정 한도는 추정하지 않습니다. 비교 대상 중 한쪽에 기록이 3건 이상 있고 점수 차이가 7점 이상일 때만 배정을 바꿉니다. 직접 선택한 진행자와 에이전트, 재시도 단계는 그대로 둡니다.','field-hint'),changes,evidence);
   const schedule=input('schedule');
   schedule.replaceChildren(...Array.from(periods,([key,text])=>new Option(text,key,key==='manual',key==='manual')));
   const provider=input('mode');
   provider.name='provider';
-  provider.closest('label').firstChild.textContent='읽기 전용 담당자';
+  provider.closest('label').firstChild.textContent='읽기만 할 에이전트';
   provider.replaceChildren(new Option('자동 배정 · Codex 또는 Claude Code','auto'),new Option('Codex','codex'),new Option('Claude Code','claude'));
   const clock=field('실행 시각','clock','time');
   const date=field('실행 날짜와 시각','date','datetime-local');
@@ -208,7 +208,7 @@ export function mountAutomation({node,label,getState,current,api,refresh,report,
     }
     empty.hidden=jobs.length>0;
     submit.disabled=jobs.length>=24;
-    info.textContent=(room.automationRemote?'공유 중인 세션이나 마지막 요청이 원격인 세션에서는 예약이 실행되지 않습니다. ':'')+'이 프로젝트가 열려 있는 동안 실행합니다. 이전 대화는 전달하지 않습니다. 다른 작업이 진행 중이거나 이전 작업이 미완료인 경우, 원격 세션, 앱 종료 중 놓쳤거나 1분 넘게 지난 예약은 건너뜁니다. 반복 시각은 등록 시점의 시간대('+offsetLabel(-new Date().getTimezoneOffset())+')로 고정됩니다.'+
+    info.textContent=(room.automationRemote?'공유 중인 세션이나 마지막 요청이 원격인 세션에서는 예약이 실행되지 않습니다. ':'')+'이 프로젝트가 열려 있는 동안 실행합니다. 이전 대화는 전달하지 않습니다. 다른 작업이 진행 중이거나 이전 작업이 미완료인 경우, 원격 접속 중인 세션, 앱 종료 중 놓쳤거나 1분 넘게 지난 예약은 건너뜁니다. 반복 시각은 등록 시점의 시간대('+offsetLabel(-new Date().getTimezoneOffset())+')로 고정됩니다.'+
       (jobs.length>=24?' 이 세션에는 최대 24개까지 등록할 수 있습니다.':'');
   }
   function showRouting(room){

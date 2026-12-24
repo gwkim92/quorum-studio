@@ -60,7 +60,7 @@ test('i18n resolves auto/ko/en locales and formats messages', () => {
   assert.equal(resolveLocale('auto', 'ko-KR'), 'ko');
   assert.equal(resolveLocale('auto', 'en-US'), 'en');
   assert.equal(resolveLocale('auto', 'ja-JP'), 'en');
-  assert.equal(t('tab.preview', {}, 'ko'), '프리뷰');
+  assert.equal(t('tab.preview', {}, 'ko'), '미리보기');
   assert.equal(t('tab.preview', {}, 'en'), 'Preview');
   assert.equal(t('billing.ddaySoon', { days: 2, date: '2026-12-09' }, 'en'), 'D-2 (2026-12-09)');
 });
@@ -73,6 +73,8 @@ test('preview URL normalizer allows localhost/127.0.0.1 and rejects external hos
   assert.equal(normalizeLocalPreviewUrl('https://github.com/').ok, false);
   assert.equal(normalizeLocalPreviewUrl('javascript:alert(1)').ok, false);
   assert.equal(normalizeLocalPreviewUrl('').ok, false);
+  // 앱의 frame-src가 막는 주소는 빈 화면을 '표시 중'이라고 하지 않고 바로 알린다.
+  for (const blocked of ['[::1]:3000', 'http://[::1]:3000/', 'https://localhost:3000/']) assert.equal(normalizeLocalPreviewUrl(blocked).ok, false, blocked);
   assert.deepEqual(extractLocalPorts([
     { status: 'running', command: 'npm run dev', logsTail: ['Listening on http://127.0.0.1:4001', 'ready localhost:3000'] },
     { status: 'stopped', command: 'vite', logsTail: ['http://localhost:5173'] },
@@ -284,7 +286,7 @@ test('right workbench resizer and live preview elements satisfy strict CSP', () 
   }
   assert.match(css, /\.inspector-resizer\s*\{/);
   assert.match(css, /body\.is-resizing-inspector \.preview-iframe\s*\{\s*pointer-events: none;\s*\}/);
-  assert.match(css, /body\[data-inspector-w="620"\] \.layout,\s*body\.inspector-preview-wide\[data-inspector-w="620"\] \.layout\s*\{\s*--inspector-width: 620px;\s*\}/);
+  assert.match(css, /body\[data-inspector-w="620"\] \.layout\s*\{\s*--inspector-width: 620px;\s*\}/);
   assert.match(app, /function roomModel\(id\)\s*\{[\s\S]*preferredModels\?\.\[id\]/);
   assert.ok(app.includes("member-model-select"), 'app.js renders per-agent .member-model-select');
   assert.ok(app.includes("member-effort-select"), 'app.js renders per-agent .member-effort-select');

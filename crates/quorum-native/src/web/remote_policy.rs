@@ -62,7 +62,65 @@ fn review(name: &str, action: &str, path: &str, data: &Value) -> Option<Access> 
     )))
 }
 
-fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> Option<Access> {
+// All that a paired device may do with an ended run. Permitting tests is a
+// privilege grant and stays on the Mac. A new action needs its own line here.
+fn run_action(body: &Value) -> Option<(&'static str, &'static [&'static str])> {
+    const RUN: &[&str] = &["runId", "action"];
+    if !body.as_object()?.values().all(Value::is_string) {
+        return None;
+    }
+    Some(match body["action"].as_str()? {
+        "resume" => (
+            "멈춘 작업을 이어서 진행합니다. 프로젝트가 변경될 수 있습니다.",
+            RUN,
+        ),
+        "retry_review" => (
+            "작업 결과를 고치지 않고 다시 검토합니다. 세션 권한에 따라 테스트를 실행할 수 있습니다.",
+            RUN,
+        ),
+        "fix_findings" => (
+            "지적된 부분을 고치고 다시 검토합니다. 프로젝트가 변경될 수 있습니다.",
+            RUN,
+        ),
+        "switch_agent" => (
+            "다른 에이전트가 남은 작업을 이어서 진행합니다. 프로젝트가 변경될 수 있습니다.",
+            &["runId", "action", "agent"],
+        ),
+        "accept" => (
+            "확인하지 못한 항목을 남기고 작업을 완료로 처리합니다. 작업 사본이 있으면 변경 사항을 현재 프로젝트에 반영합니다.",
+            RUN,
+        ),
+        _ => return None,
+    })
+}
+
+// These name a stored message by its ID. Show the words that this Mac sends
+// for it, and let nothing else come along.
+fn click(name: &str, path: &str, body: &Value, said: &Value) -> Option<Access> {
+    let mut fields = body.as_object()?.iter();
+    let label = match fields.next()?.0.as_str() {
+        "answer" => {
+            "에이전트의 질문에 고른 답을 보냅니다. 세션 권한에 따라 파일을 편집하거나 도구를 실행할 수 있습니다."
+        }
+        "resend" => {
+            "전달되지 않은 지시를 메시지로 다시 보냅니다. 세션 권한에 따라 파일을 편집하거나 도구를 실행할 수 있습니다."
+        }
+        _ => return None,
+    };
+    if fields.next().is_some() || !said.is_object() {
+        return None;
+    }
+    review(name, label, path, said)
+}
+
+fn classify(
+    method: &str,
+    path: &str,
+    query: &str,
+    body: &Value,
+    said: &Value,
+    name: &str,
+) -> Option<Access> {
     if query.len() > 4096 || path.len() > 192 {
         return None;
     }
@@ -100,7 +158,7 @@ fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> 
             ),
             "diff" => (
                 "파일의 변경 전후 내용을 원격 기기로 보냅니다.",
-                &["path", "worktree"],
+                &["path", "worktree", "runId"],
             ),
             "symbols" => (
                 "소스 코드를 검색해 일치하는 줄을 원격 기기로 보냅니다.",
@@ -120,6 +178,9 @@ fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> 
     // Explicit field lists prevent a client from smuggling another operation
     // (including tool selection or a privilege grant) into an approved action.
     let (label, keys): (&str, &[&str]) = match action {
+        "message" | "messages" if body.get("text").is_none() => {
+            return click(name, path, body, said);
+        }
         "message" | "messages" => {
             if body["text"].as_str()?.trim().is_empty()
                 || body.get("computerUse").is_some_and(|v| v != false)
@@ -156,6 +217,7 @@ fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> 
             "기존 메시지를 다시 실행합니다. 프로젝트가 변경될 수 있습니다.",
             &["messageId"],
         ),
+        "run-action" => run_action(body)?,
         "terminal" => {
             if body["confirmed"] != true
                 || crate::terminal::denied_command(body["command"].as_str()?)
@@ -176,8 +238,8 @@ fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> 
             &["title", "body"],
         ),
         "restore-file" if crate::source::allowed(body["path"].as_str()?) => (
-            "파일을 Git HEAD 상태로 되돌립니다. 이 파일의 커밋하지 않은 변경 사항이 사라집니다.",
-            &["path", "worktree"],
+            "파일 하나를 에이전트가 바꾸기 전 내용으로 되돌립니다. 지금 내용은 이 Mac에 따로 보관합니다.",
+            &["path", "worktree", "runId"],
         ),
         "worktree-merge" => (
             "작업 사본의 변경 사항을 현재 프로젝트에 병합합니다.",
@@ -207,9 +269,10 @@ pub(super) async fn authorize(
     path: &str,
     query: &str,
     body: &Value,
+    said: &Value,
     name: &str,
 ) -> bool {
-    match classify(method, path, query, body, name) {
+    match classify(method, path, query, body, said, name) {
         Some(Access::Session) => true,
         Some(Access::Once(prompt)) => confirm(&prompt).await,
         None => false,
@@ -283,17 +346,16 @@ mod tests {
     use serde_json::json;
 
     fn get(path: &str, query: &str) -> Option<Access> {
-        classify("GET", path, query, &Value::Null, "Phone")
+        classify("GET", path, query, &Value::Null, &Value::Null, "Phone")
     }
 
     fn post(action: &str, body: Value) -> Option<Access> {
-        classify(
-            "POST",
-            &format!("/api/rooms/r/{action}"),
-            "",
-            &body,
-            "Phone",
-        )
+        say(action, body, &Value::Null)
+    }
+
+    fn say(action: &str, body: Value, said: &Value) -> Option<Access> {
+        let path = format!("/api/rooms/r/{action}");
+        classify("POST", &path, "", &body, said, "Phone")
     }
 
     #[test]
@@ -314,6 +376,11 @@ mod tests {
             "/api/remote/enable",
             "/api/storage/export",
             "/api/storage/backups/private",
+            "/api/storage/sessions",
+            "/api/storage/sessions/restore",
+            "/api/storage/copies/remove",
+            "/api/projects/list",
+            "/api/projects/relocate",
             "/api/accounts",
             "/api/local-auth/status",
             "/api/preferences/notify",
@@ -334,7 +401,7 @@ mod tests {
         ] {
             assert_eq!(get(path, ""), None, "{path}");
             assert_eq!(
-                classify("POST", path, "", &json!({}), "Phone"),
+                classify("POST", path, "", &json!({}), &Value::Null, "Phone"),
                 None,
                 "{path}"
             );
@@ -346,18 +413,26 @@ mod tests {
             "delete",
             "automations",
             "project-mcp",
+            "project-cli",
             "worktree-remove",
+            "worktree-keep",
+            "worktree-discard",
+            "worktree-remerge",
+            "rollback",
+            "seen",
+            "ack-failure",
         ] {
             assert_eq!(post(action, json!({"confirmed":true})), None);
         }
-        assert_eq!(
-            classify("POST", "/api/rooms", "", &json!({}), "Phone"),
-            None
-        );
-        assert_eq!(
-            classify("PUT", "/api/rooms/r", "", &Value::Null, "Phone"),
-            None
-        );
+        for (method, path, body) in [
+            ("POST", "/api/rooms", json!({})),
+            ("PUT", "/api/rooms/r", Value::Null),
+        ] {
+            assert_eq!(
+                classify(method, path, "", &body, &Value::Null, "Phone"),
+                None
+            );
+        }
         assert_eq!(get("/api/rooms/r", "qa=read"), None);
     }
 
@@ -381,6 +456,8 @@ mod tests {
             panic!()
         };
         assert!(prompt.contains("src/main.rs") && prompt.contains("21") && prompt.contains(file));
+        let diff = get("/api/rooms/r/diff", "path=src%2Fmain.rs&runId=run-1");
+        assert!(matches!(diff, Some(Access::Once(prompt)) if prompt.contains("run-1")));
         for query in [
             "path=.env",
             "path=..%2Fhidden",
@@ -400,7 +477,10 @@ mod tests {
                 json!({"text":"hello \"quoted\"\nsecond line","mode":"work","computerUse":false}),
             ),
             ("git-commit", json!({"message":"test"})),
-            ("restore-file", json!({"path":"src/main.rs"})),
+            (
+                "restore-file",
+                json!({"path":"src/main.rs","runId":"run-1"}),
+            ),
             ("memory", json!({"content":"memo"})),
         ] {
             let Some(Access::Once(prompt)) = post(action, body.clone()) else {
@@ -412,6 +492,113 @@ mod tests {
                     && prompt.contains(action)
             );
         }
+    }
+
+    #[test]
+    fn a_device_can_only_ask_for_the_listed_run_actions_by_their_exact_names() {
+        let act = |action: Value| post("run-action", json!({"runId":"run","action":action}));
+        for (action, effect) in [
+            ("resume", "이어서 진행"),
+            ("retry_review", "고치지 않고 다시 검토"),
+            ("fix_findings", "고치고"),
+            ("switch_agent", "다른 에이전트"),
+            ("accept", "완료로 처리"),
+        ] {
+            let Some(Access::Once(prompt)) = act(json!(action)) else {
+                panic!("{action}")
+            };
+            assert!(
+                prompt.contains(effect) && prompt.contains(action),
+                "{prompt}"
+            );
+            for other in [
+                format!(" {action}"),
+                format!("{action} "),
+                format!("{action}\n"),
+                format!("\u{a0}{action}"),
+                action.to_uppercase(),
+                format!("{action}_"),
+            ] {
+                assert_eq!(act(json!(other)), None, "{other:?}");
+            }
+            for wrong in [
+                json!([action]),
+                json!({"name":action}),
+                json!(true),
+                json!(1),
+            ] {
+                assert_eq!(act(wrong), None);
+            }
+        }
+        for action in [
+            "allow_tests_retry",
+            "allow_tests_retry ",
+            "undo",
+            "commit",
+            "later",
+            "",
+        ] {
+            assert_eq!(act(json!(action)), None, "{action:?}");
+        }
+        assert_eq!(post("run-action", json!({"runId":"run"})), None);
+    }
+
+    #[test]
+    fn a_run_action_from_a_device_carries_nothing_else() {
+        let with = |action: &str, key: &str, value: Value| {
+            let mut body = json!({"runId":"run","action":action});
+            body[key] = value;
+            post("run-action", body)
+        };
+        assert!(with("switch_agent", "agent", json!("codex")).is_some());
+        assert_eq!(with("switch_agent", "agent", json!(["codex"])), None);
+        assert_eq!(with("switch_agent", "agent", json!(true)), None);
+        assert_eq!(with("resume", "agent", json!("codex")), None);
+        assert_eq!(with("resume", "fullAccess", json!(true)), None);
+        assert_eq!(with("resume", "fullAccess", json!("true")), None);
+        assert_eq!(with("resume", "runId", json!(true)), None);
+    }
+
+    #[test]
+    fn a_click_on_a_device_is_shown_in_the_words_of_this_mac() {
+        let pick = json!({"answer":{"messageId":"m","choices":[{"question":0,"option":1}]}});
+        let said = json!({"answer":[{"질문":"어디부터 고칠까요?","답":"결제"}]});
+        let Some(Access::Once(prompt)) = say("message", pick.clone(), &said) else {
+            panic!()
+        };
+        for shown in ["고른 답", "어디부터 고칠까요?", "결제"] {
+            assert!(prompt.contains(shown), "{prompt}");
+        }
+        let again = json!({"resend":{"messageId":"m"}});
+        let note = json!({"text":"환불도 고쳐줘"});
+        let Some(Access::Once(prompt)) = say("message", again.clone(), &note) else {
+            panic!()
+        };
+        for shown in ["다시 보냅니다", "환불도 고쳐줘"] {
+            assert!(prompt.contains(shown), "{prompt}");
+        }
+
+        // Nothing that this Mac cannot put into words, and nothing besides.
+        assert_eq!(say("message", pick.clone(), &Value::Null), None);
+        for (key, value) in [
+            ("text", json!("확인")),
+            ("mode", json!("work")),
+            ("resend", again["resend"].clone()),
+        ] {
+            let mut more = pick.clone();
+            more[key] = value;
+            assert_eq!(say("message", more, &said), None, "{key}");
+        }
+        for wrong in [
+            json!({"Answer":pick["answer"]}),
+            json!({"answer ":pick["answer"]}),
+            json!({"answers":pick["answer"]}),
+            json!({"mode":"auto"}),
+            json!({}),
+        ] {
+            assert_eq!(say("message", wrong.clone(), &said), None, "{wrong}");
+        }
+        assert_eq!(say("steer", pick, &said), None);
     }
 
     #[test]
@@ -431,15 +618,13 @@ mod tests {
             post("terminal", json!({"command":"pwd\nls","confirmed":true})),
             None
         );
-        let body = json!({"text":"ok"});
-        assert_eq!(
-            classify("POST", "/api/rooms/r/message", "", &body, "name\nforged"),
-            None
-        );
-        assert_eq!(
-            classify("POST", "/api/rooms/r/message", "x=1", &body, "Phone"),
-            None
-        );
+        let ask = |query: &str, name: &str| {
+            let (path, body) = ("/api/rooms/r/message", json!({"text":"ok"}));
+            classify("POST", path, query, &body, &Value::Null, name)
+        };
+        assert!(ask("", "Phone").is_some());
+        assert_eq!(ask("", "name\nforged"), None);
+        assert_eq!(ask("x=1", "Phone"), None);
     }
 
     #[tokio::test]
@@ -456,6 +641,7 @@ mod tests {
                 "/api/rooms/r/message",
                 "",
                 &json!({"text":"hello"}),
+                &Value::Null,
                 "Phone"
             )
             .await

@@ -120,7 +120,7 @@ impl Server {
                 "quorum" | "quorum_browser" | "quorum_local" | "cua_repl" | "blender" | "unity"
             )
         {
-            return Err("CUSTOM_INPUT");
+            return Err("CUSTOM_NAME");
         }
         if let Some(url) = &self.url {
             if !self.program.is_empty() || !self.args.is_empty() || !http::valid(url) {
@@ -131,11 +131,14 @@ impl Server {
         if self.program.len() > 4096
             || !Path::new(&self.program).is_absolute()
             || !safe_arg(&self.program)
-            || self.args.len() > 40
+        {
+            return Err("CUSTOM_PROGRAM");
+        }
+        if self.args.len() > 40
             || self.args.iter().any(|a| a.len() > 1024 || !safe_arg(a))
             || self.args.iter().map(String::len).sum::<usize>() > 8192
         {
-            return Err("CUSTOM_INPUT");
+            return Err("CUSTOM_ARGUMENTS");
         }
         Ok(())
     }
@@ -148,18 +151,18 @@ impl Server {
         }
         let path = Path::new(&self.program);
         if !tools::executable(path) {
-            return Err("CUSTOM_INPUT");
+            return Err("CUSTOM_PROGRAM");
         }
-        let target = path.canonicalize().map_err(|_| "CUSTOM_INPUT")?;
+        let target = path.canonicalize().map_err(|_| "CUSTOM_PROGRAM")?;
         let exe = target
             .file_name()
             .and_then(|s| s.to_str())
-            .ok_or("CUSTOM_INPUT")?;
+            .ok_or("CUSTOM_PROGRAM")?;
         if matches!(
             exe,
             "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "env" | "osascript" | "sudo" | "su"
         ) {
-            return Err("CUSTOM_INPUT");
+            return Err("CUSTOM_PROGRAM");
         }
         if (matches!(exe, "node" | "nodejs" | "ruby" | "perl") || exe.starts_with("python"))
             && !self
@@ -167,7 +170,7 @@ impl Server {
                 .first()
                 .is_some_and(|s| Path::new(s).is_absolute() && Path::new(s).is_file())
         {
-            return Err("CUSTOM_INPUT");
+            return Err("CUSTOM_PROGRAM");
         }
         let mut hash = Sha256::new();
         for file in
@@ -588,21 +591,21 @@ mod tests {
     #[test]
     fn validates_inputs_before_registering_commands() {
         let (_home, dir, spec) = fixture();
-        for (key, value) in [
-            ("name", json!("blender")),
-            ("name", json!("cua_repl")),
-            ("name", json!("a.b")),
-            ("program", json!("relative")),
-            ("args", json!(["--token", "private"])),
-            ("args", json!(["bad\nargument"])),
-            ("env", json!({"SECRET":"hidden"})),
-            ("program", json!("/bin/sh")),
-            ("args", json!(["${API_KEY}"])),
-            ("args", json!(["--api-key=secret"])),
+        for (key, value, code) in [
+            ("name", json!("blender"), "CUSTOM_NAME"),
+            ("name", json!("cua_repl"), "CUSTOM_NAME"),
+            ("name", json!("a.b"), "CUSTOM_NAME"),
+            ("program", json!("relative"), "CUSTOM_PROGRAM"),
+            ("program", json!("/bin/sh"), "CUSTOM_PROGRAM"),
+            ("args", json!(["--token", "private"]), "CUSTOM_ARGUMENTS"),
+            ("args", json!(["bad\nargument"]), "CUSTOM_ARGUMENTS"),
+            ("args", json!(["${API_KEY}"]), "CUSTOM_ARGUMENTS"),
+            ("args", json!(["--api-key=secret"]), "CUSTOM_ARGUMENTS"),
+            ("env", json!({"SECRET":"hidden"}), "CUSTOM_INPUT"),
         ] {
             let mut bad = spec.clone();
             bad[key] = value;
-            assert_eq!(change(&dir, &bad), Err("CUSTOM_INPUT"));
+            assert_eq!(change(&dir, &bad), Err(code));
         }
         let mut draft = spec;
         draft["confirmed"] = json!(false);

@@ -29,7 +29,8 @@ async function workspace(t, readOnly, canReactivate = false, canAutoEdit = false
   const form = node('form');
   const mode = node('select');
   for (const value of ['auto', 'discuss', 'work', 'team']) mode.append({ value });
-  form.elements = { name: node('input'), schedule: node('select'), prompt: node('textarea'), mode };
+  const time = Object.assign(node('input'), { closest: () => node('label') });
+  form.elements = { name: node('input'), schedule: node('select'), time, prompt: node('textarea'), mode };
   form.querySelector = () => submit;
   form.reset = () => {};
   const list = node('ul');

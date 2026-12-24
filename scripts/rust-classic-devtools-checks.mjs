@@ -136,7 +136,10 @@ test('classic Git panel status, literal diff, restore, selected commit and offli
   assert.deepEqual(state.unstaged,['src/one file.js']);
   assert.deepEqual(state.untracked,['new.txt']);
   assert.match(state.draft.message,/^Update /u);
-  assert.ok(!JSON.stringify(state).includes('.env'));
+  // A secret is named, so that nobody has to guess what stayed out.
+  assert.deepEqual(state.leftOut.map(f=>[f.path,f.reason,f.hidden]),[['.env','secret',true]]);
+  assert.deepEqual(state.groups,[{reason:'secret',label:'비밀 파일',count:1}]);
+  assert.ok(!JSON.stringify(state).includes('must not be committed'));
   const diff=await classic(path+'diff?path=src%2Fone%20file.js');
   assert.equal(diff.kind,'diff');
   assert.ok(diff.content.includes('+// changed'));
@@ -144,9 +147,17 @@ test('classic Git panel status, literal diff, restore, selected commit and offli
   assert.equal((await classic(path+'diff?path=.env')).kind,'denied');
   assert.equal((await classic(path+'diff?path=src')).kind,'unavailable');
   await classic(path+'diff?path=other.txt&worktree='+encodeURIComponent(projects[1].root),{status:409});
-  await classic(path+'restore-file',{body:{path:'src'},status:403});
-  await classic(path+'restore-file',{body:{path:'src/one file.js'}});
-  assert.match(readFileSync(join(root,'src','one file.js'),'utf8'),/^\/\/ before/u);
+  // No run changed this file. Going back to the commit would lose the edit.
+  const unknown=await classic(path+'restore-file',{body:{path:'src/one file.js'},status:409});
+  assert.equal(unknown.code,'UNDO_NO_RECORD');
+  assert.ok(unknown.error.includes('src/one file.js'));
+  assert.equal(readFileSync(join(root,'src','one file.js'),'utf8'),'// changed\n');
+  await classic(path+'restore-file',{body:{path:'.env'},status:403});
+  const secret=await classic(path+'git-commit',{body:{message:'Secret',files:['new.txt','.env']},status:409});
+  assert.equal(secret.code,'COMMIT_SECRET');
+  assert.deepEqual(secret.paths.map(f=>f.path),['.env']);
+  assert.ok(secret.error.endsWith('.env'));
+  git('restore','src/one file.js');
   const commit=await classic(path+'git-commit',{body:{message:'Add fixture file',files:['new.txt']}});
   assert.equal(commit.committed,true);
   assert.equal(commit.sha,git('rev-parse','--short','HEAD'));
@@ -156,6 +167,8 @@ test('classic Git panel status, literal diff, restore, selected commit and offli
   assert.equal(commit.room.id,path.split('/')[1]);
   const all=await classic(path+'git-commit',{body:{message:'Update fixture text'}});
   assert.deepEqual(all.filesCommitted,['other.txt']);
+  assert.deepEqual(all.leftOut.map(f=>f.path),['.env']);
+  assert.ok(all.room.messages.at(-1).text.includes('.env'));
   assert.equal(git('ls-files','.env'),'');
   git('remote','add','origin','https://github.com/fixture/isolated.git');
   writeFileSync(join(home,'gh'),[
@@ -280,7 +293,9 @@ test('the shared browser API confirms the exact command and supplies the native 
   assert.equal(readFileSync(join(root,'marker'),'utf8'),'approved');
 });
 
-function checkpointFixture(t) {
+// A run that changed other.txt and the source file. `unsaved` holds what the
+// user had in a file before it, `touched` whether a tool of the agent wrote it.
+function checkpointFixture(t,{unsaved={},touched={}}={}) {
   const f=repository(t);
   const {dir,root,git}=f;
   const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -290,6 +305,7 @@ function checkpointFixture(t) {
   const files=['other.txt','src/one file.js'];
   const rows=files.map(path=>{
     const name=join(root,path);
+    if(path in unsaved)writeFileSync(name,unsaved[path]);
     const mode=statSync(name).mode & 0o777;
     const before={mode,data:readFileSync(name).toString('base64')};
     writeFileSync(name,'changed\n');
@@ -297,7 +313,7 @@ function checkpointFixture(t) {
   });
   const undo=JSON.stringify({key,rows});
   writeFileSync(join(store,'undo-'+id+'.json'),undo,{mode:0o600});
-  const checkpoint={id,hash:hash(undo),index:0,batch,skipped:0,changes:files.map(path=>({path,kind:'modify',undone:false}))};
+  const checkpoint={id,hash:hash(undo),index:0,batch,skipped:0,changes:files.map(path=>({path,kind:'modify',undone:false,touched:touched[path]}))};
   const data={version:1,nativeProject:root,rooms:[{
     id:'local',name:'Local',workspace:root,messages:[],tasks:[{id:taskId,messages:[],title:'Work',agent:'codex',status:'stopped'}],
     nativeRun:{classic:true,id:runId,batch,mode:'work',status:'stopped',error:'INTERRUPTED',
@@ -337,37 +353,113 @@ test('checkpoint rollback compensates previous files on conflict and only restor
 test('a disconnected client cannot release the checkout gate mid-rollback',async t=>{
   const {home,root,git,start,runId,token}=checkpointFixture(t);
   const wrapper=join(home,'git');
-  // Pause the second file's Git identity check after the first was restored.
-  const script=readFileSync(wrapper,'utf8').replace('exec "',[
-    'read -r current < other.txt',
-    'if [ "$current" = base ]; then',
-    '  touchfile="${0%/*}/second-file"',
-    '  printf ready > "$touchfile"',
-    '  for i in 1 2 3 4 5 6 7 8 9 10; do',
+  const {classic,address}=await start();
+  // Hold the last Git check, made after the request left its connection.
+  writeFileSync(wrapper,readFileSync(wrapper,'utf8').replace('exec "',[
+    'if [ ! -f "${0%/*}/release" ]; then',
+    '  printf ready > "${0%/*}/paused"',
+    '  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do',
     '    [ -f "${0%/*}/release" ] && break',
     '    /bin/sleep 0.1',
     '  done',
     'fi',
     'exec "',
-  ].join('\n'));
-  writeFileSync(wrapper,script);
-  const {classic,address}=await start();
+  ].join('\n')));
   const controller=new AbortController();
   const response=fetch(new URL('/api/rooms/local/rollback',address),{
     method:'POST',body:JSON.stringify({runId}),signal:controller.signal,
     headers:{'x-quorum-classic':'1','x-quorum-auth':token,'content-type':'application/json'},
   });
-  for(let i=0;i<200 && !existsSync(join(home,'second-file'));i++)await wait(10);
-  assert.ok(existsSync(join(home,'second-file')));
-  assert.equal(readFileSync(join(root,'other.txt'),'utf8'),'base\n');
+  for(let i=0;i<1000 && !existsSync(join(home,'paused'));i++)await wait(10);
+  assert.ok(existsSync(join(home,'paused')));
   controller.abort();
   await assert.rejects(response,{name:'AbortError'});
   const busy=await classic('rooms/local/git-commit',{body:{message:'Busy'},status:409});
   assert.equal(busy.code,'BUSY');
   writeFileSync(join(home,'release'),'ok');
-  for(let i=0;i<200 && (await classic('rooms/local')).run.checkpoint;i++)await wait(10);
+  for(let i=0;i<1000 && (await classic('rooms/local')).run.checkpoint;i++)await wait(10);
   assert.equal((await classic('rooms/local')).run.checkpoint,undefined);
   assert.equal(git('status','--porcelain'),'');
+});
+
+test('one file goes back to the moment before the run and the diff beside it shows exactly that',async t=>{
+  const {root,start,runId,dir}=checkpointFixture(t,{unsaved:{'other.txt':'my unsaved work\n'}});
+  const {classic}=await start();
+  const path='rooms/local/';
+  const diff=await classic(path+'diff?path=other.txt&runId='+runId);
+  assert.equal(diff.kind,'diff');
+  assert.ok(diff.content.includes('-my unsaved work\n+changed\n'));
+  assert.equal(diff.changedSince,false);
+  writeFileSync(join(root,'other.txt'),'later edit\n');
+  const refused=await classic(path+'restore-file',{body:{path:'other.txt'},status:409});
+  assert.equal(refused.code,'UNDO_CONFLICT');
+  assert.ok(refused.error.includes('other.txt'));
+  assert.equal(readFileSync(join(root,'other.txt'),'utf8'),'later edit\n');
+  writeFileSync(join(root,'other.txt'),'changed\n');
+  const restored=await classic(path+'restore-file',{body:{path:'other.txt'}});
+  assert.equal(restored.restored,true);
+  assert.equal(readFileSync(join(root,'other.txt'),'utf8'),'my unsaved work\n');
+  // The other file stays as the run left it, and so does the outcome.
+  assert.equal(readFileSync(join(root,'src','one file.js'),'utf8'),'changed\n');
+  assert.equal(restored.room.run.error,'INTERRUPTED');
+  assert.deepEqual(restored.remaining,['src/one file.js']);
+  const store=join(dir,'projects',createHash('sha256').update(root).digest('hex'));
+  assert.equal(readFileSync(join(store,restored.recoveryCopy,'other.txt'),'utf8'),'changed\n');
+});
+
+test('an undo lists its files first, leaves what no tool touched and can be taken back',async t=>{
+  const {root,start,runId,batch,files}=checkpointFixture(t,{
+    unsaved:{'other.txt':'before\n'},touched:{'src/one file.js':true,'other.txt':false},
+  });
+  const {classic}=await start();
+  const path='rooms/local/';
+  const [mine,theirs]=files;
+  const list=await classic(path+'rollback?runId='+runId);
+  assert.deepEqual(list.files.map(f=>[f.path,f.touched,f.maybeMine,f.changedSince,f.undone]),[
+    [mine,false,true,false,false],[theirs,true,false,false,false],
+  ]);
+  assert.deepEqual([list.files[1].added,list.files[1].removed],[1,2]);
+  assert.deepEqual([list.partial,list.moved],[false,false]);
+  const unknown=await classic(path+'rollback',{body:{runId,files:['nowhere.js']},status:409});
+  assert.equal(unknown.code,'UNDO_NO_RECORD');
+  await classic(path+'rollback',{body:{runId,files:[]},status:400});
+  const undone=await classic(path+'rollback',{body:{runId}});
+  assert.deepEqual([undone.files,undone.remaining,undone.checkpointId],[[theirs],[mine],batch]);
+  assert.match(undone.room.messages.at(-1).text,/파일 1개를 .*그대로 두었습니다/u);
+  assert.equal(readFileSync(join(root,mine),'utf8'),'changed\n');
+  assert.match(readFileSync(join(root,theirs),'utf8'),/^\/\/ before/u);
+  assert.equal(undone.room.run.error,'RESTORED');
+  // The same button on a second screen says what happened, not that something is busy.
+  const twice=await classic(path+'rollback',{body:{runId,files:[theirs]},status:409});
+  assert.deepEqual([twice.code,twice.paths],['STALE_RUN',[{path:theirs}]]);
+  assert.match(twice.error,/^이미 되돌린 파일입니다\..*one file\.js$/u);
+  // What is left may be the user's work and needs an explicit choice.
+  const choose=await classic(path+'rollback',{body:{runId},status:409});
+  assert.equal(choose.code,'UNDO_CHOOSE');
+  assert.deepEqual(choose.paths,[{path:mine}]);
+  const redone=await classic(path+'rollback',{body:{runId,redo:true}});
+  assert.deepEqual([redone.redone,redone.files],[true,[theirs]]);
+  assert.equal(readFileSync(join(root,theirs),'utf8'),'changed\n');
+  assert.equal(redone.room.run.error,'INTERRUPTED');
+  const again=await classic(path+'rollback',{body:{runId,redo:true},status:409});
+  assert.match(again.error,/^이미 이 실행의 결과가 들어 있는 파일입니다\./u);
+  await classic(path+'rollback',{body:{runId,files:[mine]}});
+  assert.equal(readFileSync(join(root,mine),'utf8'),'before\n');
+});
+
+test('staging or a later commit never hides which files a run can give back',async t=>{
+  const {root,git,start,runId,files}=checkpointFixture(t);
+  git('add','--',...files);
+  git('commit','-qm','Later commit of the user');
+  const head=git('rev-parse','HEAD');
+  const {classic}=await start();
+  const list=await classic('rooms/local/rollback?runId='+runId);
+  assert.equal(list.moved,true);
+  assert.equal(list.files.length,2);
+  // The files the user names go back. The commit stays as it is.
+  await classic('rooms/local/rollback',{body:{runId,files}});
+  assert.equal(git('rev-parse','HEAD'),head);
+  assert.equal(readFileSync(join(root,'other.txt'),'utf8'),'base\n');
 });
 
 test('native code panel opens deep folders and larger files while preserving ignore and link boundaries', async t=>{
@@ -603,6 +695,10 @@ async function receiptProvider({command='shasum -a 256 artifacts/receipt.json',c
   } finally { relay.stdin.end(); }
 }
 
+// The work itself is done. Only the review of it did not pass.
+const unproven = run => assert.deepEqual([run.status,run.error,run.outcome.state,run.outcome.code],
+  ['done',undefined,'unverified','REVIEW_BLOCKED']);
+
 const receipt = '{"reference":"PRIVATE_RECEIPT_MARKER"}\n';
 const changedReceipt = receipt.replace('PRIVATE','CHANGED');
 const receiptTask = {mode:'work',text:'@클로 other.txt에 결제 완료를 기록하고 영수증 해시를 확인해 줘.'};
@@ -644,7 +740,7 @@ test('classic /work retries only read-only review and hashes ignored evidence wi
   const repo = repository(t);
   const {run,provideReceipt,reviews} = await receiptReview(repo);
   const held = await run('message', receiptTask);
-  assert.equal(held.run.error, 'REVIEW_BLOCKED');
+  unproven(held.run);
   assert.equal(held.tasks[0].status, 'done');
   const failure = held.messages.findLast(m => m.runId === held.run.id && m.failure?.retryable && !m.taskId);
   assert.ok(failure);
@@ -695,7 +791,7 @@ test('classic /work checks an unlabelled file observation again before PASS', as
   assert.equal(result.ok,true);
   assert.equal(result.verification,undefined);
   assert.equal(result._testExecution,undefined);
-  assert.equal(room.run.error,'REVIEW_BLOCKED');
+  unproven(room.run);
 });
 
 for (const [description, {externalLink,command='shasum -a 256 artifacts/receipt.json',blocked=false,...options}] of [
@@ -737,8 +833,8 @@ for (const [description, {externalLink,command='shasum -a 256 artifacts/receipt.
       assert.equal(readFileSync(join(repo.root,'artifacts','receipt.json'),'utf8'),changedReceipt);
     }
     const rejected = options.change || blocked;
-    if (rejected) assert.equal(room.run.error,'REVIEW_BLOCKED');
-    assert.equal(room.run.status,rejected ? 'error' : 'done',room.run.error);
+    if (rejected) unproven(room.run);
+    else assert.equal(room.run.outcome.state,'done',room.run.error);
     assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),!rejected);
     assert.deepEqual(room.tasks.map(t => [t.status,t.attempts]),[['done',1]]);
     assert.equal(readFileSync(join(repo.root,'other.txt'),'utf8'),'base\npaid\n');
@@ -777,7 +873,14 @@ for (const [description, command, denied] of [
         assert.equal(result.verification.reason,'CHECK_FAILED');
       }
     }
-    assert.deepEqual([room.run.status,room.run.error],['error','REVIEW_BLOCKED']);
+    if (denied) unproven(room.run);
+    else {
+      // The host saw the command fail, whatever the reviewer says about it.
+      const {state,cause,code,open} = room.run.outcome;
+      assert.deepEqual([room.run.status,state,cause,code],['blocked','needs_fix','check_failed','REVIEW_BLOCKED']);
+      assert.deepEqual(open.map(item => [item.id,item.command]),[['execute',command]]);
+      assert.equal(room.run.outcome.actions[0].id,'fix_findings');
+    }
     assert.ok(!room.messages.some(m => m.runId === room.run.id && m.reviewPassed));
     assert.deepEqual(room.tasks.map(t => [t.status,t.attempts]),[['done',1]]);
     assert.equal(readFileSync(join(repo.root,'other.txt'),'utf8'),'base\npaid\n');
@@ -803,7 +906,7 @@ test('classic /work keeps the tracked external link guard for a passing test sui
   assert.deepEqual([result.command,result.ok,result.exitCode,result.verification?.passed],[command,true,0,1]);
   assert.equal(result.verification.complete,false);
   assert.equal(result.verification.reason,'SOURCE_NOT_STABLE');
-  assert.equal(room.run.error,'REVIEW_BLOCKED');
+  unproven(room.run);
   assert.ok(!room.messages.some(m => m.runId === room.run.id && m.reviewPassed));
 });
 

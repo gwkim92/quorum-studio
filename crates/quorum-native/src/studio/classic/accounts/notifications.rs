@@ -48,6 +48,8 @@ enum Kind {
     Partial,
     Question,
     Approval,
+    Silent,
+    Plan,
 }
 
 fn finished(room: &Value) -> Option<Kind> {
@@ -59,7 +61,10 @@ fn finished(room: &Value) -> Option<Kind> {
     {
         return None;
     }
+    let plan = &room["plan"];
     let kind = match run["status"].as_str()? {
+        _ if super::super::workflow::needs_review(room) => Kind::Partial,
+        "done" if plan["status"] == "pending" && plan["id"] == run["planId"] => Kind::Plan,
         "done" => Kind::Done,
         _ if super::super::workflow::blocked(run) => Kind::Blocked,
         "failed" | "error" => Kind::Error,
@@ -85,6 +90,26 @@ fn content(kind: Kind, lang: &str) -> (&'static str, &'static str, &'static str)
             "세션에서 도구 실행 요청을 확인하세요.",
             "Ping",
         ),
+        (Kind::Silent, "en") => (
+            "No response",
+            "An agent has not responded for over 4 minutes. Open the session to wait or stop.",
+            "Ping",
+        ),
+        (Kind::Silent, _) => (
+            "응답 없음",
+            "에이전트가 4분 넘게 응답하지 않습니다. 계속 기다릴지 중단할지 세션에서 정하세요.",
+            "Ping",
+        ),
+        (Kind::Plan, "en") => (
+            "Plan ready",
+            "Review the plan in the session and approve it.",
+            "Glass",
+        ),
+        (Kind::Plan, _) => (
+            "계획 승인 대기",
+            "세션에서 계획을 확인하고 승인하세요.",
+            "Glass",
+        ),
         (Kind::Done, "en") => ("Task complete", "The requested work is complete.", "Glass"),
         (Kind::Question, "en") => (
             "Reply needed",
@@ -98,7 +123,7 @@ fn content(kind: Kind, lang: &str) -> (&'static str, &'static str, &'static str)
         ),
         (Kind::Blocked, _) => (
             "작업 보류",
-            "세션에서 작업을 재개하는 데 필요한 조건을 확인하세요.",
+            "이어서 진행하려면 무엇이 필요한지 세션에서 확인하세요.",
             "Ping",
         ),
         (Kind::Error, "en") => (
@@ -162,15 +187,24 @@ pub(crate) fn notify_finished(room: &Value) {
     }
 }
 
-pub(crate) fn notify_approval(room: &Value) {
+fn running_here(room: &Value) -> bool {
     let n = &room["nativeRun"];
-    if room["demo"] != true
+    room["demo"] != true
         && n["classic"] == true
         && n["remote"] != true
         && n["demo"] != true
         && n["status"] == "running"
-    {
+}
+
+pub(crate) fn notify_approval(room: &Value) {
+    if running_here(room) {
         notify(room, Kind::Approval);
+    }
+}
+
+pub(crate) fn notify_silence(room: &Value) {
+    if running_here(room) {
+        notify(room, Kind::Silent);
     }
 }
 
@@ -245,6 +279,25 @@ mod tests {
         assert_eq!(locale(&p), Some("ko"));
         assert_eq!(content(Kind::Error, "ko").2, "Basso");
         assert_eq!(content(Kind::Question, "en").0, "Reply needed");
+        for lang in ["ko", "en"] {
+            assert!(content(Kind::Silent, lang).1.contains('4'), "{lang}");
+        }
+    }
+
+    #[test]
+    fn a_request_or_a_silence_is_reported_only_for_a_run_of_this_mac() {
+        let room = json!({"nativeRun":{"classic":true,"status":"running"}});
+        assert!(running_here(&room));
+        for (key, value) in [
+            ("remote", json!(true)),
+            ("demo", json!(true)),
+            ("classic", json!(false)),
+            ("status", json!("stopped")),
+        ] {
+            let mut other = room.clone();
+            other["nativeRun"][key] = value;
+            assert!(!running_here(&other), "{key}");
+        }
     }
 
     #[test]
@@ -273,6 +326,30 @@ mod tests {
         assert_eq!(subtitle("  예시\n room\0 "), "예시 room");
         assert_eq!(subtitle(&"가".repeat(100)).chars().count(), 80);
         assert!(!SCRIPT.contains("예시"));
+    }
+
+    #[test]
+    fn finished_work_without_a_passed_review_asks_for_a_look_instead_of_reporting_a_failure() {
+        let room = json!({"id":"r","nativeRun":{"id":"run","classic":true,"write":true,"status":"failed",
+            "error":"REVIEW_BLOCKED","steps":[
+                {"stepId":"edit","role":"work","write":true,"status":"done"},
+                {"stepId":"review","role":"review","status":"failed","error":"REVIEW_BLOCKED"}]}});
+        assert_eq!(finished(&room), Some(Kind::Partial));
+    }
+
+    #[test]
+    fn a_result_that_waits_for_the_user_is_not_reported_as_complete() {
+        let mut room = json!({"id":"r","nativeRun":{"id":"run","classic":true,"write":true,"status":"done",
+            "steps":[{"stepId":"edit","role":"work","write":true,"status":"done"}],
+            "proof":{"status":"unverified"}}});
+        assert_eq!(finished(&room), Some(Kind::Partial));
+        room["nativeRun"] = json!({"id":"run","classic":true,"mode":"plan","status":"done","planId":"plan",
+            "steps":[{"stepId":"plan","role":"plan","status":"done"}]});
+        room["plan"] = json!({"id":"plan","status":"pending"});
+        assert_eq!(finished(&room), Some(Kind::Plan));
+        // Another answer while the plan of an earlier run still waits.
+        room["nativeRun"]["planId"] = Value::Null;
+        assert_eq!(finished(&room), Some(Kind::Done));
     }
 
     #[test]
