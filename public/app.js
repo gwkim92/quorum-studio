@@ -3056,7 +3056,8 @@ function requestScope(request, line) {
   if (request.onceReason === 'cwd-unknown') parts.push(line('실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.'), 'mcp-permission-why'));
   return [...parts, line(request.rememberable === true ? '‘계속 허용’은 똑같은 명령에만 적용됩니다.'
     : request.commandUnknown === true ? '실행할 명령을 확인하지 못해 이번만 허용할 수 있습니다.'
-      : onceHints[request.onceReason] || '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.')];
+      : request.onceReason === 'local-command' && opens?.some(takesInput) ? '이 입력은 이번만 허용할 수 있습니다.'
+        : onceHints[request.onceReason] || '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.')];
 }
 
 // 마지막 선택이 기본 동작입니다. 서버가 도구를 확실히 구분한 요청에만 계속 허용을 보이고, 앱 사용과 이름 없는 도구는 이번만 허용합니다.

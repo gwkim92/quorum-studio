@@ -22,6 +22,18 @@ test('실행 뒤에 다시 바뀐 파일은 고를 수 없고 까닭을 적는�
   assert.match(row.note, /다시 바뀌어/u);
 });
 
+// 여러 번에 걸쳐 바뀐 파일에는 에이전트가 고친 내용과 직접 고친 내용이 섞일 수 있습니다. 짝지은 기기의 요청에는 Mac의 확인 창이 이것을 말하는데, 이 화면은 알리지 않았습니다.
+test('직접 고친 내용까지 되돌아갈 수 있는 파일과, 실행 뒤에 바뀐 커밋을 알린다', () => {
+  const choice = undoChoices({ files: [file('src/cart.js', { mixed: true }), file('src/button.js', { mixed: false }), file('src/late.js', { mixed: true, changedSince: true })], moved: true });
+  const [cart, plain, late] = choice.groups[0].files;
+  assert.deepEqual([cart.note, cart.checked, cart.disabled], ['직접 고친 내용도 함께 되돌아갈 수 있습니다.', true, false]);
+  assert.equal(plain.note, '');
+  assert.match(late.note, /되돌릴 수 없습니다/u, '고를 수 없는 까닭이 먼저다');
+  assert.deepEqual(choice.notes, ['이 실행 뒤에 새 커밋이 생겼거나 브랜치가 바뀌었습니다. 커밋은 그대로 두고 파일만 되돌립니다.']);
+  assert.deepEqual(undoChoices({ files: [file('a.js')], moved: false }).notes, []);
+  assert.deepEqual(undoChoices({ files: [file('a.js')] }).notes, [], '이 값을 보내지 않는 호스트');
+});
+
 test('되돌릴 수 없는 파일과 남는 커밋을 미리 알린다', () => {
   const { notes } = undoChoices({ files: [file('a.js')], unrecorded: [{ path: '.env' }], commits: [{ sha: 'abc1234', subject: '할인' }] });
   assert.equal(notes.length, 2);

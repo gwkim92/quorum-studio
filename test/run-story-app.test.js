@@ -1393,6 +1393,9 @@ test('명령에만 여는 접근은 서버가 따로 보낸 값으로 명령 밖
   const typed = { kind: 'shell', tool: '실행 중인 프로그램에 입력: npm init\ny[Enter]', command: 'y[Enter]', access: [{ kind: 'input', text: 'npm init' }] };
   assert.equal(show(typed).title, '클로가 실행 중인 프로그램에 입력하려고 합니다', '아래 상자의 글을 새로 실행하는 명령으로 읽지 않게');
   assert.equal(show({ ...typed, command: undefined }).title, '클로가 명령 실행을 요청했습니다', '한 글로 적은 요청은 그 글이 말한다');
+  const once = request => /[^.]* 이번만 허용할 수 있습니다\./u.exec(show({ onceReason: 'local-command', ...request }).text)[0];
+  assert.match(once(typed), /이 입력은 이번만/u, '입력을 명령이라고 부르지 않는다');
+  assert.match(once({ kind: 'shell', tool: 'open -a Safari' }), /이 명령은 이번만/u);
   assert.deepEqual(read({ access: [{ kind: 'input', text: 'npm init' }, { kind: 'network', text: '' }] }).box,
     [only, ['DD', '네트워크 사용'], ['DT', '입력을 받는 프로그램'], ['DD', 'npm init']]);
 
