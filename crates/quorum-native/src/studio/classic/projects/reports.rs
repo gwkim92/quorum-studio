@@ -93,9 +93,7 @@ fn search(c: &Call<'_>) -> Result<Value> {
                     let req = run["request"]
                         .as_str()
                         .unwrap_or_else(|| text(&run["text"]));
-                    let paths: Vec<_> = arr(&run["changes"]["files"])
-                        .iter()
-                        .map(|f| text(&f["path"]))
+                    let paths: Vec<_> = super::super::workflow::changed(r, run)
                         .filter(|s| contains(s, &q))
                         .take(5)
                         .map(|s| clip(s, 200))

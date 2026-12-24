@@ -70,6 +70,23 @@ impl Lab {
         entry.app.lock().unwrap().draft_room("r").unwrap()
     }
 
+    /// Another request was answered in the meantime.
+    pub(super) fn go_on(&self) {
+        let entry = self.projects.resolve(None).unwrap();
+        let mut s = entry.app.lock().unwrap();
+        let room = &mut s.data["rooms"][0];
+        super::super::workflow::archive(room).unwrap();
+        room["nativeRun"] = json!({"id":"later","batch":"later","classic":true,"mode":"discuss",
+            "status":"done","steps":[{"role":"work","agent":"codex","status":"done"}]});
+    }
+
+    /// What the page gets.
+    pub(super) fn view(&self) -> Value {
+        let entry = self.projects.resolve(None).unwrap();
+        let s = entry.app.lock().unwrap();
+        super::super::rooms::view(&s, "r").unwrap()
+    }
+
     /// The first step of the run writes these files. The tools of the agent
     /// name some of them.
     pub(super) async fn step(&self, files: &[(&str, &str)], named: &[&str]) {

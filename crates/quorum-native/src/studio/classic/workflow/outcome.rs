@@ -770,6 +770,7 @@ fn proof(n: &Value) -> Option<Verdict> {
 }
 
 /// The files that the user took back from a run and its earlier attempts.
+#[derive(Default)]
 pub(super) struct Undone<'a>(HashSet<&'a str>);
 
 impl Undone<'_> {
@@ -839,6 +840,18 @@ pub(super) fn settle_advice(room: &Value, entry: &mut Value) {
     }
 }
 
+/// The files that an earlier run changed and that are still there.
+pub(in crate::studio::classic) fn changed<'a>(
+    room: &'a Value,
+    entry: &'a Value,
+) -> impl DoubleEndedIterator<Item = &'a str> {
+    let back = undone(room, &entry["lineageId"]);
+    let files = rows(&entry["changes"]["files"]).iter();
+    files
+        .filter(move |f| !back.has(&f["path"]))
+        .filter_map(|f| f["path"].as_str())
+}
+
 /// The same for the result of an earlier run, as it was put away.
 pub(super) fn settle_files(room: &Value, entry: &mut Value) {
     let back = undone(room, &entry["lineageId"]);
@@ -870,10 +883,9 @@ pub(super) fn settle_files(room: &Value, entry: &mut Value) {
 
 // The facts count lines and know committed files. The projected changes leave
 // out what was taken back since, and are all there is for older records.
-fn files(room: &Value, n: &Value, out: &Value) -> Value {
+fn files(n: &Value, back: &Undone, out: &Value) -> Value {
     let facts = &n["facts"];
     let hidden = facts["hidden"].as_u64().unwrap_or_default();
-    let back = undone(room, &n["batch"]);
     let (gone, mut list): (Vec<Value>, Vec<Value>) = rows(&facts["files"])
         .iter()
         .cloned()
@@ -975,7 +987,7 @@ fn commits(n: &Value) -> Vec<Value> {
 
 /// Add the result to a projected run. Missing proof does not undo finished
 /// work, so only that case and an accepted result read as done.
-pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
+pub(super) fn attach(room: &Value, n: &Value, back: &Undone, out: &mut Value) {
     let Some(mut verdict) = verdict(room, n) else {
         return;
     };
@@ -1038,7 +1050,7 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
             .insert(0, format!("{what} 추가 지시 {left}건"));
     }
     verdict.notes.truncate(NOTES);
-    let files = files(room, n, out);
+    let files = files(n, back, out);
     out["outcome"] = json!({
         "version":1, "state":verdict.state, "cause":verdict.cause,
         "code":n["error"].as_str(), "detail":verdict.detail, "open":verdict.open,

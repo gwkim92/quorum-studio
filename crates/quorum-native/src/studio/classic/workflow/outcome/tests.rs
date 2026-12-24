@@ -23,7 +23,12 @@ fn not_run() -> Value {
 fn outcome(room: &Value) -> Value {
     let mut out =
         json!({"status":"error","error":room["nativeRun"]["error"],"failure":{"kind":"approval"}});
-    attach(room, &room["nativeRun"], &mut out);
+    attach(
+        room,
+        &room["nativeRun"],
+        &undone(room, &room["nativeRun"]["batch"]),
+        &mut out,
+    );
     out
 }
 
@@ -535,7 +540,12 @@ fn numbers_cover_all_files_or_are_missing() {
             .map(|path| json!({"path":path,"after":" M"}))
             .collect();
         let mut out = json!({"changes":{"files":listed}});
-        attach(room, &room["nativeRun"], &mut out);
+        attach(
+            room,
+            &room["nativeRun"],
+            &undone(room, &room["nativeRun"]["batch"]),
+            &mut out,
+        );
         let files = &out["outcome"]["files"];
         json!([files["count"], files["added"], files["removed"]])
     };

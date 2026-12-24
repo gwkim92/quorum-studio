@@ -998,6 +998,60 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_file_that_comes_back_later_is_on_its_card_again() {
+        let row = |path: &str, added| json!({"path":path,"status":"M","added":added,"removed":1});
+        // In the project itself, and in a private copy that was merged.
+        for copied in [false, true] {
+            let lab = Lab::new(&[("a.txt", "one\n"), ("b.txt", "one\n")]).await;
+            let mut run = json!({"id":"run","batch":"b","classic":true,"mode":"work","write":true,
+                "status":"done","facts":{"files":[row("a.txt",3),row("b.txt",4)],"count":2,
+                    "added":7,"removed":2},
+                "steps":[{"role":"work","write":true,"status":"done"}]});
+            if copied {
+                let file = |path| json!({"path":path,"before":"","after":" M"});
+                run["isolated"] = json!(true);
+                run["merge"] = json!({"head":"x","changed":true});
+                run["mergedChanges"] = json!({"kind":"git","files":[file("a.txt"),file("b.txt")]});
+            }
+            lab.run(run);
+            let files = ["a.txt", "b.txt"];
+            lab.step(&files.map(|path| (path, "agent\n")), &files).await;
+            let whole = lab.view()["run"].take();
+            assert_eq!(whole["outcome"]["files"]["count"], 2, "{copied}");
+            let undo = json!({"runId":"run","files":["a.txt"]});
+            lab.post("rollback", undo).await.unwrap();
+            let less = lab.view()["run"].take();
+            assert_eq!(less["outcome"]["files"]["added"], 4);
+            lab.go_on();
+            let listed = |run: &Value| {
+                let room = lab.room();
+                let entry = &rows(&room["history"])[0];
+                let there = workflow::changed(&room, entry).map(str::to_owned);
+                let mut paths: Vec<_> = there.collect();
+                paths.sort();
+                let shown = |run: &Value| {
+                    let files = rows(&run["changes"]["files"]).iter();
+                    let mut paths: Vec<_> = files.map(|f| f["path"].clone()).collect();
+                    paths.sort_by_key(Value::to_string);
+                    json!(paths)
+                };
+                let view = lab.view();
+                let earlier = &rows(&view["history"])[0];
+                assert_eq!(earlier["id"], "run");
+                assert_eq!(shown(earlier), json!(paths));
+                assert_eq!(shown(earlier), shown(run), "{copied}");
+                assert_eq!(earlier["outcome"]["files"], run["outcome"]["files"]);
+                assert_eq!(earlier["outcome"]["state"], "done");
+                paths.len()
+            };
+            assert_eq!(listed(&less), 1);
+            let redo = json!({"runId":"run","files":["a.txt"],"redo":true});
+            lab.post("rollback", redo).await.unwrap();
+            assert_eq!(listed(&whole), 2);
+        }
+    }
+
     #[test]
     fn files_nobody_claims_are_marked_for_a_second_look() {
         let mut one = record(

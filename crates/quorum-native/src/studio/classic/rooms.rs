@@ -1545,8 +1545,7 @@ fn compact(r: &mut Value) {
     let paths: Vec<_> = rows(&r["history"])
         .iter()
         .filter(|h| visible(h))
-        .flat_map(|h| rows(&h["changes"]["files"]))
-        .filter_map(|f| f["path"].as_str())
+        .flat_map(|h| workflow::changed(r, h))
         .rev()
         .take(12)
         .collect();
