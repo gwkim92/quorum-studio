@@ -664,7 +664,12 @@ export function createSidebarController({
       for (const [key, item] of kept) if (!(item.section || item).isConnected) kept.delete(key);
     }
     // 연 세션의 줄이 목록 밖에 있으면 보이는 곳까지만 굴립니다. 줄을 눌러 열었으면 이미 보입니다.
-    if (here !== lastHere && (isNew || !pointed)) sessionLinks.get(here)?.scrollIntoView({ block: 'nearest' });
+    // 화면을 여는 첫 그림에서는 이 뒤에 다른 부분이 나타나 목록이 짧아지므로, 다 그린 다음에 한 번 더 굴립니다.
+    if (here !== lastHere && (isNew || !pointed)) {
+      const show = () => sessionLinks.get(here)?.scrollIntoView({ block: 'nearest' });
+      show();
+      if (!lastHere) requestAnimationFrame(show);
+    }
     lastHere = here;
     renderOtherProjects?.(); // 호스트가 직접 여는 화면이 다른 프로젝트를 이 목록 아래에 그립니다.
     onList?.();

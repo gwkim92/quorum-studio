@@ -16,6 +16,7 @@ import { button, installDom, node } from './fixtures/mini-dom.js';
 const outcomeRun = state => ({ id: 'r', status: state === 'failed' ? 'error' : 'done', stage: 'review', workflowId: 'w', outcome: { version: 1, state } });
 const ended = ['done', 'unverified', 'accepted', 'needs_fix', 'blocked', 'failed', 'stopped', 'interrupted', 'answered', 'reverted', 'merge_pending'];
 
+globalThis.requestAnimationFrame = run => run();
 // 사이드바는 그린 목록에서 그 세션의 줄을 찾습니다.
 function sidebarRow(value) {
   const list = node('nav'), filter = node('button');

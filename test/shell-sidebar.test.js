@@ -300,6 +300,20 @@ test('목록을 쓰는 동안 기다리기 시작한 세션도 나타나고, 가
   }
 });
 
+test('화면을 열 때 지금 세션의 줄은 나머지를 다 그린 뒤에 한 번 더 보이는 곳으로 온다', () => {
+  let later = null, seen = 0;
+  const { controller, state, row } = sidebar([room('a'), room('b')]);
+  globalThis.requestAnimationFrame = run => { later = run; };
+  row('b').scrollIntoView = () => { seen += 1; };
+  state.open = 'b';
+  controller.renderRooms();
+  assert.equal(seen, 1);
+  later();
+  assert.equal(seen, 2);
+  controller.renderRooms();
+  assert.equal(seen, 2, '사용자가 굴린 목록을 되돌리지 않는다');
+});
+
 test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메뉴는 같은 줄 모양이다', () => {
   assert.doesNotMatch(sidebarHtml, /needs-you-inbox/);
   assert.doesNotMatch(sidebarHtml, /↗/, '앱 안에서 열리는 것에 바깥 링크 표시를 쓰지 않는다');

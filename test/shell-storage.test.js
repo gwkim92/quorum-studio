@@ -10,6 +10,7 @@ const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8'
 const app = read('public/app.js'), html = read('public/index.html');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+globalThis.requestAnimationFrame = run => run();
 // index.html의 설정 창과 배너에 있는 자리를 그대로 만듭니다.
 function settings(t, answers, more = {}) {
   const doc = fakeDocument(), calls = [], asked = [], opened = [];
