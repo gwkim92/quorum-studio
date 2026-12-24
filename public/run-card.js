@@ -91,9 +91,13 @@ export const permissionAction = name => (name === 'testShell' ? RUN_ACTIONS.allo
 
 // 결과를 정리하면 달라지는 것이 있을 때만 두는 동작입니다. 정리하면 한도가 풀려도 스스로 이어가지 않고, 미뤄 둔 예약 실행이 다시 시작됩니다.
 // 따로 둔 작업 사본이 있으면 그 사본을 반영하거나 버려야 예약 실행이 시작됩니다.
-function settleActions(run, { autoResume, heldJobs }) {
+// 달라지는 것이 없어도, 이어가지 않기로 한 결과는 '확인 필요' 목록에서 뺄 수 있어야 합니다. '이대로 완료'가 있으면 그것으로 끝내고,
+// 반영을 기다리는 결과는 반영하거나 버려야 끝납니다.
+function settleActions(run, state, actions, { autoResume, heldJobs }) {
   if (autoResume) return [{ id: 'settle', label: '자동으로 이어가지 않기' }];
-  return heldJobs && !run.worktree ? [{ id: 'settle', label: '예약 실행 계속하기' }] : [];
+  if (heldJobs && !run.worktree) return [{ id: 'settle', label: '예약 실행 계속하기' }];
+  const ends = state === 'merge_pending' || actions.some(({ id }) => id === 'accept');
+  return needsUser(state) && !ends ? [{ id: 'settle', label: '확인 필요에서 빼기' }] : [];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -257,8 +261,9 @@ export function runCard(run, { current = false, actions, committable = true, age
   const files = filesView(outcome.files, state);
   const told = (outcome.notes || []).filter(text => !wayNotes.has(text));
   const facts = Boolean(files || outcome.commits?.length || run.undo?.undone || told.length);
-  const settle = canSettle ? settleActions(run, { autoResume, heldJobs }) : [];
-  const { list: allowed, macText } = reachable([...offered(run, { current, actions, committable, saved, enable }), ...settle], run, remote);
+  const given = offered(run, { current, actions, committable, saved, enable });
+  const settle = canSettle ? settleActions(run, state, given, { autoResume, heldJobs }) : [];
+  const { list: allowed, macText } = reachable([...given, ...settle], run, remote);
   const list = actionList(allowed, agents);
   if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
   const refused = run.refusedRequests || [];
