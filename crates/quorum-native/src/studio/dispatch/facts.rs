@@ -33,14 +33,16 @@ async fn status(root: &Path) -> Option<Status> {
     status_within(root, OUTPUT).await
 }
 
-/// A new folder counts by its files, or as one if they are too many.
+/// A new folder counts by its files, or as one if they are too many. Git does
+/// not enter a repository inside the project: that one has settings of its
+/// own, and they can name programs.
 async fn status_within(root: &Path, limit: u64) -> Option<Status> {
     let args = ["rev-parse", "--show-prefix"];
     let (above, _) = git_bytes(root, &args, OUTPUT).await.ok()?;
     let above = above.trim_ascii_end();
     let list = async |untracked| {
         let args = ["status", "--porcelain=v1", untracked, "--no-renames"];
-        let args = [&args[..], &["-z", "--", "."]].concat();
+        let args = [&args[..], &["--ignore-submodules=dirty", "-z", "--", "."]].concat();
         let (raw, truncated) = git_bytes(root, &args, limit).await.ok()?;
         (!truncated).then_some(raw)
     };
@@ -596,6 +598,7 @@ async fn numstat(root: &Path, base: &str, tree: &str) -> BTreeMap<String, File> 
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
+            "--submodule=short",
             format,
             "-z",
             base,
@@ -773,6 +776,43 @@ mod tests {
         let mut facts = ended(root, run.clone()).look(WAIT).await.unwrap().facts;
         facts.as_object_mut().unwrap().shift_remove("state");
         facts
+    }
+
+    #[tokio::test]
+    async fn a_repository_inside_the_project_starts_nothing() {
+        let (dir, git) = repository();
+        let root = dir.path();
+        let (file, mark) = (root.join("inner/f.txt"), root.join(".git/started"));
+        git(&["init", "-q", "inner"]);
+        std::fs::write(root.join("inner/.gitattributes"), "*.txt filter=x\n").unwrap();
+        std::fs::write(&file, "one\n").unwrap();
+        git(&["-C", "inner", "add", "."]);
+        git(&["-C", "inner", "commit", "-qm", "inner"]);
+        git(&["add", "inner"]);
+        git(&["commit", "-qm", "second"]);
+        let program = format!("touch '{}'; cat", mark.display());
+        git(&["-C", "inner", "config", "filter.x.clean", &program]);
+        // Git reads a file of the same size only if its time is another one.
+        std::fs::write(&file, "two\n").unwrap();
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let file = std::fs::File::options().write(true).open(file).unwrap();
+        file.set_modified(hour_ago).unwrap();
+        git(&["status"]);
+        assert!(mark.exists(), "the program is there");
+        std::fs::remove_file(&mark).unwrap();
+        assert!(status(root).await.unwrap().paths.is_empty());
+        assert!(!mark.exists());
+        // A commit in there still shows as one change of the project.
+        git(&["-C", "inner", "commit", "-qam", "next"]);
+        std::fs::remove_file(&mark).unwrap();
+        assert_eq!(status(root).await.unwrap().paths, ["inner"]);
+        git(&["config", "diff.submodule", "diff"]);
+        git(&["add", "inner"]);
+        git(&["commit", "-qm", "third"]);
+        let _ = std::fs::remove_file(&mark);
+        let files = numstat(root, "HEAD~1", "HEAD").await;
+        assert_eq!(files.keys().collect::<Vec<_>>(), ["inner"]);
+        assert!(!mark.exists());
     }
 
     #[tokio::test]
