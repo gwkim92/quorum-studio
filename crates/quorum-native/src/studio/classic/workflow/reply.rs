@@ -2,7 +2,7 @@ use super::*;
 
 mod preview;
 pub(crate) mod unfinished;
-pub(crate) use preview::{readable, stored_report};
+pub(crate) use preview::{Form, readable, stored_report};
 
 pub(super) fn content(raw: &str) -> &str {
     let mut clean = raw.trim();
@@ -649,6 +649,16 @@ pub(crate) fn internal_step(n: &Value, st: &Value) -> bool {
     }
 }
 
+/// What a reply without a given form tells the host. JSON in it is for the
+/// person, unless the whole reply is an answer to the host.
+fn decode_free(raw: &str) -> Value {
+    let clean = content(raw);
+    match serde_json::from_str::<Value>(clean) {
+        Ok(v) if !preview::answers_the_host(&v, clean.len() < raw.trim().len()) => Value::Null,
+        _ => decode(raw),
+    }
+}
+
 /// The coordinator's words until the host accepts or rejects the decision.
 pub(crate) fn draft_step(n: &Value, st: &Value) -> bool {
     match st["role"].as_str() {
@@ -656,14 +666,6 @@ pub(crate) fn draft_step(n: &Value, st: &Value) -> bool {
         Some("plan") => n["automatic"] == true,
         _ => false,
     }
-}
-
-/// Steps that owe the host a report. Its JSON is not meant for people.
-pub(crate) fn owes_report(n: &Value, st: &Value) -> bool {
-    protocol_step(n, st)
-        || draft_step(n, st)
-        || st["write"] == true
-        || st["role"] == "review" && n["requiresEdit"] == true
 }
 
 pub(crate) fn mark_discussion(n: &Value, st: &Value, row: &mut Value) {
@@ -741,19 +743,19 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
     // A failed or empty consult is not a review, even if its step finished.
     let peers = reviewers(room);
     let n = &mut room["nativeRun"];
-    let d = if st["write"] == true {
-        task_result(&raw)
-    } else if st["role"] == "review" && n["requiresEdit"] == true {
-        extract_review_json(&raw)
+    let form = Form::of(n, &st);
+    let d = match form {
+        Form::Work => task_result(&raw),
+        Form::Review => extract_review_json(&raw)
             .map(decode)
-            .unwrap_or_else(|| decode(&raw))
-    } else {
-        decode(&raw)
+            .unwrap_or_else(|| decode(&raw)),
+        Form::Free => decode_free(&raw),
+        _ => decode(&raw),
     };
     if d["message"].is_string() {
         display_report(row, &d);
     } else {
-        row["text"] = json!(preview::undecoded(&raw, owes_report(n, &st)));
+        row["text"] = json!(preview::undecoded(&raw, form));
     }
     mark_discussion(n, &st, row);
     if row["coordinator"] == true {
@@ -939,7 +941,7 @@ mod tests {
             (
                 1,
                 "검토했습니다.\n{\"message\":\"통과\",\"verdict\":\"PASS\",\"checks\":[]}",
-                "검토했습니다.",
+                "검토했습니다.\n\n통과",
             ),
             // A plain question can be answered with JSON.
             (2, r#"{"name":"shop"}"#, r#"{"name":"shop"}"#),
@@ -952,6 +954,44 @@ mod tests {
         interpret(&mut room, 0, &mut row).unwrap();
         assert!(!row["text"].as_str().unwrap().contains(['{', '"']));
         assert_eq!(row["taskStatus"], "unverified");
+    }
+
+    #[test]
+    fn an_answer_that_begins_with_json_is_stored_complete() {
+        let mut room = json!({"nativeRun":{"classic":true,"mode":"discuss","named":true,
+            "pool":["codex","claude","anti"],"steps":[]}});
+        let fence = "```json\n{ \"message\": \"Not found\", \"code\": 404 }\n```";
+        for agent in ["codex", "claude", "anti"] {
+            for id in ["answer", "consult-1"] {
+                room["nativeRun"]["steps"] = json!([{"agent":agent,"stepId":id,"role":"work"}]);
+                for text in [
+                    format!("{fence}\n\n찾는 주문이 없으면 위와 같이 응답합니다."),
+                    format!("```\n{{ \"summary\": \"A\" }}\n```\n둘째입니다.\n{fence}"),
+                    fence.to_owned(),
+                    r#"{"message":"안녕"} 형식으로 보내면 됩니다."#.to_owned(),
+                    "{\"message\":\"시작\"}\n{\"message\":\"실패\"}".to_owned(),
+                    r#"{"title":"회의","summary":"배포 일정","questions":["언제?"]}"#.to_owned(),
+                    r#"{"to":"고객","message":"늦어집니다"}"#.to_owned(),
+                ] {
+                    let mut row = json!({"author":agent,"text":text});
+                    interpret(&mut room, 0, &mut row).unwrap();
+                    assert_eq!(row["text"], text, "{agent} {id}");
+                    assert!(row["questions"].is_null());
+                }
+                // The form of an answer to the host still counts as one.
+                let answer = json!({"message":"어느 쪽인가요?","questions":["배포할까요?"]});
+                let mut row = json!({"author":agent,"text":answer.to_string()});
+                interpret(&mut room, 0, &mut row).unwrap();
+                assert_eq!(row["text"], "어느 쪽인가요?");
+                assert_eq!(row["questions"].is_array(), id == "answer");
+            }
+        }
+        room["nativeRun"] = json!({"classic":true,"requiresEdit":true,"mode":"work",
+            "steps":[{"agent":"anti","stepId":"execute","role":"work","write":true}]});
+        let text = r#"{ "message": "Not found" } 를 돌려주도록 바꿨습니다."#;
+        let mut row = json!({"author":"anti","text":format!("{text}\nHABLYU_RESULT done")});
+        interpret(&mut room, 0, &mut row).unwrap();
+        assert_eq!(row["text"], text);
     }
 
     #[test]

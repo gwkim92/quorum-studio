@@ -32,7 +32,7 @@ pub(super) struct StepOutput<'a> {
     id: &'a str,
     index: usize,
     visibility: Visibility,
-    report: bool,
+    form: workflow::Form,
     written: bool,
     checkpoint: Option<Instant>,
 }
@@ -45,7 +45,7 @@ impl<'a> StepOutput<'a> {
             id,
             index,
             visibility: Visibility::of(run, step),
-            report: workflow::owes_report(run, step),
+            form: workflow::Form::of(run, step),
             written: false,
             checkpoint: None,
         }
@@ -56,7 +56,7 @@ impl<'a> StepOutput<'a> {
             return;
         }
         self.written = true;
-        let text = workflow::readable(raw, self.report);
+        let text = workflow::readable(raw, self.form);
         if let Some(text) = &text {
             partial(self.shared, self.id, self.index, text);
         } else {
@@ -239,6 +239,22 @@ mod tests {
         output.receive(r#"{"status":"done","#);
         assert_eq!(output.finish(false).as_deref(), Some(""));
         assert_eq!(StepOutput::new(&app, "r", 0, &run).finish(false), None);
+    }
+
+    #[test]
+    fn json_in_an_answer_is_shown_and_kept_as_it_was_written() {
+        let run = json!({"id":"run","batch":"b","classic":true,"status":"running","mode":"discuss",
+            "named":true,"steps":[{"agent":"claude","role":"work","stepId":"answer","status":"running"}]});
+        let (_dirs, app) = open(&run);
+        let mut output = StepOutput::new(&app, "r", 0, &run);
+        let text = "```json\n{ \"message\": \"Not found\", \"code\": 404 }\n```\n\n찾는 주문이";
+        output.receive(text);
+        assert_eq!(pending(&app)["text"], text);
+        assert_eq!(
+            app.lock().unwrap().data["rooms"][0]["nativeTurnPartials"]["0"]["text"],
+            text
+        );
+        assert_eq!(output.finish(true).as_deref(), Some(text));
     }
 
     #[test]
