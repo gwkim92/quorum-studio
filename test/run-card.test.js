@@ -116,6 +116,20 @@ test('카드가 필요 없는 실행: 진행 중, 질문, 답변만 한 실행, 
   assert.ok(runCard(run({ outcome: outcome({ commits: [{ sha: 'abcdef1234', subject: '할인 수정' }] }) })), '커밋한 완료');
 });
 
+// 이 버튼은 이번 실행만이 아니라 세션의 권한을 켭니다. 승인 요청 카드에서는 '이 세션에서 계속 허용'과 '이번 실행만 허용'이 나뉘어 있습니다.
+test('테스트를 허용하는 버튼이 있으면 그 권한이 계속 켜져 있음을 카드에 적는다', () => {
+  const lasting = '허용하면 이 세션에서 테스트·빌드 실행을 계속 켜 둡니다. 세션 설정에서 다시 끌 수 있습니다.';
+  const next = (value, options) => runCard(run(value), { current: true, ...options }).next;
+  assert.equal(next({ outcome: unverified }), lasting);
+  assert.equal(next({ outcome: undefined, status: 'blocked', blockedNeed: 'testShell' }, { actions: legacyActions(run({ outcome: undefined, status: 'blocked' }), { enable: 'testShell' }) }), lasting, '결과를 보내지 않는 호스트');
+  // 전체 권한은 누르면 세션에서 계속 허용할지 따로 묻습니다.
+  for (const options of [{ enable: '전체 권한 허용하고 이어서' }, { actions: legacyActions(run({ outcome: undefined, status: 'blocked' }), { enable: 'fullAccess' }) }]) {
+    assert.doesNotMatch(next({ status: 'blocked', blockedNeed: 'fullAccess', outcome: options.enable && outcome({ state: 'blocked', cause: 'permission_full', actions: [{ id: 'resume', primary: true }] }) }, options), /계속 켜/u);
+  }
+  assert.doesNotMatch(next({ outcome: unverified }, { remote: true }), /계속 켜/u, '원격 접속에는 이 버튼이 없다');
+  assert.equal(runCard(run({ outcome: unverified })).next, '', '지난 실행에는 이 버튼이 없다');
+});
+
 // 전체 권한을 켠 세션에서 npm publish처럼 막아 둔 명령 때문에 멈춰도 '이 작업에 필요한 권한이 없습니다'라고 했습니다.
 test('권한을 켜도 허용되지 않는 요청 때문에 멈췄으면 권한이 없다고 하지 않고, 이어가면 어떻게 되는지 알린다', t => {
   installDom(t);

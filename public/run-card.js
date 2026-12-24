@@ -264,11 +264,14 @@ export function runCard(run, { current = false, actions, committable = true, age
   const open = [...(stuck ? refusedItems : []), ...openList(run)];
   const title = titles[state] || cause?.title || '';
   const kept = state === 'stopped' && files && !list.some(({ primary }) => primary) ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '';
+  // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
+  const { label: testsLabel, effect } = RUN_ACTIONS.allow_tests_retry;
+  const lasting = list.some(({ label }) => label === testsLabel) ? effect : '';
   const advice = current ? nextText(cause, { state, resetAt: outcome.resetAt }, list, files, { autoResume, remote }) || kept : '';
   return {
     runId: run.id, state, boxed: current && needsUser(state), busy, title,
     detail: open.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',
-    next: [advice, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
+    next: [advice, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
     open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
     notes: [

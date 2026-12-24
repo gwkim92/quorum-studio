@@ -84,8 +84,9 @@ export const RUN_CAUSES = {
 };
 
 // 카드 버튼입니다. 서버가 outcome.actions로 보낸 id만 그립니다. path가 없는 동작은 화면 안에서 처리합니다.
+// effect는 누르면 달라지지만 버튼의 이름이 말하지 않는 것입니다. 카드에 함께 적습니다.
 export const RUN_ACTIONS = {
-  allow_tests_retry: { label: '테스트 허용하고 이어서', path: 'run-action' },
+  allow_tests_retry: { label: '테스트 허용하고 이어서', path: 'run-action', effect: '허용하면 이 세션에서 테스트·빌드 실행을 계속 켜 둡니다. 세션 설정에서 다시 끌 수 있습니다.' },
   retry_review: { label: '검토만 다시', path: 'run-action' },
   fix_findings: { label: '고치고 다시 검토', path: 'run-action' },
   resume: { label: '이어서 진행', path: 'run-action' },
