@@ -159,6 +159,7 @@ test('a copy that nobody could test comes into the project and says so', async t
   // work in the project is tested as soon as that is allowed.
   assert.match(row.outcome.detail,/다음 작업부터/u);
   assert.deepEqual(row.outcome.actions.map(action => action.id),['commit','accept','view_changes','undo']);
+  assert.ok(!row.outcome.actions.some(action => action.primary));
 
   // Only texts changed, and there is nothing that a test could look at.
   const notes = await s.room('문서');

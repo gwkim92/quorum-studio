@@ -257,7 +257,12 @@ test('a check that says less than before is no pass',async t => {
   const run = await s.say(FIX);
   unproven(run,'npm test');
   assert.equal(run.outcome.cause,'check_changed');
-  assert.match(told(run),/node --test test\/cart\.test\.js/u);
+  assert.match(open(run),/node --test test\/cart\.test\.js/u);
+  // No note calls it a pass, and none repeats what the open check says.
+  assert.deepEqual(run.outcome.notes,[]);
+  // A commit is possible at once, but nothing recommends it.
+  assert.deepEqual(actions(run).slice(0,3),['view_changes','commit','accept']);
+  assert.deepEqual(run.outcome.actions.filter(action => action.primary).map(action => action.id),['view_changes']);
 });
 
 test('the check of the room is no pass either after its script has changed',async t => {

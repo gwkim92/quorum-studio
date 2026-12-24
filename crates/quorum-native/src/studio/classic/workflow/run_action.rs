@@ -281,6 +281,14 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
 // Everything is done except the commit, and that is up to the user.
 const COMMIT_LEFT: [&str; 4] = ["commit", "accept", "view_changes", "undo"];
 
+/// The result is in the project, and a commit is up to the user. Another look at
+/// it takes nothing away.
+fn unproven(n: &Value, state: &str) -> bool {
+    n["status"] == "done" && state == "unverified"
+        || n["checkedAgain"] == true
+            && matches!(state, "unverified" | "stopped" | "interrupted" | "failed")
+}
+
 /// Everything that makes sense after this result.
 fn choices(room: &Value, n: &Value, result: &Value) -> Vec<&'static str> {
     let state = result["state"].as_str().unwrap_or_default();
@@ -293,15 +301,9 @@ fn choices(room: &Value, n: &Value, result: &Value) -> Vec<&'static str> {
     if state == "unverified" && gained_tests(room, n) {
         ids.insert(0, "retry_review");
     }
-    // The result is in the project, and a commit is up to the user. Another
-    // look at it takes nothing away.
-    let landed = n["status"] == "done" && state == "unverified"
-        || n["checkedAgain"] == true
-            && matches!(state, "unverified" | "stopped" | "interrupted" | "failed");
-    if landed {
-        let at = ids
-            .iter()
-            .position(|id| matches!(*id, "accept" | "view_changes"));
+    if unproven(n, state) {
+        let place = |id: &str| ids.iter().position(|other| *other == id);
+        let at = place("accept").or_else(|| place("view_changes"));
         ids.insert(at.unwrap_or(ids.len()), "commit");
     }
     // Whoever has to go on may not be in the session any more.
@@ -331,7 +333,9 @@ pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Va
         .into_iter()
         .enumerate()
         .map(|(i, id)| {
-            let ends = matches!(id, "accept" | "undo" | "keep_copy" | "discard_copy");
+            // Nobody recommends the commit of a result without proof.
+            let ends = matches!(id, "accept" | "undo" | "keep_copy" | "discard_copy")
+                || id == "commit" && unproven(n, state);
             json!({"id":id,"primary":i == 0 && !settled && !ends})
         })
         .collect();

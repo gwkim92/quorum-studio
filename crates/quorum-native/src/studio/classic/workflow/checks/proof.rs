@@ -575,13 +575,20 @@ impl Review<'_> {
     fn prove(&self) -> Value {
         let checks = main_result(self.proofs.results()).map(|(cmd, tally)| tests(cmd, tally));
         let mut notes = self.notes();
+        // What an open check says needs no note beside it.
+        let leave_out = |open: &[Untested], notes: &mut Vec<String>| {
+            notes.retain(|note| !open.iter().any(|due| due.told.ends_with(note.as_str())));
+        };
         if matches!(self.judgement.outcome, ReviewOutcome::Pass) {
-            if checks.is_none() {
-                notes.splice(0..0, passes(self.proofs.silent_passes()));
-            }
             let mut proof = json!({"status":"verified","cause":null,"detail":null,"open":[],
                 "checks":checks});
             let (open, told) = self.untested();
+            leave_out(&open, &mut notes);
+            if checks.is_none() {
+                let silent = self.proofs.silent_passes();
+                let counts = |command: &&str| !open.iter().any(|due| due.command == *command);
+                notes.splice(0..0, passes(silent.filter(counts)));
+            }
             if let Some(first) = open.first() {
                 proof["status"] = json!("unverified");
                 proof["cause"] = json!(first.cause);
@@ -621,7 +628,9 @@ impl Review<'_> {
             let ids = review_ids(self.run, self.step);
             open.extend(ids.into_iter().map(|id| named(self.run, id, "", "")));
         }
-        open.extend(self.lost().iter().map(|due| due.item(false)));
+        let lost = self.lost();
+        leave_out(&lost, &mut notes);
+        open.extend(lost.iter().map(|due| due.item(false)));
         let open = distinct(open);
         json!({"status":status,"cause":cause,"detail":self.detail(cause, &open),"open":open,
             "notes":notes,"checks":checks})
@@ -709,7 +718,9 @@ fn project_check(run: &Value) -> Option<Value> {
     let checks = (tally.total() > 0).then(|| tests(command, &tally));
     let silent = (cause.is_none() && checks.is_none()).then_some(command);
     let passed = passes(silent.into_iter()).map(Value::from);
-    let notes: Vec<_> = passed.iter().chain(rows(&check["notes"])).collect();
+    let told = rows(&check["notes"]).iter();
+    let told = told.filter(|note| Some(evidence) != note.as_str() || cause.is_none());
+    let notes: Vec<_> = passed.iter().chain(told).collect();
     Some(
         json!({"status":state,"cause":cause,"detail":null,"open":open.as_slice(),
         "notes":notes,"checks":checks}),
