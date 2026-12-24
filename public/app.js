@@ -1799,11 +1799,17 @@ function renderOpinionPreview(previewEl, entries, unit) {
 // room 이벤트는 새 객체를 주고, room-delta만 기존 메시지의 글·기록과 진행 상태를 바꿉니다.
 // 화면별로 쓰는 중인 답변과 해당 의견 묶음만 기억합니다. 이전 방의 기록을 붙들지 않습니다.
 const liveFeeds = new WeakMap();
+// 대화의 끝을 보고 있으면 새 글을 따라갑니다. 검색에서 연 메시지(foundMessage)는 끝이 가까워도 그 자리에 두고, 사용자가 굴리거나 다른 곳을 고르면 다시 따라갑니다.
+let foundMessage;
+function followsEnd(scroll) {
+  if (foundMessage && foundMessage.item === document.activeElement && foundMessage.top === scroll.scrollTop) return false;
+  return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+}
 function patchLiveFeed(element, scroll, taskId) {
   const feed = liveFeeds.get(room)?.get(element);
   if (!feed || feed.taskId !== taskId || !running()) return false;
   if (feed.pending.some(({ item, entry }) => !entry.pending || !element.contains(item))) return false;
-  const tail = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+  const tail = followsEnd(scroll);
   for (const { item, entry, body } of feed.pending) renderMessageContent(item, entry, body);
   for (const { previewEl, unit } of feed.previews) renderOpinionPreview(previewEl, feed.entries, unit);
   if (tail) scroll.scrollTop = scroll.scrollHeight;
@@ -1821,7 +1827,7 @@ function settledMessageKey(entry, latest, showMeta, delivery) {
 }
 
 function renderFeed(element, entries, scroll, force = false, latestId, showDates = false, feedTaskId, cards = new Map()) {
-  const tail = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+  const tail = force || followsEnd(scroll);
   const cached = new Map([...element.querySelectorAll(':scope > [data-id], :scope > .message-opinions > .message-opinions-list > [data-id], :scope > .message-retries > .message-retries-list > [data-id]')]
     .map(child => [child.dataset.id, child]));
   const cachedGroups = new Map([...element.querySelectorAll(':scope > .message-opinions')].map(group => [group.dataset.run, group]));
@@ -4879,7 +4885,7 @@ function render(force = false) {
   $('welcome').hidden = true;
   noteProjectAccess();
   const scroll = $('scroll');
-  const follow = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+  const follow = force || followsEnd(scroll);
   $('room-title').textContent = room.name;
   draw('세션 메시지', sessionMail.sync);
   roomTitleEdit?.sync?.();
@@ -5525,7 +5531,7 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
     }
     if (fromSearch) searchUi.closeIfOpen();
     // 찾은 메시지가 접힌 의견 안이면 펼친 뒤 이동합니다.
-    if (message) revealMessage($('messages'), message);
+    if (message) foundMessage = revealMessage($('messages'), message) ? { item: document.activeElement, top: $('scroll').scrollTop } : undefined;
     else if (run) showRun(run);
     else if (!starting) startWriting();
     return true;

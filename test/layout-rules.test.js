@@ -92,6 +92,27 @@ test('상태 보드는 대화 스크롤 밖에 있고, 펼친 내용은 대화 �
   assert.match(app, /\$\('room-brief'\)\.addEventListener\('keydown'[\s\S]{0,80}Escape/, 'Esc로 펼친 보드를 닫는다');
 });
 
+// 대화의 끝 가까이에서 찾은 메시지를 열면, 이어서 온 화면 갱신이 맨 아래로 굴려 그 메시지를 띠 밑에 넣던 문제입니다.
+test('검색에서 연 메시지는 끝이 가까워도 그 자리에 남고, 굴리거나 다른 곳을 고르면 다시 새 글을 따라간다', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const item = {}, scroll = { scrollHeight: 1000, clientHeight: 400, scrollTop: 560 };
+  const context = { document: { activeElement: item }, scroll, item };
+  const start = app.indexOf('let foundMessage;');
+  runInNewContext(app.slice(start, app.indexOf('function patchLiveFeed(', start)) + '\nconst open = () => { foundMessage = { item, top: scroll.scrollTop }; };\nglobalThis.open = open;', context);
+  assert.equal(context.followsEnd(scroll), true, '연 메시지가 없으면 끝에서 80px 안은 따라간다');
+  context.open();
+  assert.equal(context.followsEnd(scroll), false);
+  scroll.scrollTop = 580;
+  assert.equal(context.followsEnd(scroll), true, '굴렸다');
+  context.open();
+  context.document.activeElement = {};
+  assert.equal(context.followsEnd(scroll), true, '입력창으로 옮겼다');
+  scroll.scrollTop = 100;
+  assert.equal(context.followsEnd(scroll), false, '끝에서 멀면 따라가지 않는다');
+  assert.match(app, /foundMessage = revealMessage\(\$\('messages'\), message\)/);
+  assert.equal(app.match(/followsEnd\(scroll\)/g).length, 4, '새 글을 따라갈지는 한 곳에서 정한다');
+});
+
 test('채팅 열·상단 바·사이드바의 글자는 12px 이상이고, 보조 글자 색은 대비 4.5:1 이상인 값이다', () => {
   const main = css.slice(0, css.indexOf('/* Right Context Studio Panel'));
   const small = [...main.matchAll(/([^{}\n]+)\{[^}]*font-size: (\d+(?:\.\d+)?)px/g)].filter(match => Number(match[2]) < 12).map(match => match[1].trim());
