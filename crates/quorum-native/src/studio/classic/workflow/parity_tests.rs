@@ -1581,9 +1581,20 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
     }
 
     // 2. Followup work appends new implement step inside the same batch/worktree, deduplicating stepId and resetting review.
-    {
+    // The chat does not promise it while the project may still be in the way.
+    for (error, said) in [
+        (
+            "REVIEW_BLOCKED",
+            "이전 구현 결과를 유지하고 검토 지적 수정 및 재검증을 이어서 실행합니다.",
+        ),
+        (
+            "WORKTREE_CONFLICT",
+            "프로젝트와 겹치는 부분이 없으면 남은 작업을 이어서 진행합니다.",
+        ),
+    ] {
         let mut s = app.lock().unwrap();
         let mut r = room_fixture();
+        r["nativeRun"]["error"] = json!(error);
         let body = json!({"text": "결함을 수정하고 다시 검증해줘", "mode": "auto"});
         let mut n = prepare(&r, &body, true, &project).unwrap();
         automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
@@ -1633,6 +1644,8 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
         assert_eq!(resumed["steps"][2]["dependsOn"], json!(["t1", "fix-t1"]));
         assert_eq!(resumed["nativeAccess"]["allowTestShell"], true);
         assert!(resumed["appendWorktreeSteps"].is_null());
+        let messages = s.data["rooms"][0]["messages"].as_array().unwrap();
+        assert_eq!(messages.last().unwrap()["text"], said);
     }
 
     // Unrelated work leaves the reviewed copy alone. Its result waits on the

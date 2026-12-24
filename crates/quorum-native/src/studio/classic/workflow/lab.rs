@@ -268,6 +268,25 @@ impl Lab {
         });
     }
 
+    /// The app was closed and starts again with what is on the disk.
+    pub(super) async fn restarted(self) -> Self {
+        let shared = self.shared();
+        let project = self.look(|s| s.project.clone());
+        drop(self.projects);
+        // Its last run ends first.
+        while Arc::strong_count(&shared) > 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        drop(shared);
+        let data = self.root.path().join("data");
+        let projects = Projects::from_args(&data, vec![project], true, None).unwrap();
+        Self {
+            root: self.root,
+            projects,
+            accounts: self.accounts,
+        }
+    }
+
     /// A note from the composer while the run is going on.
     pub(super) fn steer(&self, text: &str) -> Result<Value> {
         self.with(|s| {

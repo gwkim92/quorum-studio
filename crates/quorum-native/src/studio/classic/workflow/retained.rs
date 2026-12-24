@@ -173,6 +173,7 @@ pub(super) fn publish(
     old_id: Value,
     notice_text: &str,
 ) -> Result<()> {
+    let notice_text = outcome::announced(&resumed, "resume", notice_text);
     resumed["id"] = n["id"].clone();
     resumed["startedAt"] = n["startedAt"].clone();
     resumed["status"] = json!("running");

@@ -80,6 +80,7 @@ fn fill_in(s: &Studio, room: &Value, n: &Value, result: &mut Value) {
         .iter()
         .any(|id| held_back(s, room, n, id) && possible(s, room, n, result, id));
     result["actions"] = offered(s, room, n, result);
+    tell_of_the_rest(room, &n["id"], result);
     if missing {
         tell_of_sharing(result);
     }
@@ -92,6 +93,21 @@ fn tell_of_sharing(result: &mut Value) {
     let mut notes = rows(&result["notes"]).to_vec();
     notes.push(json!(WHILE_SHARED));
     result["notes"] = Value::Array(notes);
+}
+
+const NOBODY_CLAIMS: &str =
+    "되돌리지 않은 파일은 에이전트가 바꿨다는 기록이 없습니다. 직접 바꾼 파일인지 확인하세요.";
+
+/// Files can be left of a run that was taken back. They are the user's own, or
+/// a script made them, and the host cannot tell which.
+fn tell_of_the_rest(room: &Value, id: &Value, result: &mut Value) {
+    let undo = super::super::devtools::undo_state(room, id);
+    let left = undo["files"].as_u64().unwrap_or_default();
+    if result["state"] == "reverted" && left > 0 && undo["maybeMine"] == left {
+        let mut notes = rows(&result["notes"]).to_vec();
+        notes.insert(0, json!(NOBODY_CLAIMS));
+        result["notes"] = Value::Array(notes);
+    }
 }
 
 /// The results that were put aside, with what can be done about them now.
@@ -146,6 +162,8 @@ pub(in crate::studio::classic) fn settle_archived(
             entry["outcome"][key] = value;
         }
     }
+    let id = entry["id"].clone();
+    tell_of_the_rest(room, &id, &mut entry["outcome"]);
     let mut actions = Vec::new();
     if entry["outcome"]["files"]["count"]
         .as_u64()
@@ -214,7 +232,7 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
         ("failed", _) => &["resume", "switch_agent", "view_changes", "undo"],
         ("interrupted" | "stopped", _) => &["resume", "view_changes", "undo"],
         ("merge_pending", _) => &["merge_retry", "view_changes"],
-        ("done" | "accepted", _) => &["view_changes", "commit", "undo"],
+        ("done" | "accepted" | "reverted", _) => &["view_changes", "commit", "undo"],
         ("answered", _) => &["commit"],
         _ => &[],
     }
@@ -248,7 +266,7 @@ fn choices(room: &Value, n: &Value, result: &Value) -> Vec<&'static str> {
 
 pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
     let state = result["state"].as_str().unwrap_or_default();
-    let settled = matches!(state, "done" | "accepted" | "stopped");
+    let settled = matches!(state, "done" | "accepted" | "stopped" | "reverted");
     let list = choices(room, n, result)
         .into_iter()
         .filter(|id| possible(s, room, n, result, id) && !held_back(s, room, n, id))
@@ -268,6 +286,10 @@ fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bo
         "login" | "environment" => return true,
         _ => {}
     }
+    // What is left of a run that was taken back is only worth a commit if its
+    // result was.
+    let back = result["state"] == "reverted";
+    let passed = n["rollback"]["status"] == "done";
     // After a failed save the click tries to save again first.
     let busy = room["id"]
         .as_str()
@@ -277,7 +299,7 @@ fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bo
     }
     match id {
         "undo" => undoable(room, &n["id"]),
-        "commit" => s.edits && commit::offered(room, n, result),
+        "commit" => s.edits && (files && passed || !back) && commit::offered(room, n, result),
         "accept" => n["classic"] == true && outcome::unreadable(n).is_none(),
         "keep_copy" | "discard_copy" | "merge_retry" => s.edits,
         _ => restartable(s, room, n) && restarts(s, room, n, id),

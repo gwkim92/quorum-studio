@@ -209,7 +209,7 @@ pub(crate) fn taken_back(room: &mut Value, head: &str) {
 
 // The list of earlier runs still shows what was open before.
 fn settle_open(room: &mut Value) {
-    let result = project_run(room, &room["nativeOpenRun"]);
+    let result = stored_run(room, &room["nativeOpenRun"]);
     let mut earlier = records(room, "history").iter_mut();
     if let Some(entry) = earlier.find(|h| h["id"] == result["id"]) {
         *entry = result;

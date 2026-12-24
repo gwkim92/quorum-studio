@@ -528,8 +528,14 @@ mod tests {
         let fake = include_str!("../../../scripts/fixtures/native-edit.mjs");
         assert!(fake.contains("prompt.startsWith('합류의 진행자')"));
         let old = concat!("쿠우", "룸");
-        for source in [include_str!("coordinator.rs"), include_str!("desktop.rs")] {
-            assert!(!source.contains(old));
+        for source in [
+            include_str!("coordinator.rs"),
+            include_str!("desktop.rs"),
+            // macOS and the terminal show what these two say.
+            include_str!("../../../scripts/install-native-host-macos.py"),
+            include_str!("../../../scripts/setup-blender-mcp.mjs"),
+        ] {
+            assert!(!source.contains(old) && source.contains("합류"));
         }
     }
 

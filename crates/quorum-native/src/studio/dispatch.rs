@@ -1179,8 +1179,11 @@ async fn run_waves(
                         .as_array()
                         .and_then(|rows| rows.iter().find(|r| r["id"] == id))
                         .ok_or("ROOM_NOT_FOUND")?;
+                    // The permission is still there. Sharing began meanwhile.
+                    if s.remote_room(room) {
+                        return Err("ROOM_SHARED");
+                    }
                     if !s.edits
-                        || s.remote_room(room)
                         || run["automationId"].is_string()
                         || run["followupId"].is_string()
                         || classic::rooms::verification(room) != command

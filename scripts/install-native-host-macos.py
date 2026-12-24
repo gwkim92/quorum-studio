@@ -107,7 +107,7 @@ def install_launcher():
             ko = staged / "Contents/Resources/ko.lproj"
             ko.mkdir(parents=True)
             (ko / "InfoPlist.strings").write_bytes(plistlib.dumps({
-                "NSDocumentsFolderUsageDescription": "쿠우룸에서 선택한 문서 폴더의 프로젝트를 열고 작업을 실행·검증합니다."
+                "NSDocumentsFolderUsageDescription": "합류에서 선택한 문서 폴더의 프로젝트를 열고 작업을 실행·검증합니다."
             }, fmt=plistlib.FMT_BINARY))
             sp.run(["/usr/bin/codesign", "--sign", "-", "--options", "runtime",
                     "--identifier", IDENTITY, str(staged)], check=True)

@@ -88,7 +88,7 @@ const KNOWN: &[&str] = &[
     "인증코드",
 ];
 
-pub(crate) fn hide_values(text: &str) -> String {
+pub(super) fn without_values(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     let mut end = 0;
     for at in joined(places(text)) {
@@ -570,10 +570,12 @@ impl<'a> At<'a> {
     ) -> Option<Vec<(Self, usize)>> {
         let lines = below::opened(front.unwrap_or_default(), self.rest(), open)?;
         let part = |line: Range<usize>| {
-            let mut at = self;
+            let (mut at, end) = (self, self.at + line.end);
             at.at += line.start;
             at.skip_scheme();
-            (at, self.at + line.end - at.at)
+            // Behind a scheme that stands alone it left out the blanks as well.
+            at.at = at.at.min(end);
+            (at, end - at.at)
         };
         Some(lines.into_iter().map(part).collect())
     }

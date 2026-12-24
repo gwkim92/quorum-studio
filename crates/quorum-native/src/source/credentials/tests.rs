@@ -2,6 +2,7 @@ use super::*;
 pub(crate) use measured::measured;
 use measured::{FRONTS, LETTERS, Made, Measured, front};
 
+mod generated;
 mod measured;
 
 /// Each way to write down a secret, next to a harmless text in the same form.
@@ -305,6 +306,34 @@ fn only_the_lines_with_a_secret_are_hidden() {
         format!("# 규칙\npassword: string\n{HIDDEN}\nenv:\n- name: DB_PASSWORD\n{HIDDEN}\n끝");
     assert_eq!(shown(text), (rest, 2));
     assert_eq!(shown("a\nb"), ("a\nb".into(), 0));
+}
+
+#[test]
+fn a_line_with_nothing_but_the_kind_of_a_login_is_no_value() {
+    for (open, close) in [
+        ("Authorization = \"\"\"", "\"\"\""),
+        ("token = '''", "'''"),
+        ("const token = `", "`;"),
+        ("password=\"\\", "\""),
+        ("token=$(cat <<EOF", "EOF\n)"),
+    ] {
+        for kind in ["Bearer", "key", "Token", "Digest"] {
+            for blanks in [" ", "\t", " \t  "] {
+                for end in ["\n", "\r\n"] {
+                    let text = format!("{open}{end}{kind}{blanks}{end}{close}");
+                    assert_eq!(shown::without_values(&text), text);
+                    assert_eq!(without_lines(&text).1, 0, "{text:?}");
+                    assert!(!holds_credential(&text), "{text:?}");
+                    // The value can stand below it.
+                    let value = "hunter2hunter2";
+                    let text = format!("{open}{end}{kind}{blanks}{end}{value}{end}{close}");
+                    let shown = shown::without_values(&text);
+                    assert_eq!(shown, text.replace(value, HIDDEN));
+                    assert!(holds_credential(&text), "{text:?}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

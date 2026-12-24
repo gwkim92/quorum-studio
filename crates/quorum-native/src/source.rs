@@ -5,9 +5,10 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 mod credentials;
 #[cfg(test)]
-pub(crate) use credentials::tests::measured;
+pub(crate) use credentials::{FAULT, tests::measured};
 pub(crate) use credentials::{
-    HIDDEN, contains_credential, contains_key, hands_over_secret, hide_credentials, hide_values,
+    HIDDEN, UNCHECKED, contains_credential, contains_key, hands_over_secret, hide_credentials,
+    hide_values,
 };
 
 const DENIED: &str = "SOURCE_UNAVAILABLE";

@@ -22,7 +22,7 @@ use access::{Answer, Grant, Pending, Turn, eligible, room};
 pub(crate) use access::{ToolAccess, decide};
 pub(crate) use command::Judged;
 use command::{Extra, Once, RunDir, Seen};
-pub(crate) use held::{earlier_requests, offer_held, unanswered};
+pub(crate) use held::{ask_anew, earlier_requests, offer_held, unanswered};
 pub(crate) use input::typed_request;
 use quorum_process::child::watchdog::TurnWatch;
 pub(crate) use refusal::Refusal;

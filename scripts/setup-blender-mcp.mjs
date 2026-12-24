@@ -24,7 +24,7 @@ function setup() {
   } else {
     run(join(root, 'bin/mcp-for-blender'), ['install-addon', '--addons-dir', dest]);
   }
-  console.log('Blender 설정의 애드온에서 MCP for Blender를 켜고 Start MCP Server를 확인하세요. 쿠우룸의 공용 MCP에서 Blender를 추가하세요.');
+  console.log('Blender 설정의 애드온에서 MCP for Blender를 켜고 Start MCP Server를 확인하세요. 합류의 공용 MCP에서 Blender를 추가하세요.');
 }
 try { setup(); } catch (error) {
   console.error(error.message);

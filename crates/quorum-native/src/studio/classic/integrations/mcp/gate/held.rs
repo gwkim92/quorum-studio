@@ -20,6 +20,14 @@ pub(crate) fn unanswered(step: &Value) -> Option<&'static str> {
     texts.find(|text| step["errorDetail"] == *text)
 }
 
+/// What is left to do about it when nobody can go on with that run any more.
+/// `next` is what the card has said about going on.
+pub(crate) fn ask_anew(next: &str) -> Option<&'static str> {
+    OVER.split_once(". ")
+        .is_some_and(|(_, text)| text == next)
+        .then_some("GitHub 작업과 컴퓨터 사용은 새로 요청하세요.")
+}
+
 /// Whether a continued run can make this request at all.
 fn comes_back(kind: Kind, tool: &str) -> bool {
     match kind {

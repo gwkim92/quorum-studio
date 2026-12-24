@@ -307,8 +307,7 @@ fn examine(root: &Path, entry: &Entry) -> std::result::Result<u64, Reason> {
         Ok(meta) if !meta.is_file() || meta.nlink() != 1 => Err(Reason::Special),
         Ok(meta) if meta.len() > MAX_FILE => Err(Reason::Large),
         Ok(meta) => Ok(meta.len()),
-        // The second one: its folder made way for a file.
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(0),
+        Err(e) if missing(&e) => Ok(0),
         Err(_) => Err(Reason::Special),
     }
 }
@@ -317,8 +316,18 @@ fn examine(root: &Path, entry: &Entry) -> std::result::Result<u64, Reason> {
 fn filled(folder: &Path) -> bool {
     match fs::read_dir(folder) {
         Ok(mut entries) => entries.next().is_some(),
-        Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+        Err(e) => !missing(&e),
     }
+}
+
+/// Nothing has this name, not even a link that leads nowhere.
+pub(super) fn absent(path: &Path) -> bool {
+    path.symlink_metadata().is_err_and(|e| missing(&e))
+}
+
+fn missing(error: &std::io::Error) -> bool {
+    // The second one: its folder made way for a file.
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 // A file can turn into a link between the look at it and its capture.
