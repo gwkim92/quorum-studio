@@ -52,6 +52,16 @@ test('a request that cannot be saved says so and works again later', async t => 
   const {run} = await s.settled(id,await s.ask(id,'alpha'));
   assert.equal(run.status,'done',run.error);
   assert.equal(s.text('shared.txt'),'agent\n');
+
+  // What the user does with the files tries to save again as well.
+  const undo = {runId:run.id,confirmed:true};
+  chmodSync(store,0o500);
+  await refused('rooms/' + id + '/rename',{name:'새 이름'},503,'SAVE_FAILED',/저장하지 못했습니다/u);
+  await refused('rooms/' + id + '/rollback',undo,503,'SAVE_FAILED',/저장하지 못했습니다/u);
+  assert.equal(s.text('shared.txt'),'agent\n');
+  chmodSync(store,0o700);
+  await s.api('rooms/' + id + '/rollback',{body:undo});
+  assert.equal(s.text('shared.txt'),'one\ntwo\nthree\nfour\nfive\n');
 });
 
 test('a commit says what is missing', async t => {

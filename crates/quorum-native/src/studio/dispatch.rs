@@ -134,11 +134,19 @@ fn conclude(shared: &Shared, id: &str, run: &Value, failure: &Value) -> bool {
     let Ok(mut s) = shared.lock() else {
         return true;
     };
-    if find(&mut s.data, id).is_ok_and(|room| room["nativeRun"]["id"] != *run) {
+    let (other, settled) = find(&mut s.data, id).map_or((false, false), |room| {
+        let now = &room["nativeRun"];
+        (now["id"] != *run, now["status"] != "running")
+    });
+    if other {
         // The session went on with something else between two attempts.
         return true;
     }
     s.release(id);
+    if settled {
+        // Another save brought the end along. The user may have used it since.
+        return true;
+    }
     let mut next = s.data.clone();
     if let Ok(room) = find(&mut next, id) {
         let Ok(merged) = recover_cleanup(room, &s.project, &s.file) else {

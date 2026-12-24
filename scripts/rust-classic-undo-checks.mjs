@@ -95,6 +95,8 @@ test('edits that ended while nothing could be saved can be undone later', async 
     await delay(200);
     rmdirSync(records);
     renameSync(records + '.held',records);
+    // Any request that saves something settles the run.
+    await s.api('rooms/' + other + '/rename',{body:{name:'새 이름'}});
 
     const {run} = await s.settled(id,runId);
     assert.deepEqual([run.status,run.error],['stopped','SAVE_FAILED']);
@@ -102,6 +104,9 @@ test('edits that ended while nothing could be saved can be undone later', async 
     await undo(s,id,runId);
     assert.equal(s.text('shared.txt'),'one\ntwo\nthree\nfour\nfive\n');
     assert.equal((await s.api('storage')).health,'ok');
+    // The run tries to end once more by itself.
+    await delay(1500);
+    assert.equal((await s.api('rooms/' + id)).run.error,'RESTORED');
   }
 });
 

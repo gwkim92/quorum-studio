@@ -325,13 +325,11 @@ fn save_room(
 /// edits them. Sessions that only read or work in a private copy go on.
 async fn hold(c: &Call<'_>, folder: &std::path::Path) -> Result<Place> {
     let place = {
-        let s = c.entry.app.lock().map_err(|_| "STATE")?;
+        let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
         if !s.edits {
             return Err("EDIT_DISABLED");
         }
-        if s.fault {
-            return Err("SAVE_FAILED");
-        }
+        s.retry_persistence()?;
         if s.active.contains_key(c.room) {
             return Err(s.busy(Obstacle::Own, c.room));
         }
