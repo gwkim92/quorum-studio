@@ -7,19 +7,22 @@ use super::{
 use crate::{
     Result,
     custom::Endpoint,
-    terminal::{denied_agent_command, mentions_removal, only_moves, removal},
+    terminal::{denied_agent_command, mentions_removal, moves, only_moves, removal},
     tools::Preset,
 };
 use serde_json::{Value, json};
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
-    io::{AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{UnixListener, UnixStream, unix::OwnedReadHalf},
     task::JoinSet,
     time::timeout,
 };
@@ -54,11 +57,21 @@ impl Scope {
 
 /// The commands about which Claude has asked, each with the id of its call.
 #[derive(Clone, Default)]
-pub(crate) struct Asked(Arc<Mutex<Vec<(String, String)>>>);
+pub(crate) struct Asked {
+    commands: Arc<Mutex<Vec<(String, String)>>>,
+    closed: Arc<AtomicBool>,
+}
 
 impl Asked {
     fn lock(&self) -> MutexGuard<'_, Vec<(String, String)>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.commands.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+    /// Claude has lost its way to the host, or it is at its end.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
     }
     pub(crate) fn note(&self, id: &str, command: &str) {
         self.lock().push((id.to_owned(), command.to_owned()));
@@ -119,6 +132,7 @@ pub(crate) fn listen(
         if let Ok(Ok((socket, _))) = accepted {
             drop(listener);
             let _ = serve(socket, &judge).await;
+            judge.asked.close();
         }
     });
     Ok((
@@ -150,7 +164,15 @@ async fn serve(socket: UnixStream, judge: &Judge) -> Result<()> {
                     "input":{"type":"object"},"tool_use_id":{"type":"string"}},
                     "required":["tool_name","input"]}}]}),
             Some("tools/call") if params["name"] == TOOL => {
-                let answer = judge.answer(&params["arguments"]).await.to_string();
+                let answer = tokio::select! {
+                    biased;
+                    answer = judge.answer(&params["arguments"]) => answer.to_string(),
+                    () = ends(&mut input) => {
+                        // Nobody hears the answer to this one any more.
+                        judge.asked.lock().pop();
+                        return Err(ERROR);
+                    }
+                };
                 json!({"content":[{"type":"text","text":answer}]})
             }
             _ => Value::Null,
@@ -164,6 +186,13 @@ async fn serve(socket: UnixStream, judge: &Judge) -> Result<()> {
         sent.map_err(|_| ERROR)?;
     }
     Ok(())
+}
+
+/// Wait until Claude has gone. Its next request waits as well.
+async fn ends(input: &mut BufReader<OwnedReadHalf>) {
+    if input.fill_buf().await.is_ok_and(|more| !more.is_empty()) {
+        std::future::pending::<()>().await;
+    }
 }
 
 struct Judge {
@@ -200,7 +229,8 @@ impl Judge {
         // Claude starts each command in the folder of the turn.
         let raw = json!({"command":command,"cwd":self.cwd});
         let tests = self.permitted == Permitted::Tests;
-        if !mentions_removal(command) {
+        // There a word for a deletion alone is nothing that anybody could allow.
+        if !mentions_removal(command) || tests && !moves(command) {
             return tests.then(|| Refusal::ChecksOnly.cause().to_owned());
         }
         if tests && self.is_plain_move(command) {
@@ -240,7 +270,7 @@ impl Judge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncBufReadExt, Lines};
+    use tokio::io::Lines;
 
     struct Claude {
         lines: Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
@@ -371,6 +401,24 @@ mod tests {
             assert!(ran);
             assert_eq!(card["tool"], command);
         }
+        // Nobody is asked about a command that is no deletion itself.
+        for command in [
+            "npm install rimraf",
+            "git commit -m 'Drop rm -rf'",
+            "cat > x.sh <<'EOF'\nrm -rf x\nEOF",
+            "for f in *; do rm $f; done",
+            "python3 -c \"import os; os.remove('x')\"",
+        ] {
+            let answer = claude.asks("Bash", json!({"command":command}));
+            tokio::select! {
+                biased;
+                answer = answer => {
+                    assert_eq!(answer["behavior"], "deny", "{command}");
+                    assert_eq!(answer["message"], Refusal::ChecksOnly.cause());
+                }
+                _ = gate.test_card() => panic!("{command}"),
+            }
+        }
         // With full access these run by themselves. Here they do not.
         for command in [
             "rm -rf x && git mv a b",
@@ -382,8 +430,8 @@ mod tests {
             "rm -rf x && head -3 a.txt",
             "rm -rf x; mkdir ../y",
             "rm -rf x; touch /tmp/y",
-            "git commit -m 'Drop rm -rf'",
-            "cat > x.sh <<'EOF'\nrm -rf x\nEOF",
+            "rm -rf \"$X\"",
+            "npm test && rm -rf x",
         ] {
             let runs = claude.runs(command);
             tokio::pin!(runs);
@@ -397,6 +445,38 @@ mod tests {
             };
             assert!(!ran, "{command}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_host_notices_that_nobody_can_ask_any_more() {
+        let (_dir, gate, cwd) = room();
+        let mut claude = Claude::start(Some(&gate), &cwd, Permitted::All).await;
+        assert!(claude.runs("ls").await);
+        let asked = claude._scope.asked();
+        assert!(!asked.is_closed());
+        drop(claude.send);
+        drop(claude.lines);
+        let closes = async |asked: &Asked| {
+            while !asked.is_closed() {
+                tokio::task::yield_now().await;
+            }
+        };
+        let limit = Duration::from_secs(10);
+        timeout(limit, closes(&asked)).await.unwrap();
+        assert!(asked.about("t", "ls"));
+        // An open card goes with the question, which has got no answer.
+        let mut claude = Claude::start(Some(&gate), &cwd, Permitted::All).await;
+        let asked = claude._scope.asked();
+        let command = "rm -rf \"$BUILD\"/x";
+        tokio::select! {
+            _ = claude.runs(command) => panic!("nobody has answered"),
+            _ = gate.test_card() => (),
+        }
+        assert!(asked.about("t", command) && !asked.is_closed());
+        drop(claude.send);
+        drop(claude.lines);
+        timeout(limit, closes(&asked)).await.unwrap();
+        assert!(!asked.about("t", command));
     }
 
     #[test]

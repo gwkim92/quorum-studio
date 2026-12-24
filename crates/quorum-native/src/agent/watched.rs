@@ -53,7 +53,7 @@ impl Link {
         let Some(gate) = &self.options.gate else {
             return Ok(());
         };
-        if !gate.would_ask(done, command) {
+        if !gate.missed(done, command) {
             return Ok(());
         }
         Err(self.unasked(CODEX, command.to_owned()))
@@ -114,6 +114,9 @@ impl Asks {
                     let Some(command) = self.running.remove(&id) else {
                         continue;
                     };
+                    if self.is_cut_off(&id, &command, block) {
+                        return Some(format!("MCP {}: closed", consent::SERVER));
+                    }
                     if self.unanswered(&id, &command, block) {
                         return Some(words_of(block).unwrap_or(command));
                     }
@@ -122,6 +125,16 @@ impl Asks {
             }
         }
         None
+    }
+
+    /// The way to the host has closed in the middle of the turn, so that no
+    /// other command could run, either. A known check needs no answer.
+    fn is_cut_off(&self, id: &str, command: &str, result: &Value) -> bool {
+        let by_a_rule = || !self.all && TEST_COMMANDS.iter().any(|test| command.starts_with(test));
+        result["is_error"] == true
+            && self.asked.is_closed()
+            && !self.asked.about(id, command)
+            && !by_a_rule()
     }
 
     fn unanswered(&mut self, id: &str, command: &str, result: &Value) -> bool {
@@ -408,6 +421,10 @@ esac; done"#,
         for status in ["completed", "failed"] {
             assert_eq!(ends(&[&done(unclear, status)]).await, Err(CODEX));
         }
+        for command in ["rg -l old | xargs rm", "rg --pre 'rm -rf' x"] {
+            let end = ends(&[&done(command, "completed")]).await;
+            assert_eq!(end, Err(CODEX), "{command}");
+        }
         // It did not run, or it is one that nobody has to be asked about.
         // Codex itself asks about none of the last ones.
         for (command, status) in [
@@ -424,6 +441,11 @@ esac; done"#,
             ("git log --oneline -5 -- src/rm.js", "completed"),
             ("git diff -- rm.js && git status --short rm.js", "completed"),
             ("head -5 rm.js; tail -5 rm.js; wc -l rm.js", "completed"),
+            // The same with options that no form names
+            ("rg -n -M 200 'rm -rf' .", "completed"),
+            ("rg -n --no-messages 'unlinkSync' src", "completed"),
+            ("rg -nL 'rm -rf' . || true", "completed"),
+            ("git branch --list 'rm*'", "completed"),
         ] {
             let end = ends(&[&done(command, status)]).await;
             assert_eq!(end.as_deref(), Ok("reported"), "{command}");
@@ -597,6 +619,35 @@ esac; done"#,
         row["message"]["content"][1]["name"] = json!("Read");
         other.missing(&row);
         assert_eq!(other.missing(&result("a", false, "text")), None);
+    }
+
+    #[test]
+    fn a_way_to_the_host_that_closes_in_the_middle_ends_the_turn() {
+        let lost = "Error: Connection closed";
+        for all in [true, false] {
+            let mut asks = asks(all);
+            for id in ["a", "b"] {
+                asks.missing(&call(id, "git push"));
+            }
+            asks.asked.note("a", "x");
+            asks.asked.close();
+            // This one still has an answer, whatever it did then.
+            assert_eq!(asks.missing(&result("a", true, "red")), None);
+            let why = asks.missing(&result("b", true, lost));
+            assert_eq!(why.as_deref(), Some("MCP quorum_consent: closed"));
+        }
+        // It could still ask, so this is a rule of the user.
+        let mut open = asks(true);
+        open.asked.note("a", "ls");
+        open.missing(&call("b", "git push"));
+        assert_eq!(open.missing(&result("b", true, lost)), None);
+        // A known check has nothing to ask.
+        let mut tests = asks(false);
+        tests.asked.close();
+        for id in ["a", "b"] {
+            tests.missing(&call(id, "npm test"));
+            assert_eq!(tests.missing(&result(id, true, "red")), None);
+        }
     }
 
     #[test]

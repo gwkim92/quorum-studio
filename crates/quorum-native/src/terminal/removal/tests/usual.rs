@@ -440,6 +440,27 @@ pub(super) const WITHOUT: &[&str] = &[
     "git log --oneline -5 && git status -sb",
     "gh run list --limit 5",
     "gh pr checks 5",
+    // The text of a commit or a request, and a setting for one test
+    "git commit -m \"$(cat <<'EOF'\nDrop rm -rf\n\nThe build used `rm` (and mv) before.\nEOF\n)\"",
+    "git add -A && git commit -q -m \"$(cat <<'EOF'\nReplace unlink()\n\nIt isn't safe to rm a link.\nEOF\n)\" && git push",
+    "gh pr create --title 'Drop rm -rf' --body \"$(cat <<'EOF'\n## Why\n\n- `rm -rf \"$X\"` is risky\nEOF\n)\"",
+    "git commit -m 'Drop rm -rf' && git push -u origin HEAD && gh pr create --fill",
+    "RUST_BACKTRACE=1 cargo test rm",
+    "RUST_LOG=debug,x=trace RUST_BACKTRACE=full cargo test rm -- --nocapture",
+    "CI=1 npx vitest run -t 'rm a room'",
+    "NODE_ENV=test FORCE_COLOR=0 node --test test/rm.test.js | tail -5",
+    "NO_COLOR=1 npm test -- -t rm",
+    // Programs whose folder or whole name is a value
+    "$HOME/.cargo/bin/cargo build",
+    "\"$DIR/bin/run.sh\" --all",
+    "$(npm bin)/eslint src",
+    "${CC:-cc} -o x x.c && \"$CC\" --version",
+    "for f in src/*.ts; do \"$TOOL\" $f$X; done",
+    "args+=(--x \"$a/$b\" $c$d); LINE=$a$b; run \"${args[@]}\"",
+    "echo $((A+B)); if [[ $a$b == x ]]; then echo $a$b; fi",
+    "node - <<'EOF'\nconsole.log(\n${a}${b}\n)\nEOF",
+    "cat > src/a.sh <<'EOF'\n$A$B --x\nEOF",
+    "# don't run ${A}${B}\nls",
     "sleep 2 && curl -s localhost:3000/health",
     "export NODE_ENV=test && npm test",
     "NODE_ENV=test npm test",
@@ -458,6 +479,8 @@ fn form(command: &str) -> &'static str {
     let runs = ["npm ", "npx ", "node ", "python3 check", "kill ", "curl "];
     if has(&["-e \"", "-c \"", "<<'EOF'\nimport"]) {
         "a program text"
+    } else if command[1..].starts_with('=') {
+        "a variable of one letter"
     } else if has(&["$(", "<<"]) {
         "a substitution or a here-document"
     } else if has(&["for "]) {

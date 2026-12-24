@@ -17,7 +17,7 @@ use crate::{
         classic::{Call, accounts, integrations::spell_out, rooms, silence, workflow},
         find, now, uuid,
     },
-    terminal::{Removal, mentions_removal, removal},
+    terminal::{Removal, mentions_removal, ran_removal, removal},
 };
 use access::{Answer, Grant, Pending, Turn, eligible, room};
 pub(crate) use access::{ToolAccess, decide};
@@ -164,14 +164,18 @@ impl<'a> Ask<'a> {
         };
         self
     }
+    /// The one in which it starts, if that is certain.
+    fn folder<'b>(&'b self, root: &'b Path) -> Option<&'b Path> {
+        match &self.dir {
+            RunDir::Root => Some(root),
+            RunDir::Other(folder) => Some(folder),
+            RunDir::Unknown => None,
+        }
+    }
     /// Why the user has to decide about this command although the turn has
     /// every permission. The known checks of the project stay as they are.
     fn removal(&self, root: &Path) -> Option<Removal> {
-        let folder = match &self.dir {
-            RunDir::Root => Some(root),
-            RunDir::Other(folder) => Some(folder.as_path()),
-            RunDir::Unknown => None,
-        };
+        let folder = self.folder(root);
         // Another checkout that the user has linked is a project of its own.
         // Nobody has looked whether a watched command stands in one.
         let project = folder.filter(|folder| !self.watched && !folder.starts_with(root));
@@ -865,10 +869,13 @@ impl Gate {
         let noted = self.note(&ask, allowed);
         Ok(noted.is_err().then_some(Refusal::Unavailable))
     }
-    /// Whether the user would have been asked about this command.
-    pub(crate) fn would_ask(&self, raw: &Value, command: &str) -> bool {
+    /// Whether a command that has run without a question could have deleted or
+    /// moved something about which the user would have been asked.
+    pub(crate) fn missed(&self, raw: &Value, command: &str) -> bool {
         let command = crate::terminal::unwrap_shell(command);
-        matches!(self.watch(raw, &command).once, Some(Once::Removes(_)))
+        let ask = self.watch(raw, &command);
+        matches!(ask.once, Some(Once::Removes(_)))
+            && ran_removal(&command, ask.folder(&self.cwd), &self.cwd).is_some()
     }
     fn watch<'a>(&self, raw: &Value, command: &'a str) -> Ask<'a> {
         let dir = match self.named_dirs(raw).as_deref() {

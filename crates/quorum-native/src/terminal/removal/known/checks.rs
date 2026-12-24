@@ -30,6 +30,23 @@ const COMMIT: Takes = takes(
         "verbose",
     ],
 );
+const PUSH: Takes = takes(
+    "fnqu",
+    "",
+    &[
+        "all",
+        "branches",
+        "dry-run",
+        "follow-tags",
+        "force",
+        "force-if-includes",
+        "force-with-lease?",
+        "no-verify",
+        "quiet",
+        "set-upstream",
+        "tags",
+    ],
+);
 const GITHUB: Takes = takes(
     "dfw",
     "tbBHlarmpRc",
@@ -319,6 +336,22 @@ const BEHIND_SCRIPT: Takes = takes(
 const OF_A_SHELL: [char; 18] = [
     '$', '`', '\\', '"', '\'', '\n', ';', '&', '|', '<', '>', '(', ')', '{', '}', '#', '~', '!',
 ];
+
+/// `git push` with a name of a server and of a branch. The server could be a
+/// path or have its own way to start a program.
+pub(in super::super) fn pushes(words: &[Word]) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./@+:".contains(c);
+    let literal = |word: &Word| !word.open && word.pattern.is_none() && !word.escaped;
+    let Some((push, rest)) = words.split_first().filter(|_| words.iter().all(literal)) else {
+        return false;
+    };
+    let given = operands(rest, &PUSH);
+    push.text == "push"
+        && given.is_some_and(|given| {
+            let name = |word: &&Word| word.text.chars().all(plain) && !word.text.contains("::");
+            given.iter().all(name)
+        })
+}
 
 /// Whether a command starts something that the project or its user has set up
 /// for tests, for the format or for a commit, and names in plain words what it

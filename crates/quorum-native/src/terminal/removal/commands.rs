@@ -9,6 +9,15 @@ use super::{
 use std::path::{Path, PathBuf};
 
 pub(super) type Checked = Result<(), Removal>;
+/// Whether a program with these words only shows something.
+pub(super) type Shows = fn(&str, &[Word]) -> bool;
+
+/// With more than this in one text somebody else has to look at it. Nobody
+/// waits for an answer that takes long to find.
+const MOST_COMMANDS: usize = 300;
+const MOST_PLACES: usize = 1000;
+const MOST_PATTERNS: usize = 50;
+const MOST_STARS: usize = 8;
 
 /// Where a command runs, and what the text has moved before it.
 pub(super) struct Turn<'a> {
@@ -86,8 +95,12 @@ fn program(command: &Command) -> &str {
         .unwrap_or(&name.text)
 }
 
-fn kind(command: &Command) -> Kind {
+fn kind(command: &Command, shows: Shows) -> Kind {
     let (name, words) = (program(command), &command.words[1..]);
+    if command.set {
+        let tests = !matches!(name, "git" | "gh") && known::runs(name, words);
+        return if tests { Kind::Runs } else { Kind::Other };
+    }
     if writes(command).is_some() {
         return Kind::Writes;
     }
@@ -100,7 +113,7 @@ fn kind(command: &Command) -> Kind {
         "find" if find::shows(words) => Kind::Reads,
         "git" if git::moves(words) => Kind::Moves,
         "cd" if words.len() == 1 => Kind::Leaves,
-        name if known::reads(name, words) => Kind::Reads,
+        name if shows(name, words) => Kind::Reads,
         name if known::runs(name, words) => Kind::Runs,
         _ => Kind::Other,
     }
@@ -201,16 +214,22 @@ const OF_THE_SHELL: [&str; 73] = [
 struct Stage<'a> {
     commands: &'a [Command],
     kind: Kind,
+    /// So many commands at its end only show something.
+    shown: usize,
     /// It writes lines with a sign to a file.
     keeps_a_sign: bool,
+    /// It has a sign in the message of a commit or in the text of a request.
+    says_a_sign: bool,
 }
 
-fn stages(commands: &[Command]) -> Vec<Stage<'_>> {
+fn stages(commands: &[Command], shows: Shows) -> Vec<Stage<'_>> {
     commands
         .chunk_by(|_, next| next.join == Join::Fed)
         .map(|commands| {
-            let kinds: Vec<Kind> = commands.iter().map(kind).collect();
-            let shown = kinds[1..].iter().all(|kind| *kind == Kind::Reads);
+            let kinds: Vec<Kind> = commands.iter().map(|one| kind(one, shows)).collect();
+            let count = kinds.iter().rev().take_while(|kind| **kind == Kind::Reads);
+            let count = count.count();
+            let shown = count + 1 >= kinds.len();
             let kind = match kinds[0] {
                 kind if kinds.len() == 1 => kind,
                 kind @ (Kind::Reads | Kind::Runs) if shown => kind,
@@ -220,10 +239,17 @@ fn stages(commands: &[Command]) -> Vec<Stage<'_>> {
             Stage {
                 commands,
                 kind,
+                shown: count,
                 keeps_a_sign: kind == Kind::Writes && lines.is_some_and(signs::found),
+                says_a_sign: is_a_message(kind, &commands[0]) && signs::found(&commands[0].raw),
             }
         })
         .collect()
+}
+
+/// Whether this hands a sentence to Git or to GitHub.
+fn is_a_message(kind: Kind, command: &Command) -> bool {
+    kind == Kind::Runs && matches!(program(command), "git" | "gh")
 }
 
 impl Stage<'_> {
@@ -237,36 +263,98 @@ impl Stage<'_> {
         if self.kind != Kind::Other {
             return &[];
         }
-        let known = self.commands.iter().rev();
-        let known = known.take_while(|command| kind(command) == Kind::Reads);
-        &self.commands[..self.commands.len() - known.count()]
+        &self.commands[..self.commands.len() - self.shown]
+    }
+
+    /// Nothing that starts here can be what the lines of a file are for, and
+    /// they do not get to another file, either.
+    fn is_quiet(&self) -> bool {
+        let command = &self.commands[0];
+        let of_git = command.words.get(1).map(|word| word.text.as_str());
+        matches!(self.kind, Kind::Reads | Kind::Moves | Kind::Writes)
+            && match program(command) {
+                "cp" | "mv" => false,
+                "git" => of_git != Some("mv"),
+                _ => true,
+            }
+    }
+
+    /// The same for a message, which Git has kept by then.
+    fn leaves_a_message(&self) -> bool {
+        let command = &self.commands[0];
+        self.is_quiet()
+            || self.kind == Kind::Leaves
+            || is_a_message(self.kind, command)
+            || self.shown + 1 == self.commands.len() && is_a_push(command)
     }
 }
 
-/// Everything that has to be free of a sign, as the shell would read it.
+fn is_a_push(command: &Command) -> bool {
+    let plain = command.file.is_none() && command.lines.is_none() && !command.set;
+    plain && program(command) == "git" && known::pushes(&command.words[1..])
+}
+
+/// Everything that has to be free of a sign, as the shell would read it. The
+/// blank before each new line is for a word that ends with a backslash.
 fn unknown(text: &Text<'_>, stages: &[Stage<'_>]) -> Option<String> {
     let mut found = String::new();
     let mut add = |command: &Command| {
         let words = command.words.iter().map(|word| word.text.as_str());
         let words: Vec<&str> = words.collect();
-        found.push_str(&format!("\n{}\n{}", command.raw, words.join(" ")));
+        found.push_str(&format!(" \n{} \n{}", command.raw, words.join(" ")));
     };
     stages.iter().flat_map(Stage::unknown).for_each(&mut add);
     let rest = text.rest.map_or("", |(_, rest)| rest);
     if found.is_empty() && text.rest.is_none() {
         return None;
     }
-    let mut found = format!("{}{found}\n{rest}", text.values);
+    let mut found = format!("{}{found} \n{rest}", text.values);
     // Where something runs texts, a sentence can be a command as well.
     if signs::runs_texts(&found) {
         for command in text.commands.iter() {
-            found.push_str(&format!("\n{}", command.raw));
+            found.push_str(&format!(" \n{}", command.raw));
         }
     }
     Some(found)
 }
 
-pub(super) fn check(text: &Text<'_>, folder: Option<&Path>, places: &Places) -> Checked {
+/// Whether a text deletes or moves so many things that it takes long to look
+/// at all of them.
+fn is_too_much(text: &Text<'_>, stages: &[Stage<'_>]) -> bool {
+    let moves = stages.iter().filter(|stage| stage.kind == Kind::Moves);
+    let places = moves.flat_map(|stage| &stage.commands[0].words[1..]);
+    let patterns = places.clone().filter(|word| word.pattern.is_some());
+    let mut stars = places.clone().map(|word| word.text.matches('*').count());
+    text.commands.len() > MOST_COMMANDS
+        || patterns.count() > MOST_PATTERNS
+        || stars.any(|count| count > MOST_STARS)
+        || places.count() > MOST_PLACES
+}
+
+/// Whether a command of the text deletes or moves files itself.
+pub(super) fn moves(text: &Text<'_>) -> bool {
+    let first = |rest: &str| {
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("/bin/").unwrap_or(rest);
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric());
+        matches!(
+            &rest[..end.unwrap_or(rest.len())],
+            "rm" | "rmdir" | "unlink" | "mv"
+        )
+    };
+    text.rest.is_some_and(|(_, rest)| first(rest))
+        || text
+            .commands
+            .iter()
+            .any(|command| kind(command, known::reads) == Kind::Moves)
+}
+
+pub(super) fn check(
+    text: &Text<'_>,
+    folder: Option<&Path>,
+    places: &Places,
+    shows: Shows,
+) -> Checked {
     let unclear = Err(Removal::Unclear);
     if text.commands.is_empty() || text.rest.is_some_and(|(_, rest)| rest.trim().is_empty()) {
         return unclear;
@@ -279,7 +367,10 @@ pub(super) fn check(text: &Text<'_>, folder: Option<&Path>, places: &Places) -> 
     {
         return unclear;
     }
-    let stages = stages(&text.commands);
+    let stages = stages(&text.commands, shows);
+    if is_too_much(text, &stages) {
+        return unclear;
+    }
     if unknown(text, &stages).is_some_and(|unknown| signs::found(&unknown)) {
         return unclear;
     }
@@ -295,22 +386,15 @@ pub(super) fn check(text: &Text<'_>, folder: Option<&Path>, places: &Places) -> 
     if stages[..last_known].iter().any(changes_names) {
         return unclear;
     }
-    // Nothing that starts behind such lines may be what they are for, and they
-    // may not get to another file, either.
-    let quiet = |stage: &Stage<'_>| {
-        let command = &stage.commands[0];
-        let of_git = command.words.get(1).map(|word| word.text.as_str());
-        matches!(stage.kind, Kind::Reads | Kind::Moves | Kind::Writes)
-            && match program(command) {
-                "cp" | "mv" => false,
-                "git" => of_git != Some("mv"),
-                _ => true,
-            }
+    // What stands behind such lines or such a message must not run it.
+    let ends = |keeps: fn(&Stage<'_>) -> bool, quiet: fn(&Stage<'_>) -> bool| {
+        let at = stages.iter().position(keeps);
+        at.is_none_or(|at| text.rest.is_none() && stages[at..].iter().all(quiet))
     };
-    if let Some(at) = stages.iter().position(|stage| stage.keeps_a_sign) {
-        if text.rest.is_some() || !stages[at..].iter().all(quiet) {
-            return unclear;
-        }
+    if !ends(|stage| stage.keeps_a_sign, |stage| stage.is_quiet())
+        || !ends(|stage| stage.says_a_sign, |stage| stage.leaves_a_message())
+    {
+        return unclear;
     }
     let counts = |stage: &Stage<'_>| stage.kind == Kind::Moves || stage.keeps_a_sign;
     let Some(last) = stages.iter().rposition(counts) else {
@@ -353,7 +437,7 @@ fn stays(command: &Command) -> bool {
 /// Whether a text deletes and moves with `rm`, `rmdir` and `mv` alone, one
 /// after the other, and stays in the folder in which it starts to.
 pub(super) fn only_moves(text: &Text<'_>) -> bool {
-    let stages = stages(&text.commands);
+    let stages = stages(&text.commands, known::reads);
     text.rest.is_none()
         && stages.iter().enumerate().all(|(at, stage)| {
             let name = program(&stage.commands[0]);

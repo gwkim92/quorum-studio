@@ -39,6 +39,8 @@ pub(super) struct Command {
     pub(super) file: Option<Word>,
     /// The lines of the text that it reads.
     pub(super) lines: Option<String>,
+    /// It gets a setting for a test.
+    pub(super) set: bool,
     /// The command as it stands in the text, together with these lines.
     pub(super) raw: String,
     start: usize,
@@ -54,54 +56,69 @@ pub(super) struct Text<'a> {
     pub(super) rest: Option<(Join, &'a str)>,
 }
 
-/// Names that a shell uses itself, in small letters. Some shells tie a name in
-/// small letters to one in capital letters.
-const OWN: [&str; 41] = [
-    "path",
-    "ifs",
-    "cdpath",
-    "home",
-    "pwd",
-    "oldpwd",
-    "tmpdir",
-    "shell",
-    "env",
-    "zdotdir",
-    "random",
-    "srandom",
-    "seconds",
-    "lineno",
-    "uid",
-    "euid",
-    "gid",
-    "egid",
-    "ppid",
-    "username",
-    "status",
-    "argv",
-    "argc",
-    "options",
-    "aliases",
-    "functions",
-    "commands",
-    "parameters",
-    "builtins",
-    "modules",
-    "signals",
-    "prompt",
-    "watch",
-    "fpath",
-    "manpath",
-    "mailpath",
-    "module_path",
-    "psvar",
-    "histcmd",
-    "dirstack",
-    "nullcmd",
+/// Names that zsh or bash give a value or a meaning themselves, from their
+/// lists of parameters. Some shells tie a name in small letters to one in
+/// capital letters, so all of them stand here in small letters.
+const OWN: &str = "aliases argc argv argv0 auto_resume buffer bufferlines builtins cdpath child_max \
+    chpwd_functions columns commands comppostfuncs compprefuncs compreply compstate context \
+    coproc correct_ignore correct_ignore_file cputype current cursor cutbuffer dirstack \
+    dirstacksize egid emacs env errno errnos euid execignore fcedit fignore fpath \
+    funcfiletrace funcname funcnest funcsourcetrace funcstack functions functions_source \
+    functrace galiases gid globignore globsort groups home hostfile hostname hosttype ifs \
+    ignoreeof infopath inputrc inside_emacs iprefix isuffix jobdirs jobstates jobtexts \
+    keyboard_hack keymap keymaps keys keys_queued_count keytimeout killring lang langinfo \
+    lastabortedsearch lastsearch lastwidget lbuffer lineno lines listmax logcheck logname \
+    machtype mail mailcheck mailpath manpath mapfile mark match mbegin mend module_path \
+    modules nameddirs nullcmd numeric oldpwd optarg opterr optind options ostype parameters \
+    patchars path pending period periodic_functions pipestatus postdisplay postedit ppid \
+    prebuffer precmd_functions predisplay preexec_functions prefix prompt prompt2 prompt3 \
+    prompt4 prompt_command prompt_dirtrim prompt_eol_mark ps0 ps1 ps2 ps3 ps4 psvar pwd \
+    qiprefix qisuffix random rbuffer readnullcmd region_active region_highlight registers \
+    reply reportmemory reporttime reswords rprompt rprompt2 rps1 rps2 saliases savehist \
+    seconds shell shellopts shlvl signals sprompt srandom status stty suffix suffix_active \
+    suffix_end suffix_start sysparams term termcap terminfo terminfo_dirs textdomain \
+    textdomaindir timefmt timeformat tmout tmpdir tmpprefix tmpsuffix try_block_error \
+    try_block_interrupt tty ttyidle uid undo_change_no undo_limit_no userdirs usergroups \
+    username vendor watch watchfmt widget widgetfunc widgets widgetstyle wordchars words \
+    yank_active yank_end yank_start zbeep zdotdir zgdbm_tied";
+const OWN_STARTS: [&str; 16] = [
+    "ld_",
+    "dyld_",
+    "git_",
+    "bash",
+    "zsh",
+    "lc_",
+    "posix",
+    "epoch",
+    "hist",
+    "comp_",
+    "dis_",
+    "readline_",
+    "isearch",
+    "zle_",
+    "zcurses",
+    "zftp",
 ];
-const OWN_STARTS: [&str; 8] = [
-    "ld_", "dyld_", "git_", "bash", "zsh", "lc_", "posix", "epoch",
+
+/// Whether such a name keeps the value that the text gives to it. No name of
+/// one character does, because a shell sets some of those itself.
+fn keeps_a_value(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.len() > 1
+        && !OWN.split_whitespace().any(|own| own == name)
+        && !OWN_STARTS.iter().any(|start| name.starts_with(start))
+}
+
+/// Settings for one test, which change nothing about what a command deletes.
+const OF_A_TEST: [&str; 6] = [
+    "RUST_BACKTRACE",
+    "CI",
+    "NODE_ENV",
+    "FORCE_COLOR",
+    "NO_COLOR",
+    "RUST_LOG",
 ];
+
 /// What can follow the end of a word.
 const ENDS: &str = " \t\n;&|>";
 
@@ -308,8 +325,10 @@ impl Reader<'_> {
         if self.wants_file || self.words.is_empty() {
             return None;
         }
+        let set = self.takes_settings();
         if self.words[0].value.is_none() {
             self.done.push(Command {
+                set,
                 join: self.join,
                 words: std::mem::take(&mut self.words),
                 file: self.file.take(),
@@ -332,6 +351,26 @@ impl Reader<'_> {
         Some(())
     }
 
+    /// Take away `CI=1` and its like in front of a command.
+    fn takes_settings(&mut self) -> bool {
+        let is_one = |word: &Word| {
+            let plain = |c: char| c.is_ascii_alphanumeric() || "_./-,:=".contains(c);
+            word.value.is_some_and(|at| {
+                let (name, value) = word.text.split_at(at);
+                OF_A_TEST.contains(&&name[..at - 1]) && value.chars().all(plain)
+            }) && !word.open
+                && !word.escaped
+                && word.pattern.is_none()
+        };
+        let count = self.words.iter().take_while(|word| is_one(word)).count();
+        let follows = self.words.get(count);
+        let takes = count > 0 && follows.is_some_and(|word| word.value.is_none());
+        if takes {
+            self.words.drain(..count);
+        }
+        takes
+    }
+
     /// Only the start of the text sets a value, and each one only once.
     fn assign(&mut self) -> Option<()> {
         if !self.done.is_empty() || self.waiting.is_some() || self.file.is_some() {
@@ -341,11 +380,9 @@ impl Reader<'_> {
             let (name, value) = word.text.split_at(word.value?);
             let name = name.trim_end_matches('=');
             let plain = |c: char| c.is_ascii_alphanumeric() || "_./-".contains(c);
-            let own = name.to_ascii_lowercase();
             if value.is_empty()
                 || !value.chars().all(plain)
-                || OWN.contains(&own.as_str())
-                || OWN_STARTS.iter().any(|start| own.starts_with(start))
+                || !keeps_a_value(name)
                 || self.values.insert(name.into(), value.into()).is_some()
             {
                 return None;
@@ -441,7 +478,7 @@ impl Reader<'_> {
                 return None;
             }
             let command = self.done.get_mut(command)?;
-            command.raw = format!("{}\n{lines}", command.raw);
+            command.raw = format!("{} \n{lines}", command.raw);
             command.lines = Some(lines.to_owned());
             self.waiting = None;
             return Some(());
@@ -465,6 +502,11 @@ impl Reader<'_> {
     }
 
     fn double_quoted(&mut self) -> Option<()> {
+        if self.takes_a_message() {
+            if let Some(end) = message(&self.text[self.at..]) {
+                return self.message(end);
+            }
+        }
         self.word.get_or_insert_default().made = true;
         let from = self.at;
         loop {
@@ -496,6 +538,27 @@ impl Reader<'_> {
                 c => word.text.push(c),
             }
         }
+    }
+
+    /// Whether the text of `git commit` or of a new pull request comes next.
+    fn takes_a_message(&self) -> bool {
+        let words: Vec<&str> = self.words.iter().map(|word| word.text.as_str()).collect();
+        self.word.is_none()
+            && !self.wants_file
+            && matches!(
+                words.as_slice(),
+                ["git", "commit", .., "-m"] | ["gh", "pr", "create", .., "--body"]
+            )
+    }
+
+    fn message(&mut self, (lines, len): (std::ops::Range<usize>, usize)) -> Option<()> {
+        let from = self.at;
+        self.at += len;
+        self.is_clear(&self.text[from..self.at])?;
+        let word = self.word.get_or_insert_default();
+        word.made = true;
+        word.text.push_str(&self.text[from..][lines]);
+        self.is_at_an_end().then_some(())
     }
 
     /// `src/[id]` and `*.{js,ts}`
@@ -536,6 +599,64 @@ impl Reader<'_> {
         word.text.push_str(value);
         Some(())
     }
+}
+
+/// `$(cat <<'EOF'` with its lines and `)"`. Returns where the lines stand and
+/// how long all of it is.
+fn message(text: &str) -> Option<(std::ops::Range<usize>, usize)> {
+    let rest = text.strip_prefix("$(cat <<")?;
+    let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let (name, rest) = rest[1..].split_once(quote)?;
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    if name.is_empty() || !name.chars().all(is_name) {
+        return None;
+    }
+    let body = rest.strip_prefix('\n')?;
+    let from = text.len() - body.len();
+    let mut until = from;
+    for line in body.split_inclusive('\n') {
+        if line.strip_suffix('\n') == Some(name) {
+            let rest = text[until + line.len()..].trim_start_matches([' ', '\t', '\n']);
+            let after = rest.strip_prefix(")\"")?;
+            let lines = &text[from..until];
+            let closed = is_closed(lines)?;
+            // An older shell looks for the end of an open quote behind it.
+            let clean = !after.contains(['\'', '"', '`', ')']);
+            return (closed || clean).then_some((from..until, text.len() - after.len()));
+        }
+        until += line.len();
+    }
+    None
+}
+
+/// Whether every shell finds the end of `$(` behind these lines. An older one
+/// looks for the bracket without a regard for the lines. None if it could find
+/// one in them.
+fn is_closed(lines: &str) -> Option<bool> {
+    let (mut open, mut rest) = (0usize, lines);
+    while let Some(at) = rest.find(['(', ')', '\\', '\'', '"', '`']) {
+        let sign = rest.as_bytes()[at];
+        let named = rest[..at].ends_with('$');
+        rest = &rest[at + 1..];
+        match sign {
+            b'(' => open += 1,
+            b')' => open = open.checked_sub(1)?,
+            b'\\' => return None,
+            quote => {
+                let Some(end) = rest.find(char::from(quote)) else {
+                    return Some(false);
+                };
+                let quoted = &rest[..end];
+                let more = quote != b'\'' && quoted.contains('\\')
+                    || quote == b'"' && quoted.contains(['`', '$']);
+                if named || more {
+                    return None;
+                }
+                rest = &rest[end + 1..];
+            }
+        }
+    }
+    Some(open == 0)
 }
 
 fn is_number(text: &str) -> bool {

@@ -2,6 +2,8 @@ use super::{Removal::*, *};
 use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
 mod forms;
+mod hidden;
+mod looks;
 mod usual;
 mod wrapped;
 
@@ -154,7 +156,8 @@ fn a_text_without_a_deletion_is_never_a_question() {
         assert_eq!(files.asks(command), None, "{command}");
         // It does not matter where it runs, either, unless it writes about a
         // deletion to a file.
-        let written = command.contains("<<") && mentions_removal(command);
+        let written = command.contains("<<") && !command.contains("$(cat <<");
+        let written = written && mentions_removal(command);
         let expected = written.then_some(Unclear);
         assert_eq!(files.asks_in(None, command), expected, "{command}");
     }
@@ -433,8 +436,8 @@ fn an_option_that_is_not_listed_waits_for_the_user() {
             "./rm a.txt",
             "/usr/local/bin/rm a.txt",
             "sudo rm -rf dist",
-            "A=x rm -rf dist",
-            "ls; A=x; rm -rf $A",
+            "DIR=x rm -rf dist",
+            "ls; DIR=x; rm -rf $DIR",
             "env rm -rf dist",
             "command rm -rf dist",
             "\\rm -rf dist",
@@ -442,7 +445,7 @@ fn an_option_that_is_not_listed_waits_for_the_user() {
             "npx rimraf dist",
             "trash a.txt",
             "ls && del a.txt",
-            "A=x trash a.txt",
+            "DIR=x trash a.txt",
             "ls | xargs trash",
             "bash -c 'trash a.txt'",
             "\"trash\" a.txt",

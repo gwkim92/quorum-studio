@@ -83,7 +83,11 @@ async function provider() {
     const id = 'c' + i, input = {command:text};
     send({type:'assistant',message:{content:[{type:'tool_use',id,name:'Bash',input}]}});
     let answer = {behavior:'deny',message:"Claude requested permissions to use Bash, but you haven't granted it yet."};
-    if (fails !== 'denied') {
+    if (fails === 'relay' && i) {
+      relay.kill();
+      await new Promise(done => relay.on('exit',() => setTimeout(done,200)));
+      answer.message = 'MCP error -32000: Connection closed';
+    } else if (fails !== 'denied') {
       const {content} = await call('tools/call',{name:tool,arguments:{tool_name:'Bash',tool_use_id:id,input}});
       answer = JSON.parse(content[0].text);
     }
@@ -154,13 +158,15 @@ test('a Claude that cannot ask ends its run at once with one reason', async t =>
     ['server',0,/^MCP quorum_consent: failed$/u],
     ['log',0,/--permission-prompt-tool/u],
     ['denied',1,/you haven't granted it yet/u],
+    // The first command has run, and only the second one is refused.
+    ['relay',2,/^MCP quorum_consent: closed$/u],
   ]) {
     const {run:ended, messages, cards, calls} = await run({fails,commands});
     assert.equal(ended.error,'CLAUDE_CANNOT_ASK',fails);
     assert.equal(ended.outcome.cause,'claude_unasked');
     assert.equal(ended.outcome.state,'failed');
     assert.ok(ended.outcome.actions.some(({id}) => id === 'switch_agent'),JSON.stringify(ended.outcome.actions));
-    // The program does not get to its second command.
+    // The program does not get to its next command.
     assert.equal(calls.length,asked,fails);
     assert.deepEqual(cards,[]);
     assert.deepEqual(ended.refusedRequests ?? [],[]);
@@ -187,4 +193,8 @@ test('a Codex that does not ask ends its run at once with one reason', async t =
     assert.equal(messages.length,1);
     assert.match(messages[0].text,/Codex 설정 때문에 실행할 명령을 미리 확인할 수 없어 멈췄습니다\. 전체 권한을 끄고/u);
   }
+  // It asks about no command that only reads, whatever its options are.
+  const reads = ['rg -n -M 200 "rm -rf" .','rg -n --no-messages unlinkSync src','git branch --list "rm*"'];
+  const {run:done} = await run({fails:'silent',commands:reads});
+  assert.equal(done.status,'done',done.error);
 });

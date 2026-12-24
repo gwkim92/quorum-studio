@@ -48,6 +48,29 @@ pub(crate) fn removal(command: &str, folder: Option<&Path>, root: &Path) -> Opti
     judge(command, folder, || Places::new(root))
 }
 
+/// The same for a command that has run without a question. An agent may run by
+/// itself what only searches, reads or lists, also with an option that no form
+/// names, so none of that is a deletion here.
+pub(crate) fn ran_removal(command: &str, folder: Option<&Path>, root: &Path) -> Option<Removal> {
+    if !signs::found(command) {
+        return None;
+    }
+    let command = known::literal(command);
+    commands::check(
+        &text::read(&command),
+        folder,
+        &Places::new(root),
+        known::looks,
+    )
+    .err()
+}
+
+/// Whether the text itself has a command that deletes or moves files, and not
+/// only a word for one.
+pub(crate) fn moves(command: &str) -> bool {
+    commands::moves(&text::read(command))
+}
+
 /// Whether a command does no more than `rm`, `rmdir` and `mv` can do.
 pub(crate) fn only_moves(command: &str) -> bool {
     commands::only_moves(&text::read(command))
@@ -57,5 +80,5 @@ fn judge(command: &str, folder: Option<&Path>, places: impl FnOnce() -> Places) 
     if !signs::found(command) {
         return None;
     }
-    commands::check(&text::read(command), folder, &places()).err()
+    commands::check(&text::read(command), folder, &places(), known::reads).err()
 }

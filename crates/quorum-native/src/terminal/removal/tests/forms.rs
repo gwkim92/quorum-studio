@@ -133,6 +133,8 @@ fn a_word_for_a_test_or_a_message_is_no_deletion() {
             "git commit --message=\"Drop rm -rf\"",
             "git commit -m 'Drop rm -rf\n\nIt used `rm` and $(rm x).'",
             "gh issue create --title 'rm' --body 'It runs `rm -rf $X`.'",
+            "git commit -m 'Drop rm' && git log -1 --stat | head -5",
+            "git commit -m 'Drop rm'; git push --force-with-lease origin HEAD:main 2>&1 | tail -3",
             "cargo test rm -- --exact",
             "node --test --import ./test/setup.mjs test/rm.test.js",
             "node --test --test-reporter=spec test/rm.test.js",
@@ -142,6 +144,38 @@ fn a_word_for_a_test_or_a_message_is_no_deletion() {
         ],
     );
     files.wait(&[
+        // Something behind the message could run it.
+        "git commit -m 'rm x' && $(git log -1 --format=%B)",
+        "git commit -m 'rm x' && git log -1 --format=%B | csh",
+        "git commit -m 'rm x' && git log -1 --format=%B | xargs env",
+        "git commit -m 'rm x'; git log -1 --format=%B > x.sh; . ./x.sh",
+        "git commit -m 'rm x' && npm test",
+        "git commit -m 'rm x' && git push --receive-pack=./x origin main",
+        "git commit -m 'rm x' && git push 'ext::sh -c x'",
+        "git commit -m 'rm x' && git push origin \"$X\"",
+        "gh pr create --title 'rm x' --body x && ./x.sh",
+        // The lines of a message, but not only `cat`, or not only lines
+        "git commit -m \"$(cat <<EOF\nrm `rm x`\nEOF\n)\"",
+        "git commit -m \"$(cat <<'EOF' | sh\nrm x\nEOF\n)\"",
+        "git commit -m \"$(cat <<'EOF'\nrm x\nEOF\nrm x)\"",
+        "git commit -m \"$(sh <<'EOF'\nrm x\nEOF\n)\"",
+        "git commit -m \"$(cat x <<'EOF'\nrm x\nEOF\n)\"",
+        "git commit -m \"$(cat <<'EOF'\nrm x\n)\"",
+        "git commit -m \"$(cat <<'EOF'\nrm x\nEOF\n)$X\"",
+        "git commit -m $(cat <<'EOF'\nrm x\nEOF\n)",
+        "sh -c \"$(cat <<'EOF'\nrm x\nEOF\n)\"",
+        "git x -m \"$(cat <<'EOF'\nrm x\nEOF\n)\"",
+        // An older shell finds the end in the lines.
+        "git commit -m \"$(cat <<'EOF'\n1) rm x\nEOF\n)\"",
+        "git commit -m \"$(cat <<'EOF'\nIt isn't rm\nEOF\n)\" -m 'x'",
+        // Only these settings, only plain, and only for a test
+        "PATH=x cargo test rm",
+        "CI=$(rm x) npm test",
+        "CI=1 GIT_EDITOR=x npm test -- -t rm",
+        "NODE_OPTIONS=--import=x npm test -- -t rm",
+        "CI=1 git commit -m 'rm x'",
+        "CI=1 rm -rf dist",
+        "CI=1 ./x rm",
         "git commit -m \"Drop `rm -rf dist`\"",
         "git commit -m \"Drop $(rm -rf dist)\"",
         "git commit -m \"Drop \\\"rm\\\"\"",
@@ -258,7 +292,7 @@ fn only_what_can_no_longer_reach_the_deletion_runs_behind_it() {
             "rm -rf dist && ./x.sh || echo failed",
             "rm -rf dist && node server.js > out.log 2>&1 && ls",
             "rm -rf dist; node server.js &",
-            "X=dist; rm -rf $X; for i in 1; do ls $X; done",
+            "OUT=dist; rm -rf $OUT; for i in 1; do ls $OUT; done",
         ],
     );
     files.wait(&[
@@ -279,7 +313,7 @@ fn only_what_can_no_longer_reach_the_deletion_runs_behind_it() {
         "rm -rf dist; X=$(rm a.txt)",
         "rm -rf dist && sh -c 'trash src'",
         // The text itself has set it.
-        "X=dist; rm -rf $X; (ls $X)",
+        "OUT=dist; rm -rf $OUT; (ls $OUT)",
     ]);
 }
 
@@ -388,6 +422,103 @@ fn lines_for_a_file_stay_a_text_only_in_a_file_of_the_project() {
 }
 
 #[test]
+fn a_name_that_a_shell_sets_itself_keeps_no_value() {
+    let files = Files::new();
+    files.all(
+        Some(Unclear),
+        &[
+            "_=dist; ls .git; rm -rf $_",
+            "KEYBOARD_HACK=.x; rm -rf $KEYBOARD_HACK./outside",
+            "GLOBIGNORE=x; rm -rf *t",
+            "HISTCHARS=abc; rm -rf dist",
+            "FUNCNAME=x; rm -rf $FUNCNAME",
+            // No name of one letter, whatever it is
+            "D=dist; rm -rf $D",
+            "x=dist; rm -rf $x",
+        ],
+    );
+    for name in [
+        "RANDOM",
+        "random",
+        "SECONDS",
+        "LINENO",
+        "status",
+        "path",
+        "PWD",
+        "OLDPWD",
+        "TMPDIR",
+        "UID",
+        "argv",
+        "ARGC",
+        "REPLY",
+        "match",
+        "MATCH",
+        "MBEGIN",
+        "OPTIND",
+        "PIPESTATUS",
+        "COLUMNS",
+        "BASH_COMMAND",
+        "ZSH_SUBSHELL",
+        "HISTCMD",
+        "EPOCHSECONDS",
+        "COMP_LINE",
+        "COPROC",
+        "IFS",
+        "TTYIDLE",
+        "ERRNO",
+        "SHLVL",
+        "dirstack",
+        "commands",
+        "USERNAME",
+        "inside_emacs",
+    ] {
+        let command = format!("{name}=dist; rm -rf ${name}");
+        assert_eq!(files.asks(&command), Some(Unclear), "{command}");
+    }
+    files.all(
+        None,
+        &[
+            "OUT=dist; rm -rf $OUT",
+            "to=dist; rm -rf \"$to\"",
+            "BUILD_DIR=dist; rm -rf ${BUILD_DIR}/x",
+        ],
+    );
+}
+
+#[test]
+fn nobody_waits_long_for_an_answer() {
+    let files = Files::new();
+    let lines = |count: usize, line: fn(usize) -> String| -> String {
+        (0..count).map(|at| line(at) + "\n").collect()
+    };
+    files.all(
+        None,
+        &[
+            "rm -f src/*a*b*c*.ts",
+            &lines(200, |at| format!("rm -f src/{at}.ts")),
+        ],
+    );
+    let texts = [
+        "rm -f src/a*********b".to_owned(),
+        format!("rm -rf .{}x", "*".repeat(300)),
+        format!("find . -name '.{}x' -delete", "*".repeat(300)),
+        lines(301, |_| "rm -f src/a.ts".into()),
+        lines(5000, |at| format!("mv a{at} b{at}")),
+        format!("rm -f{}", " src/a.ts".repeat(1001)),
+        format!("rm -f{}", " src/*.ts".repeat(51)),
+        lines(20_000, |_| "git -C \"$d\" status".into()) + "rm x",
+    ];
+    let started = std::time::Instant::now();
+    for text in &texts {
+        let start = text.chars().take(40).collect::<String>();
+        assert_eq!(files.asks(text), Some(Unclear), "{start}");
+    }
+    // A build for tests is many times slower than the one of a user.
+    let took = started.elapsed();
+    assert!(took.as_secs() < 20, "{took:?}");
+}
+
+#[test]
 fn quotes_and_backslashes_are_read_as_a_shell_does() {
     let words = |text: &str| -> Vec<String> {
         let read = text::read(text);
@@ -399,7 +530,7 @@ fn quotes_and_backslashes_are_read_as_a_shell_does() {
     assert_eq!(words("a 'it'\\''s' \\\"x\\ y"), ["a", "it's", "\"x y"]);
     assert_eq!(words("a \"\\$x \\q \\\\ $\""), ["a", "$x \\q \\ $"]);
     assert_eq!(words("a\\\nb \"c\\\nd\""), ["ab", "cd"]);
-    assert_eq!(words("X=y; a $X-${X}z '$X'"), ["a", "y-yz", "$X"]);
+    assert_eq!(words("OF=y; a $OF-${OF}z '$OF'"), ["a", "y-yz", "$OF"]);
     // Everything from the first command on that has another form stays as it
     // is, together with what feeds it.
     let rest = |text| text::read(text).rest.map(|(_, rest)| rest);

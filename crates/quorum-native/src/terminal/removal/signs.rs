@@ -1,5 +1,9 @@
 //! The words of a deletion or a move, anywhere in a text. They are looked for
-//! without reading the text as a shell would, so nothing can hide one.
+//! without reading the text as a shell would, so nothing can hide one that
+//! stands there.
+use std::cell::LazyCell;
+
+mod names;
 
 /// Programs that delete or move files, wherever their name stands.
 const PROGRAMS: [&str; 23] = [
@@ -30,11 +34,10 @@ const PROGRAMS: [&str; 23] = [
 /// These are also usual words. They count where a command can start.
 const WORDS: [&str; 5] = ["trash", "rename", "del", "erase", "remove-item"];
 /// Options with which another program deletes or moves files.
-const OPTIONS: [&str; 5] = [
+const OPTIONS: [&str; 4] = [
     "-delete",
     "--remove-source-files",
     "--remove-files",
-    "--del",
     "-sdel",
 ];
 /// Words in front of a command that starts another one.
@@ -123,8 +126,32 @@ const PHRASES: [&str; 22] = [
 /// What a path of Ruby can do with its file.
 const OF_A_PATH: [&str; 4] = ["delete", "rename", "unlink", "rmdir"];
 
+/// A shell joins two lines behind a backslash, but not every one: a line of a
+/// note ends where it ends. So both readings count.
 pub(super) fn found(text: &str) -> bool {
-    let text = text.replace("\\\r\n", "").replace("\\\n", "");
+    let joined = text.replace("\\\r\n", "").replace("\\\n", "");
+    has_a_sign(&joined)
+        || joined.len() < text.len() && (has_a_sign(text) || has_a_sign(&behind_notes(text)))
+        || names::puts_one_together(text)
+}
+
+/// The text with joined lines, except for those behind a line with a `#`.
+fn behind_notes(text: &str) -> String {
+    let (mut joined, mut notes) = (String::new(), false);
+    for line in text.split_inclusive('\n') {
+        notes |= line.contains('#');
+        match line.strip_suffix("\\\n") {
+            Some(line) if !notes => joined.push_str(line),
+            _ => {
+                joined.push_str(line);
+                notes = false;
+            }
+        }
+    }
+    joined
+}
+
+fn has_a_sign(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     // A name in pieces, as in r''m, is still that name for a shell.
     let joined = text.replace(['\'', '"', '\\'], "");
@@ -176,10 +203,14 @@ fn runs_a_program(text: &str) -> bool {
     let quote = |c: char| matches!(c, '\'' | '"');
     // A quoted text starts with a command only if something runs it.
     let runs_texts = runs_texts(text);
+    let names_a_tree = LazyCell::new(|| {
+        text.split(|c: char| !is_name(c))
+            .any(|word| matches!(word, "clean" | "worktree"))
+    });
     zips_away(text)
         || text
             .split(|c| starts(c) || quote(c))
-            .any(|piece| names_one(piece) || git(piece, text) || gio(piece))
+            .any(|piece| names_one(piece) || git(piece, || *names_a_tree) || gio(piece))
         || text
             .split(|c| starts(c) || runs_texts && quote(c))
             .any(first)
@@ -195,22 +226,40 @@ fn base(word: &str) -> &str {
 }
 
 fn names_one(piece: &str) -> bool {
-    // There the option means a branch on the server.
-    let of_git = words(piece).any(|word| matches!(base(word), "git" | "gh"));
+    let of_git = LazyCell::new(|| is_of_git(piece));
     words(piece).any(|word| {
         PROGRAMS.contains(&base(word))
             || OPTIONS.contains(&word)
-            || !of_git && word.starts_with("--delete")
+            || (word == "--del" || word.starts_with("--dele")) && !*of_git
+    })
+}
+
+/// Whether this runs Git or the program of GitHub itself. There the option to
+/// delete means a branch on the server. A path can have such a name as well.
+fn is_of_git(piece: &str) -> bool {
+    const BEFORE: [&str; 13] = [
+        "xargs", "sudo", "env", "exec", "command", "time", "nohup", "nice", "do", "then", "else",
+        "if", "!",
+    ];
+    let mut words = piece.split_whitespace();
+    let program = words.find(|word| !sets_a_value(word) && !BEFORE.contains(word));
+    program.is_some_and(|word| matches!(base(word), "git" | "gh"))
+        && !words.any(|word| base(word) == "rsync")
+}
+
+/// `NAME=x`, `NAME+=x` and `NAME[1]=x`
+fn sets_a_value(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        let name = name.trim_end_matches('+');
+        let name = name.split_once('[').map_or(name, |(name, _)| name);
+        !name.is_empty() && name.chars().all(is_name)
     })
 }
 
 /// A usual word at the start of a command, or behind one that starts another.
 fn first(piece: &str) -> bool {
-    let sets_a_value = |word: &&str| {
-        word.split_once('=')
-            .is_some_and(|(name, _)| !name.is_empty() && name.chars().all(is_name))
-    };
-    let mut command = piece.split_whitespace().skip_while(sets_a_value).peekable();
+    let words_of = piece.split_whitespace();
+    let mut command = words_of.skip_while(|word| sets_a_value(word)).peekable();
     // A shell completes a pattern to the name of a program.
     let of_system = |word: &&str| word.starts_with("/bin/") || word.starts_with("/usr/bin/");
     if command
@@ -228,7 +277,8 @@ fn first(piece: &str) -> bool {
 }
 
 /// `git clean`, `git rm`, `git mv` and the same for a checkout beside it.
-fn git(piece: &str, text: &str) -> bool {
+/// `names_a_tree` tells whether the whole text has a word for one of them.
+fn git(piece: &str, names_a_tree: impl Fn() -> bool) -> bool {
     let words: Vec<&str> = piece.split_whitespace().collect();
     let Some(at) = words.iter().position(|word| base(word) == "git") else {
         return false;
@@ -238,9 +288,7 @@ fn git(piece: &str, text: &str) -> bool {
         ["clean" | "rm" | "mv", ..] => true,
         ["worktree", rest @ ..] => rest.iter().any(|word| matches!(*word, "remove" | "move")),
         // An option can take the next word, and a variable can be any word.
-        [option, ..] if option.starts_with('-') || option.contains('$') => text
-            .split(|c: char| !is_name(c))
-            .any(|word| matches!(word, "clean" | "worktree")),
+        [option, ..] if option.starts_with('-') || option.contains('$') => names_a_tree(),
         _ => false,
     }
 }

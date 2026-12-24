@@ -4,7 +4,9 @@
 use super::text::Word;
 
 mod checks;
-pub(super) use checks::runs;
+mod looks;
+pub(super) use checks::{pushes, runs};
+pub(super) use looks::{literal, looks};
 
 /// The options that a program can get.
 #[derive(Clone, Copy)]

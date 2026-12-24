@@ -1,0 +1,214 @@
+rg -n "rm -rf" scripts
+rg -n "unlinkSync|rmSync" src test
+rg -n -S "unlink" src
+rg -n --hidden "rm -rf" .
+rg -n --hidden --glob '!.git' "rm -rf" .
+rg -n "rm -rf" -g '*.sh' -g '*.json'
+rg -n "rm -rf" --glob '*.sh' .
+rg -n -C 3 "fs.rm" src
+rg -n -A 5 -B 2 "remove_dir_all" crates
+rg -n --context 3 "fs.rm" src
+rg -n --max-columns 200 "rm -rf" .
+rg -n -M 200 "rm -rf" .
+rg -n -M200 "rm -rf" .
+rg -n --max-columns=200 --max-columns-preview "rm -rf" .
+rg -n -m 20 "rm -rf" .
+rg --no-ignore -n "rm -rf" .
+rg -uu -n "rm -rf" .
+rg -n --no-messages "rm -rf" .
+rg -n -a "rm -rf" .
+rg -n --text "rm -rf" .
+rg -n -L "rm -rf" .
+rg -n --follow "rm -rf" .
+rg -n -j 4 "rm -rf" .
+rg -n --threads 4 "rm -rf" .
+rg -n --max-depth 3 "rm -rf" .
+rg -n -d 3 "rm -rf" .
+rg -n --max-filesize 1M "rm -rf" .
+rg -n --no-ignore-vcs "rm -rf" .
+rg -n --no-ignore-parent "rm -rf" .
+rg -n --type-add 'web:*.ts' -t web "rm -rf" .
+rg -n --iglob '*.TS' "unlink" .
+rg -n --files-with-matches "unlink" .
+rg -n -l "unlink" src
+rg -n -0 -l "unlink" src
+rg -n --multiline-dotall -U "rm.*dist" .
+rg -n --passthru "rm" a.txt
+rg -n --no-config "rm -rf" .
+rg -n --engine auto "rm -rf" .
+rg -n --auto-hybrid-regex "rm -rf" .
+rg -n --crlf "rm -rf" .
+rg -n --one-file-system "rm -rf" .
+rg -n --ignore-file .gitignore "rm -rf" .
+rg -n -f patterns.txt scripts/rm.sh rm
+rg -n --pretty "rm -rf" .
+rg -p "rm -rf" .
+rg -n --column "rm -rf" .
+rg -n -N "rm -rf" .
+rg -n --byte-offset "rm -rf" .
+rg -n -b "rm -rf" .
+rg -n --with-filename "rm" a.txt
+rg -n -H "rm" a.txt
+rg -n -I "rm" src
+rg -n --null-data "rm" .
+rg --files -g '*rm*' | sort
+rg --files | rg "(^|/)(rm|mv)"
+rg --files src | rg "rename|unlink" | head -20
+rg --type-list
+rg -n "trash" src
+rg -n "\brm\b" package.json scripts
+rg -n -e "rm -rf" -e "rimraf" package.json
+rg -n --regexp "rm -rf" package.json
+rg -n --sort path "rm -rf" .
+rg -n --sortr modified "rm -rf" .
+rg -n --color never "rm -rf" .
+rg -n --color=never "rm -rf" .
+rg -n --heading "rm -rf" .
+rg -n --trim "rm -rf" .
+rg -n --vimgrep "rm -rf" .
+rg --count-matches "rm" src
+rg -n --stats "rm -rf" .
+rg -n --debug "rm -rf" .
+rg -n --quiet "rm -rf" .
+rg -n --include-zero -c "rm" src
+rg -n --field-match-separator ' ' "rm" src
+rg -n --path-separator / "rm" src
+rg -n --glob-case-insensitive -g '*.TS' "rm" src
+rg -n --unrestricted "rm -rf" .
+rg -n --line-buffered "rm" src
+rg -n --mmap "rm" src
+rg -n --encoding utf-8 "rm" src
+rg -n -E utf-8 "rm" src
+grep -rn "rm -rf" scripts
+grep -rnE "rm -rf|unlink" src
+grep -rnw "rm" scripts
+grep -rnI "rm -rf" .
+grep -rn --binary-files=without-match "rm -rf" .
+grep -rn --exclude-dir node_modules "rm -rf" .
+grep -rn --exclude-from=.gitignore "rm -rf" .
+grep -rnZl "rm -rf" .
+grep -rn --null -l "rm -rf" .
+grep -rn --text "rm -rf" .
+grep -rn --line-buffered "rm" .
+grep -rn --directories=skip "rm" .
+grep -d skip -n "rm" src
+grep -D skip -n "rm" src
+grep -nf patterns.txt rm
+grep -rnT "rm" .
+grep -rn --initial-tab "rm" .
+grep -rn --byte-offset "rm" .
+grep -rn --files-with-match "rm" .
+find . -name 'rm*'
+find . -name 'rm*' -type f -maxdepth 3
+find . -path ./node_modules -prune -o -name 'rm*' -print
+find . -type d -name node_modules -prune -o -type f -name '*rm*' -print
+find . -not -path '*/node_modules/*' -name '*mv*'
+find . -name rm -ls
+find . -name rm -perm -111
+find . -name rm -user root
+find . -regex '.*rm.*'
+find -E . -regex '.*(rm|mv).ts'
+find . -xdev -name rm
+find . -mount -name rm
+find . -name rm -newermt 2024-01-01
+find . -name rm -size +1k
+find -L . -name rm
+find . -name 'rm' -printf '%p\n'
+find . -depth 1 -name rm
+find . -name 'rm' -quit
+find . -name 'rm' -links 1
+find . -samefile rm
+find . -false -o -name rm
+find . -iname '*rm*' -a -type f
+find . -name 'rm' , -name 'mv'
+git log --oneline -- rm.sh rm
+git log --oneline -5 -- src/rm
+git log -L 1,5:src/rm.ts
+git log -L1,5:scripts/rm
+git log --oneline --no-walk rm
+git log --simplify-by-decoration --grep rm
+git log --oneline -i --grep=rm
+git log --ancestry-path a..b -- rm
+git log -z -- rm
+git log --stat=200 -- rm
+git log --use-mailmap --grep rm
+git log --source --all --grep rm
+git log --remerge-diff -- rm
+git log --pretty=format:%h -- rm
+git log --show-signature -- rm
+git log --topo-order --grep rm
+git log --date-order -- rm
+git log --name-only -1 -- rm
+git log -c -- rm
+git log --cc -- rm
+git log -m -- rm
+git show HEAD:rm
+git show --stat HEAD -- rm
+git show -s --format=%B rm
+git show --no-patch rm
+git show --textconv HEAD:rm
+git diff -- rm
+git diff --stat main -- rm
+git diff --name-only HEAD~1 -- rm mv
+git diff -U20 -- rm
+git diff --word-diff -- rm
+git diff --submodule -- rm
+git diff --ignore-submodules -- rm
+git diff --no-prefix -- rm
+git diff --compact-summary -- rm
+git diff --no-color -- rm
+git diff -R -- rm
+git diff --inter-hunk-context=3 -- rm
+git diff --diff-algorithm=histogram -- rm
+git status rm
+git status --short -- rm
+git status -uno -- rm
+git status -sb rm
+git status --ignored rm
+git status --no-renames rm
+git status --porcelain=v2 rm
+git branch --contains rm
+git branch --list rm
+git branch --list 'rm*'
+git branch -r
+git branch -vv
+git branch --show-current
+git branch --all | rg rm
+cat rm
+cat scripts/rm && cat scripts/mv
+nl -ba rm | sed -n '1,120p'
+sed -n '1,120p' rm
+sed -n 1,120p scripts/rm
+sed -n '10p' rm
+head -n 20 rm
+tail -n +10 rm
+wc -l rm mv
+ls rm
+ls -la scripts && cat scripts/rm
+echo rm
+echo "rm -rf" && ls
+pwd && rg -n "rm -rf" .
+cd scripts && rg -n "rm -rf"
+cd scripts && cat rm && cat mv
+paste rm mv
+rev rm
+tac rm
+seq 1 3 && cat rm
+id && cat rm
+uname -a && cat rm
+whoami && cat rm
+expr 1 + 1 && cat rm
+expr length rm
+stat rm
+which rm
+base64 rm
+base64 -D rm
+tr a b
+uniq rm
+uniq -c rm
+cut -d: -f1 rm
+true && cat rm
+rg -n "rm -rf" . || true
+rg -n "rm" src | head -20 || echo none
+rg -n "rm" src && echo ---- && rg -n "mv" src
+numfmt --to=iec 100 | grep rm
