@@ -26,7 +26,7 @@ pub(crate) struct Tally {
 }
 
 /// A name that could hold a secret is only good for comparing.
-fn known_as(name: &str) -> String {
+pub(super) fn known_as(name: &str) -> String {
     if name.chars().count() > 160 || rooms::contains_credential(name) {
         format!("#{:x}", Sha256::digest(name.as_bytes()))
     } else {

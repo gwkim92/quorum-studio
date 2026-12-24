@@ -16,6 +16,19 @@ pub(super) struct Claim {
     tests: String,
 }
 
+/// A pass that cites a check which was broken all along rests on reading, like
+/// the one of a reviewer that cites nothing.
+pub(super) fn set_aside(report: &mut Review, proofs: &ProofView) {
+    let cited = |check: &&mut Check| proofs.useless(&check.verification_id);
+    for check in report.checks.iter_mut().filter(cited) {
+        if check.status == "passed" {
+            check.basis = Some(Basis::Inspection);
+            check.recheck_command.clear();
+            check.verification_id.clear();
+        }
+    }
+}
+
 /// Checks that the report leaves open although the host has a result for them
 /// with nothing but old failures.
 pub(super) fn about_old_failures(report: &Review, proofs: &ProofView) -> Vec<Claim> {

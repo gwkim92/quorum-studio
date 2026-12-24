@@ -229,6 +229,7 @@ struct Receipt {
 // what it reported.
 #[derive(Clone)]
 struct Execution {
+    id: String,
     after: Option<Stamp>,
     args: Value,
     failed: bool,
@@ -727,6 +728,13 @@ impl ProofView {
             (compared.standing == Standing::Excused && self.confirms(check, &receipt.id, false))
                 .then_some((receipt.id.as_str(), compared))
         })
+    }
+
+    /// Whether this is a result that could not have been a pass before the run
+    /// either, and so says nothing about it.
+    pub(super) fn useless(&self, id: &str) -> bool {
+        let mut last = self.executions.values();
+        last.any(|last| last.id == id && last.tally.compared.standing == Standing::Idle)
     }
 
     /// The last result of every command that ran.
@@ -1496,6 +1504,7 @@ impl ReviewProofs {
         view.executions.insert(
             slot,
             Execution {
+                id: id.clone(),
                 after,
                 args: target.args,
                 failed: red && tally.blames_the_run(),

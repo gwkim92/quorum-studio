@@ -243,6 +243,84 @@ async fn a_reviewer_is_asked_once_about_a_failure_from_before_the_run() {
     }
 }
 
+// A reviewer that reads the code and one that cites the useless result of the
+// host have proven the same.
+#[tokio::test]
+async fn a_check_that_never_passed_says_the_same_to_everybody() {
+    let mut ends = Vec::new();
+    for cites in [false, true] {
+        let Some(scene) = Scene::mixed(false) else {
+            return;
+        };
+        scene.save("cart.test.mjs", FAILS);
+        scene.measure().await.unwrap();
+        scene.write("two");
+        let round = scene.review(async |r| r.receipt().filter(|_| cites)).await;
+        assert!(round.passed(), "{cites} {}", round.step);
+        let proof = scene.proof();
+        assert_eq!(proof["status"], "verified");
+        assert!(notes(&proof).contains("작업 전부터"), "{proof}");
+        ends.push(proof);
+    }
+    assert_eq!(ends[0], ends[1]);
+}
+
+#[tokio::test]
+async fn tests_that_a_run_takes_away_are_named() {
+    const OTHER: &str = "import test from 'node:test'; test('배송비', () => {});";
+    for (text, left, passes) in [
+        ("할인 계산을 고쳐 줘", None, false),
+        ("할인 계산을 고쳐 줘", Some("cart.test.mjs"), false),
+        ("할인 계산을 고쳐 줘", Some("fee.test.mjs"), false),
+        (
+            "쓰지 않는 할인 기능을 삭제해 줘",
+            Some("fee.test.mjs"),
+            true,
+        ),
+    ] {
+        let Some(scene) = Scene::mixed(false) else {
+            return;
+        };
+        scene.save("package.json", r#"{"scripts":{"test":"node --test"}}"#);
+        scene.save("cart.test.mjs", PASSES);
+        scene.save("fee.test.mjs", OTHER);
+        scene.change(|room| room["nativeRun"]["text"] = json!(text));
+        scene.measure().await.unwrap();
+        scene.write("two");
+        for name in ["cart.test.mjs", "fee.test.mjs"] {
+            // An empty file still counts as a test for Node.js.
+            if left == Some("cart.test.mjs") {
+                scene.save(name, "");
+            } else if left != Some(name) {
+                fs::remove_file(scene.project.join(name)).unwrap();
+                scene.change(|room| {
+                    let edits = &mut room["nativeRun"]["steps"][0]["editedFiles"];
+                    let edits = edits.as_array_mut().unwrap();
+                    edits.push(json!({"path":name,"status":"D"}));
+                });
+            }
+        }
+        let round = scene.review(async |r| r.receipt()).await;
+        let round = match round.goes_on {
+            true => scene.review(async |r| r.receipt()).await,
+            false => round,
+        };
+        let proof = scene.proof();
+        assert_eq!(round.passed(), passes, "{left:?} {proof} {}", round.step);
+        if passes {
+            assert!(notes(&proof).contains("1개 줄었습니다"), "{proof}");
+            continue;
+        }
+        assert_eq!(proof["status"], "unverified", "{left:?} {proof}");
+        let open = proof["open"][0]["evidence"].as_str().unwrap();
+        let told = match left {
+            Some("cart.test.mjs") => "실행된 테스트를 찾지 못했습니다",
+            _ => "cart.test.mjs",
+        };
+        assert!(open.contains(told), "{left:?} {proof}");
+    }
+}
+
 // The tests of this project never ran with its own command.
 #[tokio::test]
 async fn a_check_that_was_broken_before_leaves_the_proof_to_another_one() {

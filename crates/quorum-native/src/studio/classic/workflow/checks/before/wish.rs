@@ -22,6 +22,9 @@ const RESULTS: &[&str] = &[
 ];
 const REPAIRS: &[&str] = &["고쳐", "고치", "수정", "해결", "fix", "repair"];
 const OMISSIONS: &[&str] = &["건너뛰", "건너뛴", "스킵", "skip", "skipped", "skips"];
+const REMOVALS: &[&str] = &[
+    "삭제", "제거", "지우", "지워", "없애", "delete", "deletes", "remove", "removes", "drop",
+];
 // The user knows about it and wants it to stay as it is.
 const IGNORED: &[&str] = &[
     "무시",
@@ -56,6 +59,8 @@ pub(super) struct Wish {
     pub(super) passing: bool,
     /// The skipped tests have to run.
     pub(super) running: bool,
+    /// Something has to go, and its tests go with it.
+    pub(super) removing: bool,
 }
 
 // Korean joins nouns and attaches its particles to a word, also to an English
@@ -102,6 +107,7 @@ impl Wish {
         let mut wish = Self::default();
         for words in sentences(&text) {
             let has = |list| words.iter().any(|word| is_one_of(word, list));
+            wish.removing |= has(REMOVALS);
             if !has(CHECKS) || has(IGNORED) {
                 continue;
             }

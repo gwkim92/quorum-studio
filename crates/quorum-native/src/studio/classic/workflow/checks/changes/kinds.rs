@@ -188,6 +188,14 @@ pub(crate) fn governs_checks(path: &str) -> bool {
         || name.file.starts_with('.') && name.file.contains("rc")
 }
 
+/// A file with tests, and not the data beside them.
+pub(in super::super) fn holds_tests(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let name = Name::of(&path);
+    let data = ["snap", "json", "csv", "txt", "xml", "md"];
+    name.tests() && !data.contains(&name.kind)
+}
+
 /// What programs leave behind while they run. Nobody edits it, and the product
 /// is not made of it.
 pub(in super::super) fn leftover(path: &str) -> bool {

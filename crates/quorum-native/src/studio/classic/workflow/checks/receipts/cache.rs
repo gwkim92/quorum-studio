@@ -137,6 +137,7 @@ impl ReviewCache {
         view.executions.insert(
             view.slot(&suite),
             Execution {
+                id: id.clone(),
                 after: Some(stamp.clone()),
                 args: target.args.clone(),
                 failed: false,

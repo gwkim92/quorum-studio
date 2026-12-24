@@ -632,6 +632,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         withdrawn.extend(report.keep_defects(&prior, confirmed));
         report.keep_claims(rows(&question["unnamed"]));
     }
+    claims::set_aside(&mut report, proofs);
     let claims = claims::about_old_failures(&report, proofs);
     let mut overruled = Vec::new();
     let mut unnamed = Vec::new();

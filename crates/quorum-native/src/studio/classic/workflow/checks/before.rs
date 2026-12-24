@@ -1,8 +1,9 @@
 //! What the project's own check said before the first edit of a run. A test that
 //! failed or was left out by then is no fault of the run. Only measurements of
 //! the host are compared, never the words of an agent.
+use super::changes::{Edits, holds_tests};
 use super::receipts::Origin;
-use super::tally::{count, groups, list, names};
+use super::tally::{count, groups, known_as, list, names};
 use super::*;
 use crate::undo::SourceState;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,9 @@ type Names = BTreeSet<String>;
 struct Results {
     exit: Option<i64>,
     total: u64,
+    // Without the files that a runner counts as tests although they have none.
+    #[serde(default)]
+    tests: u64,
     passed: u64,
     failed: u64,
     skipped: u64,
@@ -42,10 +46,15 @@ impl Results {
             let found: Names = names(report, key, located).collect();
             (found.len() as u64 == counted(key) && found.len() <= NAMED).then_some(found)
         };
-        let [passed, failed, skipped] = ["passed", "failed", "skipped"].map(counted);
+        let kinds = ["passed", "failed", "skipped"];
+        let [passed, failed, skipped] = kinds.map(counted);
+        let total = passed + failed + skipped;
+        let all = kinds.iter().flat_map(|key| rows(&report[*key]));
+        let files = all.filter_map(Value::as_str).filter(|name| is_file(name));
         Self {
             exit,
-            total: passed + failed + skipped,
+            total,
+            tests: total - files.count() as u64,
             passed,
             failed,
             skipped,
@@ -129,6 +138,9 @@ pub(crate) struct Before {
     // The user set this check or names it in the request.
     #[serde(skip)]
     chosen: bool,
+    // The files with tests that the run deleted although nobody asked for that.
+    #[serde(skip)]
+    deleted: Names,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -191,6 +203,7 @@ impl Before {
             broken: Due::default(),
             asked: Due::default(),
             chosen: false,
+            deleted: Names::new(),
         }
     }
 
@@ -210,6 +223,10 @@ impl Before {
         let wish = Wish::of(run);
         before.expect(&wish);
         before.chosen = run["verifyCommand"].is_string() || wish.names(&before.command);
+        let edits = Edits::of(run).files.into_iter();
+        let deleted = edits.filter(|(path, edit)| edit.status == "D" && holds_tests(path));
+        let deleted = deleted.filter(|_| !wish.removing);
+        before.deleted = deleted.map(|(path, _)| known_as(&path)).collect();
         Some(before)
     }
 
@@ -339,13 +356,25 @@ impl Before {
     // A red check does not turn green by losing its tests.
     fn missing(&self, now: &Results, report: &Value) -> Option<String> {
         let before = &self.results;
-        if before.total > 0 && now.total == 0 {
-            return Some(format!(
-                "작업 전에는 테스트 {}개가 실행됐지만 이번에는 실행된 테스트를 찾지 못했습니다.",
-                before.total
-            ));
-        }
         let fewer = now.total < before.total;
+        let deleted = (fewer && !self.deleted.is_empty())
+            .then(|| format!("작업하면서 삭제한 테스트 파일: {}", list(&self.deleted, 3)));
+        if before.total > 0 && now.total == 0 || before.tests > 0 && now.tests == 0 {
+            let none = format!(
+                "작업 전에는 테스트 {}개가 실행됐지만 이번에는 실행된 테스트를 찾지 못했습니다.",
+                before.tests.max(1)
+            );
+            return Some(
+                [Some(none), deleted]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        if deleted.is_some() {
+            return deleted;
+        }
         let Some(was) = &before.failing else {
             return (fewer && now.failed < before.failed).then(|| {
                 format!(
@@ -380,9 +409,13 @@ impl Before {
             true => name.rsplit_once(" (")?.0,
             false => name,
         };
-        let file = own.contains(['/', '.']) && !own.contains("::");
-        (!own.starts_with('#') && (own.contains(char::is_whitespace) || !file)).then_some(own)
+        (!own.starts_with('#') && !is_file(own)).then_some(own)
     }
+}
+
+fn is_file(name: &str) -> bool {
+    let path = name.contains(['/', '.']) && !name.contains("::");
+    path && !name.contains(char::is_whitespace)
 }
 
 impl Compared {

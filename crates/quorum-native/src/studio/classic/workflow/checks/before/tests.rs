@@ -269,6 +269,36 @@ fn a_red_check_does_not_turn_green_by_losing_its_tests() {
     assert_eq!(green.notes(), ["작업 전보다 테스트가 2개 줄었습니다"]);
 }
 
+#[test]
+fn tests_that_the_run_deleted_are_named_unless_somebody_asked_for_that() {
+    let record = measured(&totals(9, 0, 0));
+    let compared = |text: &str, path: &str, passed: u64| {
+        let run = json!({"text":text,"recordsEdits":true,"testsBefore":record,
+            "steps":[{"role":"work","write":true,"editedFiles":[
+                {"path":path,"status":"D"},{"path":"src/cart.js","status":"M"}]}]});
+        compare(&Before::of(&run).unwrap(), &totals(passed, 0, 0))
+    };
+    let seen = compared("할인을 고쳐 줘", "test/fee.test.js", 7);
+    assert_eq!(seen.standing, Standing::Open);
+    assert!(seen.reason().unwrap().ends_with(": test/fee.test.js"));
+    for (text, path, passed) in [
+        // They are somewhere else now.
+        ("할인을 고쳐 줘", "test/fee.test.js", 9),
+        ("할인을 고쳐 줘", "src/fee.js", 7),
+        ("할인을 고쳐 줘", "test/data/fee.json", 7),
+        ("배송비 기능을 지워 줘", "test/fee.test.js", 7),
+        ("Remove the fee", "test/fee.test.js", 7),
+    ] {
+        let seen = compared(text, path, passed);
+        assert_eq!(seen.standing, Standing::Plain, "{text} {path}");
+    }
+    // Node.js counts a file without a test as one that passed.
+    let before = tap(&["adds", "works"], &[], &[]);
+    let none = tap(&["test/cart.test.js"], &[], &[]);
+    assert_eq!(standing(&before, &none), Standing::Open);
+    assert_eq!(standing(&none, &none), Standing::Plain);
+}
+
 // The reporter of the host tells apart what only shares a name.
 #[test]
 fn tests_with_the_same_name_are_told_apart_by_their_files() {
