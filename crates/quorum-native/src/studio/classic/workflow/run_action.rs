@@ -69,6 +69,9 @@ pub(in crate::studio::classic) fn open_run(s: &Studio, room: &Value) -> Value {
 pub(in crate::studio::classic) fn offer(s: &Studio, room: &Value, out: &mut Value) {
     if out["outcome"].is_object() {
         fill_in(s, room, &room["nativeRun"], &mut out["outcome"]);
+        if recovery::resumes(s, room) {
+            out["outcome"]["resumes"] = json!(true);
+        }
     }
 }
 
