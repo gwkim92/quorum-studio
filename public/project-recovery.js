@@ -9,7 +9,7 @@ export function connectRecovery({ $, node, openModal, api, selectRoom, afterSave
   function showSteps(preview) {
     const info = $('pr-summary');
     const list = $('pr-steps');
-    const permissions = [preview.fullAccess && '전체 접근', preview.allowTestShell && '테스트 셸', preview.computerUse && '컴퓨터 사용'].filter(Boolean);
+    const permissions = [preview.fullAccess && '전체 권한', preview.allowTestShell && '테스트·빌드 실행', preview.computerUse && '컴퓨터 사용'].filter(Boolean);
     info.replaceChildren(node('strong', '', viewing.room.name + ' · ' + preview.goal),
       node('p', 'field-hint', preview.workspace + ' · 기준 v' + preview.revision),
       node('p', '', '완료한 단계는 유지합니다. 선행 단계가 끝나면 다음 단계가 실행됩니다. 담당자를 바꾸면 새 CLI 세션으로 시작합니다.'));
@@ -214,7 +214,7 @@ export function connectPreflight({ $, node, button, api, route, openModal, getRo
     const agents = section(['running', 'stopping'].includes(room.run?.status) ? '참여자별 실행 권한' : '자동 작업 시 참여자별 권한');
     for (const agent of info.agents) {
       const access = accessLabels[agent.access] || '미확인';
-      const shell = agent.testShell && agent.access === 'workspace' ? ' · 테스트 셸 허용' : '';
+      const shell = agent.testShell && agent.access === 'workspace' ? ' · 테스트·빌드 실행 허용' : '';
       line(agents, products[agent.id] || agent.id, access + shell, agent.detail, agent.access === 'unavailable');
       if (['pending', 'approved', 'rejected'].includes(agent.projectSettings)) {
         agents.append(action('프로젝트의 Claude 설정 보기', () => { dialog.close(); onSettings(); }));

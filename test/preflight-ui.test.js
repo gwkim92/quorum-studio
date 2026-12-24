@@ -70,7 +70,7 @@ test('점검은 로컬 프로젝트에만 요청하고 권한, 필수 항목과 
   assert.equal(calls.length, 1);
   assert.match($('open-preflight').textContent, /필수 1건/);
   await $('open-preflight').onclick();
-  assert.match(text(), /Codex 프로젝트 안에서 실행 · 테스트 셸 허용/);
+  assert.match(text(), /Codex 프로젝트 안에서 실행 · 테스트·빌드 실행 허용/);
   assert.match(text(), /Antigravity 호스트 실행 명령 도구만 허용/);
   assert.match(text(), /Claude Code 사용 불가 로그인 확인/);
   assert.match(text(), /Git 필수 · 누락 HEAD를 확인하세요/);

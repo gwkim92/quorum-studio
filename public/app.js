@@ -4437,7 +4437,7 @@ function renderPermissionMenuExtras() {
   const defs = [
     {
       key: 'allowTestShell',
-      label: '셸 허용',
+      label: '테스트·빌드 실행',
       active: Boolean(room.allowTestShell),
       disabled: !hasWorkspace || busy || nativeAccessLocked(),
       onClick: () => saveRoomSettings({ allowTestShell: !room.allowTestShell }),
