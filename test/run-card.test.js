@@ -447,6 +447,19 @@ test('이미 다시 시도한 실패 묶음 안에는 카드를 두지 않는다
   assert.deepEqual([...cardPlaces(entries, drawn, ['a', 'b'])], [[drawn.length - 1, ['b']]]);
 });
 
+// '이대로 완료'나 '지금 프로젝트에 다시 반영'으로 시작한 실행은 안내 한 줄만 남기고, 그 안내는 앞선 실패와 함께 접힙니다. 카드까지 사라져 변경 보기와 되돌리기를 누를 곳이 없었습니다.
+test('안내만 남긴 실행의 카드는 접힌 묶음에 가려지지 않고 그 안내가 있던 자리에 놓인다', () => {
+  const failed = { id: 'c1', author: 'codex', runId: 'a', error: true, failure: { kind: 'review' }, text: '검토를 마치지 못했습니다.' };
+  const note = { id: 's1', author: 'system', retryOf: 'a', runId: 'b', text: '이전 결과를 유지하고 남은 단계부터 다시 시작합니다.' };
+  const accepted = [{ id: 'u1', author: 'user', runId: 'a' }, failed, note];
+  const drawn = units(accepted);
+  assert.deepEqual(drawn.map(unit => unit.kind), ['entry', 'retries']);
+  assert.deepEqual([...cardPlaces(accepted, drawn, ['b'])], [[1, ['b']]]);
+  // 실패한 답과 안내 사이에 다른 답이 있으면 그 뒤에, 다음 요청보다는 앞에 둔다.
+  const longer = [...accepted.slice(0, 2), { id: 'c2', author: 'claude', runId: 'a', text: '여기까지 했습니다.' }, note, { id: 'u2', author: 'user', runId: 'c' }, { id: 'c3', author: 'codex', runId: 'c' }];
+  assert.deepEqual([...cardPlaces(longer, units(longer), ['b', 'c'])], [[2, ['b']], [4, ['c']]]);
+});
+
 test('답변 하나의 문제는 받은 내용과 까닭으로 나누고, 코드는 떼어 낸다', () => {
   const failed = (text, failure, extra) => replyTrouble({ author: 'codex', text, error: true, failure, ...extra });
   assert.deepEqual(failed('여기까지 고쳤습니다.\n\n한도에 도달했습니다. (QUOTA_LIMIT)', { kind: 'quota' }), { state: 'failed', body: '여기까지 고쳤습니다.', title: RUN_CAUSES.quota.title });
