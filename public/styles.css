@@ -532,9 +532,9 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 /* 읽지 않음은 줄 왼쪽 여백의 작은 점입니다. 까닭의 길이가 달라도 한 세로줄에 서고, 고른 줄에서는 막대가 그 자리를 씁니다. */
 .unread-dot { position: absolute; top: calc(50% - 2px); left: 1px; width: 4px; height: 4px; border-radius: 50%; background: var(--sidebar-muted); }
 .room-link[aria-current="page"] .unread-dot { display: none; }
-/* 색은 새 결과와 해결하지 않은 일에만 씁니다. 읽은 결과의 그림은 조용해집니다. */
+/* 색은 새 결과와 해결하지 않은 일에만 씁니다. 읽은 결과와 '확인 필요'에서 뺀 일의 그림은 조용해집니다. */
 .room-link[data-tone="attention"] .us-status-icon { color: var(--amber); }
-.room-link.is-read .us-status-icon { color: var(--sidebar-muted); }
+.room-link.is-quiet .us-status-icon { color: var(--sidebar-muted); }
 .room-link.is-empty { color: var(--sidebar-muted); }
 .room-link.is-empty svg { flex: none; }
 .session-time { flex: none; color: var(--sidebar-muted); font-size: var(--font-xs); font-variant-numeric: tabular-nums; }

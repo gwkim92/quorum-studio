@@ -1,6 +1,6 @@
 // Sidebar: projects and their sessions, the "needs you" filter, the new-session form helpers and the settings list (strict CSP safe).
 import { collectNeedsYouItems } from './needs-you-ui.js';
-import { isOpen, isSettled, isUnread, mostUrgent, needsLook, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
+import { isOpen, isSettled, isUnread, mostUrgent, needsLook, needsUser, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
 import { pointerRest, reorderAfter } from './layout-rules.js';
 import { createStatusIcon } from './uistacks-ui.js';
 
@@ -371,10 +371,11 @@ export function createSidebarController({
     const spoken = [unread && '새 결과', short !== side.text && word].filter(Boolean).join(' · ');
     link.dataset.tone = tone;
     link.title = side.title;
-    link.classList.toggle('is-open', isOpen(value));
+    const open = isOpen(value);
+    link.classList.toggle('is-open', open);
     link.classList.toggle('is-unread', unread);
-    // 읽은 결과의 그림은 조용해집니다. 해결하지 않은 일의 색은 남습니다.
-    link.classList.toggle('is-read', isSettled(key) && !unread);
+    // 읽은 결과와 '확인 필요'에서 뺀 일의 그림은 조용해집니다. 주의색과 빨간색의 그림은 목록 위의 '확인 필요' 수만큼만 있습니다.
+    link.classList.toggle('is-quiet', needsUser(key) ? !open : isSettled(key) && !unread);
     const time = node('span', 'session-time', side.text);
     time.dataset.tone = side.tone;
     fill(link, [value.name, icon, side, mail, spoken, unread], () => [
