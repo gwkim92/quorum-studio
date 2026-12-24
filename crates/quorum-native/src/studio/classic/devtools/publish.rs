@@ -221,9 +221,13 @@ impl Commit {
 /// the only one that goes away by itself.
 async fn held(root: &Path, code: &'static str) -> &'static str {
     let lock = git(root, &["rev-parse", "--git-path", "index.lock"]).await;
-    if lock.is_ok_and(|lock| root.join(lock).symlink_metadata().is_ok()) {
-        let text = "다른 Git 작업이 이 저장소를 쓰고 있어 커밋하지 못했습니다. 그 작업이 끝난 뒤 다시 커밋하세요. 실행 중인 Git 작업이 없으면 Git 폴더에 남아 있는 index.lock 파일을 지우고 다시 커밋하세요.";
-        return refusal::explain(code, text.into());
+    let lock = lock.map(|lock| root.join(lock)).ok();
+    if let Some(lock) = lock.filter(|lock| lock.symlink_metadata().is_ok()) {
+        let text = format!(
+            "다른 Git 작업이 이 저장소를 쓰고 있어 커밋하지 못했습니다. 그 작업이 끝난 뒤 다시 커밋하세요. 실행 중인 Git 작업이 없으면 남아 있는 잠금 파일을 지우고 다시 커밋하세요. 잠금 파일: {}",
+            lock.display()
+        );
+        return refusal::explain(code, text);
     }
     code
 }
@@ -450,7 +454,10 @@ mod tests {
         };
         assert_eq!(reason().await, "[]");
         std::fs::write(lab.project.join(".git/index.lock"), "").unwrap();
-        assert!(reason().await.contains("다른 Git 작업이 이 저장소를"));
+        let told = reason().await;
+        assert!(told.contains("다른 Git 작업이 이 저장소를"));
+        let lock = lab.project.join(".git/index.lock");
+        assert!(told.contains(lock.to_str().unwrap()), "{told}");
     }
 
     #[test]
