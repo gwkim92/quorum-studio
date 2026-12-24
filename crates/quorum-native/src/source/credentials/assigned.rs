@@ -1,5 +1,6 @@
 //! The value that a text gives to the name of a secret: in code, JSON, YAML,
 //! settings, headers, options of a command, and sentences.
+use super::known::{Known, Next};
 use super::{BLANKS, QUOTES, Range, below, login, reach, value};
 use value::{Form, plausible};
 
@@ -66,11 +67,22 @@ pub(super) fn names_secret(word: &str) -> Option<bool> {
     (secret && !ABOUT.contains(&last)).then(|| ends(&name, PASSWORDS))
 }
 
-/// The real-looking values that the text gives to this name.
-pub(super) fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
+/// The real-looking values that a text gives to a name
+#[derive(Default)]
+pub(super) struct Found {
+    pub(super) values: Vec<Range<usize>>,
+    /// Those in the line of the name if a text seems to begin at its end. The
+    /// quote behind `'Zm9vYmFyMTIzNA='` looks like that.
+    pub(super) beside: Vec<Range<usize>>,
+}
+
+/// The real-looking values that the text gives to this name. Those of a cookie
+/// that this found for a name in front of it are left out.
+pub(super) fn values<'a>(known: &'a Known<'a>, word: &Range<usize>) -> Found {
+    let text = known.text;
     let name = &text[word.clone()];
     let Some(password) = names_secret(name).filter(|_| !login::is_user(text, word)) else {
-        return Vec::new();
+        return Found::default();
     };
     let mut rest = Rest(&text[word.end..]);
     rest.skip(&['\\']);
@@ -78,16 +90,16 @@ pub(super) fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
     rest.skip(&[']', '*']);
     rest.skip(PARTICLES);
     let Some(mut sign) = rest.sign(name, quoted) else {
-        return Vec::new();
+        return Found::default();
     };
     // Test runners say `PASS: TestLogin`.
     if name == "PASS" && sign != Sign::Joined {
-        return Vec::new();
+        return Found::default();
     }
     rest.skip(BLANKS);
-    let line = below::start_of_line(&text[..word.start]).unwrap_or_default();
+    let above = below::start_of_line(&text[..word.start]).unwrap_or_default();
     // `NAME=` can be an empty setting with the next one below.
-    let below = below::next_line(line, rest.0, sign != Sign::Joined);
+    let below = below::next_line(above, known.at(rest.0), sign != Sign::Joined);
     rest.0 = &rest.0[below.unwrap_or_default()..];
     if matches!(sign, Sign::Listed | Sign::Told) && rest.key_of_value() {
         sign = Sign::Assigned;
@@ -100,32 +112,55 @@ pub(super) fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
         // Each value of a cookie has a name of its own.
         sign = if cookie { Sign::Assigned } else { sign };
     }
-    let places = || {
-        let place = (!cookie).then_some(rest).into_iter();
-        place.chain(rest.behind_equals(cookie))
+    let start = known.at(rest.0).at;
+    let line = start..start + rest.line().len();
+    let places = |line| match cookie {
+        true => Rest::behind_equals(text, line),
+        false => [Some(rest), rest.behind_type()]
+            .into_iter()
+            .flatten()
+            .collect(),
     };
-    // A quote can belong to a text around the name, and `"""` in the next line
-    // begins the description of a class.
-    let open = |quote| !quoted && below::is_open(line, quote);
-    if below.is_none() && below::opens(rest.0) {
-        let lines = places().find_map(|place| {
-            let start = text.len() - place.0.len();
-            let lines = below::opened(line, place.0, open)?.into_iter();
-            Some(lines.map(move |at| start + at.start..start + at.end))
-        });
-        if let Some(lines) = lines {
-            let form = sign.form(true);
-            return lines
-                .filter(|at| plausible(&text[at.clone()], form, password))
-                .collect();
-        }
-    }
     let real = |place: Rest| {
-        let (value, length) = place.value(sign, password, below.is_some())?;
+        let (value, length) = place.value(known, sign, password, below.is_some())?;
         let start = text.len() - value.0.len();
         Some(start..start + length)
     };
-    places().filter_map(real).collect()
+    // A quote can belong to a text around the name, and `"""` in the next line
+    // begins the description of a class.
+    let open = |quote| !quoted && below::is_open(above, quote);
+    let opens = below.is_none() && below::opens(known.at(rest.0));
+    let starts = match opens {
+        true => places(line.clone()),
+        false => Vec::new(),
+    };
+    let lines = starts.into_iter().find_map(|place| {
+        let start = text.len() - place.0.len();
+        let lines = below::opened(above, known.at(place.0), open)?.into_iter();
+        Some(lines.map(move |at| start + at.start..start + at.end))
+    });
+    let how = match (&below, &lines) {
+        (None, None) => 0,
+        (Some(_), _) => 1,
+        (None, Some(_)) => 2,
+    };
+    let new = match cookie {
+        true => known.to_judge(sign as usize * 3 + how, line),
+        false => line,
+    };
+    let here = places(new).into_iter().filter_map(real).collect();
+    let Some(lines) = lines else {
+        return Found {
+            values: here,
+            ..Found::default()
+        };
+    };
+    let form = sign.form(true);
+    let real = |at: &Range<usize>| plausible(&text[at.clone()], form, password);
+    Found {
+        values: lines.filter(real).collect(),
+        beside: here,
+    }
 }
 
 /// How a name and its value stand together.
@@ -225,35 +260,52 @@ impl<'a> Rest<'a> {
         key
     }
 
-    /// The places behind each `=` of this line: a type can stand between a
-    /// name and its value, and a cookie has several values.
-    fn behind_equals(self, cookie: bool) -> impl Iterator<Item = Self> {
+    /// The next part of this line
+    fn line(self) -> &'a str {
+        let near = reach(self.0);
+        &near[..near.find('\n').unwrap_or(near.len())]
+    }
+
+    /// The places behind each `=` of this part: a cookie has several values.
+    fn behind_equals(text: &'a str, part: Range<usize>) -> Vec<Self> {
+        let equals = text[part.clone()].match_indices('=');
+        equals
+            .map(|(at, _)| Self(text[part.start + at + 1..].trim_start_matches(BLANKS)))
+            .collect()
+    }
+
+    /// The place behind a type, which can stand between a name and its value
+    fn behind_type(self) -> Option<Self> {
         let of_type = |c: char| c.is_ascii_alphanumeric() || " _<>&'?[]".contains(c);
-        let mut open = true;
-        let line = reach(self.0).char_indices().take_while(move |(_, c)| {
-            let part = open && *c != '\n';
-            open = cookie || of_type(*c);
-            part
-        });
-        line.filter(|(_, c)| *c == '=')
-            .map(move |(at, _)| Self(self.0[at + 1..].trim_start_matches(BLANKS)))
+        let line = self.line();
+        let rest = &self.0[line.find(|c| !of_type(c))?..];
+        let value = rest.strip_prefix('=')?;
+        Some(Self(value.trim_start_matches(BLANKS)))
     }
 
     /// The place of the real-looking value here and how long it is. In the line
     /// below its name it has to stand alone, or be too long for a word.
-    fn value(mut self, sign: Sign, password: bool, below: bool) -> Option<(Self, usize)> {
+    fn value(
+        mut self,
+        known: &Known,
+        sign: Sign,
+        password: bool,
+        below: bool,
+    ) -> Option<(Self, usize)> {
         let escaped = self.skip(&['\\']);
         let quote = self.0.chars().next().filter(|c| QUOTES.contains(c));
         self.0 = &self.0[quote.map_or(0, char::len_utf8)..];
         self.skip_scheme();
-        let end = |c: char| match quote {
-            Some(quote) => c == quote || c == '\n' || escaped && c == '\\',
-            None => c.is_whitespace() || ",;)}\"'`\\".contains(c),
-        };
-        let value = reach(self.0).split(end).next()?;
         if quote.is_none() && matches!(sign, Sign::Arrow | Sign::Listed) {
             return None;
         }
+        let near = reach(self.0);
+        let start = known.text.len() - self.0.len();
+        let end = match quote {
+            Some(quote) => near.find(|c| c == quote || c == '\n' || escaped && c == '\\'),
+            None => Some(known.next(Next::EndOfValue, start) - start),
+        };
+        let value = &near[..end.unwrap_or(near.len()).min(near.len())];
         let rest = Self(&self.0[value.len()..]);
         let alone = !below || value.len() >= below::LONG || rest.ends_line();
         let real = alone && plausible(value, sign.form(quote.is_some()), password);
@@ -262,11 +314,12 @@ impl<'a> Rest<'a> {
 
     /// `Token` in front of the value of a header
     fn skip_scheme(&mut self) {
-        let scheme = reach(self.0).split(' ').next().unwrap_or_default();
-        let rest = &self.0[scheme.len()..];
-        if rest.starts_with(' ') && SCHEMES.contains(&scheme.to_ascii_lowercase().as_str()) {
-            self.0 = rest.trim_start_matches(BLANKS);
-        }
+        let behind = |scheme: &&str| {
+            let (start, rest) = self.0.split_at_checked(scheme.len())?;
+            let there = start.eq_ignore_ascii_case(scheme) && rest.starts_with(' ');
+            there.then_some(rest.trim_start_matches(BLANKS))
+        };
+        self.0 = SCHEMES.iter().find_map(behind).unwrap_or(self.0);
     }
 
     /// Nothing but closing signs or a comment follows in this line.

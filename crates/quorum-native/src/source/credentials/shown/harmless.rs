@@ -1,7 +1,7 @@
 //! What stands behind the name of a secret and is none: a type, a reference,
 //! an example, or the next word of a sentence.
-use super::names_secret;
-use crate::source::credentials::value::{is_type, placeholder, random_path};
+use super::{Known, Next, Part, names_secret};
+use crate::source::credentials::value::{is_type, placeholder};
 
 // What somebody says about a secret, and types and words of a language
 const WORDS: &[&str] = &[
@@ -128,34 +128,66 @@ const UNITS: &[&str] = &[
 ];
 
 /// Nobody can use this value as a secret. With `digits` a number could be one.
-pub(in super::super) fn word(value: &str, digits: bool) -> bool {
-    let word = value.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+/// Many values can end in the same place, so whatever goes through a whole one
+/// stops at the first name in it.
+pub(super) fn word(value: &Part, digits: bool) -> bool {
+    let word = value.word();
     // A text in another script is a label.
-    word.is_empty() || !value.is_ascii() || refers(value) || number(word, digits) || filler(word)
+    word.is_empty()
+        || value.has(Next::Wide)
+        || refers(value)
+        || number(word, digits)
+        || filler(word)
+}
+
+/// The same for a text of its own
+pub(in super::super) fn text(value: &str) -> bool {
+    word(&Known::new(value).all(), true)
 }
 
 /// `$KEY`, `${KEY}`, `%KEY%`, `<key>`, `{key}`, `[…]`, a path or an address
-pub(super) fn refers(value: &str) -> bool {
-    let name = |text: &str| {
-        let part = |c: u8| c.is_ascii_alphanumeric() || b"_-. :".contains(&c);
-        !text.is_empty() && text.bytes().all(part)
-    };
-    let inside = value.trim_matches(['<', '>', '{', '}', '[', ']', ' ']);
+pub(super) fn refers(part: &Part) -> bool {
+    let value = part.text();
     // A password can begin with this sign as well.
     let variable = |rest: &str| {
-        let lower = rest.contains(|c: char| c.is_ascii_lowercase());
-        name(rest) && (!lower || names_only(rest))
+        let name = named(rest, &[]);
+        name.is_some_and(|name| {
+            !name.contains(|c: char| c.is_ascii_lowercase()) || names_only(name)
+        })
+    };
+    let percent = || {
+        let ends = value.ends_with('%');
+        value.len() < 4 || ends && named(value.trim_start_matches('%'), &['%']).is_some()
+    };
+    let bracket = || {
+        let signs = ['<', '>', '{', '}', '[', ']', ' '];
+        let inside = value.trim_start_matches(signs);
+        let start = inside.len() - inside.trim_start_matches('/').len();
+        inside.is_empty()
+            || named(&inside[start..], &signs)
+                .is_some_and(|name| !holds_made(&inside[..start + name.len()]))
     };
     let path = ["/", "./", "../", "~/"].iter();
+    // The rule of `random_path` for a value that can be long
+    let random = || {
+        let all = part.has(Next::Digit) && part.has(Next::Small) && part.has(Next::Capital);
+        value.len() >= 20 && all && !part.has(Next::Dot)
+    };
     value.is_empty()
         || ["${", "$("].iter().any(|start| value.starts_with(start))
         || value.strip_prefix('$').is_some_and(variable)
-        || value.starts_with('%')
-            && (value.len() < 4 || value.ends_with('%') && name(value.trim_matches('%')))
-        || value.starts_with(['<', '{', '['])
-            && (inside.is_empty() || name(inside.trim_start_matches('/')) && !holds_made(inside))
-        || value.contains("://")
-        || path.copied().any(|start| value.starts_with(start)) && !random_path(value)
+        || value.starts_with('%') && percent()
+        || value.starts_with(['<', '{', '[']) && bracket()
+        || part.has(Next::Address)
+        || path.copied().any(|start| value.starts_with(start)) && !random()
+}
+
+/// The name that is all of this text but for such signs at its end
+fn named<'a>(text: &'a str, signs: &[char]) -> Option<&'a str> {
+    let part = |c: char| c.is_ascii_alphanumeric() || "_-. :".contains(c);
+    let (name, rest) = text.split_at(text.find(|c| !part(c)).unwrap_or(text.len()));
+    let name = name.trim_end_matches(signs);
+    (!name.is_empty() && rest.trim_start_matches(signs).is_empty()).then_some(name)
 }
 
 /// `<9f86d081884c7d65>`, but not `<api-key-v2>`
@@ -166,34 +198,37 @@ fn holds_made(inside: &str) -> bool {
 
 /// Counts, times and places in a file
 fn number(word: &str, secret: bool) -> bool {
-    let digits = word.bytes().filter(u8::is_ascii_digit).count();
     let other = |c: char| !c.is_ascii_digit() && !".,:/%-".contains(c);
-    let unit = word.trim_start_matches(|c| !other(c)).to_ascii_lowercase();
+    let (count, unit) = word.split_at(word.find(other).unwrap_or(word.len()));
+    let digits = count.bytes().filter(u8::is_ascii_digit).count();
     digits > 0
-        && match unit.as_str() {
+        && match unit {
             "" => !secret || digits < 4,
-            unit => UNITS.contains(&unit),
+            unit => is_one(unit, UNITS),
         }
 }
 
 /// `required`, `authToken`, `YOUR_API_KEY` or `login.password`
 fn filler(word: &str) -> bool {
-    let lower = word.to_ascii_lowercase();
-    if WORDS.contains(&lower.as_str()) {
+    if is_one(word, WORDS) || word.len() > 2 && word.bytes().all(|c| matches!(c, b'x' | b'X')) {
         return true;
     }
-    let name = word.rsplit('.').next().unwrap_or_default();
-    let parted = name.contains(['_', '-']) || camel(name);
     let part = |c: u8| c.is_ascii_alphabetic() || b"_-.".contains(&c);
-    let constant = parted && !name.contains(|c: char| c.is_ascii_lowercase());
-    lower.len() > 2 && lower.bytes().all(|c| c == b'x')
-        || word.bytes().all(part) && (names_only(&lower) || constant || parted && placeholder(name))
+    word.bytes().all(part) && {
+        let name = word.rsplit('.').next().unwrap_or_default();
+        let parted = name.contains(['_', '-']) || camel(name);
+        let constant = parted && !name.contains(|c: char| c.is_ascii_lowercase());
+        names_only(&word.to_ascii_lowercase()) || constant || parted && placeholder(name)
+    }
+}
+
+fn is_one(word: &str, list: &[&str]) -> bool {
+    list.iter().any(|one| one.eq_ignore_ascii_case(word))
 }
 
 /// The next word of a sentence
-pub(super) fn link(value: &str) -> bool {
-    let word = value.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    LINKS.contains(&word.to_ascii_lowercase().as_str())
+pub(super) fn link(value: &Part) -> bool {
+    is_one(value.word(), LINKS)
 }
 
 /// `password`, `user_token`, but not `mypassword`
@@ -225,9 +260,7 @@ pub(in super::super) fn behind_bearer(value: &str) -> bool {
     let next = value.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
     let short = next.len() <= 16 && !next.bytes().skip(1).any(|c| c.is_ascii_uppercase());
     let parameters = ["error", "realm=", "resource_metadata=", "scope="];
-    word(value, true)
-        || short && plain(next)
-        || parameters.iter().any(|name| value.starts_with(name))
+    text(value) || short && plain(next) || parameters.iter().any(|name| value.starts_with(name))
 }
 
 pub(super) fn plain(word: &str) -> bool {
@@ -256,6 +289,14 @@ pub(super) fn filled_up(front: &str, behind: &str) -> bool {
 pub(super) fn marked(value: &str) -> bool {
     let sign = |c: char| c.is_ascii_graphic() && !c.is_ascii_alphabetic();
     value.contains(|c| sign(c) && !"-_.".contains(c))
+}
+
+/// The same as `made` for a value that can be long
+pub(super) fn has_made(value: &Part) -> bool {
+    match value.at.len() {
+        ..11 => made(value.text()),
+        _ => value.has(Next::Digit) && (value.has(Next::Small) || value.has(Next::Capital)),
+    }
 }
 
 /// Letters and digits in one word, unlike `sha256sum`

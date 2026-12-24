@@ -1,7 +1,7 @@
 // 실행 결과 카드입니다. 실행 하나가 끝난 자리에 카드 하나만 두고 상태·까닭·남은 항목·바뀐 파일·다음 행동을 모읍니다.
 // 상태 이름과 문구는 run-state.js에서만 읽습니다. 서버가 결과(run.outcome)를 보내지 않으면 남은 기록으로 같은 모양을 만듭니다.
-import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, lookText, macWorkText, needsUser, runStateKey, stateInfo } from './run-state.js';
-import { agentName, dayTime, isBlockedFailure, permissionNames, withRo } from './ui-format.js';
+import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, limitIsOver, lookText, macWorkText, needsUser, openStateKey, runStateKey, stateInfo } from './run-state.js';
+import { agentName, dayTime, isBlockedFailure, permissionNames } from './ui-format.js';
 import { splitFailureText } from './feed-groups.js';
 import { changeLabel, pathNode } from './diff.js';
 import { createStateMark } from './uistacks-ui.js';
@@ -228,6 +228,17 @@ export function openList({ outcome, request } = {}) {
   });
 }
 
+// 테스트를 하지 못했다는 말뿐인 문장입니다. 카드의 첫 줄이 이미 그 까닭을 말하므로 항목마다 되풀이하지 않습니다. 다른 말이 섞여 있으면 그대로 둡니다.
+const notDone = /^(?:못|않|없)[가-힣]*$/u;
+const testWord = /^(?:(?:테스트|빌드|검사|명령|실행|허용|권한|결과|확인|검증)(?:[이가은는을를의도]|하지|되지)?|[이가은는을를])$/u;
+function onlyUntested(text, command) {
+  const words = (text || '').replace(command || '', ' ').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return words.some(word => notDone.test(word)) && words.every(word => notDone.test(word) || testWord.test(word));
+}
+const withoutUntested = items => items.map(item => ({
+  ...item, label: onlyUntested(item.label, item.command) ? '' : item.label, evidence: onlyUntested(item.evidence, item.command) ? '' : item.evidence,
+})).filter(({ label, command }) => label || command);
+
 // 이어갈 버튼이 없는데 이어서 진행하라고 하거나, 바뀐 파일이 없는데 바뀐 내용을 확인하라고 하면 할 수 없는 일을 시키게 됩니다.
 const goingOn = new Set(['resume', 'retry_review', 'fix_findings', 'switch_agent', 'allow_tests_retry', 'enable_retry', 'merge_retry', 'restore_copy']);
 const macPermission = '권한은 Quorum을 실행 중인 Mac에서 허용하세요.';
@@ -257,14 +268,14 @@ export function goingOnLabel(model) {
   const action = able.find(({ primary }) => primary) || able[0];
   return action ? actionLabel(action, model.agents) : '';
 }
-const actionLabel = ({ id, label }, agents) => (id === 'switch_agent' && agents.length === 1 ? withRo(agents[0].name) + ' 이어서' : label);
+const actionLabel = ({ id, label }, agents) => (id === 'switch_agent' && agents.length === 1 ? agents[0].name + '에게 넘겨 이어서' : label);
 const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 호스트가 스스로 이어가는지(outcome.resumes),
 // asked: 답을 받지 못한 채 남은 질문, heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록,
-// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, remote: 원격 접속인지, dropped: 사용자가 '확인 필요'에서 뺐는지. 그릴 것이 없으면 null입니다.
-export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', remote = false, dropped = false } = {}) {
+// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, limited: 사용 한도에 걸린 에이전트 id, remote: 원격 접속인지, dropped: 사용자가 '확인 필요'에서 뺐는지. 그릴 것이 없으면 null입니다.
+export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', limited = '', remote = false, dropped = false } = {}) {
   const state = runStateKey(run);
   // 버린 결과는 서버가 어디에 보관했는지와 함께 대화에 한 줄로 적습니다.
   if (cardless.has(state) || run.copy === 'discarded') return null;
@@ -275,13 +286,18 @@ export function runCard(run, { current = false, actions, committable = true, age
   const given = offered(run, { current, actions, committable, saved, enable });
   const settle = canSettle ? settleActions(run, state, given, { autoResume, heldJobs }) : [];
   const { list: allowed, macText } = reachable([...given, ...settle], run, remote);
-  const over = current && outcome.cause === 'quota' && Date.parse(outcome.resetAt) <= Date.now();
+  const over = current && limitIsOver(outcome);
   const list = actionList(allowed, agents, over);
   if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
   const refused = run.refusedRequests || [];
+  // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
+  const { label: testsLabel, effect } = RUN_ACTIONS.allow_tests_retry;
+  const allows = list.some(({ label }) => label === testsLabel);
   // 켜야 할 권한(enable)이 따로 있으면 그 권한이 까닭입니다.
-  const cause = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? PAGE_CAUSES.question : over ? PAGE_CAUSES.limit_over
+  const reason = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? PAGE_CAUSES.question : over ? PAGE_CAUSES.limit_over
     : causeInfo({ cause: outcome.cause, state }, enable ? { status: run.status } : run);
+  const untested = state === 'unverified' && [RUN_CAUSES.permission_tests, RUN_CAUSES.tests_unavailable].includes(reason);
+  const cause = untested && allows ? PAGE_CAUSES.tests_off : reason;
   // 답을 받거나 커밋해야 끝나는 실행의 안내입니다. 사용자가 할 일이므로 다른 안내보다 크게 보입니다.
   const waits = current && [RUN_CAUSES.user_action, PAGE_CAUSES.commit_left].includes(cause);
   const ask = cause === PAGE_CAUSES.question ? asked : waits && outcome.detail ? [outcome.detail] : [];
@@ -290,19 +306,20 @@ export function runCard(run, { current = false, actions, committable = true, age
   // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
   // 언제 풀리는지 아는 한도에서는 카드가 다 말하므로 제공사의 글(영어)은 자세히로 갑니다.
   const provider = outcome.cause === 'quota' && dayTime(outcome.resetAt) ? outcome.detail || '' : '';
-  const reasons = [provider ? '' : outcome.detail, outcome.cause === 'unknown' ? reported : ''];
-  const open = [...(stuck ? refusedItems : []), ...openList(run)];
-  const title = titles[state] || (cause === PAGE_CAUSES.limit_over && list.some(({ id }) => goingOn.has(id)) ? cause.ready : cause?.title) || '';
+  const reasons = [provider || untested && onlyUntested(outcome.detail, outcome.checks?.command) ? '' : outcome.detail, outcome.cause === 'unknown' ? reported : ''];
+  const items = openList(run);
+  const open = [...(stuck ? refusedItems : []), ...(untested ? withoutUntested(items) : items)];
+  // 누구의 한도인지 알아야 다른 에이전트에게 넘기는 버튼이 말이 됩니다.
+  const whose = limited && [RUN_CAUSES.quota, PAGE_CAUSES.limit_over].includes(cause) ? agentName(limited) + '의 ' : '';
+  const title = titles[state] || (cause?.title ? whose + cause.title : '');
   const kept = state === 'stopped' && files && !list.some(({ primary }) => primary) ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '';
-  // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
-  const { label: testsLabel, effect } = RUN_ACTIONS.allow_tests_retry;
-  const lasting = list.some(({ label }) => label === testsLabel) ? effect : '';
+  const lasting = allows ? effect : '';
   const connect = current && cause === PAGE_CAUSES.tool_missing ? (remote ? macTools : toolsHelp) : '';
   const shared = told.some(text => text.includes(sharedNote));
   const advice = current ? nextText(cause, state, list, files, { autoResume, remote, shared }) || kept : '';
   return {
-    runId: run.id, state, boxed: current && needsUser(state) && !dropped, busy, title,
-    ask, detail: open.length || ask.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',
+    runId: run.id, state: current ? openStateKey(run) : state, boxed: current && needsUser(state) && !dropped, busy, title,
+    ask, detail: open.length || ask.length ? '' : reasons.find(text => text && ![title, cause?.title || ''].some(said => sameText(text, said))) || '',
     next: [advice, connect, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
     open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
@@ -321,11 +338,28 @@ export function runCard(run, { current = false, actions, committable = true, age
 // 그리기. act(action, runId, { agent })는 동작을 처리하는 Promise를 돌려주고, 실패하면 사람이 읽을 문구를 던집니다.
 
 const openLimit = 3;
+// 카드나 알림이 바뀌면 방금 누른 자리에 다른 버튼이 옵니다. 그 뒤 이만큼(ms)은 같은 손짓이 이어진 것으로 보고 누름을 받지 않습니다.
+const restTime = 500;
 
-export function createRunCards({ node, button, act }) {
+export function createRunCards({ node, button, act, now = () => performance.now() }) {
   const opened = new Set();
   const cards = new Map();
   const offline = new Set();
+  let movedAt = -Infinity;
+  const moved = () => { movedAt = now(); };
+
+  // 카드가 놓이는 목록에 겁니다. 카드가 통째로 사라지면 그 자리에는 카드가 아닌 것이 오므로 목록 전체를 봅니다.
+  function guard(list) {
+    list.addEventListener('click', event => {
+      if (!event.isTrusted || now() - movedAt >= restTime) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+    // 누르고 있는 Enter나 스페이스는 초점이 옮겨 간 곳에서 다시 누른 것이 됩니다.
+    list.addEventListener('keydown', event => {
+      if (event.repeat && ['Enter', ' '].includes(event.key) && event.target.closest('.run-card')) event.preventDefault();
+    });
+  }
 
   function disclosure(model, name, className, summary) {
     const id = model.runId + ':' + name;
@@ -337,10 +371,11 @@ export function createRunCards({ node, button, act }) {
     return details;
   }
 
-  // 카드를 새로 그린 뒤 초점을 같은 자리(data-action)로 돌립니다. 그 자리가 사라졌으면 첫 동작이, 동작이 없으면 카드가 받습니다.
+  // 카드를 새로 그린 뒤 초점을 같은 자리(data-action)로 돌립니다. 그 자리가 사라졌으면 카드가 받습니다.
+  // 다른 버튼에 두면 이어서 누른 Enter가 고르지 않은 일을 시작합니다.
   function focusPart(card, name) {
     const parts = [...card.querySelectorAll('[data-action]')];
-    const target = parts.find(item => item.dataset.action === name) || card.querySelector('.run-card-actions button') || card;
+    const target = parts.find(item => item.dataset.action === name) || card;
     if (target === card) card.tabIndex = -1;
     target.focus({ preventScroll: true });
   }
@@ -441,6 +476,7 @@ export function createRunCards({ node, button, act }) {
     // 묻는 동안 카드가 새로 그려지면 초점은 이 질문을 연 버튼으로 갑니다.
     for (const item of [...choices, cancel]) item.dataset.action = action.id;
     row.replaceChildren(node('span', 'run-card-ask', text), ...choices, cancel);
+    moved();
     // 버릴지 물을 때는 취소에서 시작합니다. Enter를 길게 눌러도 질문을 읽기 전에 버리지 않습니다.
     (action.confirm ? cancel : choices[0]).focus();
   }
@@ -448,10 +484,15 @@ export function createRunCards({ node, button, act }) {
   function closeAsk(model, action, row) {
     const inside = row.contains(document.activeElement);
     row.replaceChildren(...actionButtons(model));
+    moved();
     if (inside) focusPart(row.closest('.run-card'), action.id);
   }
 
+  const working = card => card.getAttribute('aria-busy') === 'true';
+
   function choose(model, action) {
+    const card = cards.get(model.runId)?.element;
+    if (!card || working(card)) return;
     if (action.id === 'switch_agent' && model.agents.length > 1) {
       ask(model, action, '이어서 맡을 에이전트를 고르세요.', model.agents.map(({ id, name }) => button('secondary', name, () => press(model, action, { agent: id }))));
     } else if (action.confirm) {
@@ -461,7 +502,7 @@ export function createRunCards({ node, button, act }) {
 
   async function press(model, action, options = {}) {
     const card = cards.get(model.runId)?.element;
-    if (!card || card.getAttribute('aria-busy') === 'true') return;
+    if (!card || working(card)) return;
     const alert = card.querySelector('.run-card-error');
     const row = card.querySelector('.run-card-actions');
     alert.textContent = '';
@@ -524,7 +565,10 @@ export function createRunCards({ node, button, act }) {
     const focused = before?.element.contains(document.activeElement) ? document.activeElement : null;
     const element = build(model);
     cards.set(model.runId, { signature, element });
-    if (before?.element.parentElement) before.element.replaceWith(element);
+    if (before?.element.parentElement) {
+      before.element.replaceWith(element);
+      moved();
+    }
     if (focused) focusPart(element, focused.dataset.action);
     return element;
   }
@@ -541,5 +585,5 @@ export function createRunCards({ node, button, act }) {
     offline.clear();
   }
 
-  return { render, focus, online, clear: () => cards.clear() };
+  return { render, focus, online, moved, guard, clear: () => cards.clear() };
 }

@@ -3,12 +3,12 @@
 //! decides and not how its value looks: a word too much that is hidden does
 //! less harm than a password that is shown.
 use super::assigned::names_secret;
-use super::value::{Form, plausible};
+use super::known::{At, Known, Next, Part};
 use super::{
-    BLANKS, HIDDEN, QUOTES, Range, below, login, private_key, reach, real_values, service_key,
-    words,
+    BLANKS, HIDDEN, QUOTES, Range, below, login, private_key, real_values, service_key, words,
 };
 
+mod again;
 pub(super) mod harmless;
 #[cfg(test)]
 mod tests;
@@ -71,12 +71,6 @@ const ERRORS: &[&str] = &[
     "NO",
     "UNEXPECTED",
 ];
-// So many different values are looked for in the rest of the text.
-const AGAIN: usize = 64;
-// So many letters tell enough about what stands behind a name.
-const NEAR: usize = 200;
-// No word is as long as this.
-const LONG: usize = 20;
 // A text is refused if one of these has a value that could be real.
 const KNOWN: &[&str] = &[
     "password",
@@ -105,6 +99,7 @@ pub(super) fn places(text: &str) -> Vec<Range<usize>> {
     let mut places: Vec<_> = login::in_addresses(text).collect();
     places.extend(login::in_options(text));
     places.extend(login::real_in_options(text));
+    let known = &Known::new(text);
     let mut in_lists = Vec::new();
     let mut done = 0;
     for word in words(text) {
@@ -116,7 +111,7 @@ pub(super) fn places(text: &str) -> Vec<Range<usize>> {
             places.push(word.start..done);
             continue;
         }
-        let found = values(text, &word);
+        let found = values(known, &word);
         done = found.last().map_or(done, |at| at.end);
         match is_listed(text, &word) {
             true => in_lists.extend(found),
@@ -124,11 +119,17 @@ pub(super) fn places(text: &str) -> Vec<Range<usize>> {
         }
     }
     // And what looks like a secret in any other place
+    let whole = |at: Range<usize>| at.start..known.hidden(at.start).at.end.max(at.end);
+    let mut beside = Vec::new();
     for word in words(text) {
-        let found = real_values(text, &word).into_iter();
-        places.extend(found.map(|at| whole(text, at)));
+        let found = real_values(known, &word);
+        places.extend(found.values.into_iter().map(whole));
+        beside.extend(found.beside.into_iter().map(whole));
     }
-    places.extend(again(text, &places));
+    places.extend(again::places(text, &places));
+    // On their own, so that they take the turn of no other value
+    places.extend(again::places(text, &beside));
+    places.extend(beside);
     // Such a value can be a common word. Nobody looks for it in the rest.
     places.extend(in_lists);
     places.extend(private_key::places(text));
@@ -137,13 +138,13 @@ pub(super) fn places(text: &str) -> Vec<Range<usize>> {
 
 /// The text gives a value to one of the best known names, and nothing says that
 /// it is harmless.
-pub(super) fn assigns(text: &str) -> bool {
-    words(text).any(|word| {
-        let (name, end) = full_name(text, &word);
+pub(super) fn assigns<'a>(known: &'a Known<'a>) -> bool {
+    words(known.text).any(|word| {
+        let (name, end) = full_name(known.text, &word);
         let name = name.to_lowercase().replace(['_', '-'], "");
-        text[end..].trim_start().starts_with(['=', ':'])
+        known.text[end..].trim_start().starts_with(['=', ':'])
             && KNOWN.iter().any(|known| name.ends_with(known))
-            && !values(text, &word).is_empty()
+            && !values(known, &word).is_empty()
     })
 }
 
@@ -161,25 +162,6 @@ fn joined(mut places: Vec<Range<usize>>) -> Vec<Range<usize>> {
     joined
 }
 
-/// The other places of a value that nobody writes by chance.
-fn again(text: &str, places: &[Range<usize>]) -> Vec<Range<usize>> {
-    let values = places.iter().map(|at| &text[at.clone()]);
-    let long = |value: &str| {
-        let gap = |c: char| c.is_whitespace() || c == '=';
-        value.len() >= LONG && !value.trim_end_matches('=').contains(gap)
-    };
-    let mut values: Vec<_> = values
-        .filter(|value| plausible(value, Form::Quoted, false) || long(value))
-        .collect();
-    values.sort_unstable();
-    values.dedup();
-    let values = values.into_iter().take(AGAIN);
-    values
-        .flat_map(|value| text.match_indices(value))
-        .map(|(at, value)| at..at + value.len())
-        .collect()
-}
-
 /// A signed token has three parts.
 fn end_of_key(text: &str, word: &Range<usize>) -> usize {
     let rest = &text[word.end..];
@@ -188,12 +170,6 @@ fn end_of_key(text: &str, word: &Range<usize>) -> usize {
         true => word.end + rest.find(|c| !part(c)).unwrap_or(rest.len()),
         false => word.end,
     }
-}
-
-/// A place that the other rule found, up to the end of its value
-fn whole(text: &str, at: Range<usize>) -> Range<usize> {
-    let end = at.start + length(&text[at.start..]);
-    at.start..end.max(at.end)
 }
 
 /// How a name and its value stand together.
@@ -218,14 +194,15 @@ enum Sign {
 }
 
 /// The values that the text gives to this name.
-fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
+fn values<'a>(known: &'a Known<'a>, word: &Range<usize>) -> Vec<Range<usize>> {
+    let text = known.text;
     let front = &text[..word.start];
     let (name, end) = full_name(text, word);
     let token = name.eq_ignore_ascii_case("token");
     if !is_secret(&name) || token && parsed(front) || login::is_user(text, word) {
         return Vec::new();
     }
-    let mut at = At { text, at: end };
+    let mut at = At { known, at: end };
     at.skip(&['\\']);
     let quoted = at.skip(QUOTES) > 0;
     let line = below::start_of_line(front);
@@ -248,10 +225,10 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
     at.skip(BLANKS);
     let cookie = name.to_ascii_lowercase().ends_with("cookie");
     if cookie && !listed && at.near().contains('=') {
-        return at.cookies(at.line());
+        return at.cookies(None);
     }
     let assigned = listed || matches!(sign, Sign::Equals | Sign::Colon | Sign::Arrow);
-    if let Some(lines) = at.block(line).filter(|_| assigned) {
+    if let Some(lines) = assigned.then(|| at.block(line)).flatten() {
         return lines;
     }
     if sign == Sign::Colon {
@@ -293,20 +270,18 @@ fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
     if slashes == 0 && quote.is_some_and(open) {
         return Vec::new();
     }
-    let inside = &at.rest()[..at.length(quote, slashes)];
-    // `Zm9vYmFyMTIzNA==` has no name.
-    let named = inside.trim_end_matches('=').contains('=');
-    if cookie && listed && quote.is_some() && named {
-        return at.cookies(inside);
+    if cookie && listed && quote.is_some() {
+        let inside = &at.rest()[..at.length(quote, slashes)];
+        // `Zm9vYmFyMTIzNA==` has no name.
+        if inside.trim_end_matches('=').contains('=') {
+            return at.cookies(Some(at.at + inside.len()));
+        }
     }
     let start = at;
     if assigned && at.skip_scheme() {
-        let list = at.line().trim_end();
-        let hidden = harmless::word(list, true);
-        return (!hidden)
-            .then_some(at.at..at.at + list.len())
-            .into_iter()
-            .collect();
+        let list = known.whole_line(at.at);
+        let hidden = !harmless::word(&list, true);
+        return hidden.then_some(list.at).into_iter().collect();
     }
     // The scheme can be all that stands in this line.
     let below = below || at.at > start.at && at.next_line(line);
@@ -347,29 +322,33 @@ impl Value<'_> {
     }
 
     fn is_secret(&self) -> bool {
-        let value = &self.at.rest()[..self.length];
+        let part = self.at.known.part(self.at.at..self.at.at + self.length);
+        let value = part.text();
+        let counts = match self.sign {
+            Sign::Equals | Sign::Colon | Sign::Setting => true,
+            Sign::Compared => !self.bare,
+            Sign::Arrow => self.quoted || !self.bare,
+            Sign::Option => !value.starts_with('-'),
+            // It can be a list of names as well.
+            Sign::Listed => !self.bare && harmless::marked(value),
+            Sign::Told => harmless::has_made(&part),
+        };
+        counts && !self.is_harmless(&part)
+    }
+
+    fn is_harmless(&self, part: &Part) -> bool {
         let near = self.at.near();
         let next = near.get(self.length..).unwrap_or_default();
         let told = matches!(self.sign, Sign::Colon | Sign::Setting);
-        let harmless = harmless::word(value, !self.bare || !self.counted)
+        harmless::word(part, !self.bare || !self.counted)
             || match self.bare {
                 true => {
-                    harmless::link(value)
+                    harmless::link(part)
                         || harmless::code(near)
-                        || told && harmless::told(value, next)
-                        || self.below && !ends(next) && !harmless::made(value)
+                        || told && harmless::told(part.text(), next)
+                        || self.below && !ends(next) && !harmless::has_made(part)
                 }
-                false => harmless::sentence(value),
-            };
-        !harmless
-            && match self.sign {
-                Sign::Equals | Sign::Colon | Sign::Setting => true,
-                Sign::Compared => !self.bare,
-                Sign::Arrow => self.quoted || !self.bare,
-                Sign::Option => !value.starts_with('-'),
-                // It can be a list of names as well.
-                Sign::Listed => !self.bare && harmless::marked(value),
-                Sign::Told => harmless::made(value),
+                false => harmless::sentence(part.text()),
             }
     }
 }
@@ -432,31 +411,7 @@ fn ends(line: &str) -> bool {
     rest.is_empty() || rest.starts_with(['#', '/'])
 }
 
-/// A place in the text
-#[derive(Clone, Copy)]
-struct At<'a> {
-    text: &'a str,
-    at: usize,
-}
-
-impl<'a> At<'a> {
-    fn rest(self) -> &'a str {
-        &self.text[self.at..]
-    }
-
-    fn line(self) -> &'a str {
-        let rest = self.rest();
-        &rest[..rest.find(['\n', '\r']).unwrap_or(rest.len())]
-    }
-
-    /// The next part of this line. That is enough to judge what stands here.
-    fn near(self) -> &'a str {
-        let rest = self.rest();
-        let mut signs = rest.char_indices().enumerate();
-        let end = signs.find(|(count, (_, c))| *count == NEAR || matches!(c, '\n' | '\r'));
-        &rest[..end.map_or(rest.len(), |(_, (at, _))| at)]
-    }
-
+impl At<'_> {
     /// Leaves out these signs and tells how many there were.
     fn skip(&mut self, signs: &[char]) -> usize {
         let rest = self.rest();
@@ -502,25 +457,43 @@ impl<'a> At<'a> {
         (apart && !self.near().is_empty()).then_some(sign)
     }
 
-    /// `name=value; name=value` in this text, which begins here
-    fn cookies(self, line: &str) -> Vec<Range<usize>> {
+    /// `name=value; name=value` from here to this end, or to that of the line
+    fn cookies(self, end: Option<usize>) -> Vec<Range<usize>> {
         let part = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
-        let end = |c: char| c.is_whitespace() || c == ';' || c == ',' || QUOTES.contains(&c);
-        let (mut places, mut next) = (Vec::new(), 0);
-        while let Some(sign) = line[next..].find('=') {
-            let front = &line[next..next + sign];
+        let ends = |c: char| c.is_whitespace() || c == ';' || c == ',' || QUOTES.contains(&c);
+        let (known, text) = (self.known, self.known.text);
+        let line = end.unwrap_or_else(|| known.next(Next::EndOfLine, self.at));
+        let mut harmless = known.harmless.borrow_mut();
+        let (mut places, mut passed) = (Vec::new(), Vec::new());
+        let mut next = self.at;
+        while let Some(sign) = text[next..line].find('=') {
+            let front = &text[next..next + sign];
             let name = front.rsplit(|c| !part(c)).next();
             let name = name.unwrap_or_default().to_ascii_lowercase();
             let sign = next + sign;
-            let start = sign + 1 + usize::from(line[sign + 1..].starts_with(QUOTES));
-            next = start + line[start..].find(end).unwrap_or(line.len() - start);
-            let value = &line[start..next];
-            let whole = front.rsplit(end).next().unwrap_or_default();
-            if harmless::filled_up(whole, value) {
-                places.push(self.at + sign - whole.len()..self.at + next);
-            } else if !ATTRIBUTES.contains(&name.as_str()) && !harmless::refers(value) {
-                places.push(self.at + start..self.at + next);
+            let start = sign + 1 + usize::from(text[sign + 1..line].starts_with(QUOTES));
+            next = known.next(Next::EndOfCookie, start).min(line);
+            let value = known.part(start..next);
+            let whole = front.rsplit(ends).next().unwrap_or_default();
+            let place = match harmless::filled_up(whole, value.text()) {
+                true => Some(sign - whole.len()..next),
+                false => {
+                    let other = ATTRIBUTES.contains(&name.as_str()) || harmless::refers(&value);
+                    (!other).then_some(start..next)
+                }
+            };
+            if place.is_some() {
+                places.extend(place);
+                passed.clear();
             }
+            // Another name in this line has seen the rest of it.
+            if end.is_none() && harmless.contains(&next) {
+                break;
+            }
+            passed.push(next);
+        }
+        if end.is_none() {
+            harmless.extend(passed);
         }
         places
     }
@@ -548,7 +521,7 @@ impl<'a> At<'a> {
             if right <= name.map_or(front.len(), |at| same + at) {
                 break;
             }
-            if !harmless::word(text, true) {
+            if !harmless::text(text) {
                 places.push(start + right..start + line.trim_end().len());
             }
         }
@@ -557,7 +530,7 @@ impl<'a> At<'a> {
 
     /// Goes on in the next line if this one ends here and that one belongs to it.
     fn next_line(&mut self, front: Option<&str>) -> bool {
-        let next = below::next_line(front.unwrap_or_default(), self.rest(), front.is_none());
+        let next = below::next_line(front.unwrap_or_default(), *self, front.is_none());
         self.at += next.unwrap_or_default();
         next.is_some()
     }
@@ -568,7 +541,7 @@ impl<'a> At<'a> {
         front: Option<&str>,
         open: impl Fn(char) -> bool,
     ) -> Option<Vec<(Self, usize)>> {
-        let lines = below::opened(front.unwrap_or_default(), self.rest(), open)?;
+        let lines = below::opened(front.unwrap_or_default(), self, open)?;
         let part = |line: Range<usize>| {
             let (mut at, end) = (self, self.at + line.end);
             at.at += line.start;
@@ -636,7 +609,8 @@ impl<'a> At<'a> {
     /// How long the value here is.
     fn length(self, quote: Option<char>, slashes: usize) -> usize {
         let Some(quote) = quote else {
-            return length(self.rest());
+            let value = self.known.hidden(self.at).at;
+            return value.len();
         };
         // The end has as many backslashes as the start.
         let mut found = 0;
@@ -655,30 +629,4 @@ impl<'a> At<'a> {
         }
         self.rest().trim_end().len()
     }
-}
-
-/// How long a value without quotes is.
-fn length(rest: &str) -> usize {
-    // The names in a connection can have several words.
-    let name = |sign: char, rest: &str| {
-        let part =
-            |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c) || sign == ';' && c == ' ';
-        let next = rest.find(|c| !part(c)).unwrap_or(rest.len());
-        next > 0 && rest[next..].starts_with(['=', ':'])
-    };
-    let ends = |(at, c): &(usize, char)| {
-        let after = &rest[at + c.len_utf8()..];
-        let next = after.chars().next();
-        c.is_whitespace()
-            || !c.is_ascii()
-            || QUOTES.contains(c) && !next.is_some_and(char::is_alphanumeric)
-            || *c == '\\' && next.is_some_and(|next| "nrt\"'`".contains(next))
-            || *c == '<' && next == Some('/') && *at > 0
-            || ";&,".contains(*c) && name(*c, reach(after))
-            || *c == ',' && after.starts_with(QUOTES)
-            || ")]}".contains(*c) && next.is_some_and(|next| ")]},;.:".contains(next))
-    };
-    let end = rest.char_indices().find(ends).map_or(rest.len(), |at| at.0);
-    let closing = [',', ';', ')', ']', '}', '>', '.', ':'];
-    rest[..end].trim_end_matches(closing).len()
 }

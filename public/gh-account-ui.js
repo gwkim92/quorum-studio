@@ -10,6 +10,14 @@ export function createGhAccountController({
   endpoint = '/api/gh/accounts',
 }) {
   let state = { available: false, accounts: [] };
+  // 화면은 실행 중에 매초 다시 그립니다. 내용이 그대로인 목록을 다시 만들면 펼쳐 둔 목록의 초점과 고르던 값이 사라집니다.
+  const drawn = new WeakMap();
+  function isNew(element, content) {
+    const key = JSON.stringify(content);
+    if (drawn.get(element) === key) return false;
+    drawn.set(element, key);
+    return true;
+  }
 
   function ghOptionEntries() {
     const room = getRoom?.();
@@ -25,19 +33,18 @@ export function createGhAccountController({
     if (!select) return;
     const room = getRoom?.();
     const current = typeof room?.ghAccount === 'string' ? room.ghAccount : '';
-    const nodes = [];
-    const def = document.createElement('option');
-    def.value = '';
-    def.textContent = defaultLabel;
-    nodes.push(def);
-    for (const item of ghOptionEntries()) {
-      const opt = document.createElement('option');
-      opt.value = item.account;
-      opt.textContent = item.active ? `${item.account} (시스템 기본)` : item.missing ? `${item.account} (저장됨)` : item.account;
-      nodes.push(opt);
+    // 저장 버튼이 있는 창에서 고르는 중이면 그 값을 둡니다. 나머지 선택은 고르는 대로 저장하므로 늘 세션의 값과 같습니다.
+    const value = select.form && select.closest('dialog')?.open ? select.value : current;
+    const options = [['', defaultLabel], ...ghOptionEntries().map(item => [item.account, item.active ? `${item.account} (시스템 기본)` : item.missing ? `${item.account} (저장됨)` : item.account])];
+    if (isNew(select, options)) {
+      select.replaceChildren(...options.map(([account, label]) => {
+        const opt = document.createElement('option');
+        opt.value = account;
+        opt.textContent = label;
+        return opt;
+      }));
     }
-    select.replaceChildren(...nodes);
-    select.value = current;
+    if (select.value !== value) select.value = value;
   }
 
   function renderGhAccountMenu() {
@@ -46,10 +53,6 @@ export function createGhAccountController({
     const room = getRoom?.();
     const current = typeof room?.ghAccount === 'string' ? room.ghAccount : '';
     const disabled = !room || room.demo || !room.workspace || Boolean(isSending?.());
-    const title = document.createElement('p');
-    title.className = 'gh-account-menu-title';
-    title.setAttribute('aria-hidden', 'true');
-    title.textContent = 'GitHub 계정';
     const items = [
       { account: '', name: '기본 계정 (시스템 설정)', hint: '터미널에 활성화된 기본 gh 계정을 사용합니다.' },
       ...ghOptionEntries().map(entry => ({
@@ -58,6 +61,11 @@ export function createGhAccountController({
         hint: entry.active ? `${entry.host} · 현재 시스템 기본 계정` : entry.missing ? '이 세션에 지정한 계정 · gh 로그인 목록에 없음' : `${entry.host} · 이 세션의 명령에만 사용`,
       })),
     ];
+    if (!isNew(menu, [current, disabled, items])) return;
+    const title = document.createElement('p');
+    title.className = 'gh-account-menu-title';
+    title.setAttribute('aria-hidden', 'true');
+    title.textContent = 'GitHub 계정';
     const children = [title];
     for (const entry of items) {
       const btn = document.createElement('button');

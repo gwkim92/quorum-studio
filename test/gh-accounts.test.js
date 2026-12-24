@@ -10,6 +10,8 @@ import { createShellService, runShellCommand } from '../lib/command-policy.js';
 import { accountEnv } from '../lib/providers.js';
 import { createCollaboration } from '../lib/collaboration.js';
 import { message } from '../lib/store.js';
+import { createGhAccountController } from '../public/gh-account-ui.js';
+import { installDom, node } from './fixtures/mini-dom.js';
 
 const sampleAuthStatus = `
 github.com
@@ -144,6 +146,44 @@ test('collaboration saveSettings persists ghAccount and turn injects GH_TOKEN in
   assert.equal(room.ghAccount, 'example-writer');
   collab.saveSettings(room, { name: room.name, workspace: work, notes: '', ghAccount: '' });
   assert.equal(room.ghAccount, undefined);
+});
+
+test('계정 목록은 달라졌을 때만 다시 만들고, 저장하지 않은 선택은 지우지 않는다', async t => {
+  const document = installDom(t);
+  const ids = ['team-gh-account-wrap', 'team-gh-account', 'gh-account-row', 'gh-account-choice', 'composer-gh-account', 'composer-gh-account-label', 'gh-account-menu', 'settings-gh-account', 'create-gh-account'];
+  for (const id of ids) document.body.append(Object.assign(node('div'), { id }));
+  const $ = document.getElementById;
+  const dialog = node('dialog');
+  document.body.append(dialog);
+  dialog.append($('settings-gh-account'));
+  $('settings-gh-account').form = {};
+  let room = { id: 'r', workspace: '/tmp/shop', ghAccount: '' };
+  let sending = false;
+  let accounts = [{ account: 'example-reader', host: 'github.com', active: true }];
+  const ui = createGhAccountController({ $, api: async () => ({ available: true, accounts }), getRoom: () => room, isSending: () => sending, saveRoomSettings() {} });
+  await ui.loadGhAccounts();
+  const lists = ['team-gh-account', 'gh-account-choice', 'gh-account-menu', 'settings-gh-account', 'create-gh-account'];
+  const first = () => lists.map(id => $(id).children[0]);
+  const before = first();
+  ui.renderGhAccountControls();
+  assert.deepEqual(first().map((item, index) => item === before[index]), lists.map(() => true));
+  // 고르는 대로 저장하는 선택은 저장하지 못하면 세션의 값으로 돌아오고, 창에서 고르는 중인 값은 남습니다.
+  $('gh-account-choice').value = 'example-reader';
+  $('settings-gh-account').value = 'example-reader';
+  dialog.open = true;
+  ui.renderGhAccountControls();
+  assert.deepEqual([$('gh-account-choice').value, $('settings-gh-account').value], ['', 'example-reader']);
+  accounts = [...accounts, { account: 'example-release', host: 'github.com', active: false }];
+  await ui.loadGhAccounts();
+  assert.deepEqual([$('gh-account-choice').children.length, $('settings-gh-account').children.length, $('settings-gh-account').value], [3, 3, 'example-reader']);
+  dialog.open = false;
+  room = { ...room, ghAccount: 'example-release' };
+  ui.renderGhAccountControls();
+  assert.deepEqual([$('gh-account-choice').value, $('settings-gh-account').value], ['example-release', 'example-release']);
+  assert.equal($('gh-account-menu').querySelector('[aria-checked="true"]').dataset.ghAccount, 'example-release');
+  sending = true;
+  ui.renderGhAccountControls();
+  assert.equal($('gh-account-menu').querySelector('button').disabled, true);
 });
 
 test('ghAccount UI preserves strict CSP and renders selectors in all 4 locations', async () => {

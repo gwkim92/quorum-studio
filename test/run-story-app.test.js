@@ -206,6 +206,32 @@ test('까닭을 알 수 없는 실패는 답변이 말한 까닭을 카드에 �
   assert.doesNotMatch(card().detail, /대화를 이어갈/u);
 });
 
+test('한도 카드는 한도에 걸린 에이전트와 넘겨받을 에이전트의 이름을 말한다', t => {
+  const outcome = resetAt => heldOutcome({ state: 'failed', cause: 'quota', code: 'QUOTA_LIMIT', resetAt, actions: [{ id: 'switch_agent', primary: true }, { id: 'resume' }] });
+  const at = minutes => new Date(Date.now() + minutes * 60_000).toISOString();
+  const messages = [
+    { id: 'u', author: 'user', runId: 'a', text: '정산 배치를 빠르게 해 주세요' },
+    { id: 'c', author: 'claude', runId: 'a', text: '사용 한도에 도달했습니다.', error: true, failure: { kind: 'quota' } },
+    { id: 's', author: 'system', runId: 'a', text: '실행을 멈췄습니다.' },
+  ];
+  const { context } = appWith(t, roomOf({ messages, run: ended({ coordinator: 'codex', outcome: outcome(at(180)) }) }), { context: { enabledAgentIds: () => ['codex', 'claude'] } });
+  const card = () => context.runCardModels().get('a');
+  const label = model => cards.createRunCards({ node, button, act: async () => {} }).render(model).querySelector('.primary').textContent;
+  assert.deepEqual([card().state, card().title, label(card())], ['failed', '클로의 사용 한도에 도달했습니다', '코덱에게 넘겨 이어서']);
+  context.room.run.outcome = outcome(at(-1));
+  assert.deepEqual([card().state, card().title, label(card())], ['limit_over', '클로의 사용 한도가 풀렸습니다', '이어서 진행']);
+});
+
+test('한도가 풀리는 때가 지나면 열린 세션이든 목록의 세션이든 한 번 다시 그린다', () => {
+  const context = { room: null, rooms: [], Date: { now: () => context.clock, parse: Date.parse }, clock: Date.parse('2026-01-01T09:00:00Z') };
+  runInNewContext(part('let limitsSeenAt', 'setInterval(() => {\n  renderProgressTimes();'), context);
+  const over = time => { context.clock = Date.parse(time); return context.limitJustOver(); };
+  context.rooms = [{ id: 'r', resetAt: '2026-01-01T09:30:00Z' }, { id: 's' }];
+  assert.deepEqual([over('2026-01-01T09:29:59Z'), over('2026-01-01T09:30:00Z'), over('2026-01-01T09:30:01Z')], [false, true, false]);
+  context.room = { openRun: { outcome: { resetAt: '2026-01-01T10:00:00Z' } } };
+  assert.deepEqual([over('2026-01-01T10:00:01Z'), over('2026-01-01T10:00:02Z')], [true, false]);
+});
+
 // 저장된 기록 하나가 깨졌을 때 카드를 만들다 난 오류로 대화 전체가 사라지면 안 됩니다.
 test('기록 하나가 깨졌어도 다른 실행의 카드는 그대로 둔다', t => {
   const { context, calls } = appWith(t, roomOf({ history: [ended({ id: 'old', lineageId: 'old', changes: { kind: 'git', files: 7 } })], run: ended({ id: 'b', lineageId: 'b' }) }));
@@ -502,15 +528,14 @@ test('카드에서 연 되돌리기와 커밋 창을 닫으면 초점이 누른 
   await press('undo');
   outcome.actions = [{ id: 'view_changes' }, { id: 'redo' }];
   await confirmPick();
-  assert.equal(at(), 'view_changes', '되돌린 뒤에는 새로 그린 카드의 첫 동작으로');
-  assert.ok(document.body.contains(document.activeElement));
+  assert.equal(document.activeElement, document.querySelector('.run-card'), '누른 버튼이 사라졌으면 새로 그린 카드로');
   outcome.actions = [{ id: 'commit' }, { id: 'view_changes' }];
   draw();
   await press('commit');
   outcome.actions = [{ id: 'view_changes' }];
   picker().querySelector('input[name="message"]').value = '할인을 고침';
   await confirmPick();
-  assert.equal(at(), 'view_changes');
+  assert.equal(document.activeElement, document.querySelector('.run-card'));
 });
 
 test('변경 내용에서 연 창을 닫으면 초점이 그 칸에 남고, 버튼은 처리하는 동안 초점을 잃지 않는다', async t => {
@@ -1019,7 +1044,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
     notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
     sessionMail: { sync() {} }, previewUi: null, codeUi: {}, storageUi: {}, fetchReputation() {}, fetchGitInfo() {}, handleServerVersion() {}, applyRoomDelta() {}, renderComposer() {},
-    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} },
+    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {}, moved() {} },
     ...extra.context,
   };
   runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('function updateRoomSummary(', '// 620px 이하의 사용자 말풍선은')
