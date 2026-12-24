@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {once} from 'node:events';
-import {existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {delimiter, dirname, join} from 'node:path';
 import test from 'node:test';
@@ -78,7 +78,8 @@ async function setup(t, {files = {}, personal = {}} = {}) {
     const {runId} = await classic(path + '/message', {body: {text: '@코덱 ' + text, mode}, status: 202});
     return runId;
   }
-  async function ask(turn, {allow = false, ...message} = {}) {
+  // `meanwhile` happens while a card is open.
+  async function ask(turn, {allow = false, meanwhile, ...message} = {}) {
     const runId = await send(turn, message);
     const cards = new Map();
     const state = await until(async () => {
@@ -86,6 +87,7 @@ async function setup(t, {files = {}, personal = {}} = {}) {
       for (const card of view.run?.mcpPermissions ?? []) {
         if (cards.has(card.id)) continue;
         cards.set(card.id, card);
+        meanwhile?.();
         await classic(path + '/mcp-permission', {body: {id: card.id, allow}});
       }
       return view.run?.id === runId && !['running', 'stopping'].includes(view.run.status) && view;
@@ -244,6 +246,33 @@ check('no answer to a card opens a login or the records of the host, however a r
   assert.deepEqual(state.run.refusedRequests.map(row => row.reason), ['hidden', 'hidden', 'hidden']);
   assert.match(model.first.outputs.at(-1), /Operation not permitted/u);
   for (const output of model.first.outputs) assert.doesNotMatch(output, /tokenHash|^key$/mu);
+});
+
+check('an allowed command reaches only the place that the card named', async t => {
+  const personal = {...key, 'plans/id_test': 'PLAN\n', 'other/id_test': 'OTHER\n'};
+  const probe = 'cat ../plans/id_test && echo x > ../plans/new.txt && echo written\n';
+  const {ask, home, model} = await setup(t, {files: {'probe.sh': probe}, personal});
+  const [plans, aside] = ['plans', 'aside'].map(name => join(home, name));
+  for (const access of ['read', 'write']) {
+    const calls = [command('sh probe.sh', {sandbox_permissions: 'with_additional_permissions', additional_permissions: {file_system: {[access]: [plans]}}, justification: '내용을 확인합니다.'})];
+    for (const target of ['.ssh', 'other']) {
+      const exchange = () => {
+        renameSync(plans, aside);
+        symlinkSync(join(home, target), plans);
+      };
+      const state = await ask({calls}, {mode: 'work', allow: true, meanwhile: exchange});
+      assert.equal(state.cards.length, 1);
+      assert.doesNotMatch(model.first.outputs[0], /^(?:key|OTHER|written)$/mu);
+      assert.deepEqual(state.run.refusedRequests.map(row => row.reason), ['moved']);
+      assert.ok(!existsSync(join(home, target, 'new.txt')));
+      rmSync(plans);
+      renameSync(aside, plans);
+    }
+    const state = await ask({calls}, {mode: 'work', allow: true});
+    assert.equal(state.cards.length, 1);
+    assert.match(model.first.outputs[0], /^PLAN$/mu);
+    assert.equal(existsSync(join(plans, 'new.txt')), access === 'write');
+  }
 });
 
 // A role that the project itself describes. It asks for more than the turn has.

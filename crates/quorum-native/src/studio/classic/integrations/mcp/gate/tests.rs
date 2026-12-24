@@ -67,7 +67,40 @@ impl Gate {
     fn test_change(&self, change: impl FnOnce(&mut Value)) {
         change(&mut self.shared.lock().unwrap().data["rooms"][0]);
     }
-    fn test_retry(&self) -> Self {
+    /// The folder with the records of the host.
+    pub(crate) fn test_records(&self) -> PathBuf {
+        let s = self.shared.lock().unwrap();
+        s.file.parent().unwrap().to_owned()
+    }
+    /// What the user allows in this room until it is withdrawn.
+    pub(crate) fn test_kept(&self) -> Value {
+        let s = self.shared.lock().unwrap();
+        s.tool_access.allowed(&s.data["rooms"][0])
+    }
+    /// A gate whose cards nobody answers in time.
+    pub(crate) fn test_unattended(&self) -> Self {
+        let mut gate = self.clone();
+        gate.limit = Duration::from_millis(30);
+        gate
+    }
+    /// Show the held request again and allow it, unless no card appears.
+    pub(crate) async fn test_offer(&self, meanwhile: impl FnOnce()) -> Option<Value> {
+        let offer = offer_held(&self.shared, "room", 0, &self.cwd, true);
+        tokio::pin!(offer);
+        let card = tokio::select! {
+            biased;
+            done = &mut offer => {
+                assert_eq!(done, Ok(None));
+                return None;
+            }
+            card = self.test_card() => card,
+        };
+        meanwhile();
+        self.test_answer(&card, true, false).unwrap();
+        assert_eq!(offer.await, Ok(None));
+        Some(card)
+    }
+    pub(crate) fn test_retry(&self) -> Self {
         self.test_change(|room| {
             room["nativeRun"]["id"] = json!("next");
             room["nativeRun"]["retry"] = json!(true);
@@ -89,7 +122,7 @@ impl Gate {
         workflow::step_access(room, step, &s.project, true)
     }
     /// What the agent hears about earlier requests in a turn with this access.
-    fn test_notes(&self, access: (bool, bool)) -> String {
+    pub(crate) fn test_notes(&self, access: (bool, bool)) -> String {
         let s = self.shared.lock().unwrap();
         earlier_requests(&s, &s.data["rooms"][0], 0, access)
     }
@@ -189,12 +222,11 @@ async fn allowed_tests_cover_one_known_check_and_nothing_beside_it() {
     ] {
         for text in sent(command) {
             let raw = json!({"command":text,"cwd":gate.cwd});
-            let (refused, card) =
-                tokio::join!(gate.command(&raw, &text, Extra::default()), async {
-                    let card = gate.test_card().await;
-                    gate.test_answer(&card, false, false).unwrap();
-                    card
-                });
+            let (refused, card) = tokio::join!(gate.command(&raw, &text, &Value::Null), async {
+                let card = gate.test_card().await;
+                gate.test_answer(&card, false, false).unwrap();
+                card
+            });
             assert_eq!(refused, Ok(Some(Refusal::User)), "{text}");
             assert_eq!(card["tool"], command);
         }
@@ -227,7 +259,7 @@ async fn the_record_names_a_check_that_nobody_was_asked_about() {
     for check in ["npm test", "npm run test:unit -- --bail"] {
         for command in sent(check) {
             let raw = json!({"command":command,"cwd":gate.cwd});
-            let run = gate.command(&raw, &command, Extra::default());
+            let run = gate.command(&raw, &command, &Value::Null);
             let refused = timeout(Duration::from_secs(2), run).await;
             assert_eq!(refused.expect("a card was opened"), Ok(None), "{command}");
             let step = gate.test_step();
@@ -247,7 +279,7 @@ async fn a_command_in_another_folder_is_asked_every_time() {
         (json!("."), ""),
     ] {
         let raw = json!({"command":INSTALL,"cwd":cwd});
-        let (refused, card) = tokio::join!(gate.command(&raw, INSTALL, Extra::default()), async {
+        let (refused, card) = tokio::join!(gate.command(&raw, INSTALL, &Value::Null), async {
             let card = gate.test_card().await;
             gate.test_answer(&card, true, false).unwrap();
             card
@@ -259,7 +291,7 @@ async fn a_command_in_another_folder_is_asked_every_time() {
     for cwd in ["..", "/tmp"] {
         let raw = json!({"command":INSTALL,"cwd":cwd});
         assert_eq!(
-            gate.command(&raw, INSTALL, Extra::default()).await,
+            gate.command(&raw, INSTALL, &Value::Null).await,
             Ok(Some(Refusal::Outside))
         );
     }
@@ -277,7 +309,7 @@ async fn a_command_that_only_names_a_secret_is_shown_even_with_full_access() {
     for command in ["cat .env", "git push origin main", "sudo grep password x"] {
         let raw = json!({"command":command});
         assert_eq!(
-            gate.command(&raw, command, Extra::default()).await,
+            gate.command(&raw, command, &Value::Null).await,
             Ok(Some(Refusal::Forbidden)),
             "{command}"
         );
@@ -296,8 +328,8 @@ async fn no_card_opens_a_place_that_the_turn_hides() {
     let secret = gate.cwd.join(".ENV");
     for path in [&records, &records.join("new.json"), &link, &secret] {
         for access in ["read", "write"] {
-            let extra = Extra::parse(&json!({"fileSystem":{access:[path]}})).unwrap();
-            let run = gate.command(&raw, "npm run build", extra);
+            let access = json!({"fileSystem":{access:[path]}});
+            let run = gate.command(&raw, "npm run build", &access);
             let refused = timeout(Duration::from_secs(2), run).await;
             let refused = refused.expect("a card was opened");
             assert_eq!(refused, Ok(Some(Refusal::Hidden)), "{path:?}");
@@ -322,7 +354,7 @@ async fn a_private_copy_tells_what_a_card_needs_there() {
     let open = || Gate::open(&gate.shared, "room", 0, &copy, true).unwrap();
     let raw = json!({"command":INSTALL});
     let copied = open().unwrap();
-    let refused = copied.command(&raw, INSTALL, Extra::default()).await;
+    let refused = copied.command(&raw, INSTALL, &Value::Null).await;
     assert_eq!(refused, Ok(Some(Refusal::PrivateCopy)));
     // The text names this permission. With it the same command gets a card.
     assert!(
@@ -336,7 +368,7 @@ async fn a_private_copy_tells_what_a_card_needs_there() {
             json!({"workspace":room["workspace"],"fullAccess":false,"allowTestShell":true,"isolated":true});
     });
     let copied = open().unwrap();
-    let (refused, _) = tokio::join!(copied.command(&raw, INSTALL, Extra::default()), async {
+    let (refused, _) = tokio::join!(copied.command(&raw, INSTALL, &Value::Null), async {
         let card = gate.test_card().await;
         gate.test_answer(&card, true, false).unwrap();
     });
@@ -347,8 +379,8 @@ async fn a_private_copy_tells_what_a_card_needs_there() {
 async fn a_refused_access_is_recorded_with_its_command() {
     let (_dir, gate) = asking();
     let raw = json!({"command":INSTALL,"cwd":gate.cwd});
-    let extra = Extra::parse(&json!({"network":{"enabled":true}})).unwrap();
-    let (refused, card) = tokio::join!(gate.command(&raw, INSTALL, extra), async {
+    let access = network();
+    let (refused, card) = tokio::join!(gate.command(&raw, INSTALL, &access), async {
         let card = gate.test_card().await;
         gate.test_answer(&card, false, false).unwrap();
         card
@@ -368,7 +400,7 @@ async fn an_unanswered_command_ends_the_turn_and_is_offered_again() {
     let raw = json!({"command":"/bin/zsh -lc 'npm install lodash'","cwd":gate.cwd});
     let command = raw["command"].as_str().unwrap();
     assert_eq!(
-        relay.command(&raw, command, Extra::default()).await,
+        relay.command(&raw, command, &Value::Null).await,
         Err("TASK_BLOCKED")
     );
     timeout(Duration::from_secs(2), gate.held())
@@ -397,11 +429,8 @@ async fn an_unanswered_command_ends_the_turn_and_is_offered_again() {
     let notes = gate.test_notes((false, false));
     assert!(notes.contains(INSTALL) && notes.contains("한 번 허용"));
     // The answer covers one repetition of the same request.
-    assert_eq!(
-        gate.command(&raw, command, Extra::default()).await,
-        Ok(None)
-    );
-    let (refused, _) = tokio::join!(gate.command(&raw, command, Extra::default()), async {
+    assert_eq!(gate.command(&raw, command, &Value::Null).await, Ok(None));
+    let (refused, _) = tokio::join!(gate.command(&raw, command, &Value::Null), async {
         let card = gate.test_card().await;
         gate.test_answer(&card, false, false).unwrap();
     });
@@ -617,13 +646,13 @@ async fn a_check_that_only_needs_the_test_permission_says_so() {
             room["nativeRun"]["requestedMode"] = json!("auto");
         });
         gate.test_permit(false, false);
-        let asked = async |command: &str, extra: Extra| {
+        let asked = async |command: &str, access: Value| {
             let gate = Gate::open(&gate.shared, "room", 0, &gate.cwd, write);
             let raw = json!({"command":command});
-            let answer = gate.unwrap().unwrap().command(&raw, command, extra).await;
+            let answer = gate.unwrap().unwrap().command(&raw, command, &access).await;
             answer.unwrap()
         };
-        let plain = Extra::default;
+        let plain = || Value::Null;
         for check in ["npm test", "git status --short"] {
             assert_eq!(asked(check, plain()).await, Some(Refusal::TestsOff));
         }
@@ -863,14 +892,14 @@ fn restricted_provider_shell_never_runs_in_a_related_checkout() {
 }
 
 /// The network for one command.
-fn network() -> Extra {
-    Extra::parse(&json!({"network":{"enabled":true}})).unwrap()
+fn network() -> Value {
+    json!({"network":{"enabled":true}})
 }
 
 /// Run a command to its card and answer it.
-async fn answered(gate: &Gate, extra: Extra, allow: bool, remember: bool) -> (bool, Value) {
+async fn answered(gate: &Gate, access: &Value, allow: bool, remember: bool) -> (bool, Value) {
     let raw = json!({"command":INSTALL,"cwd":gate.cwd});
-    let (refused, card) = tokio::join!(gate.command(&raw, INSTALL, extra), async {
+    let (refused, card) = tokio::join!(gate.command(&raw, INSTALL, access), async {
         let card = gate.test_card().await;
         gate.test_answer(&card, allow, remember).unwrap();
         card
@@ -881,7 +910,7 @@ async fn answered(gate: &Gate, extra: Extra, allow: bool, remember: bool) -> (bo
 #[tokio::test]
 async fn a_card_names_the_access_of_a_command_and_keeps_only_that() {
     let (_dir, gate) = asking();
-    let (allowed, card) = answered(&gate, network(), true, true).await;
+    let (allowed, card) = answered(&gate, &network(), true, true).await;
     assert!(allowed);
     assert_eq!(card["rememberable"], true);
     assert_eq!(
@@ -889,24 +918,30 @@ async fn a_card_names_the_access_of_a_command_and_keeps_only_that() {
         format!("이 명령에만 허용: 네트워크 사용\n{INSTALL}")
     );
     let raw = json!({"command":INSTALL,"cwd":gate.cwd});
-    assert_eq!(gate.command(&raw, INSTALL, network()).await, Ok(None));
-    let (allowed, card) = answered(&gate, Extra::default(), false, false).await;
+    assert_eq!(gate.command(&raw, INSTALL, &network()).await, Ok(None));
+    let (allowed, card) = answered(&gate, &Value::Null, false, false).await;
     assert!(!allowed);
     assert_eq!(card["tool"], INSTALL);
 }
 
 #[tokio::test]
 async fn access_outside_the_folder_is_asked_every_time_and_a_hidden_file_never() {
-    let (_dir, gate) = asking();
-    let files =
-        |key: &str, path: PathBuf| Extra::parse(&json!({"fileSystem":{key:[path]}})).unwrap();
+    let (_dir, mut gate) = asking();
+    let files = |key: &str, path: PathBuf| json!({"fileSystem":{key:[path]}});
     let raw = json!({"command":INSTALL,"cwd":gate.cwd});
     let secret = files("read", gate.cwd.join(".env"));
     assert_eq!(
-        gate.command(&raw, INSTALL, secret).await,
+        gate.command(&raw, INSTALL, &secret).await,
         Ok(Some(Refusal::Hidden))
     );
-    let (allowed, card) = answered(&gate, files("write", "/opt/cache".into()), true, false).await;
+    // Nobody knows yet what this turn hides, so no place gets a card.
+    let outside = files("write", "/opt/cache".into());
+    assert_eq!(
+        gate.command(&raw, INSTALL, &outside).await,
+        Ok(Some(Refusal::Hidden))
+    );
+    gate.close(Vec::new());
+    let (allowed, card) = answered(&gate, &outside, true, false).await;
     assert!(allowed);
     assert_eq!(card["rememberable"], false);
     assert_eq!(card["onceReason"], "outside");
@@ -918,7 +953,7 @@ async fn an_unanswered_command_comes_back_with_its_access() {
     gate.limit = Duration::from_millis(30);
     let raw = json!({"command":INSTALL,"cwd":gate.cwd});
     assert_eq!(
-        gate.command(&raw, INSTALL, network()).await,
+        gate.command(&raw, INSTALL, &network()).await,
         Err("TASK_BLOCKED")
     );
     let gate = gate.test_retry();
@@ -932,6 +967,6 @@ async fn an_unanswered_command_comes_back_with_its_access() {
     );
     assert!(card["tool"].as_str().unwrap().contains("네트워크 사용"));
     // The answer covers the command with this access and no other form of it.
-    assert!(!answered(&gate, Extra::default(), false, false).await.0);
-    assert_eq!(gate.command(&raw, INSTALL, network()).await, Ok(None));
+    assert!(!answered(&gate, &Value::Null, false, false).await.0);
+    assert_eq!(gate.command(&raw, INSTALL, &network()).await, Ok(None));
 }

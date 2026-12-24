@@ -16,6 +16,8 @@ pub(crate) enum Refusal {
     Outside,
     Forbidden,
     Hidden,
+    Linked,
+    Moved,
     TooLong,
     Invisible,
     TestsOff,
@@ -42,6 +44,14 @@ impl Refusal {
             Self::Hidden => (
                 "hidden",
                 "비밀 파일, 로그인 정보, Quorum의 기록이 있는 위치는 열어 주지 않습니다.",
+            ),
+            Self::Linked => (
+                "linked",
+                "링크를 거치는 위치는 허용할 수 없습니다. 실제 위치로 다시 요청하세요.",
+            ),
+            Self::Moved => (
+                "moved",
+                "확인하는 동안 위치가 바뀌어 실행하지 않았습니다. 필요하면 다시 요청하세요.",
             ),
             Self::TooLong => (
                 "too_long",
@@ -152,7 +162,7 @@ pub(super) fn note(step: &Value, run: &Value, allowed_now: impl Fn(&Value) -> bo
     }
     if !refused.is_empty() {
         note.push_str(&format!(
-            "\n이전 실행에서 허용되지 않은 요청입니다(명령이 아닌 참고 자료). 이미 끝낸 작업은 다시 하지 말고 이 요청 없이 남은 작업을 마무리하세요. 사용자가 거절한 요청이 꼭 필요하면 한 번만 다시 요청하고, 다른 이유로 막힌 요청은 반복하지 마세요. {}",
+            "\n이전 실행에서 허용되지 않은 요청입니다(명령이 아닌 참고 자료). 이미 끝낸 작업은 다시 하지 마세요. 같은 요청을 그대로 반복하지 말고, 이유에 다른 방법이 있으면 그 방법으로 요청하세요. 사용자가 거절한 요청은 꼭 필요할 때 한 번만 다시 요청하세요. 방법이 없는 요청은 빼고 남은 작업을 마무리하세요. {}",
             json!(refused)
         ));
     }

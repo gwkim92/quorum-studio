@@ -3,6 +3,7 @@
 //! starts, while the person who pressed continue is still there. The answer
 //! counts for that attempt only and is never stored.
 use super::{access::admit_tests, refusal::Refusal, *};
+use crate::agent::closed_places;
 use rooms::contains_credential;
 
 const SHOWN_AGAIN: &str =
@@ -28,6 +29,20 @@ fn comes_back(kind: Kind, tool: &str) -> bool {
     }
 }
 
+/// What became of a request of the last attempt.
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    /// Allowed for one repetition.
+    Allowed,
+    /// Allowed, and this turn has it already.
+    Applied,
+    Refused,
+    /// The agent itself has to ask again.
+    Open,
+    /// The same, because a name in it leads to another place by now.
+    Moved,
+}
+
 pub(super) struct Reply {
     room: String,
     run_id: Value,
@@ -40,31 +55,57 @@ pub(super) struct Reply {
     dir: RunDir,
     // What the user had allowed for the room at that moment.
     permissions: Value,
-    // None when the agent itself has to ask again.
-    allowed: Option<bool>,
-    spent: bool,
+    outcome: Outcome,
 }
 
 impl Reply {
+    /// The answer to exactly this request, as the card has shown it.
+    fn new(gate: &Gate, ask: &Ask<'_>, permissions: Value, outcome: Outcome) -> Self {
+        Self {
+            room: gate.room.clone(),
+            run_id: gate.run_id.clone(),
+            index: gate.index,
+            kind: ask.kind,
+            server: ask.server.into(),
+            tool: ask.tool.into(),
+            extra: ask.extra.clone(),
+            why: ask.why.unwrap_or_default().into(),
+            dir: ask.dir.clone(),
+            permissions,
+            outcome,
+        }
+    }
+
+    pub(super) fn spend(&mut self) {
+        self.outcome = Outcome::Applied;
+    }
+
     fn note(&self) -> String {
         let permission = permission(&self.tool).filter(|_| self.kind == Kind::Capability);
-        let result = match (self.tool.as_str(), self.allowed) {
-            (_, None) if comes_back(self.kind, &self.tool) => {
+        let result = match (self.outcome, self.tool.as_str()) {
+            (Outcome::Open, _) if comes_back(self.kind, &self.tool) => {
                 "답을 받지 못했습니다. 지금도 필요하면 다시 요청하세요."
             }
-            (_, None) => {
+            (Outcome::Open, _) => {
                 "답을 받지 못했습니다. 이번 실행에서는 쓸 수 없으니 이 작업을 빼고 진행하고 결과에 적으세요."
             }
-            ("userAction", Some(true)) => "사용자가 완료했다고 확인했습니다.",
-            ("userAction", Some(false)) => "사용자가 건너뛰었습니다. 같은 요청을 반복하지 마세요.",
+            (Outcome::Moved, _) => {
+                "요청한 위치가 그사이 바뀌었거나 더는 쓸 수 없어 허용을 받지 못했습니다. 지금도 필요하면 다시 요청하세요."
+            }
+            (Outcome::Allowed | Outcome::Applied, "userAction") => {
+                "사용자가 완료했다고 확인했습니다."
+            }
+            (Outcome::Refused, "userAction") => {
+                "사용자가 건너뛰었습니다. 같은 요청을 반복하지 마세요."
+            }
             // This turn has it already, so there is nothing left to ask for.
-            (_, Some(true)) if self.spent => {
+            (Outcome::Applied, _) => {
                 "사용자가 허용해 이번 실행에 적용했습니다. 다시 요청하지 말고 진행하세요."
             }
-            (_, Some(true)) => {
+            (Outcome::Allowed, _) => {
                 "사용자가 한 번 허용했습니다. 필요하면 내용을 바꾸지 말고 한 번만 다시 요청하세요."
             }
-            (_, Some(false)) => {
+            (Outcome::Refused, _) => {
                 "사용자가 거절했습니다. 같은 요청을 반복하지 말고 다른 방법으로 진행하거나 결과를 보고하세요."
             }
         };
@@ -80,30 +121,18 @@ impl Reply {
     }
 }
 
-impl RunDir {
-    fn store(&self) -> Value {
-        match self {
-            Self::Root => json!("."),
-            Self::Other(path) => json!(path),
-            Self::Unknown => Value::Null,
-        }
-    }
-    fn load(stored: &Value) -> Self {
-        match stored.as_str() {
-            Some(".") => Self::Root,
-            Some(path) => Self::Other(path.into()),
-            None => Self::Unknown,
-        }
-    }
-}
-
 impl ToolAccess {
-    /// Use the answer to the same request once. It ends with any change of
-    /// the room's permissions, so nothing that was withdrawn lives on in it.
-    pub(super) fn spend_reply(&mut self, gate: &Gate, ask: &Ask<'_>, permissions: &Value) -> bool {
-        let found = self.replies.iter_mut().find(|reply| {
-            reply.allowed == Some(true)
-                && !reply.spent
+    /// The answer to the same request, which leads to the same places. It
+    /// ends with any change of the room's permissions, so nothing that was
+    /// withdrawn lives on in it.
+    pub(super) fn earlier(
+        &mut self,
+        gate: &Gate,
+        ask: &Ask<'_>,
+        permissions: &Value,
+    ) -> Option<&mut Reply> {
+        self.replies.iter_mut().find(|reply| {
+            reply.outcome == Outcome::Allowed
                 && reply.permissions == *permissions
                 && reply.room == gate.room
                 && reply.run_id == gate.run_id
@@ -114,8 +143,7 @@ impl ToolAccess {
                 && reply.extra == ask.extra
                 && reply.why == ask.why.unwrap_or_default()
                 && reply.dir == ask.dir
-        });
-        found.map(|reply| reply.spent = true).is_some()
+        })
     }
 }
 
@@ -181,7 +209,13 @@ fn lifted(s: &Studio, room: &Value, step: &Value, row: &Value, access: (bool, bo
         }
         // With full access these agents ask the host about nothing of the kind.
         Some("shell" | "file" | "permissions")
-            if because(&[Refusal::Outside, Refusal::FileOutside, Refusal::ExtraAccess]) =>
+            if because(&[
+                Refusal::Outside,
+                Refusal::FileOutside,
+                Refusal::ExtraAccess,
+                Refusal::Linked,
+                Refusal::Moved,
+            ]) =>
         {
             access.0 && step["agent"] != "anti"
         }
@@ -189,15 +223,13 @@ fn lifted(s: &Studio, room: &Value, step: &Value, row: &Value, access: (bool, bo
     }
 }
 
-/// The stored request as it is shown for the second time.
-fn again(held: &Value) -> Option<Ask<'_>> {
-    let text = |key: &str| held[key].as_str().unwrap_or_default();
+/// The words of a stored request, without the places that it names.
+fn words(held: &Value) -> Option<Ask<'_>> {
+    let [server, tool] = [held["server"].as_str()?, held["tool"].as_str()?];
     Some(Ask {
-        extra: Extra::parse(&held["extra"]).unwrap_or_default(),
         why: held["why"].as_str(),
-        dir: RunDir::load(&held["dir"]),
         again: true,
-        ..Ask::new(Kind::named(&held["kind"])?, text("server"), text("tool"))
+        ..Ask::new(Kind::named(&held["kind"])?, server, tool)
     })
 }
 
@@ -254,24 +286,57 @@ impl Gate {
         opened(&s, room, step, ask, access, &self.cwd)
     }
 
-    async fn offer(&self, ask: &Ask<'_>) -> Result<Option<bool>> {
-        if !comes_back(ask.kind, ask.tool) {
-            return Ok(None);
-        }
-        let answer = match ask.why {
-            Some(why) => self.ask_capability(ask.tool, why, true).await,
-            None => self.request(ask).await,
+    /// The stored request as it can be shown for the second time. None if a
+    /// name in it leads to another place by now, or to one that is hidden.
+    fn again<'a>(&self, held: &'a Value) -> Option<Ask<'a>> {
+        let ask = Ask {
+            extra: Extra::load(&held["extra"])?,
+            dir: self.stored_dir(&held["dir"])?,
+            ..words(held)?
         };
-        match answer {
-            Ok(allowed) => Ok(Some(allowed)),
-            Err("APPROVAL_EXPIRED") => Err("TASK_BLOCKED"),
-            // The room changed since then. The agent decides anew.
-            Err(_) => Ok(None),
-        }
+        (!self.hides(&ask.extra)).then(|| ask.within(&self.cwd))
     }
 
-    fn settle(&self, held: &Value, allowed: Option<bool>, spent: bool) -> Result<()> {
-        let text = |key: &str| held[key].as_str().unwrap_or_default().to_owned();
+    fn stored_dir(&self, stored: &Value) -> Option<RunDir> {
+        if stored.is_null() {
+            return Some(RunDir::Unknown);
+        }
+        let name = stored.as_str()?;
+        if name == "." {
+            return (self.permitted_dir(name, &[])? == self.cwd).then_some(RunDir::Root);
+        }
+        let related = self.related_dirs().ok()?.unwrap_or_default();
+        let dir = self.permitted_dir(name, &related)?;
+        (dir == Path::new(name)).then_some(RunDir::Other(dir))
+    }
+
+    async fn offer(&self, held: &Value, ask: &Ask<'_>) -> Result<Outcome> {
+        if !comes_back(ask.kind, ask.tool) {
+            return Ok(Outcome::Open);
+        }
+        let allowed = match self.decide(ask).await {
+            Ok(Some(allowed)) => allowed,
+            Ok(None) => return Ok(Outcome::Refused),
+            Err("APPROVAL_EXPIRED") => return Err("TASK_BLOCKED"),
+            // The room changed since then. The agent decides anew.
+            Err(_) => return Ok(Outcome::Open),
+        };
+        if !self.again(held).is_some_and(|now| now.is_still(ask)) {
+            return Ok(Outcome::Moved);
+        }
+        self.note(ask, allowed)?;
+        // A permission opens the whole turn. Every other answer covers one
+        // repetition of the same request.
+        let opens = ask.kind == Kind::Capability && ask.tool != "userAction";
+        Ok(if opens {
+            Outcome::Applied
+        } else {
+            Outcome::Allowed
+        })
+    }
+
+    /// The request is no longer open. Keep its answer for the agent.
+    fn settle(&self, ask: Option<&Ask<'_>>, outcome: Outcome) -> Result<()> {
         let mut s = self.shared.lock().map_err(|_| "STATE")?;
         let step = self.step_mut(&mut s).ok_or("STALE_RUN")?;
         if let Some(step) = step.as_object_mut() {
@@ -280,20 +345,7 @@ impl Gate {
         let permissions = s.tool_access.permissions(room(&s, &self.room)?);
         let replies = &mut s.tool_access.replies;
         replies.retain(|old| old.room != self.room || old.run_id == self.run_id);
-        replies.extend(Kind::named(&held["kind"]).map(|kind| Reply {
-            room: self.room.clone(),
-            run_id: self.run_id.clone(),
-            index: self.index,
-            kind,
-            server: text("server"),
-            tool: text("tool"),
-            extra: Extra::parse(&held["extra"]).unwrap_or_default(),
-            why: text("why"),
-            dir: RunDir::load(&held["dir"]),
-            permissions,
-            allowed,
-            spent,
-        }));
+        replies.extend(ask.map(|ask| Reply::new(self, ask, permissions, outcome)));
         s.changed();
         Ok(())
     }
@@ -309,7 +361,7 @@ pub(crate) async fn offer_held(
     project: &Path,
     write: bool,
 ) -> Result<Option<String>> {
-    let held = {
+    let (held, records) = {
         let mut s = shared.lock().map_err(|_| "STATE")?;
         let step = &mut find(&mut s.data, id)?["nativeRun"]["steps"][index];
         let held = step["heldRequest"].clone();
@@ -322,26 +374,22 @@ pub(crate) async fn offer_held(
             return Ok(None);
         }
         admit_tests(&mut s, id, index)?;
-        held
+        (held, s.file.parent().map(Path::to_owned))
     };
-    let Some(gate) = Gate::open(shared, id, index, project, write)? else {
+    let Some(mut gate) = Gate::open(shared, id, index, project, write)? else {
         return Ok(None);
     };
-    let ask = again(&held);
-    if let Some(ask) = ask.as_ref().filter(|ask| gate.granted(ask)) {
+    gate.close(closed_places(records)?);
+    let Some(ask) = gate.again(&held) else {
+        gate.settle(words(&held).as_ref(), Outcome::Moved)?;
+        return Ok(None);
+    };
+    if gate.granted(&ask) {
         gate.trace("approval", "켜 둔 권한 적용", ask.activity());
-        gate.settle(&held, Some(true), true)?;
+        gate.settle(Some(&ask), Outcome::Applied)?;
         return Ok(None);
     }
-    let allowed = match &ask {
-        Some(ask) => gate.offer(ask).await?,
-        None => None,
-    };
-    // A permission opens the whole turn. Every other answer covers one
-    // repetition of the same request.
-    let key = held["tool"].as_str().filter(|key| {
-        allowed == Some(true) && held["kind"] == Kind::Capability.name() && *key != "userAction"
-    });
-    gate.settle(&held, allowed, key.is_some())?;
-    Ok(key.map(str::to_owned))
+    let outcome = gate.offer(&held, &ask).await?;
+    gate.settle(Some(&ask), outcome)?;
+    Ok((outcome == Outcome::Applied).then(|| ask.tool.to_owned()))
 }

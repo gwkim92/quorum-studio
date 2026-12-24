@@ -7,20 +7,19 @@ mod codex;
 mod codex_scope;
 mod failure;
 mod helpers;
+#[cfg(test)]
+mod place_tests;
 mod rows;
 mod sandbox;
 mod usage;
-use crate::{
-    Result,
-    studio::classic::integrations::{Extra, Refusal},
-};
+use crate::{Result, studio::classic::integrations::Refusal};
 pub(crate) use codex_scope::{SHOWS_SECRETS, TOO_LARGE, hiding_was_refused};
 pub(crate) use failure::{Failure, legacy_anti_notice};
 use quorum_process::child::{
     self,
     family::{Family, MARK},
 };
-pub(crate) use sandbox::{LeftOpen, is_hidden, is_secret_file, left_open};
+pub(crate) use sandbox::{LeftOpen, closed_places, is_hidden, is_secret_file, left_open};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -269,17 +268,13 @@ enum CommandReply {
     Refused(Refusal),
 }
 
-// Codex can attach more to a command than the command itself. The card shows
+// Codex can attach more to a command than the command itself. The gate shows
 // the network and the folders that this command gets. A proposed lasting rule
 // is only a suggestion: a plain accept never applies it.
-fn extra_access(request: &Value) -> std::result::Result<Extra, Refusal> {
-    if ["networkApprovalContext", "proposedNetworkPolicyAmendments"]
+fn wants_network_rule(request: &Value) -> bool {
+    ["networkApprovalContext", "proposedNetworkPolicyAmendments"]
         .iter()
         .any(|key| !request[*key].is_null())
-    {
-        return Err(Refusal::Network);
-    }
-    Extra::parse(&request["additionalPermissions"]).ok_or(Refusal::ExtraAccess)
 }
 
 fn valid_mcp_tool_name(name: &str) -> bool {
@@ -376,7 +371,7 @@ impl Link {
             return Ok(CommandReply::NotCommand);
         };
         let p = &row["params"];
-        let mut extra = Extra::default();
+        let mut access = &Value::Null;
         let raw = if self.acp
             && row["method"] == "session/request_permission"
             && p["sessionId"] == session
@@ -387,10 +382,10 @@ impl Link {
             && row["method"] == "item/commandExecution/requestApproval"
             && self.is_own_thread(&p["threadId"])
         {
-            match extra_access(p) {
-                Ok(asked) => extra = asked,
-                Err(why) => return Ok(CommandReply::Refused(why)),
+            if wants_network_rule(p) {
+                return Ok(CommandReply::Refused(Refusal::Network));
             }
+            access = &p["additionalPermissions"];
             p
         } else {
             return Ok(CommandReply::NotCommand);
@@ -407,7 +402,7 @@ impl Link {
         let Some(command) = activity::command(raw) else {
             return Ok(CommandReply::Refused(Refusal::Unreadable));
         };
-        Ok(match gate.command(raw, command, extra).await? {
+        Ok(match gate.command(raw, command, access).await? {
             None => CommandReply::Reply(json!({"id":row["id"],"result":accept})),
             Some(why) => CommandReply::Refused(why),
         })
@@ -630,8 +625,7 @@ impl Link {
             gate.trace("failed", "도구 요청 거절", why.cause());
             let other = params.get("serverName").unwrap_or(&params["reason"]);
             let command = requested(params, other);
-            let extra = Extra::parse(&params["additionalPermissions"]).unwrap_or_default();
-            gate.refused(kind, &extra.above(&command), why);
+            gate.refused_command(kind, &command, &params["additionalPermissions"], why);
         }
         Ok(())
     }
@@ -1816,7 +1810,7 @@ mod transport_tests {
         scripted_with_options(agent, write, script, Options::default()).await
     }
 
-    async fn scripted_with_options(
+    pub(super) async fn scripted_with_options(
         agent: &str,
         write: bool,
         script: &str,
@@ -2979,7 +2973,7 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
     }
 
     /// A turn that sends these rows, reads one answer and ends with a report.
-    fn codex_turn(rows: &[&Value], report: &str) -> String {
+    pub(super) fn codex_turn(rows: &[&Value], report: &str) -> String {
         let rows: Vec<String> = rows.iter().map(|row| sq((*row).clone())).collect();
         format!(
             r#"read -r l; echo '{{"id":1,"result":{{}}}}'

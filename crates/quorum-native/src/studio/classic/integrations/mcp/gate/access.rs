@@ -11,6 +11,8 @@ pub(super) struct Grant {
     pub(super) agent: String,
     pub(super) server: String,
     pub(super) tool: String,
+    /// With the places to which its names led when the user kept it.
+    pub(super) extra: Extra,
 }
 impl Grant {
     fn matches(&self, room: &Value) -> bool {
@@ -21,6 +23,13 @@ impl Grant {
     }
 }
 
+/// What the user has answered on a card.
+pub(super) enum Answer {
+    No,
+    /// With what holds for the room from now on.
+    Yes(Option<Box<Grant>>),
+}
+
 pub(super) struct Pending {
     pub(super) id: String,
     pub(super) batch: Value,
@@ -28,7 +37,7 @@ pub(super) struct Pending {
     pub(super) index: usize,
     pub(super) key: Grant,
     pub(super) request: Value,
-    pub(super) sender: oneshot::Sender<bool>,
+    pub(super) sender: oneshot::Sender<Answer>,
 }
 
 /// One running agent turn. The managed terminal and the permission tool open
@@ -104,6 +113,11 @@ impl ToolAccess {
     /// Everything the user allows in this room until it is withdrawn.
     pub(super) fn permissions(&self, room: &Value) -> Value {
         json!([room["nativeClassicAccess"], self.allowed(room)])
+    }
+    pub(super) fn keep(&mut self, grant: Grant) {
+        self.grants
+            .retain(|old| old.room != grant.room || old.public() != grant.public());
+        self.grants.push(grant);
     }
     pub(super) fn turn(&self, room: &str, run: &Value, index: usize) -> Option<Arc<Turn>> {
         self.turns
@@ -278,11 +292,12 @@ pub(super) fn resolve(s: &mut Studio, id: &str, body: &Value) -> Result<Value> {
     }
     let p = s.tool_access.pending.remove(pos);
     s.changed();
-    p.sender.send(allow).map_err(|_| "APPROVAL_EXPIRED")?;
-    if remember && p.request["capability"].is_null() {
-        let grants = &mut s.tool_access.grants;
-        grants.retain(|g| g.room != p.key.room || g.public() != p.key.public());
-        grants.push(p.key);
-    }
+    let keeps = remember && p.request["capability"].is_null();
+    let answer = if allow {
+        Answer::Yes(keeps.then(|| Box::new(p.key)))
+    } else {
+        Answer::No
+    };
+    p.sender.send(answer).map_err(|_| "APPROVAL_EXPIRED")?;
     Ok(json!({"decided":true}))
 }

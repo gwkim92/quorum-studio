@@ -64,8 +64,8 @@ const CREDENTIALS: [&str; 23] = [
     ".claude/.credentials.json",
     ".gemini/oauth_creds.json",
 ];
-/// Logins inside the home folder of a Codex profile.
-const CODEX_LOGINS: [&str; 2] = ["auth.json", ".credentials.json"];
+/// Logins inside a folder in which Codex or Claude keeps one account.
+const ACCOUNT_LOGINS: [&str; 2] = ["auth.json", ".credentials.json"];
 /// Codex keeps its own settings and the Git data read-only.
 const PROTECTED: [&str; 3] = [".git", ".codex", ".agents"];
 /// More than a large project has without its installed packages. A test
@@ -125,6 +125,21 @@ fn same(one: &Path, other: &Path) -> bool {
     }
 }
 
+/// The logins of the user, also those of the accounts in folders of their own.
+fn logins(home: &Path, accounts: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
+    let usual = CREDENTIALS.iter().map(|name| home.join(name));
+    let files = |folder: PathBuf| ACCOUNT_LOGINS.map(|name| folder.join(name));
+    usual.chain(accounts.into_iter().flat_map(files))
+}
+
+/// What a turn hides, as far as it is known before Codex runs.
+pub(crate) fn closed_places(records: Option<PathBuf>) -> crate::Result<Vec<PathBuf>> {
+    let home = crate::tools::home()?;
+    let private = [Some(crate::installed::settings_root()?), records];
+    let known = logins(&home, crate::profiles::folders(&home)?);
+    Ok(known.chain(private.into_iter().flatten()).collect())
+}
+
 /// The same names for the read and search tools of Claude, which run outside
 /// any sandbox.
 pub(super) fn claude_rules() -> impl Iterator<Item = String> {
@@ -142,6 +157,8 @@ pub(super) struct Turn {
     /// Folders in which this host keeps its records.
     pub private: Vec<PathBuf>,
     pub codex_home: PathBuf,
+    /// The folders of the other accounts.
+    pub accounts: Vec<PathBuf>,
     /// Where the environment puts temporary files.
     pub tmpdir: Option<PathBuf>,
     /// The `sandbox_workspace_write` table of the user.
@@ -149,10 +166,10 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    /// The logins of the user, also those of the Codex profile in use.
     fn logins(&self) -> impl Iterator<Item = PathBuf> {
-        let usual = CREDENTIALS.iter().map(|name| self.home.join(name));
-        usual.chain(CODEX_LOGINS.iter().map(|name| self.codex_home.join(name)))
+        let mut accounts = self.accounts.clone();
+        accounts.push(self.codex_home.clone());
+        logins(&self.home, accounts)
     }
 
     /// What no request can open for a command: a more exact path would win over
@@ -513,6 +530,7 @@ mod tests {
                 home: self.root.clone(),
                 private: vec![self.root.join("data")],
                 codex_home: self.root.join(".codex"),
+                accounts: Vec::new(),
                 tmpdir: None,
                 own: json!({"exclude_slash_tmp":true}),
             }
@@ -862,6 +880,26 @@ mod tests {
         assert!(rules[&settings].is_null());
         assert!(left_open(&roots, &home.root).npm_login);
         assert!(!left_open(&roots, &home.root.join("code")).npm_login);
+    }
+
+    #[test]
+    fn the_login_of_every_account_is_hidden() {
+        let files = [
+            "code/app/a",
+            "work/settings.json",
+            "work/auth.json",
+            "team/.credentials.json",
+        ];
+        let home = Home::new(&files);
+        for write in [false, true] {
+            let mut turn = home.turn(write, "code/app");
+            turn.accounts = vec![home.root.join("work"), home.root.join("team")];
+            let (rules, _) = turn.filesystem();
+            assert_eq!(home.open(&rules, &files), files[..2]);
+            let closed = turn.closed();
+            let shown = |name: &&str| !is_hidden(&home.root.join(name), &closed, &home.root);
+            assert!(files[..2].iter().all(shown) && !files[2..].iter().any(shown));
+        }
     }
 
     #[test]

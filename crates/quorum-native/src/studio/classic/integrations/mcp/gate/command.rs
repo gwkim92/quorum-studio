@@ -7,7 +7,10 @@ use crate::terminal::{
     denied_agent_command, joins_commands, leaves_folder, only_names_secrets, single_command,
 };
 use serde_json::{Value, json};
-use std::path::{Component, Path, PathBuf};
+use std::{
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+};
 
 /// The rules read no longer command, in the units of the screen's language.
 const LONGEST: usize = 2_000;
@@ -99,25 +102,32 @@ pub(super) fn why_forbidden(command: &str) -> Refusal {
     }
 }
 
-/// A path as Codex names it, and the place to which it leads.
+/// A path as Codex names it, and the place to which it leads at this moment.
 #[derive(Clone, Debug, PartialEq)]
 struct Place {
     path: String,
     target: PathBuf,
+    linked: bool,
 }
 
 impl Place {
-    /// None if it leads nowhere, as a link to a missing file does.
+    /// None if it leads nowhere, as a link to a missing file does, or if
+    /// nobody can tell where.
     fn new(path: &str) -> Option<Self> {
         let whole = Path::new(path);
-        let known = whole
-            .ancestors()
-            .find(|folder| folder.symlink_metadata().is_ok())?;
+        let mut known = whole;
+        while let Err(error) = known.symlink_metadata() {
+            if error.kind() != ErrorKind::NotFound {
+                return None;
+            }
+            known = known.parent()?;
+        }
         let mut target = known.canonicalize().ok()?;
         target.extend(whole.strip_prefix(known).ok()?);
         Some(Self {
             path: path.to_owned(),
             target,
+            linked: known.ancestors().any(is_link),
         })
     }
 
@@ -125,19 +135,27 @@ impl Place {
         [Path::new(&self.path), &self.target]
     }
 
-    /// A card also names the other end of a link.
-    fn shown(&self) -> String {
-        let path = spelled_out(&self.path);
-        let [named, target] = self.ends();
-        // macOS keeps `/tmp` and `/var` in `/private`.
-        if target == named || target.strip_prefix("/private") == named.strip_prefix("/") {
-            return path;
-        }
-        format!(
-            "{path}(실제 위치: {})",
-            spelled_out(&target.to_string_lossy())
-        )
+    fn named(&self) -> String {
+        spelled_out(&self.path)
     }
+
+    fn resolved(&self) -> String {
+        if !self.linked {
+            return self.named();
+        }
+        let target = spelled_out(&self.target.to_string_lossy());
+        format!("{}(실제 위치: {target})", self.named())
+    }
+}
+
+/// A link of the system does not count: macOS keeps `/tmp`, `/var` and `/etc`
+/// in `/private` under the same names.
+fn is_link(path: &Path) -> bool {
+    let same_name = || {
+        let target = path.canonicalize();
+        target.is_ok_and(|target| target.strip_prefix("/private") == path.strip_prefix("/"))
+    };
+    path.is_symlink() && !(path.parent() == Some(Path::new("/")) && same_name())
 }
 
 /// What Codex asks for on top of the sandbox, for one command only.
@@ -212,12 +230,29 @@ impl Extra {
         Some(())
     }
 
+    /// A request that was kept with the places to which its names led. None
+    /// if one of them leads somewhere else by now.
+    pub(super) fn load(stored: &Value) -> Option<Self> {
+        let extra = Self::parse(&stored["access"])?;
+        (extra.store() == *stored).then_some(extra)
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         *self == Self::default()
     }
 
     fn places(&self) -> impl Iterator<Item = &Place> {
         self.read.iter().chain(&self.write)
+    }
+
+    pub(super) fn names_places(&self) -> bool {
+        self.places().next().is_some()
+    }
+
+    /// Whether a name leads to its place through a link. Another program can
+    /// point such a link elsewhere at any time.
+    pub(super) fn follows_link(&self) -> bool {
+        self.places().any(|place| place.linked)
     }
 
     fn leaves(&self, root: &Path) -> bool {
@@ -260,25 +295,44 @@ impl Extra {
 
     /// The command below a line that names the access. A long command cannot
     /// push that line out of sight.
-    pub(crate) fn above(&self, command: &str) -> String {
+    pub(super) fn above(&self, command: &str) -> String {
+        self.listed(command, Place::named)
+    }
+
+    fn listed(&self, command: &str, name: fn(&Place) -> String) -> String {
         let network = self.network.then(|| "네트워크 사용".to_owned());
-        let read = self.read.iter().map(|place| place.shown() + " 읽기");
-        let write = self.write.iter().map(|place| place.shown() + " 쓰기");
+        let read = self.read.iter().map(|place| name(place) + " 읽기");
+        let write = self.write.iter().map(|place| name(place) + " 쓰기");
         let access: Vec<_> = network.into_iter().chain(read).chain(write).collect();
         if access.is_empty() {
             return command.to_owned();
         }
-        format!("이 명령에만 허용: {}\n{command}", access.join(", "))
+        below(&access.join(", "), command)
     }
 
-    /// The same form in which Codex sends it.
+    /// The form in which Codex sends it, and the places at this moment.
     pub(super) fn store(&self) -> Value {
         if self.is_empty() {
             return Value::Null;
         }
         let paths = |places: &[Place]| -> Value { places.iter().map(|p| p.path.clone()).collect() };
-        json!({"network":{"enabled":self.network},
-            "fileSystem":{"read":paths(&self.read),"write":paths(&self.write)}})
+        let targets: Vec<_> = self.places().map(|place| &place.target).collect();
+        json!({"targets":targets,"access":{"network":{"enabled":self.network},
+            "fileSystem":{"read":paths(&self.read),"write":paths(&self.write)}}})
+    }
+}
+
+fn below(access: &str, command: &str) -> String {
+    format!("이 명령에만 허용: {access}\n{command}")
+}
+
+/// A refused command for the record, with what it asked for on top of the
+/// sandbox. Only a request that names a link gets to know the real place.
+pub(super) fn refused(access: &Value, command: &str, why: Refusal) -> String {
+    match Extra::parse(access) {
+        Some(extra) if why == Refusal::Linked => extra.listed(command, Place::resolved),
+        Some(extra) => extra.above(command),
+        None => below("표시할 수 없는 접근", command),
     }
 }
 
@@ -305,11 +359,19 @@ impl RunDir {
             Self::Root | Self::Unknown => root,
         }
     }
+
+    pub(super) fn store(&self) -> Value {
+        match self {
+            Self::Root => json!("."),
+            Self::Other(path) => json!(path),
+            Self::Unknown => Value::Null,
+        }
+    }
 }
 
 /// Why an answer counts for this one time only. The screen explains each
 /// reason in its own words.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Once {
     /// Several commands in one text.
     Joined,
@@ -413,7 +475,8 @@ mod tests {
             full.above("ls"),
             "이 명령에만 허용: 네트워크 사용, /a 읽기, /b 쓰기, /c 쓰기\nls"
         );
-        assert_eq!(Extra::parse(&full.store()), Some(full));
+        assert_eq!(Extra::load(&full.store()), Some(full));
+        assert_eq!(Extra::load(&Value::Null), Some(Extra::default()));
         let entry = |path: Value, access: &str| json!({"fileSystem":{"entries":[{"path":path,"access":access}]}});
         for raw in [
             json!(true),
@@ -440,7 +503,7 @@ mod tests {
             extra.above("ls"),
             "이 명령에만 허용: /a/\\u{202e}b\\u{200b} 쓰기\nls"
         );
-        assert_eq!(extra.store()["fileSystem"]["write"][0], path);
+        assert_eq!(extra.store()["access"]["fileSystem"]["write"][0], path);
         let mut card = json!({});
         Once::OtherFolder(path.into()).describe(&mut card);
         assert_eq!(card["runDir"], "/a/\\u{202e}b\\u{200b}");
@@ -459,35 +522,54 @@ mod tests {
     }
 
     #[test]
-    fn a_card_names_the_place_behind_a_link() {
+    fn a_link_on_the_way_is_noticed_and_only_its_own_refusal_names_the_place() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let (one, other, link) = (root.join("one"), root.join("other"), root.join("link"));
         std::fs::create_dir(&one).unwrap();
         std::fs::create_dir(&other).unwrap();
         std::os::unix::fs::symlink(&one, &link).unwrap();
-        let first = asked("read", &link.join("new")).unwrap();
-        assert_eq!(
-            first.above("ls"),
-            format!(
-                "이 명령에만 허용: {}/new(실제 위치: {}/new) 읽기\nls",
-                link.display(),
-                one.display()
-            )
-        );
-        let plain = asked("read", &one).unwrap().above("ls");
-        assert_eq!(
-            plain,
-            format!("이 명령에만 허용: {} 읽기\nls", one.display())
-        );
-        let short = asked("read", Path::new("/tmp")).unwrap().above("ls");
-        assert_eq!(short, "이 명령에만 허용: /tmp 읽기\nls");
+        let new = link.join("new");
+        let first = asked("read", &new).unwrap();
+        assert!(first.follows_link());
+        let raw = json!({"fileSystem":{"read":[new]}});
+        let named = format!("이 명령에만 허용: {} 읽기\nls", new.display());
+        assert_eq!(first.above("ls"), named);
+        assert_eq!(refused(&raw, "ls", Refusal::Hidden), named);
+        let real = format!("(실제 위치: {}/new) 읽기", one.display());
+        assert!(refused(&raw, "ls", Refusal::Linked).contains(&real));
+        // The system itself keeps these behind links of the same name.
+        for path in [Path::new("/tmp"), Path::new("/var/tmp/new"), &one] {
+            assert!(!asked("read", path).unwrap().follows_link(), "{path:?}");
+        }
         // An answer about the first place says nothing about the second one.
+        let kept = first.store();
+        assert_eq!(Extra::load(&kept).as_ref(), Some(&first));
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&other, &link).unwrap();
-        assert_ne!(asked("read", &link.join("new")), Some(first));
+        assert_ne!(asked("read", &new), Some(first));
+        assert_eq!(Extra::load(&kept), None);
         std::fs::remove_dir(&other).unwrap();
         assert_eq!(asked("read", &link), None);
+        assert!(refused(&raw, "ls", Refusal::ExtraAccess).contains("표시할 수 없는 접근"));
+    }
+
+    #[test]
+    fn a_stored_request_that_nobody_can_read_is_no_request_without_access() {
+        let whole = asked("read", Path::new("/a")).unwrap().store();
+        for (key, value) in [
+            ("targets", Value::Null),
+            ("targets", json!(["/b"])),
+            ("access", Value::Null),
+            ("access", json!({"fileSystem":{"read":["a"]}})),
+        ] {
+            let mut broken = whole.clone();
+            broken[key] = value;
+            assert_eq!(Extra::load(&broken), None, "{broken}");
+        }
+        for broken in [json!(true), json!([]), json!({}), json!("/a")] {
+            assert_eq!(Extra::load(&broken), None, "{broken}");
+        }
     }
 
     #[test]

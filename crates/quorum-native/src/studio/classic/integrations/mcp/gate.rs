@@ -16,10 +16,9 @@ use crate::{
         find, now, uuid,
     },
 };
-use access::{Grant, Pending, Turn, eligible, room};
+use access::{Answer, Grant, Pending, Turn, eligible, room};
 pub(crate) use access::{ToolAccess, decide};
-pub(crate) use command::Extra;
-use command::{Once, RunDir};
+use command::{Extra, Once, RunDir};
 pub(crate) use held::{earlier_requests, offer_held, unanswered};
 use quorum_process::child::watchdog::TurnWatch;
 pub(crate) use refusal::Refusal;
@@ -90,9 +89,17 @@ struct Ask<'a> {
     why: Option<&'a str>,
     dir: RunDir,
     again: bool,
+    /// Why an answer counts for this one time only.
+    once: Option<Once>,
 }
 impl<'a> Ask<'a> {
     fn new(kind: Kind, server: &'a str, tool: &'a str) -> Self {
+        let lasting = match kind {
+            Kind::Tool => true,
+            Kind::Capability => tool != "userAction",
+            // `within` finds out more about a command.
+            Kind::Shell | Kind::Daemon | Kind::GitHub => false,
+        };
         Self {
             kind,
             server,
@@ -101,7 +108,23 @@ impl<'a> Ask<'a> {
             why: None,
             dir: RunDir::Root,
             again: false,
+            once: (!lasting).then_some(Once::Local),
         }
+    }
+    /// Whether an answer about this command can be kept for the room.
+    fn within(mut self, root: &Path) -> Self {
+        if matches!(self.kind, Kind::Shell | Kind::Daemon) {
+            let reason = Once::reason(self.tool, &self.dir, root);
+            self.once = reason.or_else(|| self.extra.once(root));
+        }
+        self
+    }
+    /// Whether the answer to `shown` answers this as well: every name leads to
+    /// the same place, and nothing got stricter.
+    fn is_still(&self, shown: &Self) -> bool {
+        self.extra == shown.extra
+            && self.dir == shown.dir
+            && (self.once.is_none() || self.once == shown.once)
     }
     /// The request as one text for the run card.
     fn subject(&self) -> String {
@@ -120,17 +143,27 @@ impl<'a> Ask<'a> {
             Kind::Shell | Kind::Daemon | Kind::GitHub => SHELL,
         }
     }
-    fn remembered(&self) -> (&'static str, String) {
+    fn remembered(&self) -> Allowed {
         match self.kind {
-            Kind::Tool => ("계속 허용한 도구 실행", self.subject()),
-            _ => ("계속 허용한 명령 실행", String::new()),
+            Kind::Tool => Allowed::Known("계속 허용한 도구 실행", self.subject()),
+            _ => Allowed::Known("계속 허용한 명령 실행", String::new()),
         }
     }
 }
 
 enum Entry {
-    Allowed,
-    Waiting(String, oneshot::Receiver<bool>),
+    Allowed(Allowed),
+    Waiting(String, oneshot::Receiver<Answer>),
+}
+
+/// Why a request may be carried out. `Gate::note` writes it down.
+enum Allowed {
+    /// A permission of the room, as a line for the activity record.
+    Known(&'static str, String),
+    /// The answer to the same request of an earlier attempt.
+    Earlier,
+    /// The answer on a card, with what the user keeps for the room.
+    Card(Option<Box<Grant>>),
 }
 
 #[derive(Clone)]
@@ -146,8 +179,9 @@ pub(crate) struct Gate {
     shell: bool,
     turn: Option<Arc<Turn>>,
     limit: Duration,
-    /// Places that this turn hides. No card can open them.
-    closed: Vec<PathBuf>,
+    /// Places that this turn hides. No card can open them. While they are not
+    /// known, every place could be one.
+    closed: Option<Vec<PathBuf>>,
 }
 
 struct Waiting(Shared, String);
@@ -277,7 +311,7 @@ impl Gate {
             shell,
             turn: s.tool_access.turn(id, &n["id"], index),
             limit: approval_limit(std::env::var("QUORUM_APPROVAL_TIMEOUT").ok().as_deref()),
-            closed: Vec::new(),
+            closed: None,
         }))
     }
 
@@ -299,7 +333,13 @@ impl Gate {
     }
 
     pub(crate) fn close(&mut self, places: Vec<PathBuf>) {
-        self.closed = places;
+        self.closed = Some(places);
+    }
+    fn hides(&self, extra: &Extra) -> bool {
+        match &self.closed {
+            Some(closed) => extra.opens_hidden(closed, &self.cwd),
+            None => extra.names_places(),
+        }
     }
 
     fn current<'a>(&self, s: &'a Studio) -> Result<&'a Value> {
@@ -396,11 +436,10 @@ impl Gate {
         {
             return None;
         }
+        // The folder of the step itself can have become a link by now.
         let dir = self.cwd.join(path).canonicalize().ok()?;
-        let root = self.cwd.canonicalize().ok()?;
-        (dir.is_dir()
-            && (dir.starts_with(root) || related.iter().any(|root| dir.starts_with(root))))
-        .then_some(dir)
+        let mut roots = related.iter().chain([&self.cwd]);
+        (dir.is_dir() && roots.any(|root| dir.starts_with(root))).then_some(dir)
     }
 
     /// The folder a provider names for a command, when this step may use it.
@@ -431,10 +470,37 @@ impl Gate {
             }
         }
         Ok(match found.as_slice() {
-            [dir] if self.cwd.canonicalize().is_ok_and(|root| root == *dir) => RunDir::Root,
+            [dir] if *dir == self.cwd => RunDir::Root,
             [dir] => RunDir::Other(dir.clone()),
             _ => RunDir::Unknown,
         })
+    }
+
+    /// The request with the places to which its names lead at this moment, or
+    /// why nobody is asked about it.
+    fn look<'a>(
+        &self,
+        raw: &Value,
+        command: &'a str,
+        access: &Value,
+    ) -> std::result::Result<Ask<'a>, Refusal> {
+        let dir = self.run_dir(raw, command)?;
+        if command::is_forbidden(command) {
+            return Err(command::why_forbidden(command));
+        }
+        let extra = Extra::parse(access).ok_or(Refusal::ExtraAccess)?;
+        if self.hides(&extra) {
+            return Err(Refusal::Hidden);
+        }
+        if extra.follows_link() {
+            return Err(Refusal::Linked);
+        }
+        let ask = Ask {
+            extra,
+            dir,
+            ..Ask::new(Kind::Shell, SHELL, command)
+        };
+        Ok(ask.within(&self.cwd))
     }
 
     pub(crate) fn validate_server(&self, server: &str) -> Result<()> {
@@ -468,6 +534,11 @@ impl Gate {
         s.changed();
     }
 
+    /// Keep a refused command with what it asked for on top of the sandbox.
+    pub(crate) fn refused_command(&self, kind: &str, command: &str, access: &Value, why: Refusal) {
+        self.refused(kind, &command::refused(access, command, why), why);
+    }
+
     /// Keep a refused request and its reason with the step.
     pub(crate) fn refused(&self, kind: &str, request: &str, why: Refusal) {
         let Ok(mut s) = self.shared.lock() else {
@@ -481,38 +552,41 @@ impl Gate {
     }
 
     pub(crate) async fn capability(&self, key: &str, why: &str) -> Result<bool> {
-        self.ask_capability(key, why, false).await
-    }
-    async fn ask_capability(&self, key: &str, why: &str, again: bool) -> Result<bool> {
-        {
-            let s = self.shared.lock().map_err(|_| "STATE")?;
-            let r = self.current(&s)?;
-            let n = &r["nativeRun"];
-            let step = &n["steps"][self.index];
-            match key {
-                "userAction" => (),
-                "fullAccess" | "computerUse" if workflow::workspace_only(n, step) => {
-                    return Err("PERMISSION_REQUIRED");
-                }
-                "testShell" | "fullAccess"
-                    if !n["mcp"].is_string() && n["selectedWorktree"].is_null() => {}
-                "computerUse"
-                    if cfg!(target_os = "macos")
-                        && n["mode"] == "work"
-                        && n["retry"] != true
-                        && step["stepId"] == "execute"
-                        && step["write"] == true
-                        && !n["mcp"].is_string()
-                        && n["selectedWorktree"].is_null() => {}
-                _ => return Err("PERMISSION_REQUIRED"),
-            }
-        }
         self.request(&Ask {
             why: Some(why),
-            again,
             ..Ask::new(Kind::Capability, "Quorum", key)
         })
         .await
+    }
+    /// Whether this step may ask for a permission at all.
+    fn may_need(&self, key: &str) -> Result<()> {
+        let s = self.shared.lock().map_err(|_| "STATE")?;
+        let r = self.current(&s)?;
+        let n = &r["nativeRun"];
+        let step = &n["steps"][self.index];
+        match key {
+            "userAction" => Ok(()),
+            "fullAccess" | "computerUse" if workflow::workspace_only(n, step) => {
+                Err("PERMISSION_REQUIRED")
+            }
+            "testShell" | "fullAccess"
+                if !n["mcp"].is_string() && n["selectedWorktree"].is_null() =>
+            {
+                Ok(())
+            }
+            "computerUse"
+                if cfg!(target_os = "macos")
+                    && n["mode"] == "work"
+                    && n["retry"] != true
+                    && step["stepId"] == "execute"
+                    && step["write"] == true
+                    && !n["mcp"].is_string()
+                    && n["selectedWorktree"].is_null() =>
+            {
+                Ok(())
+            }
+            _ => Err("PERMISSION_REQUIRED"),
+        }
     }
     pub(crate) async fn ask(&self, server: &str, tool: &str, command: bool) -> Result<bool> {
         let kind = match (command, server) {
@@ -520,7 +594,8 @@ impl Gate {
             (true, DAEMON) => Kind::Daemon,
             (true, _) => Kind::Shell,
         };
-        self.request(&Ask::new(kind, server, tool)).await
+        let ask = Ask::new(kind, server, tool).within(&self.cwd);
+        self.request(&ask).await
     }
     /// Whether this is a check that the step could run if the user had
     /// switched tests on for the room.
@@ -551,42 +626,41 @@ impl Gate {
             && !on("fullAccess")
             && crate::terminal::is_read_only_verify_command(command, &self.cwd)
     }
-    /// Decide about a command of the provider's own shell. None allows it.
+    /// Decide about a command of the provider's own shell and the access that
+    /// it wants on top of the sandbox. None allows it.
     pub(crate) async fn command(
         &self,
         raw: &Value,
         command: &str,
-        extra: Extra,
+        access: &Value,
     ) -> Result<Option<Refusal>> {
         let command = crate::terminal::unwrap_shell(command);
-        let plain = extra.is_empty();
         let blocked = |why| {
+            let plain = Extra::parse(access).is_some_and(|extra| extra.is_empty());
             let tests = plain && self.needs_tests(&command);
             Ok(Some(if tests { Refusal::TestsOff } else { why }))
         };
-        let dir = match self.run_dir(raw, &command) {
-            Ok(dir) => dir,
+        let ask = match self.look(raw, &command, access) {
+            Ok(ask) => ask,
             Err(why @ (Refusal::PrivateCopy | Refusal::Unavailable)) => return blocked(why),
             Err(why) => return Ok(Some(why)),
         };
-        if command::is_forbidden(&command) {
-            return Ok(Some(command::why_forbidden(&command)));
-        }
-        if extra.opens_hidden(&self.closed, &self.cwd) {
-            return Ok(Some(Refusal::Hidden));
-        }
-        let ask = Ask {
-            extra,
-            dir,
-            ..Ask::new(Kind::Shell, SHELL, &command)
+        let allowed = match self.decide(&ask).await {
+            Ok(Some(allowed)) => allowed,
+            Ok(None) => return Ok(Some(Refusal::User)),
+            Err("APPROVAL_EXPIRED") => return Err("TASK_BLOCKED"),
+            Err("WORKSPACE_COMMAND_BLOCKED") => return blocked(Refusal::ChecksOnly),
+            Err(_) => return Ok(Some(Refusal::Unavailable)),
         };
-        match self.request(&ask).await {
-            Ok(true) => Ok(None),
-            Ok(false) => Ok(Some(Refusal::User)),
-            Err("APPROVAL_EXPIRED") => Err("TASK_BLOCKED"),
-            Err("WORKSPACE_COMMAND_BLOCKED") => blocked(Refusal::ChecksOnly),
-            Err(_) => Ok(Some(Refusal::Unavailable)),
+        // The provider hears only yes or no and uses the names of its request,
+        // whatever they lead to by then. A card can be open for minutes.
+        match self.look(raw, &command, access) {
+            Ok(now) if now.is_still(&ask) => {}
+            Err(why @ (Refusal::PrivateCopy | Refusal::Unavailable)) => return Ok(Some(why)),
+            _ => return Ok(Some(Refusal::Moved)),
         }
+        let noted = self.note(&ask, allowed);
+        Ok(noted.is_err().then_some(Refusal::Unavailable))
     }
 
     /// Why no command of this turn gets a card. In a private copy it takes the
@@ -609,54 +683,87 @@ impl Gate {
             .await
     }
 
+    /// Decide about a request that names no place.
     async fn request(&self, ask: &Ask<'_>) -> Result<bool> {
+        match self.decide(ask).await? {
+            Some(allowed) => self.note(ask, allowed).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Why this may be carried out. None if the user refuses it.
+    async fn decide(&self, ask: &Ask<'_>) -> Result<Option<Allowed>> {
         match ask.kind {
             Kind::Tool if !tool_id(ask.tool) => return Err("PERMISSION_REQUIRED"),
             Kind::Tool => self.validate_server(ask.server)?,
+            Kind::Capability => self.may_need(ask.tool)?,
             Kind::Shell | Kind::Daemon if command::is_forbidden(ask.tool) => {
                 return Err("PERMISSION_REQUIRED");
             }
             _ => {}
         }
-        let Entry::Waiting(id, receiver) = self.enter(ask)? else {
-            return Ok(true);
+        let (id, receiver) = match self.enter(ask)? {
+            Entry::Allowed(allowed) => return Ok(Some(allowed)),
+            Entry::Waiting(id, receiver) => (id, receiver),
         };
         let _card = Waiting(self.shared.clone(), id);
         let _pause = self.turn.as_ref().map(|turn| turn.silence.wait());
-        let Some(allowed) = self.answer(receiver).await else {
+        let Some(answer) = self.answer(receiver).await else {
             self.trace("approval", "승인 대기 시간 만료", ask.activity());
             self.hold(ask)?;
             return Err("APPROVAL_EXPIRED");
         };
-        if !allowed {
+        let Answer::Yes(kept) = answer else {
             self.refused(ask.kind.name(), &ask.subject(), Refusal::User);
-        } else if ask.kind == Kind::Tool {
+            self.trace("approval", "실행 거절", ask.activity());
+            return Ok(None);
+        };
+        if ask.kind == Kind::Tool {
             self.validate_server(ask.server)?;
         } else {
             let s = self.shared.lock().map_err(|_| "STATE")?;
             self.current_for(&s, ask.kind == Kind::Shell)?;
         }
-        let label = if allowed {
-            "실행 허용"
-        } else {
-            "실행 거절"
+        Ok(Some(Allowed::Card(kept)))
+    }
+
+    /// Write down that a request is carried out. An answer that counts once is
+    /// used up by this, and one for the room begins to hold.
+    fn note(&self, ask: &Ask<'_>, allowed: Allowed) -> Result<()> {
+        let (label, detail) = match allowed {
+            Allowed::Known(label, detail) => (label, detail),
+            Allowed::Earlier => {
+                let mut s = self.shared.lock().map_err(|_| "STATE")?;
+                let permissions = s.tool_access.permissions(room(&s, &self.room)?);
+                let reply = s.tool_access.earlier(self, ask, &permissions);
+                reply.ok_or("STALE_RUN")?.spend();
+                ("실행 허용", ask.activity().to_owned())
+            }
+            Allowed::Card(kept) => {
+                if let Some(grant) = kept {
+                    let mut s = self.shared.lock().map_err(|_| "STATE")?;
+                    s.tool_access.keep(*grant);
+                    s.changed();
+                }
+                ("실행 허용", ask.activity().to_owned())
+            }
         };
-        self.trace("approval", label, ask.activity());
-        Ok(allowed)
+        self.trace("approval", label, &detail);
+        Ok(())
     }
 
     /// The answer, or None when nobody gave one in time.
-    async fn answer(&self, mut receiver: oneshot::Receiver<bool>) -> Option<bool> {
+    async fn answer(&self, mut receiver: oneshot::Receiver<Answer>) -> Option<Answer> {
         let mut left = self.limit;
         if left > 2 * REMIND_BEFORE {
             if let Ok(answer) = timeout(left - REMIND_BEFORE, &mut receiver).await {
-                return Some(answer.unwrap_or(false));
+                return Some(answer.unwrap_or(Answer::No));
             }
             self.remind();
             left = REMIND_BEFORE;
         }
         let answer = timeout(left, receiver).await.ok()?;
-        Some(answer.unwrap_or(false))
+        Some(answer.unwrap_or(Answer::No))
     }
 
     fn remind(&self) {
@@ -669,14 +776,6 @@ impl Gate {
 
     /// Admit a request that is already allowed, or open a card for it.
     fn enter(&self, ask: &Ask<'_>) -> Result<Entry> {
-        let once = match ask.kind {
-            Kind::Tool => None,
-            Kind::Shell | Kind::Daemon => {
-                Once::reason(ask.tool, &ask.dir, &self.cwd).or_else(|| ask.extra.once(&self.cwd))
-            }
-            Kind::Capability => (ask.tool == "userAction").then_some(Once::Local),
-            Kind::GitHub => Some(Once::Local),
-        };
         let mut s = self.shared.lock().map_err(|_| "STATE")?;
         let r = self.current_for(&s, ask.kind == Kind::Shell)?;
         let n = &r["nativeRun"];
@@ -684,8 +783,9 @@ impl Gate {
         let mut allowed = None;
         if ask.kind == Kind::Shell {
             let access = workflow::step_access(r, step, &s.project, true);
-            allowed = automatic(&s, r, step, ask, access, &self.cwd)?
-                .map(|(label, check)| (label, refusal::shown(check).unwrap_or_default()));
+            allowed = automatic(&s, r, step, ask, access, &self.cwd)?.map(|(label, check)| {
+                Allowed::Known(label, refusal::shown(check).unwrap_or_default())
+            });
         }
         if allowed.is_none()
             && matches!(ask.kind, Kind::Shell | Kind::Daemon | Kind::GitHub)
@@ -704,19 +804,18 @@ impl Gate {
             agent: agent.into(),
             server: ask.server.into(),
             tool: ask.extra.above(ask.tool),
+            extra: ask.extra.clone(),
         };
         let task = step["taskId"].clone();
         let permissions = s.tool_access.permissions(r);
-        if once.is_none() && ask.why.is_none() && s.tool_access.grants.contains(&key) {
+        if ask.once.is_none() && ask.why.is_none() && s.tool_access.grants.contains(&key) {
             allowed = allowed.or_else(|| Some(ask.remembered()));
         }
-        if allowed.is_none() && s.tool_access.spend_reply(self, ask, &permissions) {
-            allowed = Some(("실행 허용", ask.activity().into()));
+        if allowed.is_none() && s.tool_access.earlier(self, ask, &permissions).is_some() {
+            allowed = Some(Allowed::Earlier);
         }
-        if let Some((label, detail)) = allowed {
-            drop(s);
-            self.trace("approval", label, &detail);
-            return Ok(Entry::Allowed);
+        if let Some(allowed) = allowed {
+            return Ok(Entry::Allowed(allowed));
         }
         if s.tool_access.pending.len() >= 64 {
             return Err("CUSTOM_BUSY");
@@ -725,8 +824,8 @@ impl Gate {
         let id = uuid();
         let mut card = json!({"id":id,"agent":key.agent,"taskId":task,"server":ask.server,
             "kind":if ask.kind == Kind::GitHub { "shell" } else { ask.kind.name() },
-            "tool":key.tool,"rememberable":once.is_none(),"expiresAt":after(self.limit)});
-        if let Some(once) = once {
+            "tool":key.tool,"rememberable":ask.once.is_none(),"expiresAt":after(self.limit)});
+        if let Some(once) = &ask.once {
             once.describe(&mut card);
         }
         if let Some(why) = ask.why {

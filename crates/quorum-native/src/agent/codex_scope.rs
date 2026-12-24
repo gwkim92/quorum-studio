@@ -324,6 +324,7 @@ impl Link {
             roots: scope.roots.clone(),
             project: self.registered.clone(),
             codex_home: codex_home.map_or_else(|| home.join(".codex"), Into::into),
+            accounts: crate::profiles::folders(&home)?,
             tmpdir: std::env::var_os("TMPDIR").map(PathBuf::from),
             home,
             private,
