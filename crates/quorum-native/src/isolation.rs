@@ -732,10 +732,42 @@ async fn settle_base(git: Git<'_>, record: &Value, head: &str, base: &str) -> Re
         git.run(&["read-tree", "--reset", base]).await?;
         git.run(&["update-ref", "--no-deref", "HEAD", base, head])
             .await?;
-    } else if !git.ancestor(base, head).await? {
-        return Err(MISSING);
+    } else if !git.ancestor(base, head).await? && !only_commits(git, base, head).await? {
+        let text = "작업 사본의 커밋이 시작할 때와 달라졌습니다. 그대로 반영하면 프로젝트의 마지막 커밋에 있던 내용이 사라질 수 있어 결과를 가져오지 않았습니다. 변경 내용을 확인한 뒤 새로 요청하세요.";
+        return Err(refusal::explain(CHANGED, text.to_owned()));
     }
     Ok(())
+}
+
+/// Whether every step from the base to here was a commit, for example one that
+/// was amended. That leaves the files alone. After a reset or a checkout they
+/// can lack what the base had, and the result would take it back.
+async fn only_commits(git: Git<'_>, base: &str, head: &str) -> Result<bool> {
+    let past = [
+        "log",
+        "--walk-reflogs",
+        "--no-show-signature",
+        "--format=%H %gs",
+        "HEAD",
+    ];
+    let past = once_more(|| git.run(&past)).await?;
+    let steps = past
+        .lines()
+        .map(|row| row.split_once(' ').unwrap_or((row, "")));
+    // The newest one comes first, and it has to be where the copy stands.
+    let (mut now, mut moved) = (head, true);
+    for (id, how) in steps {
+        if id != now && moved {
+            return Ok(false);
+        }
+        if id == base {
+            return Ok(true);
+        }
+        now = id;
+        let commit = ["commit: ", "commit (amend): ", "commit (merge): "];
+        moved = !commit.iter().any(|kind| how.starts_with(kind));
+    }
+    Ok(false)
 }
 
 pub(crate) fn safe(path: &str) -> bool {

@@ -581,7 +581,76 @@ async fn an_agent_that_commits_inside_its_copy_still_delivers_its_files() {
         .run(&["update-ref", "--no-deref", "HEAD", &orphan])
         .await
         .unwrap();
-    assert_eq!(resume(&repo.root, &repo.data, &record).await, Err(MISSING));
+    assert_eq!(resume(&repo.root, &repo.data, &record).await, Err(CHANGED));
+}
+
+#[tokio::test]
+async fn an_agent_that_amends_a_commit_inside_its_copy_still_delivers_its_files() {
+    for unsaved in [false, true] {
+        let repo = Repo::new().await;
+        put(&repo.root, "last", "of the user\n");
+        let head = commit_all(&repo.root).await;
+        if unsaved {
+            put(&repo.root, "last", "not committed\n");
+        }
+        let kept = repo.read("last");
+        let (mut record, path) = repo.start().await;
+        let inside = Git::new(&path);
+        put(&path, "shared", "agent\n");
+        let amend = ["commit", "-qa", "--amend", "-m", "amended"];
+        inside.run(&["switch", "-qc", "topic"]).await.unwrap();
+        inside.run(&amend).await.unwrap();
+        inside.run(&["reset", "-q"]).await.unwrap();
+        put(&path, "new", "agent\n");
+        commit_all(&path).await;
+        repo.deliver(&mut record).await;
+        assert_eq!(repo.read("shared"), "agent\n");
+        assert_eq!(repo.read("new"), "agent\n");
+        assert_eq!(repo.read("last"), kept);
+        assert_eq!(Git::new(&repo.root).oid("HEAD").await.unwrap(), head);
+        // Notes that end earlier do not tell what happened in there.
+        let notes = admin(&repo, &record).join("logs/HEAD");
+        let text = fs::read_to_string(&notes).unwrap();
+        let first = text.lines().next().unwrap();
+        fs::write(&notes, format!("{first}\n")).unwrap();
+        let refused = resume(&repo.root, &repo.data, &record).await;
+        assert_eq!(refused, Err(CHANGED));
+        fs::write(&notes, text).unwrap();
+        cleanup(&repo.root, &repo.data, &record).await.unwrap();
+        assert!(!path.exists());
+    }
+}
+
+#[tokio::test]
+async fn a_copy_without_the_last_commit_says_so_and_never_takes_it_back() {
+    let back: [&[&[&str]]; 3] = [
+        &[&["reset", "-q", "--hard", "HEAD~1"]],
+        &[&["checkout", "-q", "HEAD~1"]],
+        // A commit on top looks like an amended one.
+        &[
+            &["reset", "-q", "--hard", "HEAD~1"],
+            &["commit", "-q", "--allow-empty", "-m", "on top"],
+        ],
+    ];
+    for steps in back {
+        let repo = Repo::new().await;
+        put(&repo.root, "last", "of the user\n");
+        commit_all(&repo.root).await;
+        let (record, path) = repo.start().await;
+        for step in steps {
+            Git::new(&path).run(step).await.unwrap();
+        }
+        put(&path, "shared", "agent\n");
+        let refused = refusal::scope(sealed(&repo.root, &repo.data, &record)).await;
+        let Err((code, details)) = refused else {
+            panic!("not refused: {steps:?}");
+        };
+        assert_eq!(code, CHANGED, "{steps:?}");
+        let said = refusal::sentence("", &details);
+        assert!(said.starts_with("작업 사본의 커밋이"), "{said}");
+        assert!(path.join("shared").exists());
+        assert_eq!(repo.read("last"), "of the user\n");
+    }
 }
 
 #[tokio::test]
