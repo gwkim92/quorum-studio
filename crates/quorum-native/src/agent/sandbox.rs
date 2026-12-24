@@ -708,6 +708,11 @@ mod tests {
                 }
             }
         }
+        // Every folder above the project counts, however deep it lies.
+        let mut turn = home.turn(true, "code/lib/web/src/app");
+        turn.project = turn.roots[0].clone();
+        let (rules, _) = turn.filesystem();
+        assert_eq!(home.open(&rules, &beside).is_empty(), PATTERNS);
     }
 
     #[test]
