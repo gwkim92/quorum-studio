@@ -178,8 +178,9 @@ impl Run<'_> {
                 Ok(matches!(status, Ok(Ok(status)) if status.success()))
             }
         };
-        child.guard.stop().await.map_err(|_| "CLEANUP")?;
-        answer
+        // What could not be ended here is killed together with the guard.
+        let ended = child.guard.stop().await.is_ok();
+        answer.map(|known| known && ended)
     }
 }
 
@@ -473,8 +474,15 @@ mod tests {
             fs::remove_file(&pids).unwrap();
             assert_eq!(text.split_whitespace().count(), 2);
             for pid in text.split_whitespace() {
-                let gone = kill(Pid::from_raw(pid.parse().unwrap()), None);
-                assert_eq!(gone, Err(Errno::ESRCH), "{pid}");
+                let pid = Pid::from_raw(pid.parse().unwrap());
+                // A dead process stays until the system has collected it.
+                let gone = async {
+                    while kill(pid, None) != Err(Errno::ESRCH) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                let limit = Duration::from_secs(10);
+                assert!(tokio::time::timeout(limit, gone).await.is_ok(), "{pid}");
             }
         }
     }
