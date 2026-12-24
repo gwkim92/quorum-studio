@@ -865,7 +865,7 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     let mut out = json!({"id":r["id"],"name":r["name"],"workspace":path,"demo":r["demo"]==true,
         "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
         "pendingPlan":pending_plan(r),"attention":attention,"state":state,"seen":seen,"settled":settled,
-        "updatedAt":at,"requestedAt":requested_at(r),"ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
+        "createdAt":r["createdAt"].as_str(),"updatedAt":at,"requestedAt":requested_at(r),"ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
     if open.is_object() {
         out["openRun"] = open;
     }
@@ -3261,6 +3261,10 @@ mod tests {
         // That host keeps an ended run in both places.
         let mut room = json!({"id":"r","name":"R","messages":[],"tasks":[],"run":failed,"history":[earlier,failed]});
         assert_eq!(listed(&room), ("failed".into(), "error".into(), false));
+        // A paired device cannot read the list of projects and orders them by this.
+        assert!(summary(&s, &room)["createdAt"].is_null());
+        room["createdAt"] = json!("2026-01-01T00:00:00Z");
+        assert_eq!(summary(&s, &room)["createdAt"], room["createdAt"]);
         room["seenRunId"] = json!("b");
         assert_eq!(listed(&room), ("failed".into(), "error".into(), true));
         // A run of this host came after it and is not the current one any more.

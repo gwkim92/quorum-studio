@@ -169,7 +169,8 @@ function saveCollapsedProjects() {
   try { localStorage.setItem(collapsedProjectsKey, JSON.stringify([...collapsedProjects])); } catch {}
 }
 // 지난번에 그린 프로젝트의 차례입니다. 등록한 목록이 오기 전에 먼저 써서 화면을 열 때 줄이 자리를 바꾸지 않게 합니다.
-const projectOrderKey = 'quorum:project-order';
+// 원격 기기의 예전 차례는 최근 소식 순이었으므로 이어 쓰지 않습니다.
+const projectOrderKey = studioPage ? 'quorum:project-order:2' : 'quorum:project-order';
 const projectOrder = (() => {
   try {
     const kept = JSON.parse(localStorage.getItem(projectOrderKey) || '[]');

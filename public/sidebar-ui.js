@@ -406,12 +406,13 @@ export function createSidebarController({
     return place;
   }
 
-  // 프로젝트의 자리는 등록한 순서입니다. 그다음에 목록에 없는 폴더를 처음 본 순서로, 맨 끝에 폴더 없는 묶음을 둡니다.
-  // 등록한 목록은 세션보다 늦게 오므로 지난번 순서를 적어 두었다가 먼저 씁니다.
+  // 프로젝트의 자리는 등록한 순서입니다. 그다음에 목록에 없는 폴더를 첫 세션을 만든 순서로, 맨 끝에 폴더 없는 묶음을 둡니다.
+  // 등록한 목록은 세션보다 늦게 오므로 지난번 순서를 적어 두었다가 먼저 씁니다. 원격 기기는 그 목록을 받지 못합니다.
   let keptOrder = [...projectOrder];
   function orderProjects(groups) {
     const listed = getProjects().map(project => projectKeyForRoom({ workspace: project.path }));
-    const next = [...new Set([...listed, ...keptOrder, ...groups.map(group => group.key)])].slice(0, 200);
+    const found = [...groups].sort((a, b) => a.born - b.born || 0);
+    const next = [...new Set([...listed, ...keptOrder, ...found.map(group => group.key)])].slice(0, 200);
     if (next.join('\n') !== keptOrder.join('\n')) {
       keptOrder = next;
       saveProjectOrder(next);
@@ -447,6 +448,7 @@ export function createSidebarController({
       return {
         key: group.key,
         workspace: group.workspace,
+        born: Math.min(...sessions.map(item => Date.parse(item.createdAt) || Infinity)),
         name: group.workspace ? (group.rawName || pathBase(group.workspace)) : t('sidebar.generalGroup'),
         hasCustomName: Boolean(group.rawName),
         missing: group.missing,

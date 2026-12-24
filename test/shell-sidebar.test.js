@@ -314,6 +314,16 @@ test('화면을 열 때 지금 세션의 줄은 나머지를 다 그린 뒤에 �
   assert.equal(seen, 2, '사용자가 굴린 목록을 되돌리지 않는다');
 });
 
+test('등록한 목록을 받지 못하는 기기는 프로젝트를 첫 세션을 만든 순서로 둔다', () => {
+  const saved = [], rooms = [
+    room('new', { workspace: '/work/new', createdAt: at(5), updatedAt: at(9) }), room('shop', { createdAt: at(4), updatedAt: at(8) }),
+    room('old', { workspace: '/work/old', createdAt: at(2), updatedAt: at(7) }), room('first', { createdAt: at(1), updatedAt: at(1) }),
+  ];
+  assert.deepEqual(sidebar(rooms, { remote: true, saveProjectOrder: keys => saved.push(keys) }).heads(), ['shop', 'old', 'new']);
+  assert.deepEqual(sidebar(rooms.slice(0, 3), { remote: true, projectOrder: saved.at(-1) }).heads(), ['shop', 'old', 'new'], '첫 세션을 지워도 그대로다');
+  assert.deepEqual(sidebar(rooms.map(({ createdAt, ...item }) => item), { remote: true }).heads(), ['new', 'shop', 'old'], '만든 때를 보내지 않는 호스트에서는 받은 차례다');
+});
+
 test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메뉴는 같은 줄 모양이다', () => {
   assert.doesNotMatch(sidebarHtml, /needs-you-inbox/);
   assert.doesNotMatch(sidebarHtml, /↗/, '앱 안에서 열리는 것에 바깥 링크 표시를 쓰지 않는다');
