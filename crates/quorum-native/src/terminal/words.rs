@@ -224,6 +224,8 @@ mod tests {
             "npm test",
             "write_stdin 5 y",
             "write_stdin --session-id x y",
+            "write_stdin --session 5 y",
+            "other --session-id 5 y",
         ] {
             assert_eq!(typed_text(command), None, "{command}");
         }
