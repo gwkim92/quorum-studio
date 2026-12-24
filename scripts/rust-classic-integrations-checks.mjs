@@ -1,6 +1,7 @@
 // No real CLI, external MCP, tunnel, desktop action or permission request.
 // The fixture supplies a blank temporary HOME and isolated project stores.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
@@ -625,7 +626,8 @@ function fakeCodex(home, work, read=passed, layers=null) {
         fs.appendFileSync(process.env.HOME+'/threads',JSON.stringify({...params,launch})+'\n');
         const files=params.config?.permissions?.[params.permissions]?.filesystem;
         write=(files?.[':workspace_roots']['.']||params.sandbox).endsWith('write');
-        assert.equal(params.approvalPolicy==='on-request',write);
+        // Only the project itself has somebody to ask, a private copy has not.
+        assert.equal(params.approvalPolicy==='on-request',write&&!process.cwd().includes('/worktrees/'));
         const taken=files&&!fs.existsSync(process.env.HOME+'/refuses-profiles');
         send({id,result:{thread:{id:threadId},activePermissionProfile:taken?{id:params.permissions}:null}});
       }
@@ -979,6 +981,75 @@ test('tests that are switched on after a card reach the task that asked, without
     const [,told]=readFileSync(join(f.home,'turns'),'utf8').trim().split('\n');
     assert.match(told,refused?/지금은 허용된 요청[^[]*\["npm test"\]/u:/기다리던 요청[^"]*"npm test" — [^"]*적용했습니다/u);
     assert.doesNotMatch(told,/이전 실행에서 허용되지 않은 요청/u);
+  }
+});
+
+test('a passed review is not refused because another session brings its result into the project', {timeout:35000}, async t => {
+  const f=fixture(t);
+  const {root}=f.projects[0];
+  const real=execFileSync('/bin/sh',['-c','command -v git'],{encoding:'utf8'}).trim();
+  const run=(...args)=>execFileSync(real,['-c','user.name=Fixture','-c','user.email=test@example.invalid',...args],
+    {cwd:root,env:{HOME:f.home,PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:'1'}});
+  writeFileSync(join(root,'result.txt'),'1\n');
+  run('init','-q','-b','main');
+  run('add','.');
+  run('commit','-qm','base');
+  // The first Git command that takes the mark "hold" waits in the project for "go".
+  const mark=name=>join(f.home,name);
+  writeFileSync(join(f.home,'git'),`#!/bin/sh
+if [ "$PWD" = '${root}' ] && mv '${mark('hold')}' '${mark('held')}' 2>/dev/null; then
+  for i in $(seq 500); do [ -e '${mark('go')}' ] && break; sleep 0.02; done
+fi
+exec '${real}' "$@"
+`,{mode:0o700});
+  // The first session writes one.txt, the next one two.txt. Each review waits for its turn.
+  fakeCodex(f.home,async()=>{
+    const {existsSync,writeFileSync}=require('node:fs');
+    const name=existsSync(process.env.HOME+'/one')?'two':'one';
+    writeFileSync(process.env.HOME+'/'+name,'');
+    writeFileSync(name+'.txt',name+'\n');
+    return {message:name};
+  },async()=>{
+    const {existsSync,writeFileSync}=require('node:fs');
+    const name=existsSync('one.txt')?'one':'two';
+    writeFileSync(process.env.HOME+'/review-'+name,'');
+    while(!existsSync(process.env.HOME+'/pass-'+name))await new Promise(r=>setTimeout(r,20));
+    return {message:'검사 결과 확인',verdict:'PASS',checks:[{id:'execute',status:'passed',evidence:'result.txt:1'}]};
+  });
+  const {classic:api}=await f.start();
+  const until=async check=>{
+    for(let i=0;i<400;i++){
+      const value=await check();
+      if(value)return value;
+      await new Promise(r=>setTimeout(r,25));
+    }
+    assert.fail('Timed out');
+  };
+  const paths=[];
+  for(const name of ['one','two']){
+    const {id}=await newRoom(api,root);
+    paths.push('rooms/'+id);
+    await post(api,'rooms/'+id+'/settings',{name,workspace:root,allowTestShell:true,nativeConfirmAccess:id});
+    await post(api,'rooms/'+id+'/message',{mode:'work',text:'@코덱 작업해줘',isolate:true},202);
+    await until(()=>existsSync(mark('review-'+name)));
+  }
+  writeFileSync(mark('hold'),'');
+  writeFileSync(mark('pass-one'),'');
+  await until(async()=>existsSync(mark('held'))&&(await api(paths[0])).run.stage==='merging');
+  writeFileSync(mark('pass-two'),'');
+  const {run:second}=await until(async()=>{
+    const state=await api(paths[1]);
+    return (state.run.stage!=='review'||state.run.status!=='running')&&state;
+  });
+  assert.equal(second.status,'running',second.error);
+  writeFileSync(mark('go'),'');
+  for(const [i,name] of ['one','two'].entries()){
+    const state=await until(async()=>{
+      const state=await api(paths[i]);
+      return state.run.status!=='running'&&state;
+    });
+    assert.equal(state.run.status,'done',state.run.error);
+    assert.equal(readFileSync(join(root,name+'.txt'),'utf8'),name+'\n');
   }
 });
 

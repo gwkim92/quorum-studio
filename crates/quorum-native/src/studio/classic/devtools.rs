@@ -122,7 +122,6 @@ pub(crate) fn agent_grant(
     let live = s.active.get(id).ok_or("STALE_RUN")?;
     if !s.edits
         || s.fault
-        || s.changing_checkout()
         || s.remote_room(r)
         || !step_cwd_matches(s, run, index, root)
         || run["status"] != "running"

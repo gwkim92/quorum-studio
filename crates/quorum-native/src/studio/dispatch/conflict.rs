@@ -55,7 +55,6 @@ impl Scope {
         if !self.current(t, room)
             || !s.edits
             || s.fault
-            || s.changing_checkout()
             || s.remote_room(room)
             || room["workspace"].as_str() != s.project.to_str()
             || !classic::devtools::step_cwd_matches(&s, &room["nativeRun"], t.index, t.project)

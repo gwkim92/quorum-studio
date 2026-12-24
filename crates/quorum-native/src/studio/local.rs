@@ -30,7 +30,6 @@ pub(crate) fn browser_run<'a>(
     if !s.edits
         || s.fault
         || s.project != project
-        || s.changing_checkout()
         || s.remote_room(current)
         || current["followup"]["status"] == "started"
         || s.active.get(room).is_none_or(|live| *live.stop.borrow())

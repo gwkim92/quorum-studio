@@ -90,6 +90,18 @@ pub(super) fn save(room: &mut Value, index: usize, reason: &str) -> Result<()> {
     Ok(())
 }
 
+// A step without an error of its own ended for the reason of its run.
+fn reason(n: &Value, step: &Value) -> String {
+    let own = step["error"]
+        .as_str()
+        .filter(|_| step["status"] == "failed");
+    let run = || {
+        let code = n["error"].as_str();
+        code.filter(|code| n["status"] == "failed" || *code == "STOPPED")
+    };
+    own.or_else(run).unwrap_or("INTERRUPTED").to_owned()
+}
+
 pub(in crate::studio) fn recover_partials(room: &mut Value) -> Result<()> {
     if !room["nativeTurnPartials"].is_object() {
         return Ok(());
@@ -97,12 +109,8 @@ pub(in crate::studio) fn recover_partials(room: &mut Value) -> Result<()> {
     let count = room["nativeRun"]["steps"].as_array().map_or(0, Vec::len);
     for index in 0..count {
         if room["nativeTurnPartials"][index.to_string()].is_object() {
-            let step = &room["nativeRun"]["steps"][index];
-            let reason = step["error"]
-                .as_str()
-                .filter(|_| step["status"] == "failed")
-                .unwrap_or("INTERRUPTED")
-                .to_owned();
+            let n = &room["nativeRun"];
+            let reason = reason(n, &n["steps"][index]);
             save(room, index, &reason)?;
         }
     }
@@ -224,6 +232,28 @@ mod tests {
                 .extend(patch.as_object().unwrap().clone());
             recover_partials(&mut r).unwrap();
             assert!(!r.to_string().contains("hidden"));
+        }
+    }
+
+    #[test]
+    fn a_report_whose_run_failed_afterwards_never_speaks_of_a_restart() {
+        for (status, error, kind) in [
+            ("failed", "PERMISSION_REQUIRED", "permission"),
+            ("stopped", "STOPPED", "stopped"),
+        ] {
+            let mut r = room();
+            checkpoint(&mut r, 0, "모든 검사를 통과했습니다.");
+            let run = r["nativeRun"].as_object_mut().unwrap();
+            run.insert("classic".into(), json!(true));
+            run.insert("status".into(), json!(status));
+            run.insert("error".into(), json!(error));
+            r["nativeRun"]["steps"][0]["status"] = json!(status);
+            recover_partials(&mut r).unwrap();
+            let msg = &r["messages"][0];
+            assert_eq!(msg["failure"]["kind"], kind);
+            assert_eq!(msg["error"], status == "failed");
+            let (_, hint) = workflow::failure_details(error);
+            assert_eq!(msg["text"], format!("모든 검사를 통과했습니다.\n\n{hint}"));
         }
     }
 }
