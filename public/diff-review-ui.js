@@ -106,7 +106,8 @@ const together = rows => rows.filter(row => !row.renamedFrom || !row.twin || !ro
   .flatMap(row => [row, ...rows.filter(({ path, renamedFrom }) => row.twin && path === row.twin && renamedFrom)]);
 
 // 서버가 가진 실행 기록(GET rollback)에서 되돌릴 수 있는 파일을 고릅니다. 에이전트가 바꿨다는 기록이 있는 파일만 미리 골라 둡니다.
-export function undoChoices({ files = [], unrecorded = [], commits = [], moved = false }) {
+// committed는 이 실행의 내용을 담은 커밋(sha)입니다. 그때는 파일만 바뀌고 커밋은 남습니다.
+export function undoChoices({ files = [], unrecorded = [], commits = [], moved = false }, { committed = '' } = {}) {
   const left = files.filter(file => !file.undone).map(file => ({
     path: file.path, added: file.added, removed: file.removed, label: undoEffects[file.kind] || '', maybeMine: file.maybeMine, renamedFrom: file.renamedFrom,
     checked: !file.maybeMine && !file.changedSince, disabled: Boolean(file.changedSince),
@@ -125,15 +126,16 @@ export function undoChoices({ files = [], unrecorded = [], commits = [], moved =
     Object.assign(row, { twin: old.path, maybeMine, checked: !maybeMine, label: '이름 바꿈', note: `${old.path}에서 이름을 바꿨습니다. 두 파일을 함께 고릅니다.` });
   }
   return {
-    title: '되돌릴 파일 고르기', danger: true,
-    lead: '고른 파일만 이 실행 전 내용으로 되돌립니다. 되돌린 뒤에도 ‘되돌리기 취소’로 다시 바꿀 수 있습니다.',
+    title: committed ? '내용을 되돌릴 파일 고르기' : '되돌릴 파일 고르기', danger: true,
+    lead: committed ? `커밋(${committed})은 그대로 두고, 고른 파일의 내용만 이 실행 전으로 되돌립니다. 되돌린 내용은 커밋하지 않은 변경이 됩니다.`
+      : '고른 파일만 이 실행 전 내용으로 되돌립니다. 되돌린 뒤에도 ‘되돌리기 취소’로 다시 바꿀 수 있습니다.',
     groups: [
       maybeMineGroup(left.filter(file => file.maybeMine)),
       { title: '이 실행이 바꾼 파일', files: together(left.filter(file => !file.maybeMine)) },
     ],
     notes: [
       unrecorded.length ? `이전 내용을 저장하지 못해 되돌릴 수 없는 파일: ${names(unrecorded)}` : '',
-      commits.length ? `이 실행 중에 생긴 커밋 ${commits.length}개는 그대로 남습니다. 되돌린 내용은 커밋하지 않은 변경이 됩니다.` : '',
+      commits.length && !committed ? `이 실행 중에 생긴 커밋 ${commits.length}개는 그대로 남습니다. 되돌린 내용은 커밋하지 않은 변경이 됩니다.` : '',
       moved ? '이 실행 뒤에 새 커밋이 생겼거나 브랜치가 바뀌었습니다. 커밋은 그대로 두고 파일만 되돌립니다.' : '',
     ].filter(Boolean),
     verb: count => (count ? `파일 ${count}개 되돌리기` : '되돌리기'), busy: '되돌리는 중입니다…', failed: '되돌리지 못했습니다',

@@ -122,8 +122,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   // 단추에 붙는 목록입니다. 열 때마다 지금 할 수 있는 일을 다시 묻습니다.
   // 휴대폰에는 도구 설명이 없으므로 파일의 메뉴는 줄이지 않은 경로(name)로 시작합니다.
   function fillMenu(element, entries, name) {
-    element.replaceChildren(...(name ? [node('p', 'action-menu-title', name)] : []), ...entries.map(({ label, act, apart }) => {
-      const item = button('msg-action-btn' + (apart ? ' is-apart' : ''), label, () => act(item));
+    element.replaceChildren(...(name ? [node('p', 'action-menu-title', name)] : []), ...entries.map(({ label, act, apart, danger }) => {
+      const item = button('msg-action-btn' + (apart ? ' is-apart' : '') + (danger ? ' is-danger' : ''), label, () => act(item));
       return item;
     }));
   }
@@ -162,6 +162,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     return item;
   }
 
+  // 커밋 버튼이 없어지면 그 까닭(state)이 버튼의 자리를 지킵니다. 그 자리로 되돌리기가 밀려오면 같은 곳을 두 번 누른 사람이 되돌리게 됩니다.
   function drawBar() {
     title.textContent = model.title;
     redraw('state', [model.state, model.done], $('changes-state'), () => $('changes-state').replaceChildren(...(model.done ? [icon('check')] : []), ...(model.state ? [node('span', '', model.state)] : [])));
@@ -189,8 +190,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     if (event.newState !== 'open') return;
     fillMenu(menu, [
       { label: wrapped() ? '줄바꿈 끄기' : '줄바꿈 켜기', act: () => { closeMenu(menu); setWrap(!wrapped()); } },
-      ...model.actions.filter(action => !action.primary).map(({ id, label }, at) => ({
-        label, apart: at === 0, act: () => { closeMenu(menu); press($('changes-more'), () => on.act(id, $('changes-more'))); },
+      ...model.actions.filter(action => !action.primary).map(({ id, label, danger }, at) => ({
+        label, danger, apart: at === 0, act: () => { closeMenu(menu); press($('changes-more'), () => on.act(id, $('changes-more'))); },
       })),
     ]);
   });
@@ -418,8 +419,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
 
   function fileActions({ file, result, trigger, error }, actions) {
     const copy = { label: '내용 복사', async act(item) { if (await copyDiff(result)) item.textContent = '복사됨'; setTimeout(() => closeMenu(actions), 700); } };
-    return [...(result && hasDiff(result) ? [copy] : []), ...on.fileActions(file, result).map(({ label, apart, act }) => ({
-      label, apart, act() { closeMenu(actions); press(trigger, act, error); },
+    return [...(result && hasDiff(result) ? [copy] : []), ...on.fileActions(file, result).map(({ label, apart, danger, act }) => ({
+      label, apart, danger, act() { closeMenu(actions); press(trigger, act, error); },
     }))];
   }
 

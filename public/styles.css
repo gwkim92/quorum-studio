@@ -684,6 +684,7 @@ button.git-branch-pill:hover { background: var(--surface-hover); color: var(--in
 .action-menu-title { padding: 4px 10px; color: var(--muted); font-size: var(--font-xs); line-height: 16px; overflow-wrap: anywhere; }
 /* 되돌리기는 다른 항목을 누르려다 눌리지 않게 띄워 둡니다. */
 .action-menu:popover-open > .msg-action-btn.is-apart { margin-top: 12px; }
+.action-menu:popover-open > .msg-action-btn.is-danger { color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
 .header-more:popover-open > .mobile-only { display: none; }
 .header-more > button > :is(kbd, small) { margin-left: auto; color: var(--muted); font-size: var(--text-min); }
 .header-more > .terminal-toggle.is-running::after { margin-left: 4px; }
@@ -2125,7 +2126,8 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-line { flex: none; margin: 0; padding: 0 16px 6px; color: var(--body); font-size: var(--font-sm); line-height: 20px; font-variant-numeric: tabular-nums; word-break: keep-all; overflow-wrap: anywhere; }
 .changes-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); margin-inline-start: auto; }
 /* 커밋을 누르려다 되돌리기를 누르지 않게 16px을 띄웁니다. */
-.changes-actions > .primary { flex: none; min-height: var(--control-h); padding-block: 0; }
+/* 커밋하고 나서 버튼의 말이 짧아져도 되돌리기가 그 자리로 밀려오지 않습니다. .changes-state와 같은 폭입니다. */
+.changes-actions > .primary { flex: none; min-width: 116px; min-height: var(--control-h); padding-block: 0; }
 .changes-actions > * + .primary { margin-inline-start: 8px; }
 #changes-more { display: none; }
 .changes-error { flex: none; margin: 0; padding: 0 16px 8px; }
@@ -4689,7 +4691,7 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
   .changes-actions:empty { display: none; }
   .changes-actions > .quiet-button, #changes-expand, #changes-wrap { display: none; }
   #changes-more { display: inline-grid; }
-  .changes-actions > * + .primary { margin-inline-start: 0; }
+  .changes-actions > .primary { min-width: 0; margin-inline-start: 0; }
   .changes-files, .changes-files:not(.has-many) { display: block; padding-block: 0; }
   .changes-files + .changes-diffs { border-top: 1px solid var(--line); }
   #changes-files-toggle { display: flex; width: 100%; min-height: var(--touch-h); padding: 0 16px; border: 0; background: transparent; color: var(--body); font-size: var(--font-sm); font-weight: 500; }

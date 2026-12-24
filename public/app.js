@@ -1463,7 +1463,7 @@ function backTo(run, action, opener) {
 async function openUndo(run, opener) {
   const closed = backTo(run, 'undo', opener);
   if (!run.undo) return pickFiles({ ...wholeRunChoice(run.changes?.files || []), act: () => rollbackRun(run), closed });
-  const choice = undoChoices(await undoRecord(run));
+  const choice = undoChoices(await undoRecord(run), { committed: committedAs(run) });
   if (!choice.groups.some(group => group.files.length)) throw Error('되돌릴 파일이 남아 있지 않습니다.');
   pickFiles({ ...choice, act: ({ files }) => restoreRunFiles(run, files), closed, lost: lostIn('되돌리지 못했습니다') });
 }
@@ -4294,7 +4294,7 @@ function fileActions(run, { path, label }, result) {
   return [
     !copy && label !== '삭제' && result?.kind !== 'denied' && { label: '코드에서 열기', act: () => openInCode(path) },
     restorable && {
-      label: result.undone ? '이 파일 되돌리기 취소' : twin ? '이름 바꾸기 되돌리기' : '이 파일만 되돌리기', apart: true,
+      label: result.undone ? '이 파일 되돌리기 취소' : twin ? '이름 바꾸기 되돌리기' : '이 파일만 되돌리기', apart: true, danger: !result.undone,
       act: () => restoreRunFiles(run, [path, ...(twin ? [twin] : [])], { redo: result.undone }),
     },
   ].filter(Boolean);
@@ -4491,6 +4491,9 @@ function recordOf(run) {
   return record.found;
 }
 
+// 이 실행의 내용을 담은 커밋입니다. 남은 것이 없을 때만 있습니다.
+const committedAs = (run, { counts, known } = standingOf(run)) => (counts.left || !known ? '' : run.outcome?.commits?.[0]?.sha?.slice(0, 7) || '');
+
 // 보이는 파일이 지금 커밋할 수 있는 것인지 셉니다. 커밋 창과 같은 규칙(commitRows)을 쓰므로 버튼의 수와 창이 골라 둔 수가 같습니다.
 function standingOf(run) {
   const record = run && recordOf(run);
@@ -4523,10 +4526,11 @@ function changeActions(run, standing) {
   if (!run) return { actions: commit };
   const undoable = run.undo ? run.undo.files > 0 : run.checkpoint;
   const { list, macText } = reachable([undoable && { id: 'undo' }, run.undo?.undone && { id: 'redo' }, ...savedActions(savedCopy(run))].filter(Boolean), run, studioPage);
+  const undoLabel = committedAs(run, standing) ? '파일 내용 되돌리기' : RUN_ACTIONS.undo.label;
   return {
     macText,
     actions: [
-      ...list.map(({ id }) => ({ id, label: RUN_ACTIONS[id].label })),
+      ...list.map(({ id }) => ({ id, label: id === 'undo' ? undoLabel : RUN_ACTIONS[id].label, ...(id === 'undo' && { danger: true }) })),
       ...(!run.copy && isElsewhere(run) ? [{ id: 'merge', label: '작업 사본 병합' }] : []),
       ...(later.size ? [{ id: 'all', label: '커밋 안 한 파일 보기', primary: true }] : commit),
     ],

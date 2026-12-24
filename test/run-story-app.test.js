@@ -656,8 +656,9 @@ test('커밋 버튼은 창이 골라 둘 파일 수를 말하고, 커밋한 뒤�
   run.outcome = { state: 'done', commits: [{ sha: 'a1b2c3d4e5', subject: '할인 수정' }, { sha: '0000000', subject: '먼저 한 커밋' }], files: { count: 3, list: files } };
   model();
   await settled();
-  assert.deepEqual([labels(model()), model().state, model().line, model().scopes.length], [['되돌리기'], '커밋함 a1b2c3d', '', 0]);
+  assert.deepEqual([labels(model()), model().state, model().line, model().scopes.length], [['파일 내용 되돌리기'], '커밋함 a1b2c3d', '', 0], '커밋은 남고 파일만 되돌아간다');
   assert.equal(model().done, true);
+  assert.equal(model().actions[0].danger, true);
   context.gitInfo = { isGit: true, changedCount: 1, files: [files[1]] };
   model();
   await settled();

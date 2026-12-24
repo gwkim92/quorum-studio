@@ -34,7 +34,7 @@ function fromPage(id) {
 
 const patch = (path, lines = '@@ -1,2 +1,2 @@\n keep\n-old\n+new') => ({ path, kind: 'diff', content: lines, truncated: false, runId: 'a', undone: false, changedSince: false });
 const row = (path, extra) => ({ path, label: '', added: 1, removed: 1, ...extra });
-const modelOf = (files, extra) => ({ key: 'r:a', title: `파일 ${files.length}개`, state: '', note: '', files, scopes: [], info: true, revision: '1', actions: [{ id: 'undo', label: '되돌리기' }, { id: 'commit', label: '파일 3개 커밋', primary: true }], ...extra });
+const modelOf = (files, extra) => ({ key: 'r:a', title: `파일 ${files.length}개`, state: '', note: '', files, scopes: [], info: true, revision: '1', actions: [{ id: 'undo', label: '되돌리기', danger: true }, { id: 'commit', label: '파일 3개 커밋', primary: true }], ...extra });
 
 function mount(t, { load = async path => patch(path), ...on } = {}) {
   installDom(t);
@@ -149,7 +149,7 @@ test('머리 줄은 파일 수와 줄 수, 커밋할 수를 말하고, 휴대폰
   const menu = $('changes-menu');
   await menu.dispatch('beforetoggle', { newState: 'open' });
   const [wrap, undo, ...rest] = menu.querySelectorAll('button');
-  assert.deepEqual([wrap.textContent, undo.textContent, undo.className, rest.length], ['줄바꿈 켜기', '되돌리기', 'msg-action-btn is-apart', 0], '커밋은 목록에 되풀이하지 않는다');
+  assert.deepEqual([wrap.textContent, undo.textContent, undo.className, rest.length], ['줄바꿈 켜기', '되돌리기', 'msg-action-btn is-apart is-danger', 0], '커밋은 목록에 되풀이하지 않는다');
   await undo.click();
   assert.deepEqual(calls, [['act', 'undo']]);
   ui.render(modelOf([row('src/a.js', { added: 0, removed: 4 })]));
@@ -163,12 +163,13 @@ test('제목 아래 한 줄은 할 말이 있을 때만 있고, 커밋함은 커
   assert.deepEqual(['changes-line', 'changes-state'].map(id => $(id).hidden), [true, true]);
   ui.render(modelOf([row('src/a.js')], { line: '3개 중 2개 커밋 가능 · 1개 확인 필요' }));
   assert.deepEqual([$('changes-line').textContent, $('changes-line').hidden], ['3개 중 2개 커밋 가능 · 1개 확인 필요', false]);
-  const undo = [{ id: 'undo', label: '되돌리기' }];
+  const undo = [{ id: 'undo', label: '파일 내용 되돌리기', danger: true }];
   ui.render(modelOf([row('src/a.js')], { state: '커밋함 a1b2c3d', done: true, actions: undo }));
   const bar = $('changes-actions').parentElement.children;
   assert.equal(bar[bar.indexOf($('changes-actions')) + 1], $('changes-state'), '되돌리기가 그 자리로 밀려오지 않는다');
   assert.equal($('changes-state').children[0].tagName, 'SVG', '색이 아니라 표시로 끝났다고 말한다');
   assert.match(css, /\.changes-state \{[^}]*min-width: 116px;[^}]*color: var\(--ink\);/);
+  assert.match(css, /\.changes-actions > \.primary \{[^}]*min-width: 116px;/, '일부만 커밋해 버튼의 말이 짧아져도 자리는 그대로다');
   ui.render(modelOf([row('src/a.js')], { state: '커밋할 변경 없음', actions: undo }));
   assert.deepEqual([$('changes-state').children.length, $('changes-state').textContent], [1, '커밋할 변경 없음'], '커밋한 것을 모르면 끝났다는 표시를 하지 않는다');
 });
