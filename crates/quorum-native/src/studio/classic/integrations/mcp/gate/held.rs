@@ -173,6 +173,7 @@ fn lifted(s: &Studio, room: &Value, step: &Value, row: &Value, access: (bool, bo
                 Refusal::User,
                 Refusal::TestsOff,
                 Refusal::ChecksOnly,
+                Refusal::PrivateCopy,
                 Refusal::Unavailable,
             ]) =>
         {

@@ -115,6 +115,29 @@ pub(crate) fn single_command(command: &str) -> Option<Vec<String>> {
         .filter(|words| !words.is_empty())
 }
 
+/// Whether a text runs several commands, one after or into the other. Only a
+/// sign that certainly does so counts, unlike the one in `2>&1`.
+pub(crate) fn joins_commands(text: &str) -> bool {
+    let mut chars = text.trim().chars();
+    let mut last = ' ';
+    while let Some(c) = chars.next() {
+        let next = chars.clone().next();
+        let redirects = c == '&' && (matches!(last, '<' | '>') || next == Some('>'));
+        let read = match c {
+            '\'' => single_quoted(&mut chars, &mut String::new()),
+            '"' => double_quoted(&mut chars, &mut String::new()),
+            '\\' => chars.next().map(drop),
+            ';' | '&' | '|' | '\n' if next.is_some() && !redirects => return true,
+            _ => Some(()),
+        };
+        if read.is_none() {
+            return false;
+        }
+        last = c;
+    }
+    false
+}
+
 /// Whether an argument may name a place outside `root`. The options of each
 /// program are unknown, so every part that could be a path counts.
 pub(crate) fn leaves_folder(words: &[String], root: &Path) -> bool {
@@ -140,7 +163,7 @@ fn word_leaves(word: &str, root: &Path) -> bool {
 
 // A link inside the folder can point anywhere. A name that does not exist
 // yet is judged by its nearest existing parent.
-pub(crate) fn stays_inside(path: &Path, root: &Path) -> bool {
+fn stays_inside(path: &Path, root: &Path) -> bool {
     path.ancestors()
         .find(|p| p.symlink_metadata().is_ok())
         .and_then(|p| p.canonicalize().ok())
@@ -160,6 +183,24 @@ pub(crate) fn only_names_secrets(command: &str, denied: impl Fn(&str) -> bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_commands_are_told_from_one_with_a_redirect() {
+        for text in ["a && b", "a; b", "a | b", "a\nb", "a & b", "echo 'x' ; b"] {
+            assert!(joins_commands(text), "{text}");
+        }
+        for text in [
+            "npm test > log.txt 2>&1",
+            "npm test &> log.txt",
+            "echo 'a && b' \"c; d\" e\\;f",
+            "npm start &",
+            "npm test;\n",
+            "ls ~/Library",
+            "echo \"$HOME\"",
+        ] {
+            assert!(!joins_commands(text), "{text}");
+        }
+    }
 
     #[test]
     fn only_a_plain_login_shell_wrapper_is_removed() {

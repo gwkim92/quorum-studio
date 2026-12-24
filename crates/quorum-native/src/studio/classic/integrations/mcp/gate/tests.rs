@@ -285,6 +285,79 @@ async fn a_command_that_only_names_a_secret_is_shown_even_with_full_access() {
 }
 
 #[tokio::test]
+async fn no_card_opens_a_place_that_the_turn_hides() {
+    let (dir, mut gate) = asking();
+    let records = dir.path().canonicalize().unwrap().join("records");
+    let link = gate.cwd.join("link");
+    std::fs::create_dir(&records).unwrap();
+    std::os::unix::fs::symlink(&records, &link).unwrap();
+    gate.close(vec![records.clone()]);
+    let raw = json!({"command":"npm run build","cwd":gate.cwd});
+    let secret = gate.cwd.join(".ENV");
+    for path in [&records, &records.join("new.json"), &link, &secret] {
+        for access in ["read", "write"] {
+            let extra = Extra::parse(&json!({"fileSystem":{access:[path]}})).unwrap();
+            let run = gate.command(&raw, "npm run build", extra);
+            let refused = timeout(Duration::from_secs(2), run).await;
+            let refused = refused.expect("a card was opened");
+            assert_eq!(refused, Ok(Some(Refusal::Hidden)), "{path:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_private_copy_tells_what_a_card_needs_there() {
+    let (_dir, gate) = asking();
+    let copy = gate
+        .shared
+        .lock()
+        .unwrap()
+        .file
+        .with_file_name("worktrees/1");
+    std::fs::create_dir_all(&copy).unwrap();
+    gate.test_change(|room| {
+        room["nativeRun"]["isolated"] = json!(true);
+        room["nativeRun"]["worktree"] = json!({"path":copy});
+    });
+    let open = || Gate::open(&gate.shared, "room", 0, &copy, true).unwrap();
+    let raw = json!({"command":INSTALL});
+    let copied = open().unwrap();
+    let refused = copied.command(&raw, INSTALL, Extra::default()).await;
+    assert_eq!(refused, Ok(Some(Refusal::PrivateCopy)));
+    // The text names this permission. With it the same command gets a card.
+    assert!(
+        Refusal::PrivateCopy
+            .cause()
+            .contains(permission("testShell").unwrap())
+    );
+    gate.test_permit(false, true);
+    gate.test_change(|room| {
+        room["nativeRun"]["nativeAccess"] =
+            json!({"workspace":room["workspace"],"fullAccess":false,"allowTestShell":true,"isolated":true});
+    });
+    let copied = open().unwrap();
+    let (refused, _) = tokio::join!(copied.command(&raw, INSTALL, Extra::default()), async {
+        let card = gate.test_card().await;
+        gate.test_answer(&card, true, false).unwrap();
+    });
+    assert_eq!(refused, Ok(None));
+}
+
+#[tokio::test]
+async fn a_refused_access_is_recorded_with_its_command() {
+    let (_dir, gate) = asking();
+    let raw = json!({"command":INSTALL,"cwd":gate.cwd});
+    let extra = Extra::parse(&json!({"network":{"enabled":true}})).unwrap();
+    let (refused, card) = tokio::join!(gate.command(&raw, INSTALL, extra), async {
+        let card = gate.test_card().await;
+        gate.test_answer(&card, false, false).unwrap();
+        card
+    });
+    assert_eq!(refused, Ok(Some(Refusal::User)));
+    assert_eq!(gate.test_step()["refusals"][0]["request"], card["tool"]);
+}
+
+#[tokio::test]
 async fn an_unanswered_command_ends_the_turn_and_is_offered_again() {
     let (_dir, mut gate) = asking();
     let silence = Arc::new(TurnWatch::new("room", "codex", "work", "t"));
@@ -831,7 +904,7 @@ async fn access_outside_the_folder_is_asked_every_time_and_a_hidden_file_never()
     let secret = files("read", gate.cwd.join(".env"));
     assert_eq!(
         gate.command(&raw, INSTALL, secret).await,
-        Ok(Some(Refusal::Forbidden))
+        Ok(Some(Refusal::Hidden))
     );
     let (allowed, card) = answered(&gate, files("write", "/opt/cache".into()), true, false).await;
     assert!(allowed);

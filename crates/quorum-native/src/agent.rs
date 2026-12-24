@@ -629,7 +629,9 @@ impl Link {
         if let Some(gate) = &self.options.gate {
             gate.trace("failed", "도구 요청 거절", why.cause());
             let other = params.get("serverName").unwrap_or(&params["reason"]);
-            gate.refused(kind, &requested(params, other), why);
+            let command = requested(params, other);
+            let extra = Extra::parse(&params["additionalPermissions"]).unwrap_or_default();
+            gate.refused(kind, &extra.above(&command), why);
         }
         Ok(())
     }

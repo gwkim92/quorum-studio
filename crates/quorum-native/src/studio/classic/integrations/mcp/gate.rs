@@ -108,7 +108,7 @@ impl<'a> Ask<'a> {
         match (self.kind, self.tool) {
             (Kind::Tool, tool) => format!("{} / {tool}", self.server),
             (Kind::Capability, key) => permission(key).or(self.why).unwrap_or_default().into(),
-            (_, command) => command.into(),
+            (_, command) => self.extra.above(command),
         }
     }
     /// The same request as a line for the activity record. Of the commands
@@ -146,6 +146,8 @@ pub(crate) struct Gate {
     shell: bool,
     turn: Option<Arc<Turn>>,
     limit: Duration,
+    /// Places that this turn hides. No card can open them.
+    closed: Vec<PathBuf>,
 }
 
 struct Waiting(Shared, String);
@@ -275,6 +277,7 @@ impl Gate {
             shell,
             turn: s.tool_access.turn(id, &n["id"], index),
             limit: approval_limit(std::env::var("QUORUM_APPROVAL_TIMEOUT").ok().as_deref()),
+            closed: Vec::new(),
         }))
     }
 
@@ -293,6 +296,10 @@ impl Gate {
         s.tool_access.turns.push(Arc::downgrade(&turn));
         self.turn = Some(turn);
         Ok(())
+    }
+
+    pub(crate) fn close(&mut self, places: Vec<PathBuf>) {
+        self.closed = places;
     }
 
     fn current<'a>(&self, s: &'a Studio) -> Result<&'a Value> {
@@ -398,7 +405,7 @@ impl Gate {
 
     /// The folder a provider names for a command, when this step may use it.
     fn run_dir(&self, raw: &Value, command: &str) -> std::result::Result<RunDir, Refusal> {
-        let related = self.related_dirs().map_err(|_| Refusal::Unavailable)?;
+        let related = self.related_dirs().map_err(|_| self.unavailable())?;
         let plain = command.replace(['\'', '"', '\\'], "");
         if related.is_none()
             && (command::redirects_git(command)
@@ -559,11 +566,14 @@ impl Gate {
         };
         let dir = match self.run_dir(raw, &command) {
             Ok(dir) => dir,
-            Err(Refusal::Unavailable) => return blocked(Refusal::Unavailable),
+            Err(why @ (Refusal::PrivateCopy | Refusal::Unavailable)) => return blocked(why),
             Err(why) => return Ok(Some(why)),
         };
-        if command::is_forbidden(&command) || extra.opens_hidden() {
-            return Ok(Some(Refusal::Forbidden));
+        if command::is_forbidden(&command) {
+            return Ok(Some(command::why_forbidden(&command)));
+        }
+        if extra.opens_hidden(&self.closed, &self.cwd) {
+            return Ok(Some(Refusal::Hidden));
         }
         let ask = Ask {
             extra,
@@ -578,6 +588,20 @@ impl Gate {
             Err(_) => Ok(Some(Refusal::Unavailable)),
         }
     }
+
+    /// Why no command of this turn gets a card. In a private copy it takes the
+    /// permission for tests, and the user has to know that.
+    fn unavailable(&self) -> Refusal {
+        let copied = self.shared.lock().is_ok_and(|s| {
+            room(&s, &self.room).is_ok_and(|room| room["nativeRun"]["isolated"] == true)
+        });
+        if copied && !self.shell {
+            Refusal::PrivateCopy
+        } else {
+            Refusal::Unavailable
+        }
+    }
+
     // This is host-formatted review text, never an executable command.
     // It always needs a new one-time decision and cannot share shell grants.
     pub(crate) async fn github_approval(&self, summary: &str) -> Result<bool> {
@@ -647,8 +671,9 @@ impl Gate {
     fn enter(&self, ask: &Ask<'_>) -> Result<Entry> {
         let once = match ask.kind {
             Kind::Tool => None,
-            Kind::Shell | Kind::Daemon => Once::reason(ask.tool, &ask.dir, &self.cwd)
-                .or_else(|| ask.extra.leaves(&self.cwd).then_some(Once::Outside)),
+            Kind::Shell | Kind::Daemon => {
+                Once::reason(ask.tool, &ask.dir, &self.cwd).or_else(|| ask.extra.once(&self.cwd))
+            }
             Kind::Capability => (ask.tool == "userAction").then_some(Once::Local),
             Kind::GitHub => Some(Once::Local),
         };

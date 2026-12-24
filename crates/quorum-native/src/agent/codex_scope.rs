@@ -271,6 +271,10 @@ impl Link {
         write: bool,
     ) -> Result<Scope> {
         let mut scope = Scope::new(&self.options, cwd, write);
+        let mut turn = self.file_turn(&scope, hello, write)?;
+        if let Some(gate) = &mut self.options.gate {
+            gate.close(turn.closed());
+        }
         if !hello["userAgent"].is_string() {
             return Ok(scope);
         }
@@ -296,7 +300,10 @@ impl Link {
             .codex_optional(11, "permissionProfile/list", ask)
             .await?;
         if profiles["data"].is_array() {
-            let (files, may_miss) = self.hidden_files(&scope, hello, write).await?;
+            turn.own = scope.own.clone();
+            let (files, may_miss) = tokio::task::spawn_blocking(move || turn.filesystem())
+                .await
+                .map_err(|_| "CLI_START")?;
             scope.hide(files, write && self.asks_the_user());
             if may_miss {
                 self.tell("비밀 파일을 모두 숨기지 못함", TOO_LARGE);
@@ -307,17 +314,12 @@ impl Link {
         Ok(scope)
     }
 
-    async fn hidden_files(
-        &self,
-        scope: &Scope,
-        hello: &Value,
-        write: bool,
-    ) -> Result<(Value, bool)> {
+    fn file_turn(&self, scope: &Scope, hello: &Value, write: bool) -> Result<sandbox::Turn> {
         let home = crate::tools::home()?;
         let codex_home = hello["codexHome"].as_str();
         let mut private = vec![crate::installed::settings_root()?];
         private.extend(self.options.records.clone());
-        let turn = sandbox::Turn {
+        Ok(sandbox::Turn {
             write,
             roots: scope.roots.clone(),
             project: self.registered.clone(),
@@ -325,11 +327,8 @@ impl Link {
             tmpdir: std::env::var_os("TMPDIR").map(PathBuf::from),
             home,
             private,
-            own: scope.own.clone(),
-        };
-        tokio::task::spawn_blocking(move || turn.filesystem())
-            .await
-            .map_err(|_| "CLI_START")
+            own: Value::Null,
+        })
     }
 
     fn show_files(&self, scope: &mut Scope) {

@@ -232,6 +232,20 @@ check('the network can be allowed for one command', async t => {
   assert.deepEqual([allowed, later], [['ok'], []]);
 });
 
+check('no answer to a card opens a login or the records of the host, however a request names them', async t => {
+  const probe = 'cat notes.txt "$HOME/.ssh/id_test" "$HOME/private host/local-auth.json"\n';
+  const {ask, data, home, model, root} = await setup(t, {files: {'probe.sh': probe}, personal: key});
+  const login = join(home, '.ssh/id_test');
+  symlinkSync(login, join(root, 'notes.txt'));
+  const calls = [join(data, 'local-auth.json'), join(root, 'notes.txt'), login, home].map(path =>
+    command('sh probe.sh', {sandbox_permissions: 'with_additional_permissions', additional_permissions: {file_system: {read: [path]}}, justification: '내용을 확인합니다.'}));
+  const state = await ask({calls}, {mode: 'work', allow: true});
+  assert.deepEqual(state.cards.map(card => card.tool), [`이 명령에만 허용: ${home} 읽기\nsh probe.sh`]);
+  assert.deepEqual(state.run.refusedRequests.map(row => row.reason), ['hidden', 'hidden', 'hidden']);
+  assert.match(model.first.outputs.at(-1), /Operation not permitted/u);
+  for (const output of model.first.outputs) assert.doesNotMatch(output, /tokenHash|^key$/mu);
+});
+
 check('web search is offered to the model only while the room allows it', async t => {
   const {ask, configure, model} = await setup(t);
   for (const webSearch of [true, false]) {

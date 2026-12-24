@@ -15,6 +15,9 @@ pub(crate) enum Refusal {
     Unanswered,
     Outside,
     Forbidden,
+    Hidden,
+    TooLong,
+    Invisible,
     TestsOff,
     ChecksOnly,
     Network,
@@ -25,6 +28,7 @@ pub(crate) enum Refusal {
     Question,
     Connector,
     Unreadable,
+    PrivateCopy,
     Unavailable,
 }
 
@@ -35,6 +39,18 @@ impl Refusal {
             Self::Unanswered => ("unanswered", "제한 시간 안에 답을 받지 못했습니다."),
             Self::Outside => ("outside", "작업 폴더 밖에서 실행하는 명령입니다."),
             Self::Forbidden => ("forbidden", "보안을 위해 막아 둔 명령입니다."),
+            Self::Hidden => (
+                "hidden",
+                "비밀 파일, 로그인 정보, Quorum의 기록이 있는 위치는 열어 주지 않습니다.",
+            ),
+            Self::TooLong => (
+                "too_long",
+                "명령이 너무 길어 확인할 수 없습니다. 짧은 명령으로 나누어 요청하세요.",
+            ),
+            Self::Invisible => (
+                "invisible",
+                "명령에 보이지 않는 문자가 있어 확인할 수 없습니다. 그 문자를 빼고 요청하세요.",
+            ),
             Self::TestsOff => ("tests_off", "테스트·빌드 실행 권한이 꺼져 있습니다."),
             Self::ChecksOnly => (
                 "checks_only",
@@ -54,6 +70,10 @@ impl Refusal {
             ),
             Self::Connector => ("connector", "이번 실행에 연결하지 않은 도구입니다."),
             Self::Unreadable => ("unreadable", "요청한 명령을 확인할 수 없습니다."),
+            Self::PrivateCopy => (
+                "private_copy",
+                "프로젝트의 사본에서 작업하고 있어 명령을 하나씩 허용할 수 없습니다. 테스트·빌드 실행을 허용하거나, 다른 세션의 작업이 끝난 뒤 다시 요청하세요.",
+            ),
             Self::Unavailable => ("unavailable", "이 실행에서는 승인을 받을 수 없습니다."),
         }
     }
@@ -176,6 +196,17 @@ mod tests {
         }
         assert!(!step.to_string().contains("9f86d081884c7d65"));
         assert_eq!(step["refusals"][0]["request"], Value::Null);
+    }
+
+    #[test]
+    fn a_request_is_stored_with_what_nobody_could_see_in_it() {
+        let mut step = step();
+        let command = "echo \u{202e}txt.exe\u{200b}";
+        record(&mut step, &json!("run"), "shell", command, Refusal::User);
+        assert_eq!(
+            step["refusals"][0]["request"],
+            "echo \\u{202e}txt.exe\\u{200b}"
+        );
     }
 
     #[test]

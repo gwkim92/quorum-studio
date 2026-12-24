@@ -710,6 +710,34 @@ test('Codex commands cannot open secret files or host records, and a room can sw
   assert.deepEqual([...new Set(threads.map(thread=>thread.config.web_search))],[undefined,'disabled']);
 });
 
+test('no card opens the records of the host, a login or a secret file for one command', async t => {
+  const f=fixture(t);
+  const {root}=f.projects[0];
+  mkdirSync(join(f.home,'.ssh'));
+  writeFileSync(join(f.home,'.ssh/id_test'),'key');
+  symlinkSync(join(f.home,'.ssh/id_test'),join(root,'notes.txt'));
+  fakeCodex(f.home,async({ask})=>{
+    const home=process.env.HOME, project=process.cwd();
+    for(const place of [home+'/private host',home+'/private host/local-auth.json',home+'/.ssh/id_test',project+'/notes.txt',project+'/.ENV'])
+      for(const access of ['read','write'])
+        assert.deepEqual(await ask('npm run build',{additionalPermissions:{fileSystem:{[access]:[place]}}}),{decision:'decline'},place);
+    assert.deepEqual(await ask('npm run build',{additionalPermissions:{fileSystem:{write:[project+'/.git']}}}),{decision:'accept'});
+    return {message:'완료'};
+  });
+  const {classic:api}=await f.start();
+  const path='rooms/'+(await newRoom(api,root)).id;
+  const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+  const cards=[];
+  const state=await follow(api,path,runId,async card=>{
+    cards.push([card.tool,card.rememberable]);
+    await post(api,path+'/mcp-permission',{id:card.id,allow:true});
+  });
+  assert.equal(state.run.status,'done',state.run.error);
+  assert.deepEqual(cards,[[`이 명령에만 허용: ${root}/.git 쓰기\nnpm run build`,false]]);
+  assert.deepEqual([...new Set(state.run.refusedRequests.map(row=>row.reason))],['hidden']);
+  assert.ok(state.run.refusedRequests.some(row=>row.request.includes(`notes.txt(실제 위치: ${f.home}/.ssh/id_test) 읽기`)));
+});
+
 test('the run environment does not say that files are hidden while Codex refuses to hide them', async t => {
   const f=fixture(t);
   fakeCodex(f.home,async()=>({message:'완료'}),passed,[]);

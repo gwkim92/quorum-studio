@@ -1,11 +1,18 @@
 //! What a command would touch, as far as its text tells. Only a command that
 //! is plainly one program inside the working folder can be remembered.
+use super::Refusal;
+use crate::agent::is_hidden;
 use crate::studio::classic::integrations::spelled_out;
 use crate::terminal::{
-    denied_agent_command, leaves_folder, only_names_secrets, single_command, stays_inside,
+    denied_agent_command, joins_commands, leaves_folder, only_names_secrets, single_command,
 };
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
+
+/// The rules read no longer command, in the units of the screen's language.
+const LONGEST: usize = 2_000;
+/// Git and the agents start programs that files in these folders name.
+const SETTINGS: [&str; 4] = [".git", ".agents", ".claude", ".codex"];
 
 fn has_word(command: &str, predicate: fn(&str) -> bool) -> bool {
     command
@@ -80,12 +87,65 @@ pub(super) fn names_secret(command: &str) -> bool {
     only_names_secrets(command, denied_agent_command)
 }
 
+/// The rules also stop a command that nobody can check. It can be harmless, so
+/// the agent and the user have to know the difference.
+pub(super) fn why_forbidden(command: &str) -> Refusal {
+    if command.encode_utf16().count() > LONGEST {
+        Refusal::TooLong
+    } else if is_forbidden(&spelled_out(command)) {
+        Refusal::Forbidden
+    } else {
+        Refusal::Invisible
+    }
+}
+
+/// A path as Codex names it, and the place to which it leads.
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    path: String,
+    target: PathBuf,
+}
+
+impl Place {
+    /// None if it leads nowhere, as a link to a missing file does.
+    fn new(path: &str) -> Option<Self> {
+        let whole = Path::new(path);
+        let known = whole
+            .ancestors()
+            .find(|folder| folder.symlink_metadata().is_ok())?;
+        let mut target = known.canonicalize().ok()?;
+        target.extend(whole.strip_prefix(known).ok()?);
+        Some(Self {
+            path: path.to_owned(),
+            target,
+        })
+    }
+
+    fn ends(&self) -> [&Path; 2] {
+        [Path::new(&self.path), &self.target]
+    }
+
+    /// A card also names the other end of a link.
+    fn shown(&self) -> String {
+        let path = spelled_out(&self.path);
+        let [named, target] = self.ends();
+        // macOS keeps `/tmp` and `/var` in `/private`.
+        if target == named || target.strip_prefix("/private") == named.strip_prefix("/") {
+            return path;
+        }
+        format!(
+            "{path}(실제 위치: {})",
+            spelled_out(&target.to_string_lossy())
+        )
+    }
+}
+
 /// What Codex asks for on top of the sandbox, for one command only.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Extra {
     network: bool,
-    read: Vec<String>,
-    write: Vec<String>,
+    read: Vec<Place>,
+    write: Vec<Place>,
 }
 
 impl Extra {
@@ -146,8 +206,8 @@ impl Extra {
             "write" => &mut self.write,
             _ => return None,
         };
-        if !list.iter().any(|known| known == path) {
-            list.push(path.to_owned());
+        if !list.iter().any(|known| known.path == path) {
+            list.push(Place::new(path)?);
         }
         Some(())
     }
@@ -156,31 +216,54 @@ impl Extra {
         *self == Self::default()
     }
 
-    fn paths(&self) -> Vec<String> {
-        self.read.iter().chain(&self.write).cloned().collect()
+    fn places(&self) -> impl Iterator<Item = &Place> {
+        self.read.iter().chain(&self.write)
     }
 
-    pub(super) fn leaves(&self, root: &Path) -> bool {
-        let Ok(root) = root.canonicalize() else {
-            return !self.paths().is_empty();
+    fn leaves(&self, root: &Path) -> bool {
+        let root = root.canonicalize().ok();
+        let inside = |place: &Place| {
+            root.as_ref()
+                .is_some_and(|root| place.target.starts_with(root))
         };
-        self.paths()
-            .iter()
-            .any(|path| !stays_inside(Path::new(path), &root))
+        !self.places().all(inside)
     }
 
-    pub(super) fn opens_hidden(&self) -> bool {
-        self.paths()
+    /// Whether this would open a place that the turn hides. The folder of the
+    /// turn itself is never one.
+    pub(super) fn opens_hidden(&self, closed: &[PathBuf], own: &Path) -> bool {
+        let mut ends = self.places().flat_map(Place::ends);
+        ends.any(|path| is_hidden(path, closed, own))
+    }
+
+    fn changes_settings(&self) -> bool {
+        let mut parts = self
+            .write
             .iter()
-            .any(|path| crate::agent::is_hidden(Path::new(path)))
+            .flat_map(Place::ends)
+            .flat_map(Path::components);
+        parts.any(|part| {
+            let name = part.as_os_str();
+            SETTINGS
+                .iter()
+                .any(|known| name.eq_ignore_ascii_case(known))
+        })
+    }
+
+    /// Why the answer about this access counts for one command only.
+    pub(super) fn once(&self, root: &Path) -> Option<Once> {
+        if self.leaves(root) {
+            return Some(Once::Outside);
+        }
+        self.changes_settings().then_some(Once::Local)
     }
 
     /// The command below a line that names the access. A long command cannot
     /// push that line out of sight.
-    pub(super) fn above(&self, command: &str) -> String {
+    pub(crate) fn above(&self, command: &str) -> String {
         let network = self.network.then(|| "네트워크 사용".to_owned());
-        let read = self.read.iter().map(|path| spelled_out(path) + " 읽기");
-        let write = self.write.iter().map(|path| spelled_out(path) + " 쓰기");
+        let read = self.read.iter().map(|place| place.shown() + " 읽기");
+        let write = self.write.iter().map(|place| place.shown() + " 쓰기");
         let access: Vec<_> = network.into_iter().chain(read).chain(write).collect();
         if access.is_empty() {
             return command.to_owned();
@@ -193,8 +276,9 @@ impl Extra {
         if self.is_empty() {
             return Value::Null;
         }
+        let paths = |places: &[Place]| -> Value { places.iter().map(|p| p.path.clone()).collect() };
         json!({"network":{"enabled":self.network},
-            "fileSystem":{"read":self.read,"write":self.write}})
+            "fileSystem":{"read":paths(&self.read),"write":paths(&self.write)}})
     }
 }
 
@@ -227,7 +311,9 @@ impl RunDir {
 /// reason in its own words.
 #[derive(Debug, PartialEq)]
 pub(super) enum Once {
+    /// Several commands in one text.
     Joined,
+    /// One that has an effect elsewhere or that nobody can read for sure.
     Local,
     Outside,
     OtherFolder(PathBuf),
@@ -243,7 +329,11 @@ impl Once {
             RunDir::Root => {}
         }
         let Some(words) = single_command(command) else {
-            return Some(Self::Joined);
+            return Some(if joins_commands(command) {
+                Self::Joined
+            } else {
+                Self::Local
+            });
         };
         if leaves_folder(&words, root) {
             return Some(Self::Outside);
@@ -254,6 +344,7 @@ impl Once {
 
     pub(super) fn describe(&self, card: &mut Value) {
         let reason = match self {
+            // The screen says this when it gets no reason.
             Self::Joined => return,
             Self::Local => "local-command",
             Self::Outside => "outside",
@@ -271,6 +362,10 @@ impl Once {
 mod tests {
     use super::*;
 
+    fn asked(access: &str, path: &Path) -> Option<Extra> {
+        Extra::parse(&json!({"fileSystem":{access:[path]}}))
+    }
+
     #[test]
     fn only_one_plain_command_in_the_folder_can_be_remembered() {
         let dir = tempfile::tempdir().unwrap();
@@ -285,7 +380,8 @@ mod tests {
         }
         for (command, reason) in [
             ("npm test && git status", Once::Joined),
-            ("npm test > log.txt", Once::Joined),
+            ("npm test > log.txt", Once::Local),
+            ("ls ~/Library", Once::Local),
             ("cat ../other/file", Once::Outside),
             ("rm -rf /tmp/x", Once::Outside),
             ("curl localhost", Once::Local),
@@ -339,7 +435,7 @@ mod tests {
     #[test]
     fn a_card_spells_out_what_nobody_can_see_in_a_path() {
         let path = "/a/\u{202e}b\u{200b}";
-        let extra = Extra::parse(&json!({"fileSystem":{"write":[path]}})).unwrap();
+        let extra = asked("write", Path::new(path)).unwrap();
         assert_eq!(
             extra.above("ls"),
             "이 명령에만 허용: /a/\\u{202e}b\\u{200b} 쓰기\nls"
@@ -354,15 +450,85 @@ mod tests {
     fn a_folder_of_the_project_is_not_outside_whatever_its_name() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let leaves = |path: &Path| {
-            let raw = json!({"fileSystem":{"write":[path]}});
-            Extra::parse(&raw).unwrap().leaves(&root)
-        };
+        let leaves = |path: &Path| asked("write", path).unwrap().leaves(&root);
         assert!(!leaves(&root.join("새 폴더 (1)/.git")));
         assert!(leaves(dir.path().parent().unwrap()));
         std::os::unix::fs::symlink("/", root.join("link")).unwrap();
         assert!(leaves(&root.join("link/etc")));
         assert!(!Extra::default().leaves(&root));
+    }
+
+    #[test]
+    fn a_card_names_the_place_behind_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (one, other, link) = (root.join("one"), root.join("other"), root.join("link"));
+        std::fs::create_dir(&one).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&one, &link).unwrap();
+        let first = asked("read", &link.join("new")).unwrap();
+        assert_eq!(
+            first.above("ls"),
+            format!(
+                "이 명령에만 허용: {}/new(실제 위치: {}/new) 읽기\nls",
+                link.display(),
+                one.display()
+            )
+        );
+        let plain = asked("read", &one).unwrap().above("ls");
+        assert_eq!(
+            plain,
+            format!("이 명령에만 허용: {} 읽기\nls", one.display())
+        );
+        let short = asked("read", Path::new("/tmp")).unwrap().above("ls");
+        assert_eq!(short, "이 명령에만 허용: /tmp 읽기\nls");
+        // An answer about the first place says nothing about the second one.
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        assert_ne!(asked("read", &link.join("new")), Some(first));
+        std::fs::remove_dir(&other).unwrap();
+        assert_eq!(asked("read", &link), None);
+    }
+
+    #[test]
+    fn a_change_of_settings_that_start_programs_is_never_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(root.join(".claude"), root.join("notes")).unwrap();
+        let once = |access: &str, name: &str| asked(access, &root.join(name)).unwrap().once(&root);
+        for name in [
+            ".git",
+            ".GIT/hooks",
+            ".codex/config.toml",
+            ".agents",
+            "notes",
+        ] {
+            assert_eq!(once("write", name), Some(Once::Local), "{name}");
+            assert_eq!(once("read", name), None, "{name}");
+        }
+        assert_eq!(once("write", "dist"), None);
+        let outside = asked("write", Path::new("/dist/.git")).unwrap();
+        assert_eq!(outside.once(&root), Some(Once::Outside));
+    }
+
+    #[test]
+    fn a_command_that_nobody_can_check_is_told_from_a_forbidden_one() {
+        // The rules count two units for each of these signs.
+        let echo = |units: usize| format!("echo a{}", "\u{1f511}".repeat(units / 2 - 3));
+        let (short, long) = (echo(LONGEST), echo(LONGEST + 2));
+        assert_eq!(short.encode_utf16().count(), LONGEST);
+        assert!(!is_forbidden(&short));
+        for (command, why) in [
+            (long.as_str(), Refusal::TooLong),
+            ("npm run bui\u{202e}ld", Refusal::Invisible),
+            ("npm run build\u{200b}", Refusal::Invisible),
+            ("cat .env\u{200b}", Refusal::Forbidden),
+            ("git push origin main", Refusal::Forbidden),
+        ] {
+            assert!(is_forbidden(command), "{command:?}");
+            assert_eq!(why_forbidden(command), why, "{command:?}");
+        }
     }
 
     #[test]

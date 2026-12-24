@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -81,8 +82,10 @@ const PATTERN_CHARS: [char; 6] = ['*', '?', '[', ']', '{', '}'];
 const PATTERN_BYTES: usize = 900;
 
 /// A file that programs read secrets from. Shared examples are not secret.
+/// macOS opens the same file for `.ENV`.
 pub(crate) fn is_secret_file(name: &str) -> bool {
-    matches!(name, ".env" | ".envrc")
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), ".env" | ".envrc")
         || name.strip_prefix(".env.").is_some_and(|kind| {
             !kind.split('.').any(|part| {
                 matches!(
@@ -93,16 +96,33 @@ pub(crate) fn is_secret_file(name: &str) -> bool {
         })
 }
 
-/// A path that no request can open. A folder that holds one may be opened,
-/// because the rules still hide what lies in it.
-pub(crate) fn is_hidden(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| is_secret_file(&name.to_string_lossy()))
-        || crate::tools::home().is_ok_and(|home| {
-            CREDENTIALS
-                .iter()
-                .any(|name| path.starts_with(home.join(name)))
-        })
+/// Whether a path names a secret file or lies in one of the closed places. A
+/// private copy of the project, `own`, can lie in one and stays open.
+pub(crate) fn is_hidden(path: &Path, closed: &[PathBuf], own: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default();
+    let is_own = |place: &PathBuf| lies_in(own, place) && lies_in(path, own);
+    is_secret_file(&name.to_string_lossy())
+        || closed
+            .iter()
+            .any(|place| lies_in(path, place) && !is_own(place))
+}
+
+fn lies_in(path: &Path, place: &Path) -> bool {
+    path.ancestors().any(|folder| same(folder, place))
+}
+
+/// The system can know one place by several names, and macOS ignores the letter
+/// case. What does not exist yet is told by its name and its folder.
+fn same(one: &Path, other: &Path) -> bool {
+    match (one.metadata(), other.metadata()) {
+        (Ok(one), Ok(other)) => (one.dev(), one.ino()) == (other.dev(), other.ino()),
+        (Err(_), Err(_)) => {
+            let name = |path: &Path| Some(path.file_name()?.to_string_lossy().to_lowercase());
+            let folders = one.parent().zip(other.parent());
+            name(one) == name(other) && folders.is_some_and(|(one, other)| same(one, other))
+        }
+        _ => false,
+    }
 }
 
 /// The same names for the read and search tools of Claude, which run outside
@@ -129,6 +149,19 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    /// The logins of the user, also those of the Codex profile in use.
+    fn logins(&self) -> impl Iterator<Item = PathBuf> {
+        let usual = CREDENTIALS.iter().map(|name| self.home.join(name));
+        usual.chain(CODEX_LOGINS.iter().map(|name| self.codex_home.join(name)))
+    }
+
+    /// What no request can open for a command: a more exact path would win over
+    /// the rule that hides it. A folder that holds one of these places may be
+    /// opened, because the rules still hide what lies in it.
+    pub(super) fn closed(&self) -> Vec<PathBuf> {
+        self.logins().chain(self.private.iter().cloned()).collect()
+    }
+
     /// The `filesystem` table of a Codex permission profile. A more exact path
     /// wins over a wider one, and a denied pattern over both. The second value
     /// tells that a folder was too large to find every secret file in it.
@@ -146,12 +179,9 @@ impl Turn {
             deny(&mut rules, self.beside(folder));
         }
         self.keep_codex_home(&mut rules);
-        let logins = CREDENTIALS
-            .iter()
-            .filter(|name| !(found.yarn && **name == NPM_LOGIN))
-            .map(|name| self.home.join(name));
-        let own = CODEX_LOGINS.iter().map(|name| self.codex_home.join(name));
-        for path in logins.chain(own).filter(|path| path.exists()) {
+        let npm = self.home.join(NPM_LOGIN);
+        let logins = self.logins().filter(|path| !(found.yarn && *path == npm));
+        for path in logins.filter(|path| path.exists()) {
             deny(&mut rules, both_ends(path).map(literal));
         }
         (Value::Object(rules), found.cut_short && !everywhere)
@@ -835,13 +865,43 @@ mod tests {
     }
 
     #[test]
-    fn a_request_cannot_name_a_hidden_file() {
-        let home = crate::tools::home().unwrap();
-        for path in ["/x/.env".into(), home.join(".ssh/id"), home.join(".aws")] {
-            assert!(is_hidden(&path), "{path:?}");
+    fn a_request_cannot_name_a_closed_place_in_any_spelling() {
+        let copy = "data/projects/key/worktrees/1";
+        let home = Home::new(&[".ssh/id", "data/host.json", "profile/a", "code/app/a"]);
+        home.file(&format!("{copy}/a"));
+        let mut turn = home.turn(true, "code/app");
+        turn.codex_home = home.root.join("profile");
+        let closed = turn.closed();
+        let hidden = |path: &Path, own: &str| is_hidden(path, &closed, &home.root.join(own));
+        for name in [
+            ".ssh",
+            ".ssh/id",
+            ".ssh/new/id",
+            ".aws/credentials",
+            ".AWS/credentials",
+            "data/host.json",
+            "data/new",
+            "profile/auth.json",
+            "code/other/.env",
+            "code/app/.ENV",
+        ] {
+            assert!(hidden(&home.root.join(name), "code/app"), "{name}");
         }
-        for path in ["/x/.env.example".into(), home.join("code")] {
-            assert!(!is_hidden(&path), "{path:?}");
+        for name in ["", "code", "code/app/.env.example", "data2", "profile"] {
+            assert!(!hidden(&home.root.join(name), "code/app"), "{name}");
         }
+        if cfg!(target_os = "macos") {
+            let root = home.root.strip_prefix("/").unwrap();
+            let volume = Path::new("/System/Volumes/Data").join(root);
+            for path in [home.root.join(".SSH/id"), volume.join("data/host.json")] {
+                assert!(hidden(&path, "code/app"), "{path:?}");
+            }
+        }
+        // The records can lie in the project, and a copy of it in the records.
+        assert!(hidden(&home.root.join("data/host.json"), ""));
+        let at = |name: &str| home.root.join(copy).join(name);
+        assert!(!hidden(&at("a"), copy) && !hidden(&at("new"), copy));
+        assert!(hidden(&at(".env"), copy) && hidden(&at("../2/a"), "code/app"));
+        assert!(hidden(&home.root.join("data/projects/key/a"), copy));
     }
 }
