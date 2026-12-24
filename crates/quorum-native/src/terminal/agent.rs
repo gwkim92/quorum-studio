@@ -1,6 +1,7 @@
 //! The provider receives only a private per-step socket. Session identity,
 //! project, edit permission and lifetime come from the host.
 mod database;
+mod options;
 mod syntax;
 mod test_report;
 mod verification;
@@ -199,167 +200,30 @@ pub(crate) fn denied_agent_command(s: &str) -> bool {
     checked_command(s, 2000).is_err() || denied_body(s)
 }
 
-// A nontrivial shell program is approved exactly once as a whole. Merely
-// starting with a package name or script name never makes a chain safe.
-fn is_safe_test_script(name: &str) -> bool {
-    matches!(name, "test" | "build" | "lint" | "typecheck" | "check")
-        || name.strip_prefix("test:").is_some_and(|suffix| {
-            !suffix.is_empty()
-                && suffix
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b))
-        })
-}
-
-fn safe_test_token(token: &str) -> bool {
-    !token.is_empty()
-        && !token.bytes().any(|b| {
-            b.is_ascii_control()
-                || matches!(
-                    b,
-                    b'&' | b'|'
-                        | b';'
-                        | b'$'
-                        | b'`'
-                        | b'>'
-                        | b'<'
-                        | b'('
-                        | b')'
-                        | b'{'
-                        | b'}'
-                        | b'\\'
-                        | b'"'
-                        | b'\''
-                        | b'*'
-                        | b'?'
-                        | b'~'
-                )
-        })
-        && !token.starts_with('/')
-        && !token
-            .split('/')
-            .any(|seg| seg == ".." || seg.contains("\\.."))
-}
-
-fn safe_test_args(args: &[&str], allow_package_flag: bool) -> bool {
-    let mut expect_value = false;
-    for &arg in args {
-        if !safe_test_token(arg) {
-            return false;
-        }
-        if expect_value {
-            if arg.starts_with('-') {
-                return false;
-            }
-            expect_value = false;
-            continue;
-        }
-        if arg == "--" {
-            continue;
-        }
-        if arg
-            .split_once('=')
-            .is_some_and(|(_, val)| !safe_test_token(val))
-        {
-            return false;
-        }
-        let flag = arg.split_once('=').map_or(arg, |(k, _)| k);
-        let lower = flag.to_ascii_lowercase();
-        let blocked = matches!(
-            lower.as_str(),
-            "-e" | "-c"
-                | "-i"
-                | "-r"
-                | "-o"
-                | "-w"
-                | "--eval"
-                | "--print"
-                | "--exec"
-                | "--interactive"
-                | "--command"
-                | "--require"
-                | "--import"
-                | "--loader"
-                | "--experimental-loader"
-                | "--preload"
-                | "--plugin"
-                | "--script-shell"
-                | "--shell"
-                | "--pdbcls"
-                | "--inspect"
-                | "--inspect-brk"
-                | "--config"
-                | "--config-path"
-                | "--env"
-                | "--env-file"
-                | "--userconfig"
-                | "--globalconfig"
-                | "--prefix"
-                | "--cache"
-                | "--cwd"
-                | "--manifest-path"
-                | "--target-dir"
-                | "--git-dir"
-                | "--work-tree"
-                | "--exec-path"
-                | "--output"
-                | "--out-dir"
-                | "--out"
-                | "--fix"
-                | "--write"
-                | "--unsafe-perm"
-                | "--ext-diff"
-        );
-        if blocked || (!allow_package_flag && lower == "-p") {
-            return false;
-        }
-        if matches!(flag, "-p" | "--package" | "-k" | "-m" | "--filter") && !arg.contains('=') {
-            expect_value = true;
-        }
-    }
-    !expect_value
-}
-
-fn automatic(command: &str, daemon: bool) -> bool {
-    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
-    if daemon {
-        return matches!(
-            parts.as_slice(),
-            [
-                "npm" | "pnpm" | "yarn" | "bun",
-                "run",
-                "dev" | "preview" | "start"
-            ] | ["pnpm" | "yarn" | "bun", "dev" | "preview" | "start"]
-        );
-    }
-    match parts.as_slice() {
-        ["npm" | "pnpm" | "yarn" | "bun", "run", script, rest @ ..] => {
-            is_safe_test_script(script) && safe_test_args(rest, false)
-        }
+/// Development servers that start without a question.
+fn known_server(command: &str) -> bool {
+    let words = single_command(command).unwrap_or_default();
+    matches!(
+        words
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
         [
             "npm" | "pnpm" | "yarn" | "bun",
-            "test" | "build" | "check" | "lint" | "typecheck",
-            rest @ ..,
-        ] => safe_test_args(rest, false),
-        ["cargo", "test" | "build" | "clippy" | "check", rest @ ..] => safe_test_args(rest, true),
-        ["node", "--test" | "--check", rest @ ..] => safe_test_args(rest, false),
-        ["npx", "vitest" | "jest" | "tsc" | "eslint", rest @ ..] => safe_test_args(rest, false),
-        ["npx", "prettier", "--check", rest @ ..] => safe_test_args(rest, false),
-        ["vitest" | "jest" | "pytest", rest @ ..] => safe_test_args(rest, false),
-        ["python" | "python3", "-m", "pytest" | "unittest", rest @ ..] => {
-            safe_test_args(rest, false)
-        }
-        ["go", "test" | "vet", rest @ ..] => safe_test_args(rest, false),
-        ["swift", "test" | "build", rest @ ..] => safe_test_args(rest, false),
-        ["git", "diff", "--check", rest @ ..] => rest
-            .iter()
-            .all(|a| !a.starts_with('-') && safe_test_token(a)),
-        _ => false,
-    }
+            "run",
+            "dev" | "preview" | "start"
+        ] | ["pnpm" | "yarn" | "bun", "dev" | "preview" | "start"]
+    )
 }
 
-pub(crate) fn is_automatic_check(command: &str) -> bool {
-    automatic(command, false)
+/// A known check that only names files of the project. A file of the project
+/// can be a link, so its target counts. A shell takes every line for a command
+/// of its own, so the words of several lines are never one check.
+pub(crate) fn is_automatic_check(command: &str, project: &Path) -> bool {
+    single_command(command).is_some()
+        && options::known_check(command)
+        && options::stays_in(project, command)
 }
 
 fn safe_head_ref(s: &str) -> bool {
@@ -371,7 +235,7 @@ fn safe_head_ref(s: &str) -> bool {
 }
 
 fn safe_verify_git(parts: &[&str]) -> bool {
-    let safe_path = |s: &str| !s.starts_with('-') && !s.contains(':') && safe_test_token(s);
+    let safe_path = |s: &str| !s.starts_with('-') && !s.contains(':') && options::plain(s);
     let safe_rev = |arg: &str| {
         safe_head_ref(arg)
             || arg.split_once("..").is_some_and(|(a, b)| {
@@ -566,11 +430,16 @@ fn safe_verify_git(parts: &[&str]) -> bool {
     }
 }
 
-pub(crate) fn is_read_only_verify_command(command: &str) -> bool {
+pub(crate) fn is_read_only_verify_command(command: &str, project: &Path) -> bool {
+    only_verifies(command) && options::stays_in(project, command)
+}
+
+/// Tells by its text alone that a command is a known check or looks at Git.
+fn only_verifies(command: &str) -> bool {
     if checked(command, 300).is_err() || denied_command(command) {
         return false;
     }
-    if workflow::verification_command(command) || is_automatic_check(command) {
+    if workflow::verification_command(command) || options::known_check(command) {
         return true;
     }
     let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
@@ -583,7 +452,7 @@ pub(crate) fn review_check(command: &str) -> bool {
     checked(command, 300).is_ok()
         && !denied_command(command)
         && !command.starts_with("git ")
-        && (is_read_only_verify_command(command)
+        && (only_verifies(command)
             || verification::static_check_name(command).is_ok()
             || review_checksum(command).is_some()
             || syntax::requested(command))
@@ -594,7 +463,7 @@ pub(crate) fn review_checksum(command: &str) -> Option<&str> {
 }
 
 pub(crate) fn review_test(command: &str) -> bool {
-    is_read_only_verify_command(command)
+    only_verifies(command)
         && test_args(&command.split_ascii_whitespace().collect::<Vec<_>>()).is_some()
 }
 
@@ -1146,7 +1015,9 @@ impl Terminal {
                 gate.trace("executing", "검증 명령", command);
                 recheck()?;
                 return workflow::timed_check(project, command, lifetime, seconds).await;
-            } else if scope != CommandScope::ChecksOnly && is_read_only_verify_command(command) {
+            } else if scope != CommandScope::ChecksOnly
+                && is_read_only_verify_command(command, &target)
+            {
                 Check::Command(
                     command
                         .split_ascii_whitespace()
@@ -1325,10 +1196,10 @@ impl Terminal {
         } else {
             "명령 실행"
         };
-        if !matches!(scope, CommandScope::Full | CommandScope::HostRetry)
-            && !automatic(command, daemon)
-            && !gate.ask(title, command, true).await?
-        {
+        let allowed = matches!(scope, CommandScope::Full | CommandScope::HostRetry)
+            || daemon && known_server(command)
+            || !daemon && is_automatic_check(command, project);
+        if !allowed && !gate.ask(title, command, true).await? {
             return Err("PERMISSION_REQUIRED");
         }
         if grant()?.0 != scope || lifetime.has_changed().is_err() || *lifetime.borrow() {
@@ -1590,15 +1461,34 @@ mod tests {
     }
 
     #[test]
+    fn a_check_is_one_command_of_one_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let check = |command| is_automatic_check(command, tmp.path());
+        assert!(check("npm test") && known_server("npm run dev"));
+        for command in [
+            "npm test\nnode other.js",
+            "npm test\n\nother.js",
+            "npm test --\nother.sh",
+            "npm\ntest",
+            "npm test\tother.js",
+        ] {
+            assert!(!check(command), "{command:?}");
+        }
+        for command in ["npm run\ndev", "npm run dev\nnode other.js"] {
+            assert!(!known_server(command), "{command:?}");
+        }
+    }
+
+    #[test]
     fn command_scope_and_probe_boundaries() {
-        assert!(automatic("cargo test", false));
-        assert!(automatic("cargo test -p quorum-native", false));
-        assert!(automatic("node --test tests/foo.test.mjs", false));
-        assert!(automatic("npx tsc --noEmit", false));
-        assert!(automatic("npx vitest run tests/app.spec.ts", false));
-        assert!(automatic("npm test -- --test-name-pattern foo", false));
-        assert!(automatic("git diff --check", false));
-        assert!(automatic("git diff --check src/main.rs", false));
+        assert!(options::known_check("cargo test"));
+        assert!(options::known_check("cargo test -p quorum-native"));
+        assert!(options::known_check("node --test tests/foo.test.mjs"));
+        assert!(options::known_check("npx tsc --noEmit"));
+        assert!(options::known_check("npx vitest run tests/app.spec.ts"));
+        assert!(options::known_check("npm test -- --test-name-pattern foo"));
+        assert!(options::known_check("git diff --check"));
+        assert!(options::known_check("git diff --check src/main.rs"));
         for blocked in [
             "node -e 'process.exit(0)'",
             "node --test --require ./evil.js",
@@ -1612,7 +1502,7 @@ mod tests {
             "cargo test -C /tmp",
             "git diff --check --ext-diff",
         ] {
-            assert!(!automatic(blocked, false), "{blocked}");
+            assert!(!options::known_check(blocked), "{blocked}");
         }
         assert!(!denied_command("cargo test -p quorum-native"));
         assert!(!denied_command("npm run task-check"));
@@ -1623,9 +1513,9 @@ mod tests {
         assert!(denied_command("git  push origin HEAD"));
         assert!(denied_agent_command("echo \0test"));
         assert!(denied_command("echo \u{202e}test"));
-        assert!(automatic("npm run preview", true));
-        assert!(!automatic("cargo test; echo bad", false));
-        assert!(!automatic("npm run dev -- --host 0.0.0.0", true));
+        assert!(known_server("npm run preview"));
+        assert!(!options::known_check("cargo test; echo bad"));
+        assert!(!known_server("npm run dev -- --host 0.0.0.0"));
         for s in [
             "cat .env",
             "git push origin HEAD",
@@ -1669,7 +1559,7 @@ mod tests {
             "node --test tests/foo.test.mjs",
             "cargo test -p quorum-native",
         ] {
-            assert!(is_read_only_verify_command(allowed), "{allowed}");
+            assert!(only_verifies(allowed), "{allowed}");
         }
         for rejected in [
             "git push origin HEAD",
@@ -1690,7 +1580,7 @@ mod tests {
             "cat .env",
             "node -e 'process.exit(0)'",
         ] {
-            assert!(!is_read_only_verify_command(rejected), "{rejected}");
+            assert!(!only_verifies(rejected), "{rejected}");
         }
 
         let tmp = tempfile::tempdir().unwrap();

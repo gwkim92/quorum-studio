@@ -137,12 +137,19 @@ pub(crate) fn earlier_requests(
     answered.chain([refused]).collect()
 }
 
-/// Whether the turn may do this without a card.
-fn opened(s: &Studio, room: &Value, step: &Value, ask: &Ask<'_>, access: (bool, bool)) -> bool {
+/// Whether a turn in this folder may do this without a card.
+fn opened(
+    s: &Studio,
+    room: &Value,
+    step: &Value,
+    ask: &Ask<'_>,
+    access: (bool, bool),
+    root: &Path,
+) -> bool {
     match (ask.kind, ask.tool) {
         (Kind::Capability, "testShell") => access.0 || access.1,
         (Kind::Capability, "fullAccess") => access.0,
-        (Kind::Shell, _) => matches!(automatic(s, room, step, ask, access), Ok(Some(_))),
+        (Kind::Shell, _) => matches!(automatic(s, room, step, ask, access, root), Ok(Some(_))),
         _ => false,
     }
 }
@@ -153,7 +160,10 @@ fn lifted(s: &Studio, room: &Value, step: &Value, row: &Value, access: (bool, bo
         return false;
     };
     let because = |reasons: &[Refusal]| reasons.iter().any(|why| row["reason"] == why.code());
-    let open = |kind, tool| opened(s, room, step, &Ask::new(kind, SHELL, tool), access);
+    let open = |kind, tool| {
+        let ask = Ask::new(kind, SHELL, tool);
+        opened(s, room, step, &ask, access, &s.project)
+    };
     match row["kind"].as_str() {
         Some("capability") => ["testShell", "fullAccess"]
             .into_iter()
@@ -240,7 +250,7 @@ impl Gate {
         };
         let step = &room["nativeRun"]["steps"][self.index];
         let access = workflow::step_access(room, step, &s.project, true);
-        opened(&s, room, step, ask, access)
+        opened(&s, room, step, ask, access, &self.cwd)
     }
 
     async fn offer(&self, ask: &Ask<'_>) -> Result<Option<bool>> {

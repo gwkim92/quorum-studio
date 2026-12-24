@@ -153,8 +153,7 @@ mod tests {
             "terraform fmt -check -write=false -no-color main.tf",
         ] {
             assert!(check(&root, &root, command).is_ok(), "{command}");
-            assert!(!is_read_only_verify_command(command));
-            assert!(!is_automatic_check(command));
+            assert!(!only_verifies(command));
         }
         assert!(check(&root, &root, &format!("bash -n {}", path.display())).is_ok());
         assert!(check(&root, &root.join("scripts"), "bash -n check.sh").is_ok());

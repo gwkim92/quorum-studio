@@ -146,7 +146,7 @@ pub(super) fn linked_test_args(root: &Path, command: &str) -> Result<()> {
         } else {
             arg
         };
-        if !safe_test_token(path) {
+        if !options::plain(path) {
             return Err(DENIED);
         }
         let mut candidate = root.to_owned();
@@ -553,8 +553,7 @@ mod tests {
             "go test -exec=sh",
             "pytest file.mjs::case",
         ] {
-            assert!(review_test(command));
-            assert_eq!(linked_test_args(&root, command), Err(DENIED));
+            assert_eq!(linked_test_args(&root, command), Err(DENIED), "{command}");
         }
     }
 
@@ -800,9 +799,7 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn managed_listing_only_allows_literal_index_paths() {
-    assert!(!is_read_only_verify_command(
-        "git ls-files terraform/dev scripts/"
-    ));
+    assert!(!only_verifies("git ls-files terraform/dev scripts/"));
     assert!(list_paths(&["--cached", "--full-name", "--", "terraform/dev", "scripts/"]).is_ok());
     for path in [
         "..",

@@ -1,6 +1,9 @@
 //! Requests that were not carried out. The step keeps the request and the
 //! reason for the run card and for its next attempt.
-use crate::studio::{classic::rooms::contains_credential, now};
+use crate::studio::{
+    classic::{integrations::spelled_out, rooms::contains_credential},
+    now,
+};
 use serde_json::{Value, json};
 
 const KEPT: usize = 8;
@@ -64,11 +67,18 @@ impl Refusal {
     }
 }
 
+/// A request as a record may keep it: short, without a secret and with every
+/// character that nobody could see spelled out.
+pub(super) fn shown(request: &str) -> Option<String> {
+    (!request.is_empty() && !contains_credential(request)).then(|| {
+        let visible = spelled_out(request);
+        visible.chars().take(REQUEST_CHARS).collect()
+    })
+}
+
 pub(super) fn record(step: &mut Value, run: &Value, kind: &str, request: &str, why: Refusal) {
-    let shown = (!request.is_empty() && !contains_credential(request))
-        .then(|| request.chars().take(REQUEST_CHARS).collect::<String>());
     let row = json!({"runId":run,"agent":step["agent"],"taskId":step["taskId"],"kind":kind,
-        "request":shown,"reason":why.code(),"text":why.cause(),"at":now()});
+        "request":shown(request),"reason":why.code(),"text":why.cause(),"at":now()});
     let mut rows = match step["refusals"].take() {
         Value::Array(rows) => rows,
         _ => Vec::new(),

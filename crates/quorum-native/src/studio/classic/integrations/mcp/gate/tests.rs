@@ -130,6 +130,17 @@ fn asking() -> (tempfile::TempDir, Gate) {
     (dir, gate)
 }
 
+/// A room that allows tests and builds, and nothing else.
+fn testing() -> (tempfile::TempDir, Gate) {
+    let (dir, gate) = asking();
+    gate.test_permit(false, true);
+    gate.test_change(|room| {
+        room["nativeRun"]["nativeAccess"] =
+            json!({"workspace":room["workspace"],"fullAccess":false,"allowTestShell":true});
+    });
+    (dir, gate.test_reopen())
+}
+
 #[tokio::test]
 async fn only_an_exact_single_command_is_remembered() {
     let (_dir, gate) = asking();
@@ -156,6 +167,74 @@ async fn only_an_exact_single_command_is_remembered() {
     // A command that was carried out is never written to the room.
     let data = gate.shared.lock().unwrap().data.to_string();
     assert!(!data.contains("lodash-es"));
+}
+
+/// A command as Codex and as Antigravity send it.
+fn sent(command: &str) -> [String; 2] {
+    [command.to_owned(), format!("/bin/zsh -lc '{command}'")]
+}
+
+#[tokio::test]
+async fn allowed_tests_cover_one_known_check_and_nothing_beside_it() {
+    let (_dir, gate) = testing();
+    for command in [
+        "npm test\nrm -rf src",
+        "npm test\n\nnode other.js",
+        "npm test --\nsh other.sh",
+        "npx tsc\nnode other.js",
+        "npm test\tother.js",
+        "npm test --node-options=--require=./other.js",
+        "npm test --registry=http://other.test",
+        "pytest --override-ini=python_files=other",
+    ] {
+        for text in sent(command) {
+            let raw = json!({"command":text,"cwd":gate.cwd});
+            let (refused, card) =
+                tokio::join!(gate.command(&raw, &text, Extra::default()), async {
+                    let card = gate.test_card().await;
+                    gate.test_answer(&card, false, false).unwrap();
+                    card
+                });
+            assert_eq!(refused, Ok(Some(Refusal::User)), "{text}");
+            assert_eq!(card["tool"], command);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_terminal_of_the_host_asks_about_a_line_behind_a_check() {
+    let (_dir, gate) = testing();
+    let terminal = crate::terminal::Terminal::default();
+    for (tool, command) in [
+        ("quorum_run_command", "npm test\nnode other.js"),
+        ("quorum_daemon_start", "npm run dev\nnode other.js"),
+    ] {
+        let args = json!({"command":command,"name":"web"});
+        let call = terminal.agent_call(&gate.shared, "room", 0, &gate.cwd, tool, &args);
+        let (result, card) = tokio::join!(call, async {
+            let card = gate.test_card().await;
+            gate.test_answer(&card, false, false).unwrap();
+            card
+        });
+        assert_eq!(result, Err("PERMISSION_REQUIRED"), "{tool}");
+        assert_eq!(card["tool"], command);
+    }
+}
+
+#[tokio::test]
+async fn the_record_names_a_check_that_nobody_was_asked_about() {
+    let (_dir, gate) = testing();
+    for check in ["npm test", "npm run test:unit -- --bail"] {
+        for command in sent(check) {
+            let raw = json!({"command":command,"cwd":gate.cwd});
+            let run = gate.command(&raw, &command, Extra::default());
+            let refused = timeout(Duration::from_secs(2), run).await;
+            assert_eq!(refused.expect("a card was opened"), Ok(None), "{command}");
+            let step = gate.test_step();
+            let last = step["trace"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["detail"], check);
+        }
+    }
 }
 
 #[tokio::test]

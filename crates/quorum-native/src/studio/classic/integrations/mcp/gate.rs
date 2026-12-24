@@ -111,8 +111,8 @@ impl<'a> Ask<'a> {
             (_, command) => command.into(),
         }
     }
-    /// The same request as a line for the activity record, which never holds
-    /// a command that was carried out.
+    /// The same request as a line for the activity record. Of the commands
+    /// that were carried out it only names the known checks.
     fn activity(&self) -> &str {
         match self.kind {
             Kind::Tool => self.tool,
@@ -179,23 +179,26 @@ fn approval_limit(value: Option<&str>) -> Duration {
         .map_or(Duration::from_secs(600), Duration::from_millis)
 }
 
-/// Why a provider command needs no card, as a line for the activity record.
-/// It uses the same local, step-scoped grant as the managed terminal. Never
-/// reuse a previous one-time answer. A browser launch and a command that names
-/// a secret still need a confirmation. The access is full, then tests.
-fn automatic(
+/// Why a provider command needs no card, as a line for the activity record,
+/// with the command if it is a known check. It uses the same local,
+/// step-scoped grant as the managed terminal. Never reuse a previous one-time
+/// answer. A browser launch and a command that names a secret still need a
+/// confirmation. The access is full, then tests.
+fn automatic<'a>(
     s: &Studio,
     r: &Value,
     step: &Value,
-    ask: &Ask<'_>,
+    ask: &Ask<'a>,
     access: (bool, bool),
-) -> Result<Option<&'static str>> {
+    root: &Path,
+) -> Result<Option<(&'static str, &'a str)>> {
     let tool = ask.tool;
+    let folder = ask.dir.path(root);
     let n = &r["nativeRun"];
     let review = step["role"] == "review"
         && step["write"] == false
         && workflow::review_shell_access(r, step, &s.project);
-    let inspects = crate::terminal::is_read_only_verify_command(tool);
+    let inspects = crate::terminal::is_read_only_verify_command(tool, folder);
     // Provider commands have no check ID or receipt. During a targeted
     // correction only Git inspection can bypass the managed runner.
     if review && workflow::targeted_review(n, step) && !(tool.starts_with("git ") && inspects) {
@@ -205,18 +208,18 @@ fn automatic(
         return Ok(None);
     }
     Ok(if access.0 {
-        Some("전체 권한으로 명령 실행")
+        Some(("전체 권한으로 명령 실행", ""))
     } else if !ask.extra.is_empty() {
         None
     } else if workflow::sandboxed_shell_access(r, step, &s.project) && !command::is_external(tool) {
-        Some("작업 폴더 전체 권한으로 명령 실행")
+        Some(("작업 폴더 전체 권한으로 명령 실행", ""))
     } else if review && inspects {
-        Some("검토에 필요한 명령 실행")
+        Some(("검토에 필요한 명령 실행", tool))
     } else if access.1
         && (workflow::workspace_only(n, step) && inspects
-            || crate::terminal::is_automatic_check(tool))
+            || crate::terminal::is_automatic_check(tool, folder))
     {
-        Some("테스트·빌드 실행 권한으로 명령 실행")
+        Some(("테스트·빌드 실행 권한으로 명령 실행", tool))
     } else {
         None
     })
@@ -539,7 +542,7 @@ impl Gate {
             && (step["role"] == "review" || step["role"] == "work" && step["write"] == true)
             && !on("allowTestShell")
             && !on("fullAccess")
-            && crate::terminal::is_read_only_verify_command(command)
+            && crate::terminal::is_read_only_verify_command(command, &self.cwd)
     }
     /// Decide about a command of the provider's own shell. None allows it.
     pub(crate) async fn command(
@@ -656,7 +659,8 @@ impl Gate {
         let mut allowed = None;
         if ask.kind == Kind::Shell {
             let access = workflow::step_access(r, step, &s.project, true);
-            allowed = automatic(&s, r, step, ask, access)?.map(|label| (label, String::new()));
+            allowed = automatic(&s, r, step, ask, access, &self.cwd)?
+                .map(|(label, check)| (label, refusal::shown(check).unwrap_or_default()));
         }
         if allowed.is_none()
             && matches!(ask.kind, Kind::Shell | Kind::Daemon | Kind::GitHub)

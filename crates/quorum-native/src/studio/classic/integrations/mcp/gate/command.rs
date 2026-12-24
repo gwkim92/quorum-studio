@@ -214,6 +214,15 @@ pub(super) enum RunDir {
     Unknown,
 }
 
+impl RunDir {
+    pub(super) fn path<'a>(&'a self, root: &'a Path) -> &'a Path {
+        match self {
+            Self::Other(path) => path,
+            Self::Root | Self::Unknown => root,
+        }
+    }
+}
+
 /// Why an answer counts for this one time only. The screen explains each
 /// reason in its own words.
 #[derive(Debug, PartialEq)]
