@@ -12,11 +12,19 @@ fn wanted(n: &Value) -> bool {
 
 /// The room as it is now, under the conditions of a new request of this kind.
 pub(super) fn permitted(s: &Studio, room: &Value, n: &Value) -> bool {
+    in_place(s, room, n) && (chosen(n) || !s.remote_room(room))
+}
+
+/// The host may edit where this run works.
+pub(super) fn in_place(s: &Studio, room: &Value, n: &Value) -> bool {
     // Without a classic room a run always works in the project itself.
-    let here = n["classic"].is_null() || room["workspace"].as_str() == s.project.to_str();
-    // While the room is shared, only the user picks a mode that edits.
-    let chosen = n["requestedMode"].is_null() || !s.remote_room(room);
-    s.edits && here && chosen
+    s.edits && (n["classic"].is_null() || room["workspace"].as_str() == s.project.to_str())
+}
+
+/// The user picked a mode that edits. Nobody else does while the room is
+/// shared.
+pub(super) fn chosen(n: &Value) -> bool {
+    n["requestedMode"].is_null()
 }
 
 /// An edit that the plan already has may start.

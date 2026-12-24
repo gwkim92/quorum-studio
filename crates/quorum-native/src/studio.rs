@@ -17,6 +17,7 @@ pub(crate) mod unfinished;
 use crate::{
     Result, agent, coordinator, media, projects::folder, undo, web::local_messages as messages,
 };
+pub(crate) use dispatch::catch_up;
 pub(crate) use moved::carry_over;
 use nix::fcntl::{Flock, FlockArg};
 use preferences::{change_lead, preference, preferences};
@@ -179,7 +180,10 @@ fn steps(body: &Value, write: bool) -> Result<Vec<Value>> {
     Ok(plan)
 }
 fn settle_interrupted(r: &mut Value, reason: &str, project: &Path, file: &Path) -> Result<()> {
-    if r["nativeRun"]["status"] == "running" && !dispatch::recover_cleanup(r, project, file)? {
+    if r["nativeRun"]["status"] == "running"
+        && !dispatch::recover_cleanup(r, project, file)?
+        && !dispatch::recover_finished(r, project)?
+    {
         cut_off(r, reason)?;
     }
     Ok(())
@@ -824,14 +828,16 @@ impl Studio {
                 }
                 input["nativeMedia"] = json!(attachments);
                 r["messages"].as_array_mut().unwrap().push(input);
-                let mut run = json!({"batch":uuid(),"steps":plan,"isolated":isolated,"automatic":automatic,"discover":discover,"pool":pool,"profiles":profiles,"remote":device.is_some(),"text":text,"requiresEdit":write,"attachments":attachments,
+                let mut run = json!({"batch":uuid(),"steps":plan,"isolated":isolated,"automatic":automatic,"discover":discover,"pool":pool,"profiles":profiles,"remote":device.is_some(),"text":text,"write":write,"requiresEdit":write,"attachments":attachments,
                     "routeByHistory":discover && r["nativeSmartRouting"] != false});
+                let earlier = r["nativeRun"].clone();
                 kept::make_way(r, &mut run, write)?;
                 r["nativeRun"] = run;
                 if let Origin::Schedule(job) = origin {
                     r["nativeRun"]["automationId"] = json!(job);
                     automation::configure_run(r, job)?;
                 }
+                classic::workflow::leave_open(r, earlier);
             }
             "retry" => {
                 let run = &r["nativeRun"];

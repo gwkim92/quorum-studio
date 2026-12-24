@@ -84,6 +84,14 @@ pub(super) fn review_result(code: &str, cause: &str) -> Option<&'static str> {
     })
 }
 
+/// Only the way of a finished result into the project was cut off. Nobody has
+/// to go on with the work.
+pub(super) fn landing_result(code: &str) -> Option<&'static str> {
+    (code == "INTERRUPTED").then_some(
+        "작업은 마쳤지만 앱이 다시 시작되면서 결과를 프로젝트에 반영하지 못했습니다. 다시 반영하세요.",
+    )
+}
+
 pub(super) fn details(error: &str, item: &Value) -> (&'static str, &'static str) {
     if error == "REVIEW_BLOCKED" {
         if let Some(hint) = item["reviewStop"].as_str().and_then(review_hint) {

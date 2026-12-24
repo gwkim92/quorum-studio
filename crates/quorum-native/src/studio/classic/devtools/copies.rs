@@ -35,8 +35,11 @@ pub(super) async fn act(c: &Call<'_>, project: PathBuf, store: PathBuf) -> Resul
 fn decided(c: &Call<'_>) -> Result<Value> {
     let s = c.entry.app.lock().map_err(|_| "STATE")?;
     let r = room(&s, c.room)?;
-    if !s.edits || s.remote_room(r) {
+    if !s.edits {
         return Err("EDIT_DISABLED");
+    }
+    if s.remote_room(r) {
+        return Err("ROOM_SHARED");
     }
     if s.fault {
         return Err("SAVE_FAILED");

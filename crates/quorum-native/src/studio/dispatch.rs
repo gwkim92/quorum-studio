@@ -154,6 +154,9 @@ pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>)
         // Only this task knows how the run ended.
         tokio::time::sleep(pauses.next().unwrap_or_default()).await;
     }
+    if !ending {
+        catch_up(&shared).await;
+    }
 }
 
 // Whether the failure of this run is on record. A failed save is tried again.
@@ -176,10 +179,16 @@ fn conclude(shared: &Shared, id: &str, run: &Value, failure: &Value) -> bool {
     }
     let mut next = s.data.clone();
     if let Ok(room) = find(&mut next, id) {
-        let Ok(merged) = recover_cleanup(room, &s.project, &s.file) else {
+        let late = matches!(
+            failure["code"].as_str(),
+            Some("STOPPED" | "SAVE_FAILED" | "INTERRUPTED")
+        );
+        let finished = recover_cleanup(room, &s.project, &s.file)
+            .and_then(|merged| Ok(merged || late && recover_finished(room, &s.project)?));
+        let Ok(finished) = finished else {
             return true;
         };
-        if !merged {
+        if !finished {
             fail(&s, room, failure);
         }
         if s.commit(next).is_err() {
@@ -545,6 +554,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     }
     stage(shared, id, "preparing")?;
     probe_git_access(&main, initial["worktree"]["path"].as_str()).await?;
+    let initial = decided(shared, id, &main, &data, initial).await?;
     let project = match copies::ready(shared, id, &main, &data, &initial).await {
         Err(reason) if copies::stay_in_project(shared, id, reason)? => {
             return Box::pin(run_batch(shared, id, rx)).await;
@@ -558,7 +568,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     preflight(shared, id, &project, &initial, &mut rx).await?;
     // The user took this copy without a passed review, in the state that the
     // card showed. The merge itself refuses any other one.
-    let accepted = initial["accepted"].is_object();
+    let accepted = workflow::taken(&initial);
     if !accepted
         && initial["steps"]
             .as_array()
@@ -614,6 +624,55 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     let retained = trees::cleanup(shared, id, &main, &data, &run).await?;
     finish(shared, id, Some(retained)).await
 }
+/// The decision to take a private copy as it was counts for the attempt that
+/// it started, and for another try with the same files. Whatever else happened
+/// in the copy since then is reviewed first.
+async fn decided(shared: &Shared, id: &str, main: &Path, data: &Path, run: Value) -> Result<Value> {
+    if !run["accepted"].is_object() {
+        return Ok(run);
+    }
+    let tree = &run["worktree"];
+    let holds = workflow::taken(&run)
+        && (run["accepted"]["again"] != true
+            || tree["reviewTree"] == isolation::seal(main, data, tree).await?);
+    if holds {
+        return Ok(run);
+    }
+    update(shared, id, workflow::review_again)?;
+    run_record(shared, id)
+}
+
+/// Look at the files of the runs that ended before the host could do so. Only
+/// then their cards know what a commit would contain.
+pub(crate) async fn catch_up(shared: &Shared) {
+    let due = |room: &Value| room["nativeRun"]["factsDue"] == true;
+    let rooms: Vec<_> = shared.lock().map_or_else(
+        |_| Vec::new(),
+        |s| {
+            let rooms = s.data["rooms"].as_array().into_iter().flatten();
+            let ids = rooms.filter(|room| due(room)).map(|room| &room["id"]);
+            ids.filter_map(|id| id.as_str().map(str::to_owned))
+                .collect()
+        },
+    );
+    for id in rooms {
+        // The session may have gone on while another one was looked at.
+        if !shared
+            .lock()
+            .is_ok_and(|s| stored_room(&s, &id).is_ok_and(due))
+        {
+            continue;
+        }
+        facts::record(shared, &id).await;
+        let _ = update(shared, &id, |room| {
+            if let Some(run) = room["nativeRun"].as_object_mut() {
+                run.shift_remove("factsDue");
+            }
+            Ok(())
+        });
+    }
+}
+
 // Whoever sees the result can go on in the same moment.
 pub(super) async fn finish(shared: &Shared, id: &str, retained: Option<bool>) -> Result<()> {
     facts::record(shared, id).await;
@@ -645,9 +704,31 @@ pub(super) fn recover_cleanup(room: &mut Value, project: &Path, file: &Path) -> 
     Ok(true)
 }
 
+/// Stop, the end of the app or a failed save came after the last step. The
+/// result is there and nothing could go on with it, so the run is finished.
+pub(super) fn recover_finished(room: &mut Value, project: &Path) -> Result<bool> {
+    let run = &mut room["nativeRun"];
+    if run["status"] != "running" || !fulfilled(run) {
+        return Ok(false);
+    }
+    run["factsDue"] = json!(true);
+    finish_room(room, project, None)?;
+    Ok(true)
+}
+
+/// Every step has its proof, and nothing waits for its way into the project.
+fn fulfilled(run: &Value) -> bool {
+    let steps = run["steps"].as_array().filter(|steps| !steps.is_empty());
+    run["classic"] == true
+        && run["deciding"] != true
+        && run["isolated"] != true
+        && steps.is_some_and(|steps| steps.iter().all(|s| s["status"] == "done"))
+        && workflow::requirements::complete(run)
+}
+
 fn finish_room(room: &mut Value, main: &Path, retained: Option<bool>) -> Result<()> {
     let run = &mut room["nativeRun"];
-    if run["stopping"] == true && retained.is_none() {
+    if run["stopping"] == true && retained.is_none() && !fulfilled(run) {
         return Err("STOPPED");
     }
     if let Some(retained) = retained {

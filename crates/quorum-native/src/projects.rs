@@ -216,7 +216,10 @@ impl Projects {
     pub(crate) async fn settle(&self) {
         for entry in self.entries().unwrap_or_default() {
             crate::studio::unfinished::settle(&entry.app).await;
-            tokio::spawn(async move { crate::studio::kept::tidy(&entry.app).await });
+            tokio::spawn(async move {
+                crate::studio::catch_up(&entry.app).await;
+                crate::studio::kept::tidy(&entry.app).await;
+            });
         }
     }
     /// Never publish a project before both its store and grant are durable.

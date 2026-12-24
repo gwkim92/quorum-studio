@@ -1,4 +1,4 @@
-use super::lab::{Lab, ids};
+use super::lab::{Lab, elsewhere, ids};
 use super::*;
 
 fn action(id: &str) -> Value {
@@ -175,13 +175,170 @@ async fn fixing_needs_the_permission_to_edit_at_the_time_of_the_click() {
     lab.edit(|room, _| room["nativeRun"]["requestedMode"] = json!("auto"));
     lab.share();
     assert_eq!(lab.actions()[0], "retry_review", "looking edits nothing");
-    assert_eq!(lab.act(action("fix_findings")), Err("STALE_RUN"));
+    assert_eq!(lab.act(action("fix_findings")), Err("ROOM_SHARED"));
     let prepared = lab.look(|s| {
         let mut room = s.data["rooms"][0].clone();
         let mut n = room["nativeRun"].clone();
         prepare(s, &mut room, &mut n, "fix_findings", &Value::Null)
     });
     assert_eq!(prepared, Err("EDIT_DISABLED"));
+}
+
+/// The card says why it has less than usual.
+fn tells_of_sharing(run: &Value) -> bool {
+    let notes = run["outcome"]["notes"].to_string();
+    notes.contains("공유하는 동안") && notes.contains("원격 접속을 끄면")
+}
+
+#[tokio::test]
+async fn a_shared_session_offers_only_what_it_accepts() {
+    let lab = Lab::with_finding();
+    lab.permit_tests();
+    lab.edited(&["cart.js"]);
+    let all = [
+        "fix_findings",
+        "retry_review",
+        "accept",
+        "view_changes",
+        "undo",
+    ];
+    assert_eq!(lab.actions(), all);
+    assert!(!tells_of_sharing(&lab.view()["run"]));
+    lab.share();
+    assert_eq!(lab.actions(), all[2..]);
+    assert!(tells_of_sharing(&lab.view()["run"]));
+    // The card can be older than the pairing.
+    for id in &all[..2] {
+        assert_eq!(lab.act(action(id)), Err("ROOM_SHARED"), "{id}");
+    }
+    let reason = crate::errors::text("ROOM_SHARED");
+    assert!(reason.contains("공유") && reason.contains("원격 접속을 끈 뒤"));
+    lab.unshare();
+    assert_eq!(lab.actions(), all);
+    assert!(!tells_of_sharing(&lab.view()["run"]));
+    lab.share();
+    lab.act(action("accept")).unwrap();
+    assert_eq!(lab.view()["state"], "accepted");
+    assert!(!tells_of_sharing(&lab.view()["run"]));
+}
+
+#[tokio::test]
+async fn a_shared_session_still_goes_on_with_work_that_needs_no_permission() {
+    for id in ["fix_findings", "retry_review"] {
+        let lab = Lab::with_finding();
+        lab.share();
+        assert_eq!(lab.actions()[..2], ["fix_findings", "retry_review"]);
+        assert!(!tells_of_sharing(&lab.view()["run"]));
+        lab.act(action(id)).unwrap();
+        assert_ne!(lab.run()["id"], "first");
+    }
+}
+
+#[tokio::test]
+async fn work_in_a_folder_of_the_user_waits_until_the_session_is_not_shared() {
+    let lab = Lab::with_finding();
+    lab.edited(&["cart.js"]);
+    lab.edit(|room, _| {
+        room["nativeRun"]["mode"] = json!("team");
+        room["nativeRun"]["selectedWorktree"] = json!("/elsewhere");
+        room["nativeCheckpoints"][0]["worktree"] = json!("/elsewhere");
+    });
+    let shown = lab.actions();
+    for id in ["fix_findings", "undo"] {
+        assert!(shown.iter().any(|a| a == id), "{id}");
+    }
+    lab.share();
+    assert_eq!(lab.actions(), ["accept", "view_changes"]);
+    assert_eq!(lab.act(action("retry_review")), Err("ROOM_SHARED"));
+    // The same once the session has gone on.
+    let entry = || {
+        let view = lab.view();
+        let mut entries = rows(&view["history"]).iter();
+        entries
+            .find(|entry| entry["id"] == "first")
+            .cloned()
+            .unwrap()
+    };
+    lab.finish();
+    lab.edit(|room, _| room["nativeRun"]["error"] = Value::Null);
+    lab.answer();
+    assert_eq!(ids(&entry()["outcome"]["actions"]), ["view_changes"]);
+    assert!(tells_of_sharing(&entry()));
+    lab.unshare();
+    let both = ["view_changes", "undo"];
+    assert_eq!(ids(&entry()["outcome"]["actions"]), both);
+    assert!(!tells_of_sharing(&entry()));
+}
+
+#[tokio::test]
+async fn an_older_way_to_try_again_names_the_sharing_as_well() {
+    let lab = Lab::new();
+    lab.permit_tests();
+    lab.edit(|room, _| {
+        room["tasks"][0]["status"] = json!("error");
+        let run = &mut room["nativeRun"];
+        run["error"] = json!("TIMEOUT");
+        run["steps"][0]["status"] = json!("failed");
+        run["steps"][0]["error"] = json!("TIMEOUT");
+        run["steps"][1]["status"] = json!("waiting");
+        run["steps"][1]["error"] = Value::Null;
+    });
+    let again = || lab.send("retry-task", json!({"taskId":"t"}));
+    lab.share();
+    assert_eq!(again(), Err("ROOM_SHARED"));
+    lab.unshare();
+    again().unwrap();
+}
+
+#[tokio::test]
+async fn nobody_decides_about_a_private_copy_while_its_session_is_shared() {
+    for tests in [false, true] {
+        let lab = Lab::with_finding();
+        lab.edit(|room, _| isolate(room));
+        if tests {
+            lab.permit_tests();
+        }
+        let own = ["keep_copy", "discard_copy"];
+        let shown = lab.actions();
+        assert!(own.iter().all(|id| shown.iter().any(|a| a == id)));
+        lab.share();
+        let left = if tests {
+            vec!["accept"]
+        } else {
+            vec!["fix_findings", "retry_review", "accept"]
+        };
+        assert_eq!(lab.actions(), left);
+        assert!(tells_of_sharing(&lab.view()["run"]));
+        for route in ["worktree-keep", "worktree-discard", "worktree-remerge"] {
+            assert_eq!(lab.on_copy(route).await, Err("ROOM_SHARED"), "{route}");
+        }
+        // Only the way into the project is left.
+        lab.edit(|room, _| {
+            let run = &mut room["nativeRun"];
+            run["error"] = json!("WORKTREE_CONFLICT");
+            run["steps"][1]["status"] = json!("done");
+        });
+        assert_eq!(lab.view()["state"], "merge_pending");
+        assert!(lab.actions().is_empty(), "{:?}", lab.actions());
+        assert!(tells_of_sharing(&lab.view()["run"]));
+        lab.unshare();
+        assert_eq!(lab.actions(), ["merge_retry", "keep_copy", "discard_copy"]);
+        // The same for one that was put aside.
+        lab.on_copy("worktree-keep").await.unwrap();
+        let kept = || {
+            let view = lab.view();
+            let mut entries = rows(&view["history"]).iter();
+            let entry = entries.find(|entry| entry["id"] == "first").cloned();
+            (ids(&view["savedTrees"][0]["actions"]), entry.unwrap())
+        };
+        let (actions, entry) = kept();
+        assert_eq!(actions, ["merge_retry", "discard_copy"]);
+        assert!(!tells_of_sharing(&entry));
+        lab.share();
+        let (actions, entry) = kept();
+        assert!(actions.is_empty(), "{actions:?}");
+        assert!(tells_of_sharing(&entry));
+    }
 }
 
 #[tokio::test]
@@ -271,6 +428,84 @@ async fn another_agent_takes_over_the_steps_that_are_left() {
     assert_eq!(room["tasks"][0]["handoffFromAgent"], "codex");
 }
 
+/// The edit was stopped, was cut off, or waits for something.
+fn halted(status: &str, error: &str) -> Lab {
+    let lab = Lab::new();
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["status"] = json!(status);
+        run["error"] = json!(error);
+        run["steps"][0]["status"] = json!(status);
+        run["steps"][1]["status"] = json!("waiting");
+        run["steps"][1]["error"] = Value::Null;
+        if error == "TASK_BLOCKED" {
+            run["steps"][0]["error"] = json!(error);
+            run["steps"][0]["resultStatus"] = json!("blocked");
+            run["steps"][0]["blockedReason"] = json!("needs_input");
+        }
+    });
+    lab
+}
+
+const HALTED: [(&str, &str); 4] = [
+    ("stopped", "STOPPED"),
+    ("stopped", "INTERRUPTED"),
+    ("failed", "TASK_BLOCKED"),
+    ("failed", "PROJECT_PREREQUISITES"),
+];
+
+#[tokio::test]
+async fn somebody_else_goes_on_when_the_stopped_agent_has_left_the_session() {
+    for (status, error) in HALTED {
+        let lab = halted(status, error);
+        let offered = |id: &str| lab.actions().contains(&id.to_owned());
+        assert!(offered("resume") && !offered("switch_agent"), "{error}");
+        assert_eq!(lab.act(action("switch_agent")), Err("STALE_RUN"));
+        lab.edit(|room, _| room["enabledAgents"] = json!(["claude", "anti"]));
+        assert!(!offered("resume") && offered("switch_agent"), "{error}");
+        let mut body = action("switch_agent");
+        body["agent"] = json!("claude");
+        lab.act(body).unwrap();
+        let steps = lab.run()["steps"].clone();
+        assert_eq!(steps[0]["agent"], "claude", "{error}");
+        assert_eq!(steps[0]["status"], "waiting", "{error}");
+        assert_eq!(steps[1]["agent"], "anti", "nobody reviews their own work");
+    }
+}
+
+#[tokio::test]
+async fn only_the_steps_of_agents_that_left_go_to_somebody_else() {
+    for (left, reviewer) in [
+        (json!(["codex"]), "codex"),
+        (json!(["codex", "anti"]), "anti"),
+    ] {
+        for (status, error) in HALTED {
+            let lab = halted(status, error);
+            lab.edit(|room, _| room["enabledAgents"] = left.clone());
+            let offered = |id: &str| lab.actions().contains(&id.to_owned());
+            assert!(!offered("resume") && offered("switch_agent"), "{error}");
+            lab.act(action("switch_agent")).unwrap();
+            let steps = lab.run()["steps"].clone();
+            assert_eq!(steps[0]["agent"], "codex", "it was only stopped");
+            assert_eq!(steps[1]["agent"], reviewer, "{error}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_failed_and_one_that_left_are_both_replaced() {
+    let lab = halted("failed", "QUOTA_LIMIT");
+    lab.edit(|room, _| {
+        room["limitedAgents"] = json!({"codex":{"at":now()}});
+        room["enabledAgents"] = json!(["codex", "anti"]);
+    });
+    assert_eq!(lab.actions()[0], "switch_agent");
+    lab.act(action("switch_agent")).unwrap();
+    let steps = lab.run()["steps"].clone();
+    assert_eq!(steps[0]["agent"], "anti");
+    assert_eq!(steps[1]["agent"], "anti", "nobody else is there");
+}
+
 #[tokio::test]
 async fn a_run_that_controlled_the_screen_is_not_started_again() {
     let lab = Lab::with_finding();
@@ -340,6 +575,105 @@ async fn a_restart_of_the_host_leaves_work_that_can_go_on() {
         (&json!("interrupted"), &json!("interrupted"))
     );
     assert_eq!(result["actions"][0], json!({"id":"resume","primary":true}));
+}
+
+/// Every step in the project is done and the review has passed. The host still
+/// looks at the files before it ends the run.
+fn all_but_ended(lab: &Lab) {
+    lab.write("cart.js", "before the run\n");
+    lab.commit();
+    lab.edited(&["cart.js"]);
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["status"] = json!("running");
+        run["stage"] = json!("review");
+        run["error"] = Value::Null;
+        run["facts"] = Value::Null;
+        run["requirements"][0]["stepIds"] = json!(["edit"]);
+        let review = &mut run["steps"][1];
+        review["status"] = json!("done");
+        review["error"] = Value::Null;
+        review["reviewAccepted"] = json!(true);
+        review["requirementChecks"] = json!([{"id":"r1","status":"passed"}]);
+    });
+}
+
+fn ended_well(lab: &Lab) {
+    let shared = lab.shared();
+    elsewhere(|| dispatch::catch_up(&shared));
+    let (room, view) = (lab.room(), lab.view());
+    let run = &room["nativeRun"];
+    assert_eq!(
+        (&run["status"], &run["error"]),
+        (&json!("done"), &Value::Null)
+    );
+    assert_eq!(view["run"]["outcome"]["state"], "done", "{run}");
+    assert_eq!(lab.actions(), ["view_changes", "commit", "undo"]);
+    let told = rows(&room["messages"]);
+    assert!(told.iter().all(|m| m["failure"].is_null()), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_stop_after_the_last_step_leaves_finished_work_finished() {
+    for by_user in [true, false] {
+        let lab = Lab::new();
+        all_but_ended(&lab);
+        lab.cut_off(by_user);
+        ended_well(&lab);
+    }
+    // The click came while the host was looking at the files.
+    let lab = Lab::new();
+    all_but_ended(&lab);
+    lab.edit(|room, _| room["nativeRun"]["stopping"] = json!(true));
+    let shared = lab.shared();
+    elsewhere(|| dispatch::finish(&shared, "r", None)).unwrap();
+    ended_well(&lab);
+}
+
+#[tokio::test]
+async fn a_restart_after_the_last_step_leaves_finished_work_finished() {
+    let lab = Lab::new();
+    all_but_ended(&lab);
+    lab.reopen();
+    ended_well(&lab);
+}
+
+#[tokio::test]
+async fn a_command_after_the_run_that_was_stopped_is_named_in_the_chat() {
+    let lab = Lab::new();
+    all_but_ended(&lab);
+    lab.edit(|room, _| {
+        room["nativeRun"]["projectHooks"] =
+            json!({"preVerify":["npm test"],"postRun":["npm run check"]});
+    });
+    let (shared, run) = (lab.shared(), lab.run());
+    let project = lab.look(|s| s.project.clone());
+    let (_stop, rx) = tokio::sync::watch::channel(true);
+    let told = async |event| hooks(&shared, "r", &run, &project, event, &rx).await;
+    assert_eq!(told("preVerify").await, Err("STOPPED"));
+    let rows = told("postRun").await.unwrap();
+    let text = rows[0]["text"].as_str().unwrap();
+    assert!(text.ends_with("\n중단 · npm run check"), "{text}");
+}
+
+#[tokio::test]
+async fn work_without_its_whole_proof_is_not_finished_by_a_stop() {
+    let unproven: [fn(&mut Value); 3] = [
+        |run| run["steps"][1]["requirementChecks"] = json!([]),
+        |run| run["steps"][1]["status"] = json!("running"),
+        |run| run["deciding"] = json!(true),
+    ];
+    for change in unproven {
+        let lab = Lab::new();
+        all_but_ended(&lab);
+        lab.edit(|room, _| change(&mut room["nativeRun"]));
+        lab.reopen();
+        let run = lab.run();
+        assert_eq!(
+            (&run["status"], &run["error"]),
+            (&json!("stopped"), &json!("INTERRUPTED"))
+        );
+    }
 }
 
 #[tokio::test]
@@ -450,6 +784,63 @@ async fn a_later_answer_neither_closes_the_open_run_nor_turns_the_room_green() {
     assert!(rows(&room["history"]).iter().any(|h| h["id"] == "question"));
 }
 
+/// A job of this room starts now. The failure before it does not hold it up.
+fn scheduled(lab: &Lab, mode: &str) {
+    lab.edit(|room, _| room["acknowledgedFailureRunId"] = json!("first"));
+    let shared = lab.shared();
+    lab.with(|s| {
+        let mut next = s.data.clone();
+        let job = json!({"name":"보고","prompt":"무엇이 바뀌었는지 알려 줘","schedule":"daily:09:00",
+            "offsetMinutes":0,"provider":"claude","confirmed":true});
+        let id = s
+            .stage_classic_job(&mut next["rooms"][0], &job, mode, true, &["claude"], None)
+            .unwrap();
+        let by_hand = crate::studio::automation::Trigger::ClassicManual;
+        s.launch_job(&shared, next, "r", id.as_str().unwrap(), by_hand)
+            .unwrap();
+    });
+    lab.halt();
+}
+
+#[tokio::test]
+async fn a_scheduled_report_leaves_the_open_run_in_sight() {
+    let answer = json!({"action":"answer","message":"바뀐 파일이 없습니다.","write":false});
+    let work = json!({"action":"work","message":"고칩니다.","write":true,
+        "tasks":[{"agent":"claude","stepId":"fix","title":"할인","instruction":"할인 수정",
+            "phase":"implement","scope":"workspace","dependsOn":[],"computerUse":false}],
+        "requirements":[{"id":"R1","source":"S1","criterion":"할인이 맞다","stepIds":["fix"],
+            "browser":false}]});
+    // A job that may edit replaces the work only if it really edits.
+    for (mode, decision) in [("discuss", None), ("auto-edit", Some(&answer))] {
+        let lab = Lab::new();
+        scheduled(&lab, mode);
+        assert_eq!(lab.room()["nativeOpenRun"]["id"], "first", "{mode}");
+        if let Some(decision) = decision {
+            lab.decide(decision.clone()).unwrap();
+        }
+        lab.finish();
+        let view = lab.view();
+        assert_ne!(view["run"]["id"], "first");
+        assert_eq!(view["state"], "unverified", "{mode}");
+        assert_eq!(
+            ids(&view["openRun"]["outcome"]["actions"])[0],
+            "allow_tests_retry"
+        );
+        lab.act(action("allow_tests_retry")).unwrap();
+        assert_eq!(lab.run()["batch"], "batch");
+    }
+    for (mode, decision) in [("work", None), ("auto-edit", Some(&work))] {
+        let lab = Lab::new();
+        scheduled(&lab, mode);
+        if let Some(decision) = decision {
+            assert_eq!(lab.room()["nativeOpenRun"]["id"], "first");
+            lab.decide(decision.clone()).unwrap();
+        }
+        assert_eq!(lab.run()["write"], true);
+        assert!(lab.room()["nativeOpenRun"].is_null(), "{mode}");
+    }
+}
+
 #[tokio::test]
 async fn new_work_or_a_later_edit_of_the_same_files_ends_the_open_run() {
     let lab = Lab::new();
@@ -533,6 +924,12 @@ async fn a_copy_that_another_session_merges_later_changes_the_files_too() {
         run["merge"]["changed"] = json!(false);
         run["mergedChanges"]["files"] = json!([]);
     }));
+    // What was merged and taken back again is as it was before.
+    assert!(other(&|room| {
+        room["nativeCheckpoints"] = record("b", late);
+        room["nativeCheckpoints"][0]["runId"] = json!("b1");
+        room["nativeCheckpoints"][0]["changes"][0]["undone"] = json!(true);
+    }));
     // An edit in the project itself counts until it is taken back.
     assert!(!other(&|room| {
         let run = &mut room["nativeRun"];
@@ -569,6 +966,68 @@ fn an_imported_room_brings_no_run_that_could_go_on() {
     assert_eq!(s.data["rooms"][0]["id"], "r");
     assert!(s.data["rooms"][0]["nativeOpenRun"].is_null());
     assert!(rooms::view(&s, "r").unwrap()["openRun"].is_null());
+}
+
+#[test]
+fn a_restored_session_does_not_advise_what_nobody_can_do_there() {
+    let told = |code: &str, change: &dyn Fn(&mut Value)| {
+        let lab = Lab::with_finding();
+        lab.edit(|room, _| {
+            room["nativeRun"]["error"] = json!(code);
+            change(room);
+        });
+        let before = lab.view()["run"]["outcome"]["detail"].clone();
+        lab.bring_back();
+        let view = lab.view();
+        let entry = rows(&view["history"]).last().unwrap();
+        assert!(ids(&entry["outcome"]["actions"]).is_empty());
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        (text(&before), text(&entry["outcome"]["detail"]))
+    };
+    let failed = |room: &mut Value| {
+        let steps = &mut room["nativeRun"]["steps"];
+        steps[0]["status"] = json!("failed");
+        steps[1]["status"] = json!("waiting");
+    };
+    for (code, left) in [
+        (
+            "DEPENDENCIES_UNAVAILABLE",
+            "작업 사본에 의존성을 설치하지 못했습니다.",
+        ),
+        ("RUN_FAILED", "작업을 마치지 못했습니다."),
+    ] {
+        let (before, after) = told(code, &failed);
+        assert!(before.ends_with("이어서 진행하세요."), "{before}");
+        assert_eq!(after, left);
+    }
+    // Only the way into the project was left, and its file is still named.
+    let (before, after) = told("WORKTREE_GRANT", &|room| {
+        isolate(room);
+        let run = &mut room["nativeRun"];
+        run["refused"] = json!({"code":"WORKTREE_GRANT","paths":[{"path":"cart.js"}]});
+        run["steps"][1]["status"] = json!("done");
+    });
+    assert!(before.contains("이어서 진행하세요."), "{before}");
+    assert_eq!(
+        after,
+        "처음 요청할 때와 작업 사본 설정이 다릅니다. 해당 파일: cart.js"
+    );
+    let (before, after) = told("REVIEW_BLOCKED", &|room| {
+        room["messages"][1]["nativeFindings"] = Value::Null;
+        room["nativeRun"]["steps"][1]["reviewStop"] = json!("source_unreadable");
+    });
+    assert!(before.ends_with("다시 검토하세요."), "{before}");
+    assert_eq!(after, "프로젝트 파일을 읽지 못해 검토를 마치지 못했습니다.");
+    // The words of an agent stay as they are, and so does advice that needs
+    // no button.
+    let said = "사내 네트워크에 연결한 뒤 이어서 진행하세요.";
+    let (_, after) = told("RUN_FAILED", &|room| {
+        failed(room);
+        room["nativeRun"]["steps"][0]["errorDetail"] = json!(said);
+    });
+    assert_eq!(after, said);
+    let (before, after) = told("TEST_DATABASE_MISSING", &failed);
+    assert_eq!(before, after);
 }
 
 #[test]

@@ -135,10 +135,9 @@ pub(super) fn offered(room: &Value, n: &Value, result: &Value) -> bool {
     let facts = &n["facts"];
     let first = rows(&result["commits"]).is_empty();
     let files = result["files"]["count"].as_u64().unwrap_or_default() > 0;
+    let undone = outcome::undone(room, &n["batch"]);
     let own = match facts["left"].as_array() {
-        Some(left) if !facts["unlisted"].is_string() => {
-            left.iter().any(|path| !outcome::undone(room, n, path))
-        }
+        Some(left) if !facts["unlisted"].is_string() => left.iter().any(|path| !undone.has(path)),
         _ => first && (files || facts["unlisted"].is_string()),
     };
     let asked = first && (n["commitAsked"] == true || result["state"] == "blocked");

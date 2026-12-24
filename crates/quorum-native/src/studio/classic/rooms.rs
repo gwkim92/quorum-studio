@@ -547,6 +547,10 @@ fn archived_run(record: &Value) -> Value {
     if let Some(progress) = workflow::metrics::safe(&record["reviewProgress"]) {
         out["reviewProgress"] = progress;
     }
+    // The folder of a result that the user gave up was cleared out.
+    if out["copy"] == "discarded" {
+        out.as_object_mut().unwrap().shift_remove("worktree");
+    }
     workflow::project_failure(&mut out);
     // Old hosts persisted a failed or queued indicator for the blocked
     // provider. A later verifier may be queued under the same provider.
@@ -638,7 +642,7 @@ pub(crate) fn run(r: &Value) -> Value {
                     "work"
                 })
         );
-        if let Some(path) = native["worktree"]["path"].as_str() {
+        if let Some(path) = workflow::own_copy(native) {
             out["worktree"] = json!(path);
         }
         return out;

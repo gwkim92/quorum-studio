@@ -58,7 +58,8 @@ mod reviewer;
 mod run_action;
 mod shown_run;
 mod steering;
-pub(super) use run_action::{needs_user, offer, open_run, settle_archived};
+pub(crate) use run_action::leave_open;
+pub(super) use run_action::{needs_user, offer, open_run, put_aside, settle_archived};
 pub(crate) use shown_run::shown_run;
 pub(super) use steering::steering_state;
 pub(crate) use steering::{deliver, follow_steering, review_ended, steer_decision, steering_due};
@@ -71,7 +72,7 @@ pub(crate) mod slips;
 #[path = "../../../../quorum-workflow/src/verification.rs"]
 mod verification;
 pub(crate) mod vote;
-pub(crate) use accept::outdated;
+pub(crate) use accept::{outdated, review_again, taken};
 pub(crate) use authored::direct_input;
 #[cfg(test)]
 use automatic_turn::decision;
@@ -225,13 +226,14 @@ pub(super) fn end_state<'a>(room: &Value, n: &'a Value) -> Option<&'a str> {
 }
 
 /// The work exists, but it is not proven, not right, or not merged or
-/// committed yet.
+/// committed yet. A run that was stopped is no news for the user.
 pub(super) fn needs_review(room: &Value) -> bool {
     let n = &room["nativeRun"];
-    outcome::verdict(room, n).is_some_and(|v| {
-        matches!(v.state, "unverified" | "needs_fix" | "merge_pending")
-            || v.state == "blocked" && n["status"] == "done"
-    })
+    n["status"] != "stopped"
+        && outcome::verdict(room, n).is_some_and(|v| {
+            matches!(v.state, "unverified" | "needs_fix" | "merge_pending")
+                || v.state == "blocked" && n["status"] == "done"
+        })
 }
 
 fn project_run(room: &Value, n: &Value) -> Value {
@@ -377,10 +379,7 @@ fn project_run(room: &Value, n: &Value) -> Value {
             .collect();
         out["changes"] = json!({"kind":"git","files":files,"preexisting":n["preexisting"].as_u64().map_or_else(||json!("미확인"),Value::from)});
     }
-    if let Some(path) = n["worktree"]["path"]
-        .as_str()
-        .filter(|_| n["status"] != "done" || n["merge"]["retained"] == true)
-    {
+    if let Some(path) = own_copy(n) {
         out["worktree"] = json!(path);
     }
     if n["selectedWorktree"].is_string() {
@@ -388,9 +387,17 @@ fn project_run(room: &Value, n: &Value) -> Value {
     }
     if n["mergedChanges"].is_object() {
         out["changes"] = n["mergedChanges"].clone();
+        outcome::drop_undone(&outcome::undone(room, &n["batch"]), &mut out);
     }
     outcome::attach(room, n, &mut out);
     out
+}
+
+/// Where the result of a run is as long as it is not in the project. After
+/// that, a folder that could not be removed yet says nothing any more.
+pub(super) fn own_copy(n: &Value) -> Option<&str> {
+    let left = n["status"] != "done" && !n["merge"]["head"].is_string();
+    n["worktree"]["path"].as_str().filter(|_| left)
 }
 
 pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
@@ -765,7 +772,7 @@ fn start_turn(
         return Err("WRONG_PROJECT");
     }
     let mut n = prepare_turn(r, body, s.edits, &s.project, cmd)?;
-    if n["selectedWorktree"].is_string() && (s.remote_room(r) || mcp.is_some()) {
+    if n["selectedWorktree"].is_string() && mcp.is_some() {
         return Err("WORKTREE_GRANT");
     }
     if !s.remote_room(r) {
@@ -1456,6 +1463,7 @@ fn submit_draft(
         n["followupId"] = r["followup"]["id"].clone();
     }
     n["id"] = json!(uuid());
+    accept::bind(&mut n);
     // Retries replace the attempt ID, but keep the one user message that
     // owns these inputs. Bind it before any attempt can be interrupted.
     if !retry && n["planId"].is_null() && !rows(&n["attachments"]).is_empty() {
@@ -1697,7 +1705,7 @@ fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
             "사용 한도가 회복되어 중단된 단계부터 이어갑니다."
         } else if n["quotaRetryOf"] == r["nativeRun"]["id"] && n["quotaRetryOf"].is_string() {
             "사용 한도가 회복되어 전송하지 못한 요청을 시작합니다."
-        } else if n["continued"]["action"] == "merge_retry" {
+        } else if continued["action"] == "merge_retry" {
             "작업 결과를 지금 프로젝트에 다시 반영합니다."
         } else {
             run_action::notice(continued["action"].as_str().unwrap_or_default())
@@ -2188,16 +2196,35 @@ pub(super) fn relaunch(
     submit(s, shared, next, id, n, body, mcp)
 }
 
+/// What only the last attempt of a run could count on: the files that the user
+/// took as they were, and what its checks and its refusal were about.
+pub(super) fn forget_attempt(n: &mut Value) {
+    if let Some(fields) = n.as_object_mut() {
+        for key in ["accepted", "proof", "refused", "browserRetry"] {
+            fields.shift_remove(key);
+        }
+    }
+}
+
 /// Open the unfinished steps of a stored run again, without anything that
 /// belonged only to its last attempt.
 fn rearm(s: &Studio, r: &Value, n: &mut Value, retry_shell: Option<&str>) -> Result<()> {
     inspection::narrow_access(n);
+    let accepted = accept::repeated(n);
+    forget_attempt(n);
     let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
-    for key in ["browserRetry", "accepted", "proof", "rollback"] {
-        fields.shift_remove(key);
+    fields.shift_remove("rollback");
+    if let Some(accepted) = accepted {
+        // Only the merge is left. The steps keep what the review said.
+        fields.insert("accepted".into(), accepted);
+        fields.insert("retry".into(), json!(true));
+        return Ok(());
     }
     if browser_review(n) {
-        let grant = browser_grant(s, r, n).ok_or("RETRY_GRANT")?;
+        if s.remote_room(r) {
+            return Err(SHARED);
+        }
+        let grant = browser_grant(r, n, &s.project).ok_or("RETRY_GRANT")?;
         let index = rows(&n["steps"]).len() - 1;
         n["nativeAccess"] = grant.clone();
         n["browserRetry"] = json!({"prior":n["id"],"stepId":n["steps"][index]["stepId"],"url":n["browserVerification"]["url"],"grant":grant});
@@ -2221,7 +2248,6 @@ fn rearm(s: &Studio, r: &Value, n: &mut Value, retry_shell: Option<&str>) -> Res
         }
     }
     let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
-    fields.shift_remove("refused");
     if fields.get("deciding").is_some_and(|v| *v == true) {
         fields.shift_remove("decisionRetry");
     }
@@ -2243,10 +2269,9 @@ fn browser_review(n: &Value) -> bool {
 
 /// What that check may use when the user starts it again. The browser itself
 /// must have been part of the original admission and must still be allowed.
-fn browser_grant(s: &Studio, r: &Value, n: &Value) -> Option<Value> {
-    let grant = held_access(r, n, &s.project);
-    (!s.remote_room(r)
-        && grant["computerUse"] == true
+fn browser_grant(r: &Value, n: &Value, project: &Path) -> Option<Value> {
+    let grant = held_access(r, n, project);
+    (grant["computerUse"] == true
         && n["retryScope"].is_null()
         && n["quotaRetryOf"].is_null()
         && browser_target(n).as_deref() == n["browserVerification"]["url"].as_str())
@@ -2373,7 +2398,12 @@ pub(crate) fn explain(
 ) -> (&'static str, &'static str, &'static str) {
     let cause = outcome::step_cause(room, n, code);
     let (kind, hint) = failures::details(code, st);
-    let text = failures::review_result(code, cause).unwrap_or(hint);
+    let landing = outcome::stopped_before_landing(n)
+        .then(|| failures::landing_result(code))
+        .flatten();
+    let text = landing
+        .or_else(|| failures::review_result(code, cause))
+        .unwrap_or(hint);
     (kind, cause, text)
 }
 
@@ -2508,7 +2538,11 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
         }
     }
     if (n["status"] == "failed" || n["status"] == "stopped") && n["error"] != "RESTORED" {
-        if failed.is_empty() {
+        if accept::taken(&n) {
+            // No step ran in this attempt. The review keeps its old failure,
+            // and that one was told before the user decided.
+            failed = vec![&Value::Null];
+        } else if failed.is_empty() {
             // Discovery or finalization can fail outside any step.
             failed.push(
                 rows(&n["steps"])
@@ -3559,6 +3593,22 @@ pub(crate) fn verification_command(command: &str) -> bool {
         )
 }
 
+/// Other devices can see the session, and nothing that only the user of this
+/// Mac may do happens in it meanwhile.
+const SHARED: &str = "ROOM_SHARED";
+
+/// Another attempt of this run would use what was allowed on this Mac only: a
+/// permission, the check of the project, or folders beside it. A decision that
+/// is made again starts without any of it.
+fn needs_this_mac(n: &Value) -> bool {
+    n["decisionScope"].is_null()
+        && !inspection::only_reads(n)
+        && (n["nativeAccess"].is_object()
+            || n["verifyCommand"].is_string()
+            || n["selectedWorktree"].is_string()
+            || n["parallelWorktrees"] == true)
+}
+
 fn bind_settings(
     room: &Value,
     n: &mut Value,
@@ -3569,6 +3619,9 @@ fn bind_settings(
     let local = !shared && local_write(room, n, project);
     host_retry::bind_room(room, n, project, local && !mcp);
     if n["selectedWorktree"].is_string() {
+        if shared {
+            return Err(SHARED);
+        }
         if !local || mcp || n["isolated"] == true || n["mode"] != "team" || n["computerUse"] == true
         {
             return Err("WORKTREE_GRANT");
@@ -3606,6 +3659,15 @@ fn bind_settings(
         // Settings changed since then are no reason to refuse the click. The
         // run keeps what both sides still allow, and the project check is
         // the one the user configured last.
+        // Nothing but the merge is left of a result that the user took. No
+        // step runs, so nobody needs a permission or a folder of its own.
+        let taken = n["accepted"].is_object();
+        if taken && !local {
+            return Ok(());
+        }
+        if shared && needs_this_mac(n) {
+            return Err(SHARED);
+        }
         let privileged = n["nativeAccess"].is_object() || n["verifyCommand"].is_string();
         if privileged && !local {
             return Err("RETRY_GRANT");
@@ -3616,7 +3678,8 @@ fn bind_settings(
         if n["verifyCommand"].is_string() {
             n["verifyCommand"] = json!(command);
         }
-        if n["parallelWorktrees"] == true && (!local || !rooms::parallel(room)) {
+        let beside = n["parallelWorktrees"] == true && !taken;
+        if beside && (!local || !rooms::parallel(room)) {
             return Err("WORKTREE_GRANT");
         }
         return Ok(());
@@ -4342,10 +4405,7 @@ mod tests {
         assert_eq!(n["verifyCommand"], "npm test");
         assert_eq!(n["isolated"], true);
         n["retry"] = json!(true);
-        assert_eq!(
-            bind_settings(&r, &mut n, project, true, false),
-            Err("RETRY_GRANT")
-        );
+        assert_eq!(bind_settings(&r, &mut n, project, true, false), Err(SHARED));
         // The retry runs the check that the project uses now, or none.
         r["nativeClassicVerify"] = json!("cargo test");
         r["verifyCommand"] = json!("cargo test");

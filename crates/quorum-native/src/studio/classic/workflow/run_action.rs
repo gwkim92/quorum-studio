@@ -3,7 +3,7 @@
 //! button never leads to a refusal the host could have foreseen.
 use super::super::recovery;
 use super::*;
-use crate::studio::dispatch;
+use crate::studio::{dispatch, kept};
 
 /// Work that ended without a result the user can rely on.
 pub(in crate::studio::classic) fn needs_user(state: &str) -> bool {
@@ -38,6 +38,13 @@ pub(super) fn keep_open(room: &mut Value, next: &Value) {
     }
 }
 
+/// The same for a turn that is in the place of the earlier run already.
+pub(crate) fn leave_open(room: &mut Value, earlier: Value) {
+    let next = std::mem::replace(&mut room["nativeRun"], earlier);
+    keep_open(room, &next);
+    room["nativeRun"] = next;
+}
+
 pub(super) fn replace_open(room: &mut Value) {
     if let Some(fields) = room.as_object_mut() {
         fields.shift_remove("nativeOpenRun");
@@ -54,26 +61,80 @@ pub(in crate::studio::classic) fn open_run(s: &Studio, room: &Value) -> Value {
     if !out["outcome"]["state"].as_str().is_some_and(needs_user) {
         return Value::Null;
     }
-    out["outcome"]["actions"] = offered(s, room, n, &out["outcome"]);
+    fill_in(s, room, n, &mut out["outcome"]);
     json!({"id":out["id"],"status":out["status"],"outcome":out["outcome"]})
 }
 
 /// Fill in the actions of the latest run.
 pub(in crate::studio::classic) fn offer(s: &Studio, room: &Value, out: &mut Value) {
     if out["outcome"].is_object() {
-        out["outcome"]["actions"] = offered(s, room, &room["nativeRun"], &out["outcome"]);
+        fill_in(s, room, &room["nativeRun"], &mut out["outcome"]);
+        if recovery::resumes(s, room) {
+            out["outcome"]["resumes"] = json!(true);
+        }
     }
+}
+
+fn fill_in(s: &Studio, room: &Value, n: &Value, result: &mut Value) {
+    let missing = choices(room, n, result)
+        .iter()
+        .any(|id| held_back(s, room, n, id) && possible(s, room, n, result, id));
+    result["actions"] = offered(s, room, n, result);
+    if missing {
+        tell_of_sharing(result);
+    }
+}
+
+const WHILE_SHARED: &str = "이 세션을 다른 기기와 공유하는 동안에는 일부 버튼이 나타나지 않습니다. Mac에서 원격 접속을 끄면 다시 나타납니다.";
+
+/// Why the card has less than usual, and how to change that.
+fn tell_of_sharing(result: &mut Value) {
+    let mut notes = rows(&result["notes"]).to_vec();
+    notes.push(json!(WHILE_SHARED));
+    result["notes"] = Value::Array(notes);
+}
+
+/// The results that were put aside, with what can be done about them now.
+/// Their entries in the history say why that is nothing.
+pub(in crate::studio::classic) fn put_aside(s: &Studio, room: &Value, out: &mut Value) {
+    let mut list = kept::listed(room);
+    if s.remote_room(room) {
+        for row in list.as_array_mut().into_iter().flatten() {
+            if rows(&row["actions"]).is_empty() {
+                continue;
+            }
+            row["actions"] = json!([]);
+            let mut entries = out["history"].as_array_mut().into_iter().flatten();
+            if let Some(entry) = entries.find(|entry| entry["id"] == row["runId"]) {
+                tell_of_sharing(&mut entry["outcome"]);
+            }
+        }
+    }
+    out["savedTrees"] = list;
 }
 
 /// An archived run keeps its result, except that its edits may have been
 /// taken back since. Only looking and undoing remain possible.
-pub(in crate::studio::classic) fn settle_archived(room: &Value, open: &Value, entry: &mut Value) {
+pub(in crate::studio::classic) fn settle_archived(
+    s: &Studio,
+    room: &Value,
+    open: &Value,
+    entry: &mut Value,
+) {
     if !entry["outcome"].is_object() {
         return;
     }
+    outcome::settle_files(room, entry);
     if entry["id"] == open["id"] {
         entry["outcome"] = open["outcome"].clone();
         return;
+    }
+    // A result that was put aside can still be fetched.
+    if !rows(&room["savedTrees"])
+        .iter()
+        .any(|row| row["runId"] == entry["id"])
+    {
+        outcome::settle_advice(room, entry);
     }
     let mut mine = rows(&room["nativeCheckpoints"])
         .iter()
@@ -94,7 +155,12 @@ pub(in crate::studio::classic) fn settle_archived(room: &Value, open: &Value, en
         actions.push(json!({"id":"view_changes","primary":false}));
     }
     if entry["checkpoint"].is_object() && undoable(room, &entry["id"]) {
-        actions.push(json!({"id":"undo","primary":false}));
+        // The files are in another folder that the user had chosen.
+        if entry["worktree"].is_string() && s.remote_room(room) {
+            tell_of_sharing(&mut entry["outcome"]);
+        } else {
+            actions.push(json!({"id":"undo","primary":false}));
+        }
     }
     entry["outcome"]["actions"] = Value::Array(actions);
 }
@@ -157,7 +223,8 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
 // Everything is done except the commit, and that is up to the user.
 const COMMIT_LEFT: [&str; 4] = ["commit", "accept", "view_changes", "undo"];
 
-pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
+/// Everything that makes sense after this result.
+fn choices(room: &Value, n: &Value, result: &Value) -> Vec<&'static str> {
     let state = result["state"].as_str().unwrap_or_default();
     let cause = result["cause"].as_str().unwrap_or_default();
     let mut ids = if state == "blocked" && n["status"] == "done" {
@@ -165,14 +232,26 @@ pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Va
     } else {
         menu(state, cause).to_vec()
     };
+    // Whoever has to go on may not be in the session any more.
+    let resume = ids.iter().position(|id| *id == "resume");
+    if let Some(at) = resume.filter(|_| !ids.contains(&"switch_agent")) {
+        if !agents_ready(room, n) {
+            ids.insert(at + 1, "switch_agent");
+        }
+    }
     // Its own copy keeps this room busy until the user decides about it.
-    if n["isolated"] == true && n["worktree"].is_object() && n["status"] != "done" {
+    if n["isolated"] == true && kept::unfinished(n) {
         ids.extend(["keep_copy", "discard_copy"]);
     }
+    ids
+}
+
+pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
+    let state = result["state"].as_str().unwrap_or_default();
     let settled = matches!(state, "done" | "accepted" | "stopped");
-    let list = ids
+    let list = choices(room, n, result)
         .into_iter()
-        .filter(|id| possible(s, room, n, result, id))
+        .filter(|id| possible(s, room, n, result, id) && !held_back(s, room, n, id))
         .enumerate()
         .map(|(i, id)| {
             let ends = matches!(id, "accept" | "undo" | "keep_copy" | "discard_copy");
@@ -201,32 +280,50 @@ fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bo
         "commit" => s.edits && commit::offered(room, n, result),
         "accept" => n["classic"] == true && outcome::unreadable(n).is_none(),
         "keep_copy" | "discard_copy" | "merge_retry" => s.edits,
-        _ => continues(s, room, n, id),
+        _ => restartable(s, room, n) && restarts(s, room, n, id),
     }
 }
 
 /// Whether the run itself still allows an action that goes on with it.
 pub(super) fn continues(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
-    restartable(s, room, n) && restarts(s, room, n, id)
+    restartable(s, room, n) && restarts(s, room, n, id) && !held_back(s, room, n, id)
+}
+
+/// Possible as such, but not while other devices can see the session: then a
+/// private copy stays where it is, and nothing starts that needs this Mac.
+fn held_back(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
+    s.remote_room(room)
+        && match id {
+            "allow_tests_retry" | "merge_retry" | "keep_copy" | "discard_copy" => true,
+            "undo" => n["selectedWorktree"].is_string(),
+            "resume" | "retry_review" | "fix_findings" | "switch_agent" => {
+                needs_this_mac(n)
+                    || browser_review(n)
+                    || goes_on_editing(n, id) && !editing::chosen(n)
+            }
+            _ => false,
+        }
+}
+
+fn goes_on_editing(n: &Value, id: &str) -> bool {
+    id == "fix_findings" || unfinished(n).any(requirements::writer)
 }
 
 fn restarts(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
-    let edits = id == "fix_findings" || unfinished(n).any(requirements::writer);
-    if edits && !editing::permitted(s, room, n) {
+    if goes_on_editing(n, id) && !editing::in_place(s, room, n) {
         return false;
     }
     match id {
         "resume" | "retry_review" => agents_ready(room, n),
         "allow_tests_retry" => {
             agents_ready(room, n)
-                && !s.remote_room(room)
                 && room["workspace"].as_str() == s.project.to_str()
                 && (n["write"] != true || local_write(room, n, &s.project))
         }
         "fix_findings" => repair_source(room, n).is_some(),
-        "switch_agent" => stopped_step(n).is_some_and(|step| {
-            n["mode"] != "consensus" && !substitutes(room, n, &step["agent"]).is_empty()
-        }),
+        "switch_agent" => {
+            n["mode"] != "consensus" && !substitutes(room, n, given_up(room, n)).is_empty()
+        }
         _ => false,
     }
 }
@@ -248,7 +345,7 @@ fn restartable(s: &Studio, room: &Value, n: &Value) -> bool {
         && unfinished(n).next().is_some()
         && !outcome::gone(n)
         && (n["write"] != true || s.edits)
-        && (!browser_review(n) || browser_grant(s, room, n).is_some())
+        && (!browser_review(n) || browser_grant(room, n, &s.project).is_some())
         && if n["automationId"].is_string() {
             current && s.validate_scheduled_retry(room).is_ok()
         } else {
@@ -258,7 +355,23 @@ fn restartable(s: &Studio, room: &Value, n: &Value) -> bool {
 
 fn agents_ready(room: &Value, n: &Value) -> bool {
     let pool = enabled(room);
-    unfinished(n).all(|st| pool.iter().any(|p| st["agent"] == p.as_str()))
+    unfinished(n).all(|st| joins_in(&pool, st))
+}
+
+fn joins_in(pool: &[String], step: &Value) -> bool {
+    pool.iter().any(|agent| step["agent"] == agent.as_str())
+}
+
+/// The agent that failed, so that somebody else has to go on with its steps.
+/// One that only stopped or waits keeps them if another agent is the one who
+/// has left the session.
+fn given_up<'a>(room: &Value, n: &'a Value) -> &'a Value {
+    let Some(step) = stopped_step(n) else {
+        return &Value::Null;
+    };
+    let failed = n["status"] == "failed" && !failures::blocked(n);
+    let keeps = !failed && joins_in(&enabled(room), step) && !agents_ready(room, n);
+    if keeps { &Value::Null } else { &step["agent"] }
 }
 
 // Another run may have edited the same files after this one ended. Its
@@ -283,19 +396,24 @@ fn changed_since(s: &Studio, room: &Value, n: &Value) -> bool {
             .flat_map(|c| rows(&c["changes"]))
             .filter(|f| f["undone"] != true);
         let merged = merged(r)
+            .into_iter()
             .filter(|(at, _)| at.as_str().is_none_or(|at| at > last))
-            .flat_map(|(_, changes)| rows(&changes["files"]));
+            .map(|(_, file)| file);
         edited
             .chain(merged)
             .any(|f| f["path"].as_str().is_some_and(|path| paths.contains(path)))
     })
 }
 
-/// When the runs of a session ended that brought a private copy into the
-/// project, and what they changed. They leave no undo record.
-fn merged(room: &Value) -> impl Iterator<Item = (&Value, &Value)> {
+/// The files that the runs of a session brought into the project from a
+/// private copy, and when that run ended. Older ones left no undo record.
+fn merged(room: &Value) -> Vec<(&Value, &Value)> {
     let n = &room["nativeRun"];
-    let latest = (n["merge"]["changed"] == true).then(|| (&n["endedAt"], &n["mergedChanges"]));
+    let back = outcome::undone(room, &n["batch"]);
+    let latest = rows(&n["mergedChanges"]["files"])
+        .iter()
+        .filter(|f| n["merge"]["changed"] == true && !back.has(&f["path"]))
+        .map(|f| (&n["endedAt"], f));
     let recorded = |batch: &Value| {
         rows(&room["nativeCheckpoints"])
             .iter()
@@ -303,9 +421,12 @@ fn merged(room: &Value) -> impl Iterator<Item = (&Value, &Value)> {
     };
     let earlier = rows(&room["history"])
         .iter()
-        .filter(move |run| run["status"] == "done" && !recorded(&run["lineageId"]))
-        .map(|run| (&run["endedAt"], &run["changes"]));
-    latest.into_iter().chain(earlier)
+        .filter(|run| run["status"] == "done" && !recorded(&run["lineageId"]))
+        .flat_map(|run| {
+            let files = rows(&run["changes"]["files"]).iter();
+            files.map(|f| (&run["endedAt"], f))
+        });
+    latest.chain(earlier).collect()
 }
 
 /// The step that ended the run, or the first one that never started.
@@ -409,12 +530,14 @@ pub(super) fn offering<'a>(
         .find(|n| n["id"] == id)
         .ok_or("STALE_RUN")?;
     let result = project_run(room, target)["outcome"].take();
-    let offers = offered(s, room, target, &result);
-    rows(&offers)
-        .iter()
-        .any(|a| a["id"] == action)
-        .then_some(target)
-        .ok_or("STALE_RUN")
+    let known = choices(room, target, &result).contains(&action);
+    if !known || !possible(s, room, target, &result, action) {
+        return Err("STALE_RUN");
+    }
+    if held_back(s, room, target, action) {
+        return Err(SHARED);
+    }
+    Ok(target)
 }
 
 /// Do one of the offered actions that go on with the run. `said` is the
@@ -640,9 +763,11 @@ fn join(n: &mut Value, to: &str) -> Result<()> {
     Ok(())
 }
 
-// Everything the stopped agent still had to do moves to the other one.
+// Everything the stopped agent still had to do moves to the other one, and
+// so do the steps of those who are not in the session any more.
 fn switch(r: &mut Value, n: &mut Value, wanted: &Value) -> Result<()> {
-    let from = stopped_step(n).ok_or("STALE_RUN")?["agent"].clone();
+    let from = given_up(r, n).clone();
+    let pool = enabled(r);
     let choices = substitutes(r, n, &from);
     let to = match wanted {
         Value::Null => choices.first(),
@@ -654,16 +779,17 @@ fn switch(r: &mut Value, n: &mut Value, wanted: &Value) -> Result<()> {
     let moved: Vec<_> = rows(&n["steps"])
         .iter()
         .enumerate()
-        .filter(|(_, s)| s["status"] != "done" && s["agent"] == from)
+        .filter(|(_, s)| s["status"] != "done" && (s["agent"] == from || !joins_in(&pool, s)))
         .map(|(i, _)| i)
         .collect();
     for index in moved {
+        let from = n["steps"][index]["agent"].clone();
         assign(n, index, &to)?;
         let id = n["steps"][index]["taskId"].clone();
         if id.is_string() {
             let t = task(r, &id)?;
             t["agent"] = json!(to);
-            t["handoffFromAgent"] = from.clone();
+            t["handoffFromAgent"] = from;
             if let Some(fields) = t.as_object_mut() {
                 fields.shift_remove("nativeSession");
             }

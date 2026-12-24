@@ -69,6 +69,53 @@ pub(super) async fn confirm(c: &Call<'_>) -> Result<Option<Confirmed>> {
     Err(if known { CHANGED } else { UNKNOWN })
 }
 
+/// Whether the user took the private copy of this very attempt as it is.
+pub(crate) fn taken(n: &Value) -> bool {
+    n["accepted"].is_object() && n["accepted"]["runId"] == n["id"]
+}
+
+/// The decision is about the attempt that the click starts, and about no
+/// other one that the same record can become.
+pub(super) fn bind(n: &mut Value) {
+    let own = ["accept", "merge_retry"];
+    if n["accepted"].is_object() && own.iter().any(|a| n["continued"]["action"] == *a) {
+        n["accepted"]["runId"] = n["id"].clone();
+    }
+}
+
+/// Another try to bring the same copy into the project needs no other
+/// decision, as long as it still is the same copy.
+pub(super) fn repeated(n: &Value) -> Option<Value> {
+    let again = n["isolated"] == true
+        && n["accepted"].is_object()
+        && n["continued"]["action"] == "merge_retry";
+    again.then(|| {
+        let mut accepted = n["accepted"].clone();
+        accepted["again"] = json!(true);
+        accepted
+    })
+}
+
+/// The copy is another one than the user took, for example because a conflict
+/// was solved in it. Its review is open again. What that needs from the user
+/// is not asked for in the background.
+pub(crate) fn review_again(room: &mut Value) -> Result<()> {
+    let pool = enabled(room);
+    let n = &mut room["nativeRun"];
+    let ready = |st: &Value| pool.iter().any(|agent| st["agent"] == agent.as_str());
+    if browser_review(n) || !run_action::unfinished(n).all(ready) {
+        return Err(CHANGED);
+    }
+    if let Some(fields) = n.as_object_mut() {
+        fields.shift_remove("accepted");
+    }
+    let steps = array(&mut n["steps"])?.iter_mut();
+    for step in steps.filter(|step| step["status"] != "done") {
+        retained::reset_step(step)?;
+    }
+    sync(room)
+}
+
 /// The review, and what the user decided about it, were about other files.
 pub(crate) fn outdated(n: &mut Value) {
     n["error"] = json!(CHANGED);

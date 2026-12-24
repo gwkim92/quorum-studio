@@ -1,4 +1,5 @@
 //! A room with one ended run for tests of everything that can follow it.
+use super::super::devtools;
 use super::*;
 use crate::{
     accounts::Accounts,
@@ -197,11 +198,74 @@ impl Lab {
         let confirmed = elsewhere(|| run_action::ready(&call))?;
         meanwhile();
         let result = change(&call, None, confirmed);
-        let mut s = entries[0].app.lock().unwrap();
-        if let Some(live) = s.active.remove("r") {
-            live.stop.send_replace(true);
-        }
+        self.halt();
         result
+    }
+
+    /// A click on a private copy, for example to bring it into the project
+    /// once more.
+    pub(super) async fn on_copy(&self, action: &str) -> Result<Value> {
+        let body = json!({"runId":self.run()["id"],"confirmed":true});
+        self.on_files(action, body).await
+    }
+
+    /// A click on the files of a run. Its answer is the last thing that this
+    /// future waits for, so the driver of a started run has had no turn yet.
+    pub(super) async fn on_files(&self, action: &str, body: Value) -> Result<Value> {
+        let entries = self.projects.entries().unwrap();
+        let call = self.call(&entries[0], action, &body);
+        let result = devtools::route(&call).await.unwrap();
+        self.halt();
+        result
+    }
+
+    pub(super) fn halt(&self) {
+        self.with(|s| {
+            if let Some(live) = s.active.remove("r") {
+                live.stop.send_replace(true);
+            }
+        });
+    }
+
+    /// The real dispatcher carries out the current run. Nothing in it may be
+    /// left for an agent.
+    pub(super) fn drive(&self) -> Value {
+        self.dispatch(false)
+    }
+
+    /// The current run ends before it goes on: the user has pressed stop, or
+    /// the host is about to exit.
+    pub(super) fn cut_off(&self, by_user: bool) -> Value {
+        self.edit(|room, _| room["nativeRun"]["stopping"] = json!(by_user));
+        self.dispatch(true)
+    }
+
+    fn dispatch(&self, ends: bool) -> Value {
+        let (stop, rx) = tokio::sync::watch::channel(ends);
+        self.with(|s| {
+            s.active.insert("r".into(), crate::studio::Live::new(stop));
+        });
+        let shared = self.shared();
+        elsewhere(|| crate::studio::dispatch::drive(shared, "r".into(), rx));
+        self.run()
+    }
+
+    /// The session comes from a backup, as far as its runs are concerned.
+    pub(super) fn bring_back(&self) {
+        self.edit(|room, _| {
+            crate::storage::import_room(room).unwrap();
+            crate::studio::disarm(room).unwrap();
+        });
+    }
+
+    /// The host starts again and reads what it had saved.
+    pub(super) fn reopen(&self) {
+        self.with(|s| {
+            for room in s.data["rooms"].as_array_mut().unwrap() {
+                let (project, file) = (s.project.clone(), s.file.clone());
+                crate::studio::settle_interrupted(room, "INTERRUPTED", &project, &file).unwrap();
+            }
+        });
     }
 
     /// A note from the composer while the run is going on.
@@ -271,6 +335,24 @@ impl Lab {
     /// The room is shared with a paired device from now on.
     pub(super) fn share(&self) {
         self.with(|s| s.set_shared(vec!["r".into()]));
+    }
+
+    pub(super) fn unshare(&self) {
+        self.with(|s| s.set_shared(Vec::new()));
+    }
+
+    /// The room allows tests, and its run was admitted with them.
+    pub(super) fn permit_tests(&self) {
+        self.edit(|room, project| {
+            room["nativeClassicAccess"] = json!({"roomId":"r","workspace":project,
+                "fullAccess":false,"allowTestShell":true,"computerUse":false});
+            let run = &mut room["nativeRun"];
+            run["nativeAccess"] =
+                json!({"workspace":project,"fullAccess":false,"allowTestShell":true});
+            if run["isolated"] == true {
+                run["nativeAccess"]["isolated"] = json!(true);
+            }
+        });
     }
 
     pub(super) fn may_edit(&self) -> bool {

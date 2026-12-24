@@ -8,10 +8,10 @@ use super::{
 };
 use crate::studio::dispatch::copies::beyond;
 use crate::{
-    source,
-    studio::{classic::integrations, dispatch::facts::MISSING},
+    refusal, source,
+    studio::{classic::integrations, dispatch::facts::MISSING, kept},
 };
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 const OPEN: usize = 8;
 const NOTES: usize = 5;
@@ -175,6 +175,7 @@ pub(super) fn verdict(room: &Value, n: &Value) -> Option<Verdict> {
     } else {
         match status {
             "done" => finished(room, n),
+            "stopped" if stopped_before_landing(n) => unmerged(n),
             "stopped" => match n["error"].as_str() {
                 Some(code @ ("INTERRUPTED" | "SAVE_FAILED")) => {
                     failure("interrupted", &Value::Null, code)
@@ -238,11 +239,8 @@ fn proven(n: &Value) -> Verdict {
 
 fn unfinished(room: &Value, n: &Value) -> Verdict {
     let code = code(n);
-    if n["isolated"] == true
-        && (all_done(n) || n["accepted"].is_object())
-        && code != "REVIEW_BLOCKED"
-    {
-        return unmerged(code);
+    if only_landing_left(n) && code != "REVIEW_BLOCKED" {
+        return unmerged(n);
     }
     if failures::blocked(n) {
         return held(room, n);
@@ -272,14 +270,38 @@ fn failure(state: &'static str, step: &Value, code: &str) -> Verdict {
     }
 }
 
+// The steps are done, or the user took the private copy as it was.
+fn only_landing_left(n: &Value) -> bool {
+    n["isolated"] == true && (all_done(n) || n["accepted"].is_object())
+}
+
+/// Stop or the end of the app came when only the way into the project was
+/// left. Its result still waits in the copy.
+pub(super) fn stopped_before_landing(n: &Value) -> bool {
+    n["status"] == "stopped" && only_landing_left(n) && kept::unfinished(n) && !gone(n)
+}
+
 // The reviewed result is kept in its own copy until the project takes it.
-fn unmerged(code: &str) -> Verdict {
+fn unmerged(n: &Value) -> Verdict {
+    let code = code(n);
     let state = if code == MISSING {
         "failed"
     } else {
         "merge_pending"
     };
-    failure(state, &Value::Null, code)
+    let verdict = failure(state, &Value::Null, code);
+    let said = if matches!(code, "STOPPED" | "INTERRUPTED") {
+        // The cause alone sounds as if the work were not finished.
+        "작업은 마쳤지만 결과를 아직 프로젝트에 반영하지 않았습니다.".into()
+    } else {
+        // Which files are in the way, if the refusal named them.
+        let known = verdict.detail.as_deref().unwrap_or_default();
+        refusal::recorded(known, code, &n["refused"])
+    };
+    Verdict {
+        detail: line(&said, DETAIL),
+        ..verdict
+    }
 }
 
 fn held(room: &Value, n: &Value) -> Verdict {
@@ -746,24 +768,109 @@ fn proof(n: &Value) -> Option<Verdict> {
     })
 }
 
-/// The user took back what this run did to the file.
-pub(super) fn undone(room: &Value, n: &Value, path: &Value) -> bool {
-    rows(&room["nativeCheckpoints"])
-        .iter()
-        .filter(|c| n["batch"].is_string() && c["batch"] == n["batch"])
-        .flat_map(|c| rows(&c["changes"]))
-        .any(|f| f["path"] == *path && f["undone"] == true)
+/// The files that the user took back from a run and its earlier attempts.
+pub(super) struct Undone<'a>(HashSet<&'a str>);
+
+impl Undone<'_> {
+    pub(super) fn has(&self, path: &Value) -> bool {
+        path.as_str().is_some_and(|path| self.0.contains(path))
+    }
 }
 
-// The facts count lines and know committed files. The projected changes know
-// what was taken back since, and are all there is for older records.
+pub(super) fn undone<'a>(room: &'a Value, batch: &Value) -> Undone<'a> {
+    let changes = rows(&room["nativeCheckpoints"])
+        .iter()
+        .filter(|c| batch.is_string() && c["batch"] == *batch)
+        .flat_map(|c| rows(&c["changes"]));
+    let (back, there): (Vec<_>, Vec<_>) = changes.partition(|f| f["undone"] == true);
+    let path = |f: &&'a Value| f["path"].as_str();
+    let mut back: HashSet<_> = back.iter().filter_map(path).collect();
+    // A later attempt has changed these once more.
+    for again in there.iter().filter_map(path) {
+        back.remove(again);
+    }
+    Undone(back)
+}
+
+/// Leave out of a list of changes what was taken back since. Without a rest
+/// there is no list. Returns how many files that were.
+pub(super) fn drop_undone(back: &Undone, out: &mut Value) -> usize {
+    let list = out.pointer_mut("/changes/files");
+    let Some(files) = list.and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    let all = files.len();
+    files.retain(|f| !back.has(&f["path"]));
+    let (left, gone) = (files.len(), all - files.len());
+    if let Some(run) = out.as_object_mut().filter(|_| left == 0 && gone > 0) {
+        run.shift_remove("changes");
+    }
+    gone
+}
+
+/// Nobody can go on with this result any more, so the host takes its advice
+/// to do so back. The words of an agent stay as they are.
+pub(super) fn settle_advice(room: &Value, entry: &mut Value) {
+    const GOING_ON: [&str; 4] = ["이어서 진행", "다시 반영", "다시 검토", "검토를 다시"];
+    // Only the full record knows why the review stopped.
+    let mut records = rows(&room["history"]).iter();
+    let record = records.find(|record| record["id"] == entry["id"]);
+    let code = entry["outcome"]["code"].as_str().unwrap_or_default();
+    let hint = failures::details(code, record.unwrap_or(entry)).1;
+    let (reason, advice) = hint
+        .rsplit_once(". ")
+        .map_or(("", hint), |(reason, advice)| (reason, advice));
+    if !GOING_ON.iter().any(|words| advice.contains(words)) {
+        return;
+    }
+    let rest = entry["outcome"]["detail"]
+        .as_str()
+        .and_then(|detail| detail.strip_prefix(hint));
+    if let Some(rest) = rest {
+        let end = if reason.is_empty() { "" } else { "." };
+        entry["outcome"]["detail"] = json!(line(&format!("{reason}{end}{rest}"), DETAIL));
+    }
+}
+
+/// The same for the result of an earlier run, as it was put away.
+pub(super) fn settle_files(room: &Value, entry: &mut Value) {
+    let back = undone(room, &entry["lineageId"]);
+    let gone = drop_undone(&back, entry);
+    let files = entry.pointer_mut("/outcome/files");
+    let Some(files) = files.filter(|files| gone > 0 && files.is_object()) else {
+        return;
+    };
+    let (out, list): (Vec<Value>, Vec<Value>) = rows(&files["list"])
+        .iter()
+        .cloned()
+        .partition(|f| back.has(&f["path"]));
+    let count = files["count"].as_u64().unwrap_or_default() as usize;
+    let count = list.len().max(count.saturating_sub(gone));
+    if count == 0 && files["hidden"].as_u64().unwrap_or_default() == 0 {
+        *files = Value::Null;
+        return;
+    }
+    for key in ["added", "removed"] {
+        // The list is short, so it may lack the numbers of a file.
+        let each: Option<Vec<_>> = out.iter().map(|f| f[key].as_u64()).collect();
+        let less = each.filter(|each| each.len() == gone);
+        let left = files[key].as_u64().zip(less);
+        files[key] = json!(left.map(|(all, less)| all.saturating_sub(less.iter().sum())));
+    }
+    files["count"] = json!(count);
+    files["list"] = json!(list);
+}
+
+// The facts count lines and know committed files. The projected changes leave
+// out what was taken back since, and are all there is for older records.
 fn files(room: &Value, n: &Value, out: &Value) -> Value {
     let facts = &n["facts"];
     let hidden = facts["hidden"].as_u64().unwrap_or_default();
+    let back = undone(room, &n["batch"]);
     let (gone, mut list): (Vec<Value>, Vec<Value>) = rows(&facts["files"])
         .iter()
         .cloned()
-        .partition(|f| undone(room, n, &f["path"]));
+        .partition(|f| back.has(&f["path"]));
     for file in rows(&out["changes"]["files"]) {
         if !list.iter().any(|f| f["path"] == file["path"]) {
             let status = match file["after"].as_str().unwrap_or_default() {
@@ -780,16 +887,20 @@ fn files(room: &Value, n: &Value, out: &Value) -> Value {
     }
     // The facts counted every file and list only a part of a long list. No
     // number is known about a file that only the changes name.
+    let known = facts["count"].as_u64().unwrap_or_default() as usize;
+    let unlisted = known.saturating_sub(rows(&facts["files"]).len());
+    let further = unlisted.min(back.0.len().saturating_sub(gone.len()));
     let sum = |files: &[Value], key: &str| {
         let known = files.iter().filter_map(|f| f[key].as_u64());
         known.reduce(|a, b| a + b)
     };
     let total = |key: &str| match facts[key].as_u64() {
+        _ if further > 0 => None,
         Some(all) => Some(all.saturating_sub(sum(&gone, key).unwrap_or_default())),
         None => sum(&list, key),
     };
-    let known = facts["count"].as_u64().unwrap_or_default() as usize;
-    let count = list.len().max(known.saturating_sub(gone.len()));
+    let count = known.saturating_sub(gone.len() + further);
+    let count = list.len().max(count);
     let (added, removed) = (total("added"), total("removed"));
     list.truncate(FILES);
     json!({"count":count,"added":added,"removed":removed,"hidden":hidden,"list":list})
