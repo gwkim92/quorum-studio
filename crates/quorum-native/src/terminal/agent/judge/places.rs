@@ -336,7 +336,7 @@ fn lead_to(steps: &[&str], place: &[&str], used: Use) -> bool {
 }
 
 /// Whether a pattern of the shell matches this name.
-fn matches(pattern: &str, name: &str) -> bool {
+pub(super) fn matches(pattern: &str, name: &str) -> bool {
     let name: Vec<char> = name.chars().collect();
     // How much of the name the pattern can cover so far.
     let mut covered = vec![false; name.len() + 1];

@@ -10,9 +10,10 @@ use crate::{
     },
 };
 pub(crate) use agent::{
-    Checked, agent_tools, asks_every_time, checksum_digest, denied_agent_command, denied_command,
-    explain, is_automatic_check, is_read_only_verify_command, requests_inventory, review_check,
-    review_checksum, review_test, script_of, summarize_test_run, time_limit, workflow_document,
+    Checked, agent_tools, asks_every_time, asks_every_time_in, checksum_digest,
+    denied_agent_command, denied_command, explain, is_automatic_check, is_read_only_verify_command,
+    requests_inventory, review_check, review_checksum, review_test, script_of, summarize_test_run,
+    time_limit, workflow_document,
 };
 use quorum_process::child;
 use serde_json::{Value, json};

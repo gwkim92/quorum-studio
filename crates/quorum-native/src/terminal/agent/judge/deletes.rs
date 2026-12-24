@@ -1,6 +1,7 @@
 //! Programs that delete files or take them away. In the project this is
 //! ordinary work. Outside of it nobody can undo it.
 use super::super::refusal::Rule;
+use super::links::Target;
 use super::places::steps;
 use super::shell::{self, Command, UNKNOWN};
 use super::{Care, Judged, written};
@@ -14,6 +15,10 @@ const SOME: &[&str] = &["--glob", "--iglob", "--type", "-e", "-g", "-t"];
 const CHOOSE: &[&str] = &[
     "-empty", "-iname", "-ipath", "-mmin", "-mtime", "-name", "-path", "-regex", "-size",
 ];
+
+/// With these `find` follows a link that it gets, and with the last two every
+/// link on its way.
+const FOLLOW: &[&str] = &["-H", "-L", "-follow"];
 
 /// Where a path lies, as far as its text tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +48,61 @@ pub(super) fn of(name: &str, args: &[&str], folder: &str) -> Option<Judged> {
     }
 }
 
+/// The paths that the program takes away or fills.
+pub(super) fn targets(name: &str, args: &[&str]) -> Vec<Target> {
+    let target = |follows: bool| {
+        move |path: &str| Target {
+            path: path.to_owned(),
+            follows,
+        }
+    };
+    let has = |start: &str| args.iter().any(|arg| arg.starts_with(start));
+    // `--target-directory=x`
+    let named = args.iter().filter_map(|arg| arg.strip_prefix("--"));
+    let named = named.filter_map(|arg| Some(arg.split_once('=')?.1));
+    match name {
+        "find" if deletes_in(args).is_some() => {
+            let follows = args.iter().any(|arg| FOLLOW.contains(arg));
+            starts(args).into_iter().map(target(follows)).collect()
+        }
+        // The last word is the place to which they go, and a link there leads
+        // on.
+        "mv" => {
+            let into = has("-t") || has("--target");
+            let mut all: Vec<_> = operands(args).map(target(into)).collect();
+            if let Some(last) = all.last_mut() {
+                last.follows = true;
+            }
+            all.extend(named.map(target(true)));
+            all
+        }
+        "rsync" if has("--del") || has("--remove-source") => {
+            let here = operands(args).filter(|path| !path.contains(':'));
+            here.map(target(true)).collect()
+        }
+        _ if DELETE.contains(&name) => operands(args).map(target(false)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The paths of the commands that hand a list of names over to one that
+/// deletes, as in `find x | xargs rm`.
+pub(super) fn handed_over(commands: &[Command]) -> Vec<Target> {
+    let mut all = Vec::new();
+    for list in lists(commands) {
+        for (name, args) in list.iter().filter_map(written::innermost) {
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            let args = match name.as_str() {
+                "find" => [&args[..], &["-delete"]].concat(),
+                _ => args,
+            };
+            let name = if name == "find" { "find" } else { "rm" };
+            all.extend(targets(name, &args));
+        }
+    }
+    all
+}
+
 fn deleted(name: &str, args: &[&str], folder: &str) -> Judged {
     let recursive = args.iter().any(|arg| {
         arg.len() > 3 && "--recursive".starts_with(arg)
@@ -63,26 +123,39 @@ fn deleted(name: &str, args: &[&str], folder: &str) -> Judged {
     Ok(care)
 }
 
-fn found(args: &[&str], folder: &str) -> Judged {
+/// The words with which `find` deletes what it finds
+fn deletes_in(args: &[&str]) -> Option<String> {
     let deletes = |pair: &&[&str]| {
         let starts = pair[0].starts_with("-exec") || pair[0].starts_with("-ok");
         starts && DELETE.contains(&super::name(pair[1]).as_str())
     };
-    let action = match args.windows(2).find(deletes) {
-        Some(pair) => pair.join(" "),
-        None if args.contains(&"-delete") => "-delete".to_owned(),
-        None => return Ok(Care::Usual),
+    match args.windows(2).find(deletes) {
+        Some(pair) => Some(pair.join(" ")),
+        None => args.contains(&"-delete").then(|| "-delete".to_owned()),
+    }
+}
+
+/// The folders in which `find` begins
+fn starts<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let args = args.iter().skip_while(|arg| FOLLOW.contains(arg));
+    let folders = args.take_while(|arg| !arg.starts_with(['-', '(', '!']));
+    let folders: Vec<_> = folders.copied().collect();
+    if folders.is_empty() {
+        return vec!["."];
+    }
+    folders
+}
+
+fn found(args: &[&str], folder: &str) -> Judged {
+    let Some(action) = deletes_in(args) else {
+        return Ok(Care::Usual);
     };
     let chooses = args.iter().any(|arg| CHOOSE.contains(arg));
-    let folders = args
-        .iter()
-        .take_while(|arg| !arg.starts_with(['-', '(', '!']));
-    let mut folders: Vec<_> = folders.copied().collect();
-    if folders.is_empty() {
-        folders.push(".");
-    }
-    let mut care = Care::Usual;
-    for start in folders {
+    let mut care = match args.iter().any(|arg| FOLLOW[1..].contains(arg)) {
+        true => Care::Ask,
+        false => Care::Usual,
+    };
+    for start in starts(args) {
         match place(start, folder) {
             Place::Inside | Place::Temporary => {}
             Place::Absolute | Place::Whole if chooses => {}
@@ -99,20 +172,28 @@ fn found(args: &[&str], folder: &str) -> Judged {
 /// `git ls-files | xargs rm` and `rm $(ls)`: whether a list that nobody has
 /// narrowed tells what goes.
 pub(super) fn takes_a_whole_list(commands: &[Command]) -> bool {
+    let mut lists = lists(commands).into_iter();
+    lists.any(|list| list.iter().all(names_all))
+}
+
+/// The commands that hand a list of names over to one that deletes them
+fn lists(commands: &[Command]) -> Vec<Vec<Command>> {
     let mut start = 0;
-    commands.iter().enumerate().any(|(at, command)| {
+    let mut all = Vec::new();
+    for (at, command) in commands.iter().enumerate() {
         if !command.piped {
             start = at;
         }
         let program = written::innermost(command).map(|(name, _)| name);
-        if !program.is_some_and(|name| DELETE.contains(&name.as_str())) {
-            return false;
+        if program.is_some_and(|name| DELETE.contains(&name.as_str())) {
+            let inner = command.words.iter().flat_map(|word| &word.inner);
+            let inner = inner.map(|inner| shell::read(&inner.text).unwrap_or_default().commands);
+            all.push(commands[start..at].to_vec());
+            all.extend(inner);
         }
-        let whole = |commands: &[Command]| !commands.is_empty() && commands.iter().all(names_all);
-        let mut inner = command.words.iter().flat_map(|word| &word.inner);
-        whole(&commands[start..at])
-            || inner.any(|inner| whole(&shell::read(&inner.text).unwrap_or_default().commands))
-    })
+    }
+    all.retain(|list| !list.is_empty());
+    all
 }
 
 fn names_all(command: &Command) -> bool {
@@ -219,6 +300,11 @@ fn place_of(path: &str) -> Place {
         None if all.iter().any(|step| named(step)) => Place::Inside,
         None => Place::Whole,
     }
+}
+
+/// Whether a place lies below a folder for temporary files.
+pub(super) fn is_temporary(path: &str) -> bool {
+    below_temporary(path).is_some_and(|rest| !steps(rest).is_empty())
 }
 
 /// The part of a path behind a folder for temporary files.

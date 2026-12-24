@@ -640,7 +640,7 @@ impl Gate {
             }
             if shell
                 && !opens_browser(tool)
-                && !crate::terminal::asks_every_time(tool)
+                && !crate::terminal::asks_every_time_in(tool, &self.cwd, &self.cwd)
                 && (access.0
                     || (sandboxed_full && !is_external_workspace_command(tool))
                     || ((review_shell || (access.1 && workflow::workspace_only(n, step)))

@@ -1,11 +1,13 @@
 //! One command: what its program does with each of its words, and which
 //! programs it starts in turn.
 use super::super::refusal::{Refusal, Rule};
+use super::links::Target;
 use super::output::{self, Output};
 use super::places::{self, Use};
 use super::roles::{self, Later, Role, Taken};
 use super::shell::{Command, Kind, UNKNOWN, Word, is_variable};
-use super::{Care, Checked, Scene, effects, environment, find, git, name, script, steps, written};
+use super::{Care, Checked, MOST, Scene, deletes, effects, environment, find, git, name, script};
+use super::{steps, written};
 use crate::accounts::HOST_LOGINS;
 use std::{collections::HashMap, ops::Range};
 
@@ -657,6 +659,13 @@ impl Judge {
             }
         }
         self.care = effects::of(name, words, &self.scene.folder)?.max(self.care);
+        self.takes(deletes::targets(name, words));
+        if name == "ln" {
+            let names = words.iter().filter(|word| !word.starts_with('-'));
+            self.scene
+                .linked
+                .extend(names.map(|word| super::name(word)));
+        }
         self.doubt_if(output == Output::Named && output::builds(name, words));
         let mut changed = written::changed(name, words).iter();
         self.ask_if(changed.any(|file| places::starts_later(&self.scene.path(file))));
@@ -666,6 +675,32 @@ impl Judge {
             self.scene.folder = self.scene.path(folder.unwrap_or(&"~"));
         }
         Ok(())
+    }
+
+    /// Remember what a command deletes or moves. Where it lies is looked at
+    /// before the start, and a link of this text is not there yet.
+    pub(super) fn takes(&mut self, targets: Vec<Target>) {
+        for target in targets {
+            let lower = target.path.to_ascii_lowercase();
+            let mut steps = lower.split('/').filter(|step| !step.is_empty());
+            let through = target.follows || lower.contains('/');
+            let new = |step: &str| {
+                self.scene
+                    .linked
+                    .iter()
+                    .any(|name| places::matches(step, name))
+            };
+            let behind_new = through && steps.any(new);
+            self.doubt_if(behind_new);
+            let path = self.scene.path(&target.path);
+            let mut all = self.scene.targets.borrow_mut();
+            if all.len() < MOST {
+                all.push(Target { path, ..target });
+            } else {
+                drop(all);
+                self.doubt_if(true);
+            }
+        }
     }
 
     /// The variable that switches off the checks before a commit.

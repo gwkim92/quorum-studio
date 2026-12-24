@@ -15,6 +15,7 @@ mod effects;
 mod environment;
 mod find;
 mod git;
+mod links;
 mod others;
 mod output;
 mod places;
@@ -30,12 +31,14 @@ mod tests;
 
 use super::refusal::{Refusal, Rule};
 use super::{checked_command, reserved};
+use links::Target;
 use output::Output;
 use programs::Judge;
 use shell::UNKNOWN;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    path::Path,
     rc::Rc,
 };
 
@@ -81,18 +84,40 @@ pub(crate) fn asks_every_time(command: &str) -> bool {
     judge(command) != Ok(Care::Usual)
 }
 
+/// The same where the folder is known in which the command starts. What it
+/// deletes or moves can lie behind a link that leads out of the project.
+pub(crate) fn asks_every_time_in(command: &str, folder: &Path, project: &Path) -> bool {
+    leads_out(command, folder, project, links::is_kept_by_nobody)
+}
+
+fn leads_out(
+    command: &str,
+    folder: &Path,
+    project: &Path,
+    temporary: impl Fn(&Path) -> bool,
+) -> bool {
+    let scene = Scene::of(command);
+    if judge_in(command, &scene) != Ok(Care::Usual) {
+        return true;
+    }
+    let targets = scene.targets.take();
+    targets
+        .iter()
+        .any(|target| links::lead_out(target, folder, project, &temporary))
+}
+
 fn judge(text: &str) -> Judged {
+    judge_in(text, &Scene::of(text))
+}
+
+fn judge_in(text: &str, scene: &Scene) -> Judged {
     if checked_command(text, LONGEST).is_err() {
         return Err(Rule::Unreadable.on(""));
     }
     if values::holds_secret(text) {
         return Err(Rule::SecretValue.on(""));
     }
-    let scene = Scene {
-        about_logins: environment::is_about_logins(text),
-        ..Scene::default()
-    };
-    script(text, &scene)
+    script(text, scene)
 }
 
 /// What is known where a text runs.
@@ -118,9 +143,20 @@ struct Scene {
     starts_files: bool,
     /// The text at the very beginning names a login somewhere.
     about_logins: bool,
+    /// What the text deletes or moves, over all depths.
+    targets: Rc<RefCell<Vec<Target>>>,
+    /// The names of links that it makes itself.
+    linked: Vec<String>,
 }
 
 impl Scene {
+    fn of(text: &str) -> Self {
+        Self {
+            about_logins: environment::is_about_logins(text),
+            ..Self::default()
+        }
+    }
+
     /// All that the shell can put in the place of `$name`.
     fn values(&self, name: &str) -> Vec<String> {
         let end = name.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
@@ -211,6 +247,7 @@ fn script(text: &str, scene: &Scene) -> Judged {
         return Err(refused);
     }
     judge.written(&read.commands);
+    judge.takes(deletes::handed_over(&read.commands));
     Ok(judge.care)
 }
 

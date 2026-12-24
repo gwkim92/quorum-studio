@@ -16,7 +16,7 @@ use crate::studio::classic::{
     workflow,
 };
 pub(crate) use database::workflow_document;
-pub(crate) use judge::asks_every_time;
+pub(crate) use judge::{asks_every_time, asks_every_time_in};
 pub(crate) use refusal::explain;
 pub(crate) use shell::script_of;
 use std::path::Path;
@@ -1273,7 +1273,8 @@ impl Terminal {
         let allowed = matches!(scope, CommandScope::Full | CommandScope::HostRetry)
             || daemon && known_server(command)
             || !daemon && is_automatic_check(command, project);
-        if (!allowed || asks_every_time(command)) && !gate.ask(title, command, true).await? {
+        let asks = !allowed || asks_every_time_in(command, project, project);
+        if asks && !gate.ask(title, command, true).await? {
             return Err("PERMISSION_REQUIRED");
         }
         if grant()?.0 != scope || lifetime.has_changed().is_err() || *lifetime.borrow() {
