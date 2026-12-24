@@ -1,4 +1,6 @@
-use crate::source::{contains_credential, hide_values};
+use crate::source::{HIDDEN, contains_credential, hide_credentials, hide_values};
+use nix::time::ClockId;
+use std::time::Duration;
 
 /// A line with a secret, the same line as it is shown, and a harmless text in
 /// the same form.
@@ -391,6 +393,122 @@ fn a_secret_is_hidden_wherever_it_stands_again() {
     assert_eq!(hide_values(text), shown);
 }
 
+/// A changed line of a diff ends with the name of a secret, and the lines below
+/// have names of their own.
+#[test]
+fn a_name_below_another_one_keeps_its_value() {
+    for (text, shown, refused) in [
+        (
+            "+  // DB password:\n   apiKey=\n     \"correct horse battery\";",
+            "+  // DB password:\n   apiKey=\n     \"[redacted]\";",
+            true,
+        ),
+        (
+            "+# Admin password:\n pwd=\n   hunterabcd",
+            "+# Admin password:\n pwd=\n   [redacted]",
+            false,
+        ),
+        (
+            "+# session cookie:\n $cookie=\"lang=ko1; sid=abcdefXYZ; theme=dark\"",
+            "+# session cookie:\n $cookie=\"lang=[redacted]; sid=[redacted]; theme=[redacted]\"",
+            false,
+        ),
+        (
+            "+    // DB password:\n     $db_pass=\"s3cret phrase here\";",
+            "+    // DB password:\n     $db_pass=\"[redacted]\";",
+            false,
+        ),
+        (
+            "+  token: jwt\n   set passphrase=hunterabcd",
+            "+  token: [redacted]\n   set passphrase=[redacted]",
+            true,
+        ),
+        // Behind the item of a list as well
+        (
+            "- session id:\n  apiKey=  # note\n  pwd=hunterabcd",
+            "- session id:\n  apiKey=  # note\n  pwd=[redacted]",
+            false,
+        ),
+    ] {
+        for (text, shown) in [
+            (text.to_owned(), shown.to_owned()),
+            (text.replace('\n', "\r\n"), shown.replace('\n', "\r\n")),
+        ] {
+            assert_eq!(hide_values(&text), shown);
+            assert_eq!(contains_credential(&text), refused, "{text}");
+            let lines = hide_credentials(&text).0;
+            for (line, shown) in lines.lines().zip(shown.lines()) {
+                assert_eq!(line == HIDDEN, shown.contains(HIDDEN), "{text}");
+            }
+        }
+    }
+    // The rest of a diff is no value.
+    for text in [
+        "+  password:\n   x,\n",
+        "+  token:\n   ...rest,",
+        "+  password:\n   version2: 1",
+        "+  password:\n-  password:",
+        "- session id:\n  BUILD_ID=  # note",
+    ] {
+        assert_eq!(hide_values(text), text);
+        assert!(!contains_credential(text), "{text}");
+    }
+}
+
+/// Only the front of a line tells whether the mark of a code block is a line of
+/// its own, however many of them are in between.
+#[test]
+fn a_value_far_below_its_name_is_found_behind_the_mark_of_a_code_block() {
+    for marks in [0, 3, 300, 900] {
+        let marks = "```\n".repeat(marks);
+        for (front, value) in [("```sh -", "hunter2abcd"), ("", "hunter2abcd")] {
+            let text = format!("{front}password:\n{marks}{front}{value}\n");
+            let shown = format!("{front}password:\n{marks}{front}[redacted]\n");
+            assert_eq!(hide_values(&text), shown);
+            assert!(contains_credential(&text), "{text}");
+        }
+    }
+}
+
+/// Each name in a line without blanks has the rest of the line for a value. The
+/// last one is the key, and it stands again without a name.
+#[test]
+fn a_long_value_inside_many_others_is_hidden_wherever_it_stands_again() {
+    let part = |number: u32| format!("{:06X}", number * 92_821);
+    let key: String = (1..=180).map(part).collect();
+    for part in ["token=x|", "token=ab12cd34|", "pwd=", "token:x/"] {
+        for count in [3, 63, 64, 65, 66, 80, 200] {
+            for (front, end) in [("", ""), ("seen: ", " end"), ("한", "한"), ("\"", "\"")] {
+                let line = format!("{}api_key={key}", part.repeat(count));
+                let text = format!("{line}\n{front}{key}{end}\r\n\n{front}{line}{end}\n");
+                let shown = hide_values(&text);
+                assert!(!shown.contains(&key[..40]), "{shown}");
+                assert!(!shown.contains(&key[1040..]), "{shown}");
+                let again = shown.lines().nth(1).unwrap();
+                assert_eq!(again, format!("{front}{HIDDEN}{end}"), "{part} {count}");
+                assert_eq!(shown.matches('\n').count(), 4);
+                let lines = hide_credentials(&text);
+                assert_eq!(lines, (format!("{HIDDEN}\n{HIDDEN}\n\n{HIDDEN}"), 3));
+            }
+        }
+    }
+    // What is shorter is no part of it.
+    let line = format!("{}api_key={key}", "token=x|".repeat(80));
+    let text = format!("{line}\nseen: {} end", &key[..500]);
+    assert!(hide_values(&text).ends_with(&text[line.len()..]));
+}
+
+/// More values are found in one place than are looked for in the rest.
+#[test]
+fn a_value_that_ends_like_an_open_text_takes_the_turn_of_no_other() {
+    let line = |number| format!("Cookie: str = 'A1B2C3_{number:06}='\n");
+    let others: String = (0..70).map(line).collect();
+    let text = format!("{others}token: Zq81mN4vTr\nseen: Zq81mN4vTr end\n");
+    let shown = hide_values(&text);
+    assert!(!shown.contains("A1B2C3"), "{shown}");
+    assert!(shown.ends_with("token: [redacted]\nseen: [redacted] end\n"));
+}
+
 #[test]
 fn the_keys_of_services_and_private_keys_need_no_name() {
     let token = format!("xoxb-{}", "12ab".repeat(8));
@@ -422,5 +540,61 @@ fn many_names_in_one_line_are_no_problem() {
         ("password=$(cat <<E\n", "password=$(cat <<E\n"),
     ] {
         assert!(hide_values(&part.repeat(5000)).starts_with(shown));
+    }
+}
+
+/// Four times the length takes about four times as long. If the rest of the line
+/// was read for every name in it, that would be up to sixteen times.
+#[test]
+fn a_line_with_many_names_takes_time_by_its_length_only() {
+    // The time of this thread alone, for other programs can make it wait.
+    let clock = || ClockId::CLOCK_THREAD_CPUTIME_ID.now().unwrap();
+    let took = |text: &str, work: fn(&str)| {
+        let start = clock();
+        work(text);
+        Duration::from(clock() - start)
+    };
+    for part in [
+        "SESSION_COOKIE=${ID} next",
+        "Set-Cookie: sid=; Path=/; Max-Age=60",
+        "Set-Cookie=sid=Zm9vYmFyMTIzNGFiY2Q=",
+        "$token==",
+        "token==$token",
+        "pwd=",
+        "DB_PASS=hunter2hunter2",
+        "SECRET_KEY_BASE=9f86d081884c7d659a2f",
+        "passphrase:xoxb-1234567890-abcdefghij",
+        "password=/a",
+        "PWD=/home/dev/app",
+        "ERR_TOKEN=>=",
+        "```password:\n",
+        "```sh password:\n```\n",
+        "```{} password:\n",
+        "token=x1|",
+        "    ",
+    ] {
+        // Another word in each line
+        let word = |number: usize| {
+            let digits = format!("{number:04}").into_bytes().into_iter();
+            digits
+                .map(|c| char::from(c - b'0' + b'a'))
+                .collect::<String>()
+        };
+        let text = |length: usize| {
+            let parts = (0..length / part.len()).map(|number| part.replace("{}", &word(number)));
+            parts.collect::<String>() + "."
+        };
+        let (short, long) = (text(4 << 10), text(16 << 10));
+        let hide: fn(&str) = |text| drop(hide_values(text));
+        let look: fn(&str) = |text| _ = contains_credential(text);
+        for work in [hide, look] {
+            let mut best = (Duration::MAX, Duration::MAX);
+            let steady = (0..4).any(|_| {
+                best.0 = best.0.min(took(&short, work));
+                best.1 = best.1.min(took(&long, work));
+                best.1 < best.0 * 7
+            });
+            assert!(steady, "{part:?} {best:?}");
+        }
     }
 }

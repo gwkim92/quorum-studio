@@ -638,6 +638,25 @@ fn a_real_value_that_was_refused_before_is_still_refused() {
     assert!(texts > 20_000);
 }
 
+/// The sign that fills up a value in Base64 stands right in front of a quote.
+#[test]
+fn a_value_that_ends_like_an_open_text_is_still_one() {
+    let value = "nz46WLDdAcoDc72OOdMYuJG7YTrM2ol3ZLe8FN2Ld7a=";
+    for name in ["ENCRYPTION_KEY", "DB_PASS", "client_secret"] {
+        for sign in ["=", ": ", " = ", ": str = "] {
+            for quote in ["'", "\"", "`"] {
+                for below in ["", "\nPORT=3000", "\r\nPORT=3000\r\n", "\n\nstart()"] {
+                    let text = format!("{name}{sign}{quote}{value}{quote}{below}");
+                    assert!(contains_credential(&text), "{text}");
+                    assert!(!hide_values(&text).contains(value), "{text}");
+                }
+            }
+        }
+    }
+    // Nothing is made up where the value is missing.
+    assert!(!contains_credential("ENCRYPTION_KEY=''\nPORT=3000"));
+}
+
 #[test]
 fn a_long_text_is_no_problem() {
     for part in [

@@ -1,4 +1,5 @@
 //! What tells a real key or password from a type, an example or a sentence.
+use std::borrow::Cow;
 
 // Values that only show where a secret belongs.
 const PLACEHOLDERS: &[&str] = &[
@@ -44,14 +45,19 @@ pub(super) enum Form {
 }
 
 pub(super) fn placeholder(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    let digits = value.bytes().filter(u8::is_ascii_digit).count();
+    let digits = value.bytes().filter(u8::is_ascii_digit).take(4).count();
+    if digits == 4 {
+        return false;
+    }
     // A long value of all kinds of letters can have such a word by chance.
     let chance = digits > 0 && value.len() >= 12 && {
         let any = |part: fn(&u8) -> bool| value.bytes().any(|c| part(&c));
         any(u8::is_ascii_uppercase) && any(u8::is_ascii_lowercase)
     };
-    digits < 4 && !chance && PLACEHOLDERS.iter().any(|word| lower.contains(word))
+    !chance && {
+        let lower = value.to_ascii_lowercase();
+        PLACEHOLDERS.iter().any(|word| lower.contains(word))
+    }
 }
 
 /// People choose a password, and a program makes every other secret.
@@ -59,35 +65,60 @@ pub(super) fn plausible(value: &str, form: Form, password: bool) -> bool {
     if password && value.len() >= 4 && value.bytes().all(|c| c.is_ascii_digit()) {
         return form != Form::Told;
     }
+    let digit = value.contains(|c: char| c.is_ascii_digit());
+    // Without a number nothing but a password with signs could be one.
+    let signs = password && matches!(form, Form::Quoted | Form::Joined);
     if value.len() < 7
+        || !digit && !signs
         || !value.is_ascii()
-        || value.contains([' ', '(', '<', '{', '$'])
         || value.starts_with(['.', '~', '['])
         || value.starts_with('/') && !random_path(value)
         || value.starts_with('%') && value.ends_with('%')
+        || value.contains([' ', '(', '<', '{', '$'])
         || value.contains("://")
-        || placeholder(value)
     {
         return false;
     }
-    let mut plain = value.to_ascii_lowercase();
-    if plain.contains(|c: char| c.is_ascii_digit()) {
-        for method in METHODS {
-            plain = plain.replace(method, "");
-        }
-    }
     // A program mixes letters and digits in one word.
-    let made = plain.split(|c: char| !c.is_ascii_alphanumeric()).any(mixed);
-    let chosen = password && (mixed(&plain) || form != Form::Bare && has_signs(&plain));
-    match form {
+    let made = |text: &str, one: fn(&str) -> bool| {
+        text.split(|c: char| !c.is_ascii_alphanumeric()).any(one)
+    };
+    let sure = digit && made(value, |word| mixed(word) && !has_method(word));
+    let plain = match digit && !sure && (made(value, mixed) || value.contains("256")) {
+        true => without_methods(value).into(),
+        false => Cow::Borrowed(value),
+    };
+    let made = sure || digit && made(&plain, mixed);
+    let chosen =
+        !made && password && (digit && mixed(&plain) || form != Form::Bare && has_signs(&plain));
+    let real = match form {
         Form::Quoted => made || chosen,
         Form::Joined | Form::Bare => (made || chosen) && !expression(value),
         Form::Told => made && random(value.trim_end_matches(['.', '!', '?', ':'])),
+    };
+    real && !placeholder(value)
+}
+
+fn without_methods(value: &str) -> String {
+    let mut plain = value.to_ascii_lowercase();
+    for method in METHODS {
+        if plain.contains(method) {
+            plain = plain.replace(method, "");
+        }
     }
+    plain
+}
+
+/// Whether a part of this word can belong to the name of a method. `sha-256` is
+/// one in two words.
+fn has_method(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    let mut parts = METHODS.iter().chain(&["sha", "256"]);
+    parts.any(|part| word.contains(part))
 }
 
 /// The value of a key can begin with a slash as well.
-pub(super) fn random_path(value: &str) -> bool {
+fn random_path(value: &str) -> bool {
     let any = |part: fn(&u8) -> bool| value.bytes().any(|c| part(&c));
     let all = any(u8::is_ascii_digit) && any(u8::is_ascii_lowercase);
     value.len() >= 20 && all && any(u8::is_ascii_uppercase) && !value.contains('.')
@@ -123,7 +154,10 @@ fn kind(value: &str) -> bool {
     let capital = |c: char| c.is_ascii_uppercase();
     let behind = value.trim_start_matches(|c: char| !c.is_ascii_digit());
     let behind = behind.trim_start_matches(|c: char| c.is_ascii_digit());
-    behind.starts_with(capital) && numbers(value) == 1 && is_type(value)
+    value.starts_with(capital)
+        && behind.starts_with(capital)
+        && numbers(value) == 1
+        && is_type(value)
 }
 
 /// Every word of a type begins with a capital letter and has some small ones.
