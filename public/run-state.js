@@ -58,6 +58,7 @@ export const RUN_CAUSES = {
   permission_full: { title: '이 작업에 필요한 권한이 없습니다', next: '필요한 권한을 허용한 뒤 이어서 진행하세요.', again: '필요한 권한을 허용한 뒤 요청을 다시 보내세요.' },
   unanswered: { title: '확인 요청에 답이 없어 멈췄습니다', next: '이어서 진행하세요.', again: resend },
   tests_unavailable: { title: '실행할 수 있는 테스트가 없어 확인하지 못했습니다', next: lookText },
+  check_changed: { title: '검사 스크립트가 바뀌어 통과로 보지 않았습니다', next: lookText },
   report_incomplete: { title: '검토 보고가 완전하지 않습니다', next: '검토만 다시 실행하세요.', again: resend },
   source_changed: { title: '검토하는 동안 파일이 바뀌었습니다', next: '지금 파일로 검사를 다시 실행하세요.', again: resend },
   defect: { title: '검토에서 고칠 점을 찾았습니다', next: '지적된 부분을 고친 뒤 다시 검토하세요.', again: '지적된 부분을 고쳐 달라고 요청하세요.' },
@@ -97,8 +98,9 @@ export const PAGE_CAUSES = {
 
 // 카드 버튼입니다. 서버가 outcome.actions로 보낸 id만 그립니다. path가 없는 동작은 화면 안에서 처리합니다.
 // effect는 누르면 달라지지만 버튼의 이름이 말하지 않는 것입니다. 카드에 함께 적습니다.
+// unverified는 일은 끝났고 확인만 남은 결과에서 쓰는 이름입니다.
 export const RUN_ACTIONS = {
-  allow_tests_retry: { label: '테스트 허용하고 이어서', path: 'run-action', effect: '허용하면 이 세션에서 테스트·빌드 실행을 계속 켜 둡니다. 세션 설정에서 다시 끌 수 있습니다.' },
+  allow_tests_retry: { label: '테스트 허용하고 이어서', unverified: '테스트를 허용하고 확인', path: 'run-action', effect: '허용하면 이 세션에서 테스트·빌드 실행을 계속 켜 둡니다. 세션 설정에서 다시 끌 수 있습니다.' },
   retry_review: { label: '검토만 다시', path: 'run-action' },
   fix_findings: { label: '고치고 다시 검토', path: 'run-action' },
   resume: { label: '이어서 진행', path: 'run-action' },

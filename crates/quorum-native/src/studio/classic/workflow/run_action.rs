@@ -13,6 +13,44 @@ pub(in crate::studio::classic) fn needs_user(state: &str) -> bool {
     )
 }
 
+/// The record of a run that is done although its last review proved nothing, as
+/// if that review had ended it. Only this review starts again. A private copy
+/// is gone by then, and its result is a part of the project.
+fn before_last_check(n: &Value) -> Option<Value> {
+    let review = rows(&n["steps"]).last()?;
+    let again = n["status"] == "done"
+        && n["classic"] == true
+        && n["write"] == true
+        && n["isolated"] != true
+        && n["awaitingReply"] != true
+        && !n["accepted"].is_object()
+        && n["proof"]["status"] == "unverified"
+        && review["role"] == "review"
+        && review["status"] == "done";
+    again.then(|| {
+        let mut n = n.clone();
+        let review = n["steps"].as_array_mut().and_then(|steps| steps.last_mut());
+        for ended in review.into_iter() {
+            ended["status"] = json!("failed");
+            ended["error"] = json!("REVIEW_BLOCKED");
+        }
+        n["status"] = json!("failed");
+        n["error"] = json!("REVIEW_BLOCKED");
+        // Findings wait for the user, who has the result already.
+        n["checkedAgain"] = json!(true);
+        n["verifyOnly"] = json!(true);
+        n
+    })
+}
+
+/// The user gave the permission for tests in the settings after this run.
+fn gained_tests(room: &Value, n: &Value) -> bool {
+    let project = Path::new(room["workspace"].as_str().unwrap_or_default());
+    n["proof"]["cause"] == "permission_tests"
+        && !permits_tests(shared_access(n))
+        && permits_tests(&current_access(room, n, project))
+}
+
 pub(super) fn unfinished(n: &Value) -> impl Iterator<Item = &Value> {
     rows(&n["steps"]).iter().filter(|s| s["status"] != "done")
 }
@@ -252,6 +290,20 @@ fn choices(room: &Value, n: &Value, result: &Value) -> Vec<&'static str> {
     } else {
         menu(state, cause).to_vec()
     };
+    if state == "unverified" && gained_tests(room, n) {
+        ids.insert(0, "retry_review");
+    }
+    // The result is in the project, and a commit is up to the user. Another
+    // look at it takes nothing away.
+    let landed = n["status"] == "done" && state == "unverified"
+        || n["checkedAgain"] == true
+            && matches!(state, "unverified" | "stopped" | "interrupted" | "failed");
+    if landed {
+        let at = ids
+            .iter()
+            .position(|id| matches!(*id, "accept" | "view_changes"));
+        ids.insert(at.unwrap_or(ids.len()), "commit");
+    }
     // Whoever has to go on may not be in the session any more.
     let resume = ids.iter().position(|id| *id == "resume");
     if let Some(at) = resume.filter(|_| !ids.contains(&"switch_agent")) {
@@ -269,9 +321,14 @@ fn choices(room: &Value, n: &Value, result: &Value) -> Vec<&'static str> {
 pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
     let state = result["state"].as_str().unwrap_or_default();
     let settled = matches!(state, "done" | "accepted" | "stopped" | "reverted");
-    let list = choices(room, n, result)
+    let mut ids = choices(room, n, result);
+    ids.retain(|id| possible(s, room, n, result, id) && !held_back(s, room, n, id));
+    // Nobody has to give the permission again.
+    if gained_tests(room, n) && ids.contains(&"retry_review") {
+        ids.retain(|id| *id != "allow_tests_retry");
+    }
+    let list = ids
         .into_iter()
-        .filter(|id| possible(s, room, n, result, id) && !held_back(s, room, n, id))
         .enumerate()
         .map(|(i, id)| {
             let ends = matches!(id, "accept" | "undo" | "keep_copy" | "discard_copy");
@@ -320,6 +377,7 @@ fn held_back(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
         && match id {
             "allow_tests_retry" | "merge_retry" | "keep_copy" | "discard_copy" => true,
             "undo" => n["selectedWorktree"].is_string(),
+            "retry_review" if gained_tests(room, n) => true,
             "resume" | "retry_review" | "fix_findings" | "switch_agent" => {
                 needs_this_mac(n)
                     || browser_review(n)
@@ -334,6 +392,11 @@ fn goes_on_editing(n: &Value, id: &str) -> bool {
 }
 
 fn restarts(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
+    let again = before_last_check(n);
+    if again.is_some() && !matches!(id, "allow_tests_retry" | "retry_review") {
+        return false;
+    }
+    let n = again.as_ref().unwrap_or(n);
     if goes_on_editing(n, id) && !editing::in_place(s, room, n) {
         return false;
     }
@@ -360,6 +423,8 @@ fn undoable(room: &Value, id: &Value) -> bool {
 
 // The same conditions as an ordinary retry of this record.
 fn restartable(s: &Studio, room: &Value, n: &Value) -> bool {
+    let again = before_last_check(n);
+    let n = again.as_ref().unwrap_or(n);
     let current = room["nativeRun"]["id"] == n["id"];
     n["classic"] == true
         && n["computerUse"] != true
@@ -490,10 +555,12 @@ fn substitutes(room: &Value, n: &Value, from: &Value) -> Vec<String> {
     list
 }
 
-/// The names of the buttons that only the user can press, so that an agent
-/// can point to them. A test compares them with the screen.
-pub(super) fn label(action: &str) -> Option<&'static str> {
+/// The names of the buttons that only the user can press on a result with this
+/// state, so that an agent can point to them. A test compares them with the
+/// screen.
+pub(super) fn label(action: &str, state: &str) -> Option<&'static str> {
     Some(match action {
+        "allow_tests_retry" if state == "unverified" => "테스트를 허용하고 확인",
         "allow_tests_retry" => "테스트 허용하고 이어서",
         "accept" => "이대로 완료",
         "merge_retry" => "지금 프로젝트에 다시 반영",
@@ -506,6 +573,9 @@ pub(super) fn label(action: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+/// What the chat says when only the check of a finished result starts again.
+pub(super) const CHECKS: &str = "테스트·빌드 실행을 허용하고 검토만 다시 진행합니다.";
 
 pub(super) fn notice(action: &str) -> &'static str {
     match action {
@@ -611,6 +681,9 @@ pub(super) fn prepare(
     action: &str,
     agent: &Value,
 ) -> Result<()> {
+    if let Some(again) = before_last_check(n) {
+        *n = again;
+    }
     match action {
         "allow_tests_retry" => allow_tests(r, n, &s.project)?,
         "fix_findings" => fix(s, r, n)?,
@@ -619,6 +692,9 @@ pub(super) fn prepare(
         "retry_review" => {
             // Only a look at what was edited. Findings wait for the user.
             n["verifyOnly"] = json!(n["write"] == true);
+            if gained_tests(r, n) {
+                admit_tests(r, n, &s.project)?;
+            }
             refresh(r, n);
         }
         _ => return Err(INVALID),
@@ -719,6 +795,9 @@ fn fix(s: &Studio, r: &Value, n: &mut Value) -> Result<()> {
     // The last attempt may have been asked to look only. This is the one way
     // back to editing the same work.
     n["verifyOnly"] = json!(false);
+    if let Some(fields) = n.as_object_mut() {
+        fields.shift_remove("checkedAgain");
+    }
     // Both kinds put the new step right before the review.
     let index = match repair_source(r, n).ok_or("STALE_RUN")? {
         Repair::Findings(index, report) => {

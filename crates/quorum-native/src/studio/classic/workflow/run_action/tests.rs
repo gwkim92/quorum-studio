@@ -30,6 +30,112 @@ async fn allowing_tests_continues_the_review_with_that_permission_only() {
 }
 
 #[tokio::test]
+async fn a_finished_result_without_proof_can_be_checked_again_or_committed_at_once() {
+    for (allowed, id, said) in [
+        (false, "allow_tests_retry", CHECKS),
+        // The user has given the permission in the settings.
+        (true, "retry_review", notice("retry_review")),
+    ] {
+        let lab = Lab::unproven();
+        lab.commit();
+        lab.write("cart.js", "of the run\nonce more\n");
+        lab.show();
+        lab.permits_tests(allowed);
+        let view = lab.view();
+        assert_eq!(view["run"]["status"], "done");
+        assert_eq!(view["run"]["outcome"]["state"], "unverified");
+        let offers = [id, "commit", "accept", "view_changes", "undo"];
+        assert_eq!(lab.actions(), offers);
+        let first = &view["run"]["outcome"]["actions"][0];
+        assert_eq!(*first, json!({"id":id,"primary":true}));
+
+        lab.act(action(id)).unwrap();
+        let room = lab.room();
+        let run = &room["nativeRun"];
+        assert_ne!(run["id"], "first");
+        assert_eq!(run["batch"], "batch");
+        assert_eq!(rows(&run["steps"]).len(), 2);
+        // Only the review starts again, and a finding waits for the user.
+        assert_eq!(run["steps"][0]["status"], "done");
+        assert_eq!(run["steps"][1]["status"], "waiting");
+        assert_eq!(run["verifyOnly"], true);
+        assert!(run["proof"].is_null() && run["accepted"].is_null());
+        let project = Path::new(room["workspace"].as_str().unwrap());
+        assert!(review_shell_access(&room, &run["steps"][1], project));
+        assert_eq!(run["nativeAccess"]["allowTestShell"], true);
+        assert_eq!(run["nativeAccess"]["fullAccess"], false);
+        assert_eq!(rows(&room["messages"]).last().unwrap()["text"], said);
+    }
+}
+
+#[tokio::test]
+async fn a_second_check_that_did_not_end_takes_nothing_away() {
+    let lab = Lab::unproven();
+    lab.commit();
+    lab.write("cart.js", "of the run\nonce more\n");
+    lab.act(action("allow_tests_retry")).unwrap();
+    for (status, error, first) in [
+        ("stopped", "STOPPED", "resume"),
+        ("failed", "REVIEW_BLOCKED", "retry_review"),
+    ] {
+        lab.with(|s| s.active.clear());
+        lab.edit(|room, _| {
+            let run = &mut room["nativeRun"];
+            run["status"] = json!(status);
+            run["error"] = json!(error);
+            run["steps"][1]["status"] = json!(status);
+            run["steps"][1]["error"] = json!(error);
+        });
+        lab.show();
+        let offers = lab.actions();
+        assert_eq!(offers[0], first, "{offers:?}");
+        assert!(offers.contains(&"commit".to_owned()), "{offers:?}");
+    }
+    // The review has found something, so its repair comes first.
+    lab.edit(|room, _| {
+        let id = room["nativeRun"]["id"].clone();
+        room["messages"][1]["runId"] = id;
+        room["messages"][1]["nativeFindings"] =
+            json!([{"id":"r1","evidence":"할인이 두 번 적용됩니다."}]);
+        room["nativeRun"]["proof"] = Value::Null;
+    });
+    let offers = lab.actions();
+    assert_eq!(offers[0], "fix_findings", "{offers:?}");
+    let id = lab.run()["id"].clone();
+    lab.act(json!({"runId":id,"action":"fix_findings"}))
+        .unwrap();
+    let run = lab.run();
+    assert_eq!(run["verifyOnly"], false);
+    assert!(run["checkedAgain"].is_null());
+}
+
+#[tokio::test]
+async fn only_an_unproven_result_in_the_project_is_checked_again() {
+    let change = |edit: fn(&mut Value)| {
+        let lab = Lab::unproven();
+        lab.edit(|room, _| edit(&mut room["nativeRun"]));
+        lab
+    };
+    for lab in [
+        change(|run| run["proof"]["status"] = json!("verified")),
+        change(|run| run["accepted"] = json!({"at":now(),"code":null})),
+        change(|run| run["isolated"] = json!(true)),
+        change(|run| run["automationId"] = json!("nightly")),
+    ] {
+        for id in ["allow_tests_retry", "retry_review"] {
+            assert_eq!(lab.act(action(id)), Err("STALE_RUN"), "{id}");
+        }
+    }
+    // Neither do words that are about nothing in particular.
+    let lab = Lab::unproven();
+    lab.permits_tests(true);
+    let run = lab.say("계속해줘");
+    assert_eq!(run["deciding"], true);
+    // The coordinator can choose it for the user.
+    assert_eq!(run["openRecord"]["continue"][0]["write"], false, "{run}");
+}
+
+#[tokio::test]
 async fn a_retry_takes_no_other_permission_and_is_not_refused_for_one() {
     let lab = Lab::new();
     // The room was given full access after this run had been admitted.
@@ -1248,7 +1354,11 @@ fn an_agent_names_the_buttons_as_the_screen_does() {
         "login",
         "environment",
     ] {
-        let shown = format!("{id}: {{ label: '{}'", label(id).unwrap());
+        let shown = format!("{id}: {{ label: '{}'", label(id, "blocked").unwrap());
         assert!(screen.contains(&shown), "{id}");
     }
+    let id = "allow_tests_retry";
+    let [other, unverified] = ["blocked", "unverified"].map(|state| label(id, state).unwrap());
+    let shown = format!("{id}: {{ label: '{other}', unverified: '{unverified}'");
+    assert!(screen.contains(&shown), "{shown}");
 }

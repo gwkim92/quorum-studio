@@ -1749,7 +1749,11 @@ fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
             "작업 결과를 지금 프로젝트에 다시 반영합니다."
         } else {
             let action = continued["action"].as_str().unwrap_or_default();
-            outcome::announced(&r["nativeRun"], action, run_action::notice(action))
+            let text = match action {
+                "allow_tests_retry" if n["checkedAgain"] == true => run_action::CHECKS,
+                _ => run_action::notice(action),
+            };
+            outcome::announced(&r["nativeRun"], action, text)
         },
     );
     notice["runId"] = n["id"].clone();

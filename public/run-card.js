@@ -142,7 +142,9 @@ export const savedActions = saved => (saved?.actions || []).map(({ id }) => ({ i
 // 서버가 고른 동작에서는 무엇인지(id)와 기본인지(primary)만 받습니다. 버튼의 이름과 되묻기는 화면이 정합니다.
 // enable은 이 실행이 멈춘 까닭인 권한을 켜고 이어가는 버튼의 이름입니다. 켜기 전에는 이어가도 다시 멈추므로 기본 동작이 됩니다.
 function hostActions(outcome, enable) {
-  const sent = (outcome.actions || []).filter(({ id }) => Object.hasOwn(RUN_ACTIONS, id)).map(({ id, primary }) => ({ id, primary: primary === true && !enable }));
+  const named = id => outcome.state === 'unverified' && RUN_ACTIONS[id].unverified;
+  const sent = (outcome.actions || []).filter(({ id }) => Object.hasOwn(RUN_ACTIONS, id))
+    .map(({ id, primary }) => ({ id, primary: primary === true && !enable, ...(named(id) && { label: named(id) }) }));
   return enable ? [{ id: 'enable_retry', label: enable, primary: true }, ...sent] : sent;
 }
 
@@ -295,8 +297,8 @@ export function runCard(run, { current = false, actions, committable = true, age
   const title = titles[state] || (cause === PAGE_CAUSES.limit_over && list.some(({ id }) => goingOn.has(id)) ? cause.ready : cause?.title) || '';
   const kept = state === 'stopped' && files && !list.some(({ primary }) => primary) ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '';
   // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
-  const { label: testsLabel, effect } = RUN_ACTIONS.allow_tests_retry;
-  const lasting = list.some(({ label }) => label === testsLabel) ? effect : '';
+  const { label: testsLabel, unverified: checkLabel, effect } = RUN_ACTIONS.allow_tests_retry;
+  const lasting = list.some(({ label }) => [testsLabel, checkLabel].includes(label)) ? effect : '';
   const connect = current && cause === PAGE_CAUSES.tool_missing ? (remote ? macTools : toolsHelp) : '';
   const shared = told.some(text => text.includes(sharedNote));
   const advice = current ? nextText(cause, state, list, files, { autoResume, remote, shared }) || kept : '';

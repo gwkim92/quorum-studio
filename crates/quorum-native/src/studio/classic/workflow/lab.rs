@@ -49,6 +49,35 @@ impl Lab {
         lab
     }
 
+    /// The review has read the edit and passed it, but nobody may run the tests.
+    pub(super) fn unproven() -> Self {
+        let lab = Self::new();
+        lab.edited(&["cart.js"]);
+        lab.edit(|room, _| {
+            let run = &mut room["nativeRun"];
+            run["status"] = json!("done");
+            run["error"] = Value::Null;
+            run["steps"][1]["status"] = json!("done");
+            run["steps"][1]["error"] = Value::Null;
+            let proof = json!({"status":"unverified","cause":"permission_tests","detail":null,
+                "open":[{"id":"project-check","kind":"check","label":"프로젝트 검사",
+                    "evidence":"","command":"npm test"}],"notes":[],"checks":null});
+            run["steps"][1]["proof"] = proof.clone();
+            run["proof"] = proof;
+            room["messages"][1]["nativeChecks"] = json!([{"id":"r1","basis":"inspection",
+                "status":"passed","evidence":"cart.js:1"}]);
+        });
+        lab
+    }
+
+    /// The user gives this permission in the settings of the room.
+    pub(super) fn permits_tests(&self, allowed: bool) {
+        self.edit(|room, project| {
+            room["nativeClassicAccess"] = json!({"roomId":"r","workspace":project,
+                "fullAccess":false,"allowTestShell":allowed,"computerUse":false});
+        });
+    }
+
     pub(super) fn shared(&self) -> Shared {
         self.projects.entries().unwrap()[0].app.clone()
     }

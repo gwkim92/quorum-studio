@@ -16,7 +16,7 @@ const unverified = outcome({
   state: 'unverified', cause: 'permission_tests', code: 'REVIEW_BLOCKED', detail: 'npm test 실행이 허용되지 않았습니다.', files,
   open: [{ id: 'R1', kind: 'requirement', label: '할인이 상품 금액에만 적용된다', evidence: 'npm test 실행이 허용되지 않아 확인하지 못했습니다.', command: 'npm test' }],
   notes: ['예전부터 실패하던 검사 2건'], checks: { command: 'npm test', passed: 12, failed: 0, skipped: 1, source: 'host' },
-  actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }, { id: 'view_changes' }],
+  actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'commit' }, { id: 'accept' }, { id: 'view_changes' }],
 });
 const soon = new Date(Date.now() + 3 * 3600_000).toISOString();
 const run = extra => ({ id: 'run-1', status: 'done', agents: ['claude', 'codex'], outcome: outcome(), ...extra });
@@ -38,8 +38,17 @@ test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파
     assert.ok(text.includes(part), part);
   }
   assert.equal(card().querySelectorAll('.run-card-actions .primary').length, 1, '기본 버튼은 하나');
-  assert.equal(card().querySelector('.primary').textContent, RUN_ACTIONS.allow_tests_retry.label);
-  assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['테스트 허용하고 이어서', '이대로 완료', '변경 보기']);
+  // 일은 끝났고 확인만 남았습니다. 커밋은 확인하지 않은 채로도 바로 할 수 있습니다.
+  assert.equal(card().querySelector('.primary').textContent, '테스트를 허용하고 확인');
+  assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['테스트를 허용하고 확인', '커밋', '이대로 완료', '변경 보기']);
+  assert.ok(text.includes(RUN_ACTIONS.allow_tests_retry.effect), '눌러서 켠 권한은 계속 켜져 있다');
+});
+
+test('작업이 멈춘 결과에서는 테스트를 허용하고 남은 작업을 이어간다', () => {
+  const actions = [{ id: 'allow_tests_retry', primary: true }];
+  const label = state => runCard(run({ outcome: outcome({ state, cause: 'permission_tests', actions }) }), { current: true }).actions[0].label;
+  assert.equal(label('blocked'), '테스트 허용하고 이어서');
+  assert.equal(label('unverified'), '테스트를 허용하고 확인');
 });
 
 // 호스트는 고칠 점의 첫 문장을 제목(label)으로, 전체를 근거(evidence)로 보냅니다.
