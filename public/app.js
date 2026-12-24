@@ -1450,7 +1450,13 @@ function showRunChanges(run, path) {
 
 const stampsOf = ({ files = [], leftOut = [] }) => new Map([...files, ...leftOut].map(file => [file.path, file.stamp ?? null]));
 const pickFiles = createFilePicker({ node, button, openModal, commandKey, canType: () => !touchScreen.matches });
-const undoRecord = run => api(route() + '/rollback?' + new URLSearchParams({ runId: run.id }));
+const undoRecord = (run, roomId = room.id) => api(route(roomId) + '/rollback?' + new URLSearchParams({ runId: run.id }));
+const stillIn = roomId => room?.id === roomId;
+// 답을 기다리는 사이 다른 세션을 눌렀으면(아직 읽는 중이어도) 창을 띄우지 않습니다. 그 창에서 한 일은 지금 보이는 세션의 일로 읽힙니다.
+function stayed() {
+  const at = switched;
+  return () => at === switched;
+}
 const lostIn = title => error => showAppToast({ kind: 'error', title, body: error.message });
 
 // 창을 닫으면 브라우저가 초점을 창을 연 버튼으로 돌려줍니다. 창에서 한 일로 화면을 새로 그려 그 버튼이 사라졌으면
@@ -1461,24 +1467,29 @@ function backTo(run, action, opener) {
 
 // 되돌릴 파일을 고르게 합니다. 파일별 기록(run.undo)이 없는 호스트에서는 바뀔 파일을 보이고 실행 전체를 되돌립니다.
 async function openUndo(run, opener) {
+  const roomId = room.id;
+  const here = stayed();
   const closed = backTo(run, 'undo', opener);
   if (!run.undo) return pickFiles({ ...wholeRunChoice(run.changes?.files || []), act: () => rollbackRun(run), closed });
-  const choice = undoChoices(await undoRecord(run), { committed: committedAs(run) });
+  const record = await undoRecord(run, roomId);
+  if (!here()) return;
+  const choice = undoChoices(record, { committed: committedAs(run) });
   if (!choice.groups.some(group => group.files.length)) throw Error('되돌릴 파일이 남아 있지 않습니다.');
-  pickFiles({ ...choice, act: ({ files }) => restoreRunFiles(run, files), closed, lost: lostIn('되돌리지 못했습니다') });
+  pickFiles({ ...choice, act: ({ files }) => restoreRunFiles(run, files, { roomId }), closed, lost: lostIn('되돌리지 못했습니다') });
 }
 
 async function redoRun(run) {
-  const files = (await undoRecord(run)).files.filter(file => file.undone && !file.changedSince).map(file => file.path);
+  const roomId = room.id;
+  const files = (await undoRecord(run, roomId)).files.filter(file => file.undone && !file.changedSince).map(file => file.path);
   if (!files.length) throw Error('되돌린 뒤 다시 바뀐 파일이라 되돌리기를 취소할 수 없습니다.');
-  return restoreRunFiles(run, files, { redo: true });
+  return restoreRunFiles(run, files, { redo: true, roomId });
 }
 
 // 고른 파일을 실행 전으로 되돌립니다. redo면 되돌렸던 파일을 실행 결과로 다시 바꿉니다.
-async function restoreRunFiles(run, files, { redo = false } = {}) {
-  const roomId = room.id;
+async function restoreRunFiles(run, files, { redo = false, roomId = room.id } = {}) {
   const reply = await api(route(roomId) + '/rollback', { runId: run.id, files, ...(redo && { redo }) });
   takeRoom(reply.room);
+  if (!stillIn(roomId)) return;
   render();
   await fetchGitInfo(roomId);
 }
@@ -1507,14 +1518,16 @@ function ownFiles(run, record, status) {
 async function openCommit(run, opener) {
   if (running() || sending) throw Error('실행 중입니다. 끝나면 커밋할 수 있습니다.');
   const roomId = room.id;
+  const here = stayed();
   const closed = backTo(run, 'commit', opener);
   const shown = opener && !run && gitInfo?.stamped && listsAll(gitInfo) ? stampsOf(gitInfo) : undefined;
   const about = run && runPaths(run).length ? { tasks: finishedTitles(room, run), request: run.request } : null;
   // 짝지은 기기에서는 이 기록을 읽는 것도 Mac이 묻습니다. 직접 고쳤을 수 있는 파일이 있어 꼭 필요할 때만 읽습니다.
   const reads = about && run.undo && (!studioPage || run.undo.maybeMine > 0);
-  const [found, record] = await Promise.all([api(route(roomId) + '/git-workflow'), reads && undoRecord(run).catch(error => {
+  const [found, record] = await Promise.all([api(route(roomId) + '/git-workflow'), reads && undoRecord(run, roomId).catch(error => {
     if (run.undo.maybeMine) throw error;
   })]);
+  if (!here()) return;
   if (!found.files?.length && !found.leftOut?.length) {
     await fetchGitInfo(roomId);
     throw Error('커밋할 변경이 없습니다.');
@@ -1536,6 +1549,7 @@ async function openCommit(run, opener) {
       throw Object.assign(error, { untick: files.filter(path => stamps.get(path) !== last.get(path)) });
     }
     takeRoom(reply.room);
+    if (!stillIn(roomId)) return;
     await fetchGitInfo(roomId);
     if (studioTab === 'code') codeUi.refreshGitWorkflow();
   } });
@@ -4488,9 +4502,9 @@ function recordOf(run) {
   if (kept?.key === key) return kept.found;
   const record = { key, found: kept?.found || null, loading: true };
   undoRecords.set(run.id, record);
-  undoRecord(run).then(found => { record.found = found; }, () => {}).then(() => {
+  undoRecord(run, id).then(found => { record.found = found; }, () => {}).then(() => {
     record.loading = false;
-    if (room?.id === id) renderHistory();
+    if (stillIn(id)) renderHistory();
   });
   return record.found;
 }
@@ -5434,6 +5448,7 @@ function openNextRoom() {
 
 function closeRoomDialogs() {
   for (const dialog of ['task-dialog', 'plan-dialog', 'run-dialog', 'settings-dialog']) if ($(dialog).open) $(dialog).close();
+  for (const dialog of document.querySelectorAll('.file-picker')) dialog.close();
 }
 
 function leaveRoom() {

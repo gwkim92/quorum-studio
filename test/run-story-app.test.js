@@ -29,7 +29,7 @@ function appWith(t, room, extra = {}) {
   const calls = [];
   const context = {
     ...cards, ...changesView, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, calls, studioPage: false, document: globalThis.document,
-    agentIds: ['codex', 'claude', 'anti'], sending: false, studioTab: 'team', taskRetrying: false, acceptedRun: undefined, readingChanges: '', commandKey: '⌘', touchScreen: { matches: false }, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
+    agentIds: ['codex', 'claude', 'anti'], sending: false, switched: 0, studioTab: 'team', taskRetrying: false, acceptedRun: undefined, readingChanges: '', commandKey: '⌘', touchScreen: { matches: false }, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
     retryable: new Set(['error', 'blocked', 'unverified', 'stopped']),
     inlinePlanSelection, inlinePlanId: '', inlinePlanDrafts: new Map(),
     running: () => ['running', 'stopping'].includes(context.room.run?.status), awaitingRun: () => false,
@@ -793,6 +793,51 @@ test('커밋 안 한 파일에서 연 창은 화면을 읽은 뒤에 바뀐 파�
   await context.openCommit(null, button('primary', '파일 2개 커밋', () => {}));
   assert.deepEqual(picker().querySelectorAll('.pick-box').map(box => [box.value, box.checked]), [['b.js', false], ['a.js', true]]);
   assert.deepEqual(plain(calls.at(-1)), ['git', 'r']);
+});
+
+// 답이 늦는 사이 다른 세션을 열면, 그 세션 위에 앞 세션의 커밋 창이 떴습니다.
+for (const [name, open] of [['커밋', (context, run) => context.openCommit(run)], ['되돌리기', (context, run) => context.openUndo(run)]]) {
+  test(name + ' 창의 답이 늦게 와도 그사이 연 다른 세션 위에 창을 띄우지 않는다', async t => {
+    const answers = [];
+    const run = work({ undo: { files: 1, maybeMine: 0, undone: 0 } });
+    const { context, calls } = appWith(t, roomOf({ run }), { reply: path => new Promise(resolve => { answers.push(() => resolve(path.endsWith('/git-workflow') ? { files: [{ path: 'src/cart.js', after: ' M' }] } : record)); }) });
+    withChanges(context);
+    const first = context.room;
+    const opening = open(context, run);
+    context.switched += 1;
+    for (const answer of answers) answer();
+    await opening;
+    assert.equal(picker(), null, '누른 세션을 아직 읽는 중이어도 창을 띄우지 않는다');
+    assert.ok(calls.every(([path]) => path.startsWith('/api/rooms/r/')), '묻는 것은 처음 세션의 일이다');
+    assert.equal(context.room, first);
+    answers.length = 0;
+    const again = open(context, run);
+    for (const answer of answers) answer();
+    await again;
+    assert.ok(picker(), '그 세션에 그대로 있으면 연다');
+  });
+}
+
+test('커밋을 기다리는 사이 다른 세션으로 가면 결과는 처음 세션에 적고, 지금 화면은 건드리지 않는다', async t => {
+  let done;
+  const { context, calls } = appWith(t, roomOf({ run: null }), { reply: (path, body) => (body ? new Promise((resolve, reject) => { done = { resolve, reject }; }) : { files: [{ path: 'src/cart.js', after: ' M' }] }) });
+  await context.openCommit(null);
+  picker().querySelector('[name="message"]').value = '할인을 고침';
+  const sending = confirmPick();
+  await settled();
+  context.room = roomOf({ id: 'other', run: null });
+  done.resolve({});
+  await sending;
+  assert.equal(calls.at(-1)[0], '/api/rooms/r/git-commit', '다른 세션의 Git 상태를 읽지 않는다');
+  context.room = roomOf({ run: null });
+  await context.openCommit(null);
+  picker().querySelector('[name="message"]').value = '할인을 고침';
+  const failing = confirmPick();
+  await settled();
+  await picker().close();
+  done.reject(Error('커밋 훅이 거절했습니다.'));
+  await failing;
+  assert.deepEqual(plain(calls.at(-1)), ['toast', { kind: 'error', title: '커밋하지 못했습니다', body: '커밋 훅이 거절했습니다.' }]);
 });
 
 // 새 이름만 되돌리면 새 파일은 지워지고 옛 파일은 돌아오지 않아, 프로젝트에서 내용이 사라졌습니다.
