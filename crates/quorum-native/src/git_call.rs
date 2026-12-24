@@ -3,9 +3,10 @@
 //! it, neither one that its settings name nor one of a repository inside it.
 //! Each place that starts Git passes its arguments through here.
 use crate::{Result, tools};
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 
 const GIT: &str = "GIT";
+const PAUSE: Duration = Duration::from_millis(100);
 /// Ahead of the command.
 const SETTINGS: &[&str] = &[
     "--no-pager",
@@ -99,6 +100,19 @@ pub(crate) async fn reading(project: &Path, args: &[&str]) -> Result<Vec<String>
     };
     all.extend(complete(args));
     Ok(all)
+}
+
+/// For an answer that decides about a way back or a secret. On a busy machine
+/// a single call can fail for a reason that is gone a moment later.
+pub(crate) async fn ask(project: &Path, args: &[&str], limit: u64) -> Result<(Vec<u8>, bool)> {
+    let answer = tools::git_bytes(project, args, limit).await;
+    // Without a repository there is nothing to ask a second time.
+    let repository = || project.ancestors().any(|dir| dir.join(".git").exists());
+    if answer.is_ok() || !repository() {
+        return answer;
+    }
+    tokio::time::sleep(PAUSE).await;
+    tools::git_bytes(project, args, limit).await
 }
 
 async fn unfiltered(project: &Path) -> Result<Vec<String>> {

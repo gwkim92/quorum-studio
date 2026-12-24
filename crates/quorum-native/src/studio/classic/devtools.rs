@@ -246,11 +246,11 @@ pub(crate) async fn own_repository(dir: &std::path::Path) -> bool {
         Ok(meta) if meta.is_file() => true,
         _ => return false,
     };
-    let top = git::git(dir, &["rev-parse", "--show-toplevel"]).await;
+    let top = git::ask(dir, &["rev-parse", "--show-toplevel"]).await;
     top.is_ok_and(|top| std::path::Path::new(&top) == dir)
         && (!linked
             || worktree_repository(dir).is_some()
-            || git::git(dir, &["config", "--get", "core.worktree"])
+            || git::ask(dir, &["config", "--get", "core.worktree"])
                 .await
                 .is_ok())
 }

@@ -312,6 +312,21 @@ async fn a_commit_during_the_step_hides_nothing_and_undo_still_works() {
 }
 
 #[tokio::test]
+async fn only_the_last_version_of_an_amended_commit_counts() {
+    let repo = Repo::committed(&[("a.js", "a\n"), ("b.js", "b\n")]);
+    let record = repo
+        .step(&["a.js"], |repo| {
+            repo.write("a.js", "agent\n");
+            repo.git(&["commit", "-qam", "First version"]);
+            repo.git(&["commit", "-q", "--amend", "-m", "Agent commit"]);
+        })
+        .await;
+    let commits = record["commits"].as_array().unwrap();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0]["subject"], "Agent commit");
+}
+
+#[tokio::test]
 async fn files_that_git_brought_along_are_not_the_step_s_work() {
     let repo = Repo::committed(&[("a.js", "a\n"), ("shared.js", "old\n")]);
     repo.git(&["checkout", "-q", "-b", "other"]);

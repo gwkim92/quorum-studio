@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     file_rule::{self, Known, Reason},
+    git_call,
     projects::folder,
     refusal, tools, undo,
 };
@@ -52,7 +53,15 @@ pub(super) fn too_large() -> &'static str {
 }
 
 pub(super) async fn git(root: &Path, args: &[&str]) -> Result<String> {
-    let (data, truncated) = bytes(root, args, LIMIT).await?;
+    text(bytes(root, args, LIMIT).await?)
+}
+
+/// Asks a second time before a failure counts.
+pub(super) async fn ask(root: &Path, args: &[&str]) -> Result<String> {
+    text(git_call::ask(root, &[OPTIONS, args].concat(), LIMIT).await?)
+}
+
+fn text((data, truncated): (Vec<u8>, bool)) -> Result<String> {
     if truncated {
         return Err(too_large());
     }

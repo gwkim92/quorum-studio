@@ -375,9 +375,8 @@ impl History {
 
 // An amended or reset commit is still in the log, but no longer in the branch.
 async fn reachable(project: &Path, sha: &str, head: &str) -> bool {
-    git(project, &["merge-base", "--is-ancestor", sha, head])
-        .await
-        .is_ok()
+    let shared = git(project, &["merge-base", sha, head]).await;
+    shared.is_ok_and(|shared| shared.trim_ascii() == sha.as_bytes())
 }
 
 fn recorded(path: &Path, start: u64) -> Vec<(String, String)> {

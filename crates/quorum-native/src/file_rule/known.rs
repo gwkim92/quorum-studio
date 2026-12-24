@@ -3,7 +3,7 @@
 //! of that. Anybody can stage a file, and this app announces new ones there
 //! shortly before a commit.
 use super::{readable, reason, unfamiliar};
-use crate::{Result, tools};
+use crate::{Result, git_call, tools};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -80,11 +80,7 @@ pub(crate) async fn present(
     }
     let verify = format!("{commit}^{{commit}}");
     let verify = ["rev-parse", "--verify", "--quiet", &verify];
-    let mut found = tools::git_bytes(root, &verify, 256).await;
-    if found.is_err() {
-        found = tools::git_bytes(root, &verify, 256).await;
-    }
-    let id = match found {
+    let id = match git_call::ask(root, &verify, 256).await {
         Ok((id, _)) => id,
         // Git answers, and there is no such commit.
         Err("GIT") => return Ok(BTreeMap::new()),
@@ -102,7 +98,7 @@ pub(crate) async fn present(
     if names.iter().map(|name| name.len() + 1).sum::<usize>() <= ASKED {
         args.extend(names);
     }
-    let (rows, _) = tools::git_bytes(root, &args, LISTED).await?;
+    let (rows, _) = git_call::ask(root, &args, LISTED).await?;
     let rows = rows.split(|byte| *byte == 0);
     Ok(rows
         .filter_map(|row| std::str::from_utf8(row).ok()?.split_once('\t'))

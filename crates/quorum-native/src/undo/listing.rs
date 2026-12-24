@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     file_rule::{self, Known, Reason},
+    git_call,
     studio::classic::devtools,
 };
 use std::{borrow::Cow, path::PathBuf};
@@ -34,7 +35,7 @@ const IGNORED: &[&str] = &[
 ];
 
 pub(super) async fn git(folder: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let (data, truncated) = git_bytes(folder, args, 8 * 1024 * 1024).await?;
+    let (data, truncated) = git_call::ask(folder, args, 8 * 1024 * 1024).await?;
     if truncated {
         return Err(LIMIT);
     }

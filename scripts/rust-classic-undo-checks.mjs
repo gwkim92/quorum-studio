@@ -73,6 +73,36 @@ test('an undo of everything stops at a later commit, a chosen file goes back', a
   assert.equal(s.text('page.txt'),'agent\n');
 });
 
+test('a question to Git that fails once does not cost an edit its way back', async t => {
+  const s = await studio(t);
+  s.put('.tool.json','{}\n');
+  // A repository of its own inside the project.
+  mkdirSync(join(s.root,'inner'));
+  s.put('inner/page.txt','old\n');
+  for (const args of [['init','-q'],['add','.'],['commit','-qm','page']]) {
+    s.git('-C','inner','-c','user.name=Fixture','-c','user.email=local@example.invalid',...args);
+  }
+  const id = await s.room('문구 고치기');
+  for (const [job, words] of Object.entries({
+    alpha:'rev-parse --verify HEAD',beta:'ls-files --stage',gamma:'logs/HEAD',
+    delta:'ls-files -t',epsilon:'--others --ignored',zeta:'ls-tree',eta:'--show-toplevel',
+  })) {
+    s.job(job,{'inner/page.txt':job + '\n','shared.txt':job + '\n'});
+    s.hold(job);
+    const runId = await s.ask(id,job);
+    await s.ready(job);
+    const happened = s.disturb(words);
+    s.release(job);
+    assert.equal((await s.settled(id,runId)).run.status,'done');
+    assert.ok(happened(),words);
+    const list = await plan(s,id,runId);
+    assert.deepEqual([names(list),list.moved],[['inner/page.txt','shared.txt'],false],words);
+    await undo(s,id,runId);
+    assert.equal(s.text('inner/page.txt'),'old\n');
+    assert.equal(s.text('shared.txt'),'one\ntwo\nthree\nfour\nfive\n');
+  }
+});
+
 test('edits that ended while nothing could be saved can be undone later', async t => {
   const s = await studio(t);
   const store = join(s.dir,'projects',createHash('sha256').update(s.root).digest('hex'));
