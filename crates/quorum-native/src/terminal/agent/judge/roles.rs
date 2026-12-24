@@ -38,7 +38,8 @@ pub(super) enum Role {
 pub(super) enum Language {
     /// JavaScript and TypeScript
     Script,
-    /// Python, Perl, Ruby and the like
+    Python,
+    /// Perl, Ruby, PHP and the like
     General,
     Sed,
     Awk,
@@ -182,7 +183,7 @@ const JAVASCRIPT: Options = &[
     ("--import", &[Other]),
 ];
 const PYTHON: Options = &[
-    ("-c", &[Code(Language::General)]),
+    ("-c", &[Code(Language::Python)]),
     ("-m", &[Name]),
     ("-W", &[Text]),
     ("-X", &[Text]),
@@ -548,7 +549,7 @@ pub(super) fn language(name: &str) -> Option<Language> {
     match name {
         _ if is_javascript(name) || name == "bun" => Some(Language::Script),
         "lua" | "osascript" | "perl" | "php" | "rscript" | "ruby" => Some(Language::General),
-        _ => is_python(name).then_some(Language::General),
+        _ => is_python(name).then_some(Language::Python),
     }
 }
 

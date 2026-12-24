@@ -5,7 +5,7 @@ use super::name;
 use super::output::ends_a_group;
 use super::places;
 use super::programs::{RUN_A_FILE, assigns, has_a_program, unknown};
-use super::roles::{self, Language, Role};
+use super::roles::{self, Role};
 use super::shell::{self, Command, UNKNOWN, Word};
 use std::collections::HashMap;
 
@@ -126,9 +126,7 @@ fn writes_in_code(command: &Command) -> bool {
     }
     let mut taken = roles::of(&name, &args).roles(&args).into_iter();
     let has_code = taken.any(|taken| matches!(taken.role, Role::Code(_)));
-    let language = roles::language(&name);
-    matches!(language, Some(Language::Script | Language::General))
-        && (has_code || !command.texts.is_empty())
+    roles::language(&name).is_some() && (has_code || !command.texts.is_empty())
 }
 
 /// Whether every command that names this file only shows it, keeps it or checks

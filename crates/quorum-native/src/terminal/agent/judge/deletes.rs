@@ -124,13 +124,13 @@ fn names_all(command: &Command) -> bool {
     let mut words = operands(&args);
     let mut everything = || words.all(|word| matches!(word.trim_end_matches('/'), "." | "*"));
     match name.as_str() {
-        "fd" | "ls" => everything() && !SOME.iter().any(|option| has(option)),
+        "fd" | "ls" => everything() && !SOME.iter().any(&has),
         "find" => found(&[&args[..], &["-delete"]].concat(), "") != Ok(Care::Usual),
         // Files that Git does not know are nowhere else.
         "git" if args.first() == Some(&"ls-files") => {
             has(&"-o") || has(&"--others") || operands(&args[1..]).next().is_none()
         }
-        "rg" => has(&"--files") && everything() && !SOME.iter().any(|option| has(option)),
+        "rg" => has(&"--files") && everything() && !SOME.iter().any(has),
         _ => HAND_ON.contains(&name.as_str()),
     }
 }

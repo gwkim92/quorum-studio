@@ -30,7 +30,10 @@ const SHOW: &[&str] = &[
 /// Where code finds these settings.
 const IN_JAVASCRIPT: &[&str] = &["Bun.env", "Deno.env", "import.meta.env", "process.env"];
 const IN_FILTERS: &[&str] = &["$ENV", "env", "strenv"];
-const ELSEWHERE: &[&str] = &["ENV", "ENVIRON", "_SERVER", "environ", "getenv"];
+const ELSEWHERE: &[&str] = &[
+    "ENV", "ENVIRON", "GLOBALS", "_ENV", "_SERVER", "environ", "environb", "getenv", "getenvb",
+    "phpinfo",
+];
 /// What stands in front of the name of a single setting.
 const ONE: &[&str] = &[
     ".fetch(",
@@ -151,6 +154,11 @@ pub(super) fn read_by_code(
         Some(name) => is_closed(name) && !is_harmless(name),
         None => true,
     })
+}
+
+/// Whether a string is the name under which a program finds all settings.
+pub(super) fn is_all(language: Language, text: &str) -> bool {
+    language != Language::Script && ELSEWHERE.contains(&text)
 }
 
 /// Whether code could reach the settings on another way, as in

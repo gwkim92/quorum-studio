@@ -254,15 +254,6 @@ fn spelled(place: &str) -> Vec<String> {
 }
 
 /// All of these commands that the judge does not take as expected.
-#[track_caller]
-fn none_differs(commands: impl IntoIterator<Item = String>, expected: impl Fn(Judged) -> bool) {
-    let wrong: Vec<_> = commands
-        .into_iter()
-        .filter(|command| !expected(judge(command)))
-        .collect();
-    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
-}
-
 fn every<'a>(forms: &'a [&str], names: &'a [&str]) -> impl Iterator<Item = String> + 'a {
     let with_all = |name: &'a &str| forms.iter().map(|form| with(form, name));
     names.iter().flat_map(with_all)

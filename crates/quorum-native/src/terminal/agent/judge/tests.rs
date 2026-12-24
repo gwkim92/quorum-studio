@@ -1,6 +1,7 @@
 use super::*;
 
 mod harm;
+mod inline;
 mod logins;
 mod old_words;
 mod ordinary;
@@ -21,6 +22,15 @@ fn all_are(expected: &Judged, commands: &[&str]) {
         });
         assert_eq!(judged, *expected, "{command}");
     }
+}
+
+#[track_caller]
+fn none_differs(commands: impl IntoIterator<Item = String>, expected: impl Fn(Judged) -> bool) {
+    let wrong: Vec<_> = commands
+        .into_iter()
+        .filter(|command| !expected(judge(command)))
+        .collect();
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
 
 #[test]
