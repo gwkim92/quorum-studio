@@ -7,6 +7,7 @@ pub mod watchdog;
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use nix::errno::Errno;
@@ -18,6 +19,10 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 const TERM_GRACE: Duration = Duration::from_millis(1200);
 const REAP_LIMIT: Duration = Duration::from_secs(1);
 const GROUP_POLL: Duration = Duration::from_millis(20);
+
+// macOS keeps a new pipe from other children only in a second step. A child
+// that starts in between holds it open, so one starts after the other.
+static START: Mutex<()> = Mutex::new(());
 
 pub struct AgentChild {
     pub stdin: ChildStdin,
@@ -38,6 +43,7 @@ pub fn spawn(program: &Path, args: &[String], cwd: &Path) -> io::Result<AgentChi
 }
 
 pub fn spawn_command(mut command: Command, args: &[String], cwd: &Path) -> io::Result<AgentChild> {
+    let alone = START.lock().unwrap_or_else(PoisonError::into_inner);
     let child = command
         .args(args)
         .current_dir(cwd)
@@ -47,6 +53,7 @@ pub fn spawn_command(mut command: Command, args: &[String], cwd: &Path) -> io::R
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    drop(alone);
     // Never accept a group ID from the request or signal the bridge's group.
     let pid = child
         .id()
