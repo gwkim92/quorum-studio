@@ -502,15 +502,14 @@ test('카드에서 연 되돌리기와 커밋 창을 닫으면 초점이 누른 
   await press('undo');
   outcome.actions = [{ id: 'view_changes' }, { id: 'redo' }];
   await confirmPick();
-  assert.equal(at(), 'view_changes', '되돌린 뒤에는 새로 그린 카드의 첫 동작으로');
-  assert.ok(document.body.contains(document.activeElement));
+  assert.equal(document.activeElement, document.querySelector('.run-card'), '누른 버튼이 사라졌으면 새로 그린 카드로');
   outcome.actions = [{ id: 'commit' }, { id: 'view_changes' }];
   draw();
   await press('commit');
   outcome.actions = [{ id: 'view_changes' }];
   picker().querySelector('input[name="message"]').value = '할인을 고침';
   await confirmPick();
-  assert.equal(at(), 'view_changes');
+  assert.equal(document.activeElement, document.querySelector('.run-card'));
 });
 
 test('변경 내용에서 연 창을 닫으면 초점이 그 칸에 남고, 버튼은 처리하는 동안 초점을 잃지 않는다', async t => {
@@ -1019,7 +1018,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
     notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
     sessionMail: { sync() {} }, previewUi: null, codeUi: {}, storageUi: {}, fetchReputation() {}, fetchGitInfo() {}, handleServerVersion() {}, applyRoomDelta() {}, renderComposer() {},
-    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} },
+    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {}, moved() {} },
     ...extra.context,
   };
   runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('function updateRoomSummary(', '// 620px 이하의 사용자 말풍선은')

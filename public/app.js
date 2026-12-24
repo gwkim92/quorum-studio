@@ -2027,7 +2027,11 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     placeUnit(unit, unitIndex);
     placeCards(unitIndex);
   });
-  for (const card of element.querySelectorAll(':scope > .run-card')) if (!keepCards.has(card)) card.remove();
+  for (const card of element.querySelectorAll(':scope > .run-card')) {
+    if (keepCards.has(card)) continue;
+    card.remove();
+    runCards.moved();
+  }
   for (const [id, item] of cached) if (!keep.has(id)) item.remove();
   for (const [, group] of cachedGroups) if (!keepGroups.has(group)) group.remove();
   for (const [, group] of cachedRetries) if (!keepRetries.has(group)) group.remove();
@@ -5066,6 +5070,7 @@ function keepChatBottom(change) {
   const fromBottom = scroll ? scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight : 0;
   change();
   if (scroll) scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - fromBottom;
+  runCards.moved();
 }
 function hideAppToast() {
   clearTimeout(toastTimer);
@@ -6780,6 +6785,7 @@ $('skip-to-draft').onclick = () => {
   drawers.close();
   focusDraft();
 };
+runCards.guard($('messages'));
 createMessageKeys({
   list: $('messages'), scroll: $('scroll'),
   leave() { if (!document.querySelector(':popover-open')) focusDraft(); },

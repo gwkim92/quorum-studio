@@ -597,18 +597,67 @@ test('카드 안에서 고르거나 그만두면 초점이 처음 누른 버튼�
   assert.equal(focused(), 'switch_agent');
 });
 
-test('초점이 있던 동작이 사라지면 같은 카드의 첫 동작으로, 동작이 없으면 카드로 옮긴다', t => {
+test('초점이 있던 동작이 사라지면 다른 동작이 아니라 카드로 옮긴다', t => {
   installDom(t);
   const { cards, card } = mount(runCard(run({ outcome: unverified }), { current: true }));
   card().querySelector('[data-action="accept"]').focus();
   const accepted = outcome({ state: 'accepted', files, actions: [{ id: 'view_changes' }, { id: 'undo' }] });
   cards.render(runCard(run({ outcome: accepted }), { current: true }));
-  assert.equal(document.activeElement, card().querySelector('[data-action="view_changes"]'));
+  assert.equal(document.activeElement, card(), '이어서 누른 Enter가 고르지 않은 일을 시작하지 않는다');
   cards.render(runCard(run({ outcome: outcome({ state: 'failed', cause: 'unknown' }) }), { current: true }));
-  assert.ok(card().contains(document.activeElement));
+  assert.equal(document.activeElement, card(), '카드에 있던 초점은 새 카드에 남는다');
   document.body.focus();
   cards.render(runCard(run({ outcome: accepted }), { current: true }));
   assert.equal(document.activeElement, document.body, '카드 밖의 초점은 건드리지 않는다');
+});
+
+// ‘확인 필요에서 빼기’를 두 번 누르거나 Enter를 누르고 있으면, 그 자리에 온 ‘이어서 진행’이 눌려 실행이 시작됐습니다.
+test('카드나 알림이 바뀐 직후의 누름과 누르고 있는 키는 받지 않는다', async t => {
+  installDom(t);
+  let time = 0;
+  const list = node('div');
+  document.body.append(list);
+  const cards = createRunCards({ node, button, act: async () => {}, now: () => time });
+  cards.guard(list);
+  const model = extra => runCard(run({ outcome: outcome({ state: 'failed', cause: 'timeout', actions: [{ id: 'resume', primary: true }, { id: 'discard_copy' }] }) }), { current: true, ...extra });
+  list.append(cards.render(model({ canSettle: true })));
+  const taken = async (event = {}) => {
+    let stopped = 0;
+    await list.dispatch('click', { isTrusted: true, stopPropagation() { stopped += 1; }, ...event });
+    return !stopped;
+  };
+  assert.equal(await taken(), true, '카드가 처음 놓인 것은 옮긴 것이 아니다');
+  time = 1000;
+  cards.render(model());
+  time = 1499;
+  assert.deepEqual([await taken(), await taken({ isTrusted: false })], [false, true], '손이나 키로 누른 것만 막는다');
+  time = 1500;
+  assert.equal(await taken(), true);
+  cards.moved();
+  assert.equal(await taken(), false, '알림이 끼어들거나 빠져도 카드가 움직인다');
+  // 되묻는 줄도 누른 버튼의 자리에 다른 버튼을 둡니다.
+  time = 3000;
+  await press(list.querySelector('.run-card'), 'discard_copy');
+  assert.equal(await taken(), false);
+  const held = async (target, event) => {
+    let kept = true;
+    await list.dispatch('keydown', { target, preventDefault() { kept = false; }, ...event });
+    return kept;
+  };
+  const card = list.querySelector('.run-card');
+  assert.deepEqual([await held(card, { key: 'Enter', repeat: true }), await held(card, { key: ' ', repeat: true })], [false, false]);
+  assert.deepEqual([await held(card, { key: 'Enter' }), await held(card, { key: 'ArrowDown', repeat: true }), await held(list, { key: 'Enter', repeat: true })], [true, true, true]);
+});
+
+test('처리하는 동안에는 되묻는 줄도 열지 않는다', async t => {
+  installDom(t);
+  let finish;
+  const { card } = mount(runCard(run({ outcome: outcome({ state: 'merge_pending', cause: 'merge_conflict', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy' }] }) }), { current: true }), () => new Promise(done => { finish = done; }));
+  const sent = press(card(), 'merge_retry');
+  await press(card(), 'discard_copy');
+  assert.equal(card().querySelector('.run-card-ask'), null);
+  finish();
+  await sent;
 });
 
 test('초점을 지키려고 끄지 않은 버튼도 잠긴 것으로 보인다', () => {
@@ -628,7 +677,7 @@ test('창을 닫은 뒤 초점이 사라졌으면 카드가 받고, 다른 곳�
   assert.equal(document.activeElement, card().querySelector('[data-action="view_changes"]'));
   document.body.focus();
   cards.focus('run-1', 'undo');
-  assert.equal(document.activeElement, card().querySelector('[data-action="commit"]'), '없는 동작이면 첫 동작');
+  assert.equal(document.activeElement, card(), '없는 동작이면 카드');
   const elsewhere = node('input');
   document.body.append(elsewhere);
   elsewhere.focus();
