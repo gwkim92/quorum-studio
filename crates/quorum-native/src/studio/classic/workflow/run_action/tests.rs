@@ -762,6 +762,98 @@ async fn a_copy_of_its_own_has_its_buttons_until_it_is_merged() {
 }
 
 #[tokio::test]
+async fn a_conflict_that_still_stands_names_its_file_and_a_button_that_is_there() {
+    // What is left to do, the first button and its name.
+    for (work_left, action, button) in [
+        (true, "resume", "‘이어서 진행’"),
+        (false, "retry_review", "‘검토만 다시’"),
+    ] {
+        let lab = Lab::new();
+        let conflict = |lab: &Lab| {
+            lab.edit(|room, _| {
+                let run = &mut room["nativeRun"];
+                run["status"] = json!("failed");
+                run["error"] = json!("WORKTREE_CONFLICT");
+                run["refused"] =
+                    json!({"code":"WORKTREE_CONFLICT","paths":[{"path":"src/cart.js"}]});
+                sync(room).unwrap();
+            });
+        };
+        lab.edit(|room, _| {
+            isolate(room);
+            let steps = &mut room["nativeRun"]["steps"];
+            steps[1]["status"] = json!("waiting");
+            steps[1]["error"] = Value::Null;
+            if work_left {
+                steps[0]["status"] = json!("waiting");
+            }
+        });
+        conflict(&lab);
+        let texts = |lab: &Lab| -> Vec<String> {
+            let rows = rows(&lab.room()["messages"]).to_vec();
+            rows.iter()
+                .map(|m| m["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let fits = |text: &str| {
+            assert!(text.contains(button), "{text}");
+            assert!(text.ends_with("해당 파일: src/cart.js"), "{text}");
+            assert!(!text.contains("반영하세요"), "{text}");
+        };
+        let card = lab.view()["run"]["outcome"].take();
+        assert_eq!(card["cause"], "merge_conflict");
+        assert!(ids(&card["actions"]).contains(&action.to_owned()));
+        // The page only shows the detail of a card without a list.
+        let shown = if rows(&card["open"]).is_empty() {
+            &card["detail"]
+        } else {
+            &card["notes"][0]
+        };
+        fits(shown.as_str().unwrap());
+        fits(texts(&lab).last().unwrap());
+        // Nobody knows yet whether the next attempt gets further.
+        let run = lab.run()["id"].clone();
+        lab.act(json!({"action":action,"runId":run})).unwrap();
+        let said = texts(&lab).pop().unwrap();
+        assert!(
+            said.starts_with("프로젝트와 겹치는 부분이 없으면"),
+            "{said}"
+        );
+        conflict(&lab);
+        fits(texts(&lab).last().unwrap());
+        // On an older card the buttons are gone.
+        lab.edit(|room, _| {
+            archive(room).unwrap();
+            room["nativeRun"] = json!({"id":"later","batch":"later","classic":true,
+                "mode":"discuss","status":"done","steps":[]});
+        });
+        let view = lab.view();
+        let old = rows(&view["history"]).iter().map(|entry| &entry["outcome"]);
+        let old: Vec<_> = old.filter(|o| o["cause"] == "merge_conflict").collect();
+        assert_eq!(old.len(), 2);
+        for card in old {
+            assert!(!card.to_string().contains(button), "{card}");
+            assert!(
+                card.to_string().contains("해당 파일: src/cart.js"),
+                "{card}"
+            );
+        }
+    }
+    // Only the way into the project is left. The card has the button for that.
+    let lab = Lab::new();
+    lab.edit(|room, _| {
+        isolate(room);
+        let run = &mut room["nativeRun"];
+        run["steps"][1]["status"] = json!("done");
+        run["error"] = json!("WORKTREE_CONFLICT");
+        run["refused"] = json!({"code":"WORKTREE_CONFLICT","paths":[{"path":"src/cart.js"}]});
+    });
+    let card = lab.view()["run"]["outcome"].take();
+    assert_eq!(card["state"], "merge_pending");
+    assert_eq!(card["detail"], "해당 파일: src/cart.js");
+}
+
+#[tokio::test]
 async fn a_later_answer_neither_closes_the_open_run_nor_turns_the_room_green() {
     let lab = Lab::new();
     lab.answer();

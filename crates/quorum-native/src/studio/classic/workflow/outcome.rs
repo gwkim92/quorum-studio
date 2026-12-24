@@ -15,6 +15,8 @@ use std::{collections::HashSet, path::Path};
 
 mod solved;
 pub(in crate::studio::classic) use solved::solved;
+mod standing;
+pub(super) use standing::{announced, standing};
 
 const OPEN: usize = 8;
 const NOTES: usize = 5;
@@ -256,7 +258,11 @@ fn unfinished(room: &Value, n: &Value) -> Verdict {
         .iter()
         .find(|s| s["status"] == "failed")
         .unwrap_or(&Value::Null);
-    failure("failed", step, code)
+    let mut verdict = failure("failed", step, code);
+    if let Some(text) = standing(n) {
+        verdict.detail = line(&text, DETAIL);
+    }
+    verdict
 }
 
 // A code without its own cause still owes the user an explanation, and one
@@ -492,6 +498,13 @@ fn reviewed(room: &Value, n: &Value) -> Verdict {
             verdict.cause = Some("permission_tests");
         }
         verdict.open = owed(n, step);
+        // The card shows a reason of its own only if it lists nothing.
+        let text = standing(n).and_then(|text| line(&text, DETAIL));
+        if verdict.open.is_empty() {
+            verdict.detail = text.or(verdict.detail);
+        } else {
+            verdict.notes.extend(text);
+        }
         return verdict;
     }
     let ran = executed(step);
@@ -823,6 +836,7 @@ pub(super) fn settle_advice(room: &Value, entry: &mut Value) {
         entry["outcome"]["detail"] = json!(next.and_then(integrations::ask_anew));
         return;
     }
+    standing::settle(&mut entry["outcome"]);
     // Only the full record knows why the review stopped.
     let mut records = rows(&room["history"]).iter();
     let record = records.find(|record| record["id"] == entry["id"]);

@@ -1724,7 +1724,8 @@ fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
         } else if continued["action"] == "merge_retry" {
             "작업 결과를 지금 프로젝트에 다시 반영합니다."
         } else {
-            run_action::notice(continued["action"].as_str().unwrap_or_default())
+            let action = continued["action"].as_str().unwrap_or_default();
+            outcome::announced(&r["nativeRun"], action, run_action::notice(action))
         },
     );
     notice["runId"] = n["id"].clone();
@@ -2581,7 +2582,8 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 .or(n["error"].as_str())
                 .unwrap_or("STEP_FAILED");
             let (kind, cause, text) = explain(r, &n, st, error);
-            let text = crate::refusal::recorded(text, error, &n["refused"]);
+            let text = outcome::standing(&n)
+                .unwrap_or_else(|| crate::refusal::recorded(text, error, &n["refused"]));
             let mut row = message(author, &text);
             row["error"] = json!(kind != "stopped");
             row["interrupted"] = json!(kind == "stopped");
