@@ -1441,6 +1441,7 @@ function showRunChanges(run, path) {
 // 되돌리기와 커밋
 
 const pickFiles = createFilePicker({ node, button, openModal, commandKey, canType: () => !touchScreen.matches });
+const lostIn = title => error => showAppToast({ kind: 'error', title, body: error.message });
 const undoRecord = run => api(route() + '/rollback?' + new URLSearchParams({ runId: run.id }));
 
 // 창을 닫으면 브라우저가 초점을 창을 연 버튼으로 돌려줍니다. 창에서 한 일로 화면을 새로 그려 그 버튼이 사라졌으면
@@ -1455,7 +1456,7 @@ async function openUndo(run, opener) {
   if (!run.undo) return pickFiles({ ...wholeRunChoice(run.changes?.files || []), act: () => rollbackRun(run), closed });
   const choice = undoChoices(await undoRecord(run));
   if (!choice.groups.some(group => group.files.length)) throw Error('되돌릴 파일이 남아 있지 않습니다.');
-  pickFiles({ ...choice, act: ({ files }) => restoreRunFiles(run, files), closed });
+  pickFiles({ ...choice, act: ({ files }) => restoreRunFiles(run, files), closed, lost: lostIn('되돌리지 못했습니다') });
 }
 
 async function redoRun(run) {
@@ -1490,7 +1491,7 @@ async function openCommit(run, opener) {
     throw Error('커밋할 변경이 없습니다.');
   }
   const about = run && runPaths(run).length ? { ...await agentPaths(run), tasks: finishedTitles(room, run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
-  pickFiles({ ...commitChoices(found, about), closed, async act({ files, message }) {
+  pickFiles({ ...commitChoices(found, about), closed, lost: lostIn('커밋하지 못했습니다'), async act({ files, message }) {
     const reply = await api(route(roomId) + '/git-commit', { message, files });
     takeRoom(reply.room);
     await fetchGitInfo(roomId);

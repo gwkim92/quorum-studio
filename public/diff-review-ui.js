@@ -109,7 +109,7 @@ export function undoChoices({ files = [], unrecorded = [], commits = [], moved =
     note: file.changedSince ? '실행이 끝난 뒤 다시 바뀌어 되돌릴 수 없습니다.' : file.mixed ? '직접 고친 내용도 함께 되돌아갈 수 있습니다.' : '',
   }));
   return {
-    title: '되돌릴 파일 고르기',
+    title: '되돌릴 파일 고르기', danger: true,
     lead: '고른 파일만 이 실행 전 내용으로 되돌립니다. 되돌린 뒤에도 ‘되돌리기 취소’로 다시 바꿀 수 있습니다.',
     groups: [
       { title: '이 실행이 바꾼 파일', files: left.filter(file => !file.maybeMine) },
@@ -120,17 +120,17 @@ export function undoChoices({ files = [], unrecorded = [], commits = [], moved =
       commits.length ? `이 실행 중에 생긴 커밋 ${commits.length}개는 그대로 남습니다. 되돌린 내용은 커밋하지 않은 변경이 됩니다.` : '',
       moved ? '이 실행 뒤에 새 커밋이 생겼거나 브랜치가 바뀌었습니다. 커밋은 그대로 두고 파일만 되돌립니다.' : '',
     ].filter(Boolean),
-    verb: count => `파일 ${count}개 되돌리기`, busy: '되돌리는 중입니다…',
+    verb: count => (count ? `파일 ${count}개 되돌리기` : '되돌리기'), busy: '되돌리는 중입니다…', failed: '되돌리지 못했습니다',
   };
 }
 
 // 파일마다 되돌릴 수 없는 호스트는 프로젝트를 실행을 시작할 때의 커밋으로 돌립니다. 그 뒤의 수정과 커밋까지 사라지므로 목록의 파일만 바뀐다고 하지 않습니다.
 export function wholeRunChoice(files) {
   return {
-    title: '실행 전체 되돌리기', whole: true,
+    title: '실행 전체 되돌리기', whole: true, danger: true,
     lead: '이 실행이 시작된 뒤 프로젝트에서 바뀐 것을 모두 실행 전으로 되돌립니다. 실행 중이나 끝난 뒤에 직접 고친 내용과 그동안의 커밋도 함께 사라집니다. 되돌린 뒤에는 취소할 수 없습니다.',
     groups: [{ title: '이 실행이 바꾼 파일', files: files.map(file => ({ path: file.path, label: changeLabel(file) })) }],
-    notes: [], verb: () => '실행 전체 되돌리기', busy: '되돌리는 중입니다…',
+    notes: [], verb: () => '실행 전체 되돌리기', busy: '되돌리는 중입니다…', failed: '되돌리지 못했습니다',
   };
 }
 
@@ -192,15 +192,15 @@ export function commitChoices({ files = [], leftOut = [], branch = '' }, { paths
   return {
     title: '커밋할 파일 고르기',
     lead: `고른 파일만 ${branch || '지금'} 브랜치에 커밋합니다.`,
-    message: { label: '커밋 메시지', value: commitMessage({ tasks, request }), max: messageMax, hint: '무엇을 바꿨는지 적으세요', act: '커밋' },
-    busy: '커밋하는 중입니다…',
+    message: { label: '커밋 메시지', value: commitMessage({ tasks, request }), max: messageMax, hint: '무엇을 바꿨는지 적으세요', act: '커밋', missing: '커밋 메시지를 적으면 커밋할 수 있습니다.' },
+    busy: '커밋하는 중입니다…', failed: '커밋하지 못했습니다',
     groups: [
       { title: paths ? '이 실행이 바꾼 파일' : '커밋하지 않은 변경', files: rows.filter(file => mine.has(file.path)) },
       maybeMineGroup(rows.filter(file => unsure.has(file.path))),
       { title: '그 밖의 변경', files: rows.filter(file => !mine.has(file.path) && !unsure.has(file.path)) },
     ],
     notes: earlier ? ['이 실행 전부터 커밋하지 않은 변경이 있었습니다. 같은 파일에 있던 예전 변경도 함께 커밋됩니다.'] : [],
-    verb: count => `파일 ${count}개 커밋`,
+    verb: count => (count ? `파일 ${count}개 커밋` : '커밋'),
   };
 }
 
@@ -208,6 +208,8 @@ const rowLimit = 300;
 const messageLines = [2, 6];
 
 // 고른 파일로 한 가지 일을 하는 창을 여는 함수를 만듭니다. act({ files, message })가 실패하면 창을 닫지 않고 까닭을 보입니다.
+// 보내는 길은 버튼과 ⌘Enter뿐입니다. 체크 상자에서 누른 Enter는 그 상자를 고르거나 뺄 뿐입니다.
+// 창을 먼저 닫았으면 실패는 lost가 전합니다.
 // closed는 창을 치운 뒤에 부릅니다. 창을 연 버튼이 그사이 사라졌으면 초점을 둘 곳을 여기서 정합니다.
 // canType은 글을 쓸 칸에 초점을 두어도 되는지입니다. 휴대폰에서는 자판이 파일 목록을 가리므로 두지 않습니다.
 export function createFilePicker({ node, button, openModal, canType = () => true, commandKey = '⌘' }) {
@@ -274,20 +276,28 @@ export function createFilePicker({ node, button, openModal, canType = () => true
 
     const form = node('form', 'pick-form');
     const body = node('div', 'dialog-content');
-    const alert = node('p', 'form-error');
+    const alert = node('div', 'form-error pick-failure');
     alert.setAttribute('role', 'alert');
-    const send = node('button', 'primary');
+    const send = node('button', 'primary' + (choice.danger ? ' is-danger' : ''));
     send.type = 'submit';
     let busy = false;
     const groups = choice.groups.filter(group => group.files.length).map(group => fileGroup(group, choice.whole, () => sync()));
-    const picked = () => groups.flatMap(group => group.boxes).filter(box => box.checked).map(box => box.value);
+    const boxes = groups.flatMap(group => group.boxes);
+    const picked = () => boxes.filter(box => box.checked).map(box => box.value);
     const field = choice.message && messageField(choice.message);
+    // 버튼이 꺼져 있으면 그 까닭을, 보내는 중이면 무엇을 하는지를 버튼 옆에 적습니다.
     function sync() {
       const count = picked().length;
+      const missing = !choice.whole && !count ? '고른 파일이 없습니다.' : field && !field.input.value.trim() ? choice.message.missing : '';
       send.textContent = choice.verb(count);
-      send.disabled = !(choice.whole || count) || Boolean(field && !field.input.value.trim());
-      progress.textContent = busy ? choice.busy || '' : '';
-      keys.hidden = busy;
+      send.disabled = Boolean(missing);
+      chosen.textContent = choice.whole ? '' : `${boxes.length}개 중 ${count}개 선택`;
+      progress.textContent = busy ? choice.busy || '' : missing;
+      keys.hidden = busy || Boolean(missing);
+      form.classList.toggle('is-busy', busy);
+      cancel.textContent = busy ? '창 닫기' : '취소';
+      for (const box of boxes) box.disabled = busy;
+      if (field) field.input.readOnly = busy;
       // 보내는 동안에는 잠갔다는 표시만 합니다. 꺼 버리면 초점이 사라져, 실패한 뒤 다시 누를 자리를 잃습니다.
       if (busy) send.setAttribute('aria-disabled', 'true');
       else send.removeAttribute('aria-disabled');
@@ -298,29 +308,41 @@ export function createFilePicker({ node, button, openModal, canType = () => true
     const typing = Boolean(field) && canType();
     const progress = node('span', 'pick-progress');
     progress.setAttribute('role', 'status');
+    const chosen = node('span', 'pick-chosen');
+    const cancel = button('quiet-button', '취소', () => dialog.close());
     const keys = node('span', 'pick-keys', typing ? `${commandKey}Enter로 ${choice.message.act}` : '');
-    actions.append(keys, progress, button('quiet-button', '취소', () => dialog.close()), send);
+    actions.append(progress, keys, chosen, cancel, send);
     form.append(body, alert, actions);
     form.addEventListener('input', sync);
-    field?.input.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.isComposing) return;
+    form.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      const box = boxes.includes(event.target) ? event.target : null;
+      const sends = event.metaKey || event.ctrlKey;
+      if (!sends && !box) return;
       event.preventDefault();
-      if (!send.disabled) form.requestSubmit();
+      if (busy || event.repeat) return;
+      if (sends) return send.disabled ? undefined : form.requestSubmit();
+      box.checked = !box.checked;
+      sync();
     });
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (busy) return;
       busy = true;
-      alert.textContent = '';
+      alert.replaceChildren();
+      const files = choice.whole ? undefined : picked();
       sync();
       try {
-        await choice.act({ files: choice.whole ? undefined : picked(), message: field?.input.value.trim() });
+        await choice.act({ files, message: field?.input.value.trim() });
         dialog.close();
       } catch (error) {
-        alert.textContent = error.message;
+        if (!document.body.contains(dialog)) return choice.lost?.(error);
+        alert.replaceChildren(node('strong', '', choice.failed), node('p', '', error.message));
       } finally {
         busy = false;
         sync();
+        // 잠근 칸에서 보냈으면 초점이 창에만 남습니다. 다시 누를 버튼이 받습니다.
+        if ([dialog, document.body, null].includes(document.activeElement) && document.body.contains(dialog)) send.focus();
       }
     });
     dialog.append(head, form);

@@ -135,13 +135,15 @@ test('고르기 창은 고른 파일만 넘기고, 실패하면 닫지 않고 �
   const box = path => dialog.querySelectorAll('.pick-box').find(item => item.value === path);
   const send = dialog.querySelector('.primary');
   assert.equal(send.textContent, '파일 2개 되돌리기');
+  assert.equal(send.className, 'primary is-danger', '되돌리기는 커밋과 다른 색이다');
+  assert.equal(dialog.querySelector('.pick-chosen').textContent, '3개 중 2개 선택');
   box('b.js').checked = false;
   await dialog.querySelector('form').dispatch('input');
   assert.equal(send.textContent, '파일 1개 되돌리기');
   await dialog.querySelector('form').dispatch('submit');
   assert.deepEqual(sent, [['a.js']]);
   assert.equal(document.querySelector('dialog'), dialog, '실패하면 창이 남는다');
-  assert.match(dialog.querySelector('.form-error').textContent, /그사이 파일이/u);
+  assert.equal(dialog.querySelector('.form-error').textContent, '되돌리지 못했습니다그사이 파일이 바뀌었습니다.');
   box('a.js').checked = false;
   await dialog.querySelector('form').dispatch('input');
   assert.equal(send.disabled, true, '고른 파일이 없으면 보낼 수 없다');
@@ -158,10 +160,63 @@ test('커밋 메시지가 비면 커밋할 수 없다', async t => {
   const document = installDom(t);
   createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({ ...commitChoices({ files: [{ path: 'a.js', after: ' M' }] }), act: async () => {} });
   const dialog = document.querySelector('dialog');
-  assert.equal(dialog.querySelector('.primary').disabled, true);
+  const progress = () => dialog.querySelector('.pick-progress').textContent;
+  assert.deepEqual([dialog.querySelector('.primary').disabled, progress()], [true, '커밋 메시지를 적으면 커밋할 수 있습니다.']);
   dialog.querySelector('[name="message"]').value = '할인 고침';
   await dialog.querySelector('form').dispatch('input');
-  assert.equal(dialog.querySelector('.primary').disabled, false);
+  assert.deepEqual([dialog.querySelector('.primary').disabled, dialog.querySelector('.primary').className, progress()], [false, 'primary', '']);
+  dialog.querySelector('.pick-box').checked = false;
+  await dialog.querySelector('form').dispatch('input');
+  assert.deepEqual([dialog.querySelector('.primary').disabled, progress()], [true, '고른 파일이 없습니다.']);
+});
+
+// 체크 상자에서 누른 Enter가 창을 보내, 파일을 빼려던 사람이 커밋이나 되돌리기를 해 버렸습니다.
+for (const [name, choice] of [
+  ['커밋', () => commitChoices({ files: [{ path: 'a.js', after: ' M' }, { path: 'b.js', after: ' M' }] }, { tasks: ['할인 고침'] })],
+  ['되돌리기', () => undoChoices({ files: [file('a.js'), file('b.js')] })],
+]) test(name + ' 창의 체크 상자에서 Enter는 고르거나 뺄 뿐이고, ⌘Enter만 보낸다', async t => {
+  const document = installDom(t);
+  const sent = [];
+  createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({ ...choice(), act: async ({ files }) => { sent.push(files); } });
+  const dialog = document.querySelector('dialog');
+  const form = dialog.querySelector('form');
+  const [box] = dialog.querySelectorAll('.pick-box');
+  const press = async extra => {
+    let kept = true;
+    await form.dispatch('keydown', { key: 'Enter', target: box, preventDefault: () => { kept = false; }, ...extra });
+    return kept;
+  };
+  assert.equal(await press(), false, '브라우저가 양식을 보내지 않게 한다');
+  assert.deepEqual([box.checked, dialog.querySelector('.pick-chosen').textContent, sent], [false, '2개 중 1개 선택', []]);
+  await press({ repeat: true });
+  assert.equal(box.checked, false, '누르고 있어도 한 번만 바뀐다');
+  await press();
+  assert.equal(box.checked, true);
+  assert.equal(await press({ target: dialog.querySelector('.quiet-button') }), true, '버튼의 Enter는 그 버튼을 누른다');
+  assert.deepEqual(sent, []);
+  await press();
+  await press({ ctrlKey: true });
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, [['b.js']], '고른 파일만 간다');
+});
+
+test('보내는 동안에는 고른 것과 쓴 글을 바꿀 수 없고, 창을 먼저 닫으면 실패를 따로 알린다', async t => {
+  const document = installDom(t);
+  let refuse;
+  const lost = [];
+  createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({
+    ...commitChoices({ files: [{ path: 'a.js', after: ' M' }] }, { tasks: ['할인 고침'] }),
+    act: () => new Promise((resolve, reject) => { refuse = reject; }), lost: error => lost.push(error.message),
+  });
+  const dialog = document.querySelector('dialog');
+  const sending = dialog.querySelector('form').dispatch('submit');
+  await new Promise(setImmediate);
+  assert.deepEqual([dialog.querySelector('.pick-box').disabled, dialog.querySelector('textarea').readOnly, dialog.querySelector('form').className, dialog.querySelector('.dialog-actions .quiet-button').textContent],
+    [true, true, 'pick-form is-busy', '창 닫기']);
+  await dialog.close();
+  refuse(Error('커밋 훅이 거절했습니다.'));
+  await sending;
+  assert.deepEqual(lost, ['커밋 훅이 거절했습니다.']);
 });
 
 test('커밋 창은 첫 줄을 골라 둔 채 열리고, ⌘Enter로 커밋하며, 실패하면 쓴 글과 까닭이 남는다', async t => {
@@ -178,7 +233,7 @@ test('커밋 창은 첫 줄을 골라 둔 채 열리고, ⌘Enter로 커밋하�
   assert.deepEqual([document.activeElement, field.selection], [field, [0, 11]]);
   assert.equal(field.value, '할인 계산 순서 수정\n\n테스트 추가');
   assert.equal(dialog.querySelector('.pick-keys').textContent, 'Ctrl+Enter로 커밋');
-  const press = extra => field.dispatch('keydown', { key: 'Enter', ...extra });
+  const press = extra => dialog.querySelector('form').dispatch('keydown', { key: 'Enter', target: field, ...extra });
   await press();
   await press({ metaKey: true, isComposing: true });
   assert.deepEqual(sent, [], '그냥 Enter는 줄을 바꾸고, 한글을 조합하는 동안에는 보내지 않는다');
@@ -190,7 +245,7 @@ test('커밋 창은 첫 줄을 골라 둔 채 열리고, ⌘Enter로 커밋하�
   await done;
   await new Promise(setImmediate);
   assert.deepEqual([sent.length, field.value, dialog.querySelector('.form-error').textContent, dialog.querySelector('.pick-progress').textContent],
-    [1, '할인 계산 순서 수정\n\n테스트 추가', '다른 프로그램이 Git을 쓰고 있습니다.', '']);
+    [1, '할인 계산 순서 수정\n\n테스트 추가', '커밋하지 못했습니다다른 프로그램이 Git을 쓰고 있습니다.', '']);
   await dialog.close();
   show(false);
   const phone = document.querySelector('dialog');

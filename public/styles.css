@@ -1713,6 +1713,8 @@ input[type="checkbox"][role="switch"]:disabled,
   font-size: var(--font-sm);
   min-height: 32px;
 }
+.primary.is-danger:not(:disabled) { border-color: transparent; background: var(--red); color: var(--paper); }
+.primary.is-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--red) 86%, var(--ink)); }
 .primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary-bg) 86%, var(--paper)); }
 .primary.send { flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 999px; font-family: system-ui, sans-serif; line-height: 1; }
 .primary.send svg { width: 16px; height: 16px; display: block; }
@@ -4640,14 +4642,23 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
 .pick-note { grid-column: 2; }
 .pick-counts { display: inline-flex; gap: var(--space-1); font: 12px/20px var(--mono); }
 .pick-counts .diff-stat { font: inherit; }
-.pick-form > .form-error { margin: 0; padding: 0 20px; }
-.pick-form > .dialog-actions { margin: 0; padding: var(--space-3) 20px var(--space-4); }
-.pick-keys, .pick-progress { color: var(--muted); font-size: var(--font-xs); }
+.pick-failure:empty { display: none; }
+.pick-failure { display: grid; gap: 2px; margin: 0 20px; padding: var(--space-2) var(--space-3); border: 1px solid var(--red-border); border-radius: var(--radius-sm); background: var(--red-wash); color: var(--ink); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
+.pick-failure > strong { font-weight: 600; }
+.pick-failure > p { margin: 0; }
+.pick-form.is-busy > .dialog-content { color: var(--muted); pointer-events: none; }
+.pick-form > .dialog-actions { flex-wrap: wrap; align-items: center; margin: 0; padding: var(--space-3) 20px var(--space-4); }
+.pick-keys, .pick-progress, .pick-chosen { color: var(--muted); font-size: var(--font-xs); }
+.pick-chosen { font-variant-numeric: tabular-nums; }
+.pick-chosen:empty, .pick-keys:empty { display: none; }
 .pick-progress { margin-inline-end: auto; }
+@media (max-width: 640px) {
+  .pick-row { min-height: var(--touch-h); padding-block: 10px; }
+  .pick-progress:not(:empty) { flex: 1 1 100%; }
+  .pick-chosen { margin-inline-end: auto; }
+  .file-picker .pick-form button { min-height: var(--touch-h); }
+}
 @media (max-width: 620px) {
-  .pick-row { padding-block: 10px; }
-  .pick-form > .dialog-actions button { min-height: var(--touch-h); }
-  .pick-all { min-height: var(--touch-h-sub); }
   /* 낮은 화면에서는 표시줄의 여백을 줄여 대화에 자리를 더 남깁니다. */
   .run-strip { min-height: 56px; margin-bottom: var(--space-1); padding-block: 6px; }
   /* 좁은 화면의 막대는 누를 수 있는 글만 남깁니다. 몇 번째인지는 첫 줄이 말합니다. */
