@@ -324,6 +324,18 @@ test('등록한 목록을 받지 못하는 기기는 프로젝트를 첫 세션�
   assert.deepEqual(sidebar(rooms.map(({ createdAt, ...item }) => item), { remote: true }).heads(), ['new', 'shop', 'old'], '만든 때를 보내지 않는 호스트에서는 받은 차례다');
 });
 
+test('서랍에서 이미 보던 세션을 골라도 서랍이 닫힌다', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = app.indexOf('selectRoom(id) {', app.indexOf('sidebarUi = createSidebarController({')), calls = [];
+  const pick = runPart('function pick' + app.slice(start + 'selectRoom'.length, app.indexOf('\n  },', start) + 4), {
+    room: { id: 'a' }, togglePanel: panel => calls.push(panel), selectRoom: id => calls.push(id),
+  });
+  pick('b');
+  assert.deepEqual(calls, ['b'], '다른 세션은 다 읽은 뒤에 닫는다');
+  pick('a');
+  assert.deepEqual(calls, ['b', null, 'a']);
+});
+
 test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메뉴는 같은 줄 모양이다', () => {
   assert.doesNotMatch(sidebarHtml, /needs-you-inbox/);
   assert.doesNotMatch(sidebarHtml, /↗/, '앱 안에서 열리는 것에 바깥 링크 표시를 쓰지 않는다');

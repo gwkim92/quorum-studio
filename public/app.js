@@ -6375,7 +6375,11 @@ sidebarUi = createSidebarController({
   getProjects: () => (roomsRead ? projects : []),
   getRooms: () => rooms,
   getRoom: () => room,
-  selectRoom,
+  // 서랍으로 열린 목록은 이미 보던 세션을 골라도 닫힙니다.
+  selectRoom(id) {
+    if (id === room?.id) togglePanel(null);
+    return selectRoom(id);
+  },
   renderCreateCoordinatorHealth,
 });
 const orcaToolsUi = createOrcaToolsController({
