@@ -1021,7 +1021,8 @@ test('Claude and Codex review schemas bind the actual writer and reject conflict
     await classic(path+'/settings',{body:{name, workspace, enabledAgents:[agent]}});
     writeFileSync(join(workspace,'.fixture'), JSON.stringify(changes));
     const {runId} = await classic(path+'/message',{body:{mode:'work',text:'@'+agent+' 문서 수정'},status:202});
-    const held = Object.keys(changes).length > 0;
+    // The report of the last case has a field that nobody asked for.
+    const held = Boolean(changes.status || changes.id);
     const room = await finished(classic,path,runId,'done');
     // Without a status the written file decides that the review can look at it.
     assert.equal(room.tasks.at(-1).status,'done');
