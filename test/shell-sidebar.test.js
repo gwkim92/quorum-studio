@@ -176,6 +176,9 @@ test('목록이 닫혀 있으면 여는 단추가 해결하지 않은 세션의 
   assert.deepEqual([badge.hidden, menu.getAttribute('aria-label')], [true, '사이드바 열기']);
   assert.match(html, /<button[^>]*id="toggle-rooms"[^>]*>[\s\S]*?<span id="toggle-rooms-count" class="menu-count" aria-hidden="true" hidden><\/span><\/button>/, '수는 단추의 이름에 있으므로 두 번 읽지 않는다');
   assert.match(rule('.menu-count'), /position: absolute;/, '수가 나타나도 옆의 것을 밀지 않는다');
+  const warning = /background: var\(--amber\); color: var\(--paper\);/;
+  assert.match(rule('.menu-count.is-new'), warning);
+  assert.match(rule('.filter-chip.is-new'), warning, '같은 수는 같은 색이다');
 });
 
 test('끝난 뒤 열어 보지 않은 세션은 점으로만 알리고, 점의 뜻을 글로도 읽어 준다', () => {
