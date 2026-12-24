@@ -2,12 +2,15 @@
 //! structured events of the three CLIs. Whatever else changed in the same
 //! minutes may be the user's work, so an undo never takes it back unasked.
 use super::{
+    listing::{git, names},
     shell::{self, Written},
     *,
 };
 use std::sync::{Arc, Mutex};
 
 const MAX_PATHS: usize = 4_000;
+/// Names of which Git is asked how it writes them.
+const MAX_ASKED: usize = 100;
 
 #[derive(Clone, Default)]
 pub(crate) struct Touched(Arc<Mutex<Seen>>);
@@ -47,6 +50,49 @@ impl Paths {
                 .ancestors()
                 .filter_map(Path::to_str)
                 .any(|part| self.paths.contains_key(part))
+    }
+
+    /// A letter such as 가 or é can also be written as its parts. macOS takes
+    /// both for one file: the tools name it as the folder does, Git as one
+    /// letter. Names the snapshots do not `know` are written as Git does.
+    pub(super) async fn spelled_by_git(
+        mut self,
+        project: &Path,
+        known: impl Iterator<Item = &String>,
+    ) -> Self {
+        let mut foreign: BTreeMap<_, _> = self
+            .paths
+            .iter()
+            .filter(|(path, _)| !path.is_ascii())
+            .map(|(path, name)| (path.clone(), name.clone()))
+            .collect();
+        if foreign.is_empty() {
+            return self;
+        }
+        for name in known.filter(|name| !name.is_ascii()) {
+            foreign.remove(&name.to_lowercase());
+        }
+        for (path, name) in foreign.into_iter().take(MAX_ASKED) {
+            let args = [
+                "--literal-pathspecs",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--",
+                &name,
+            ];
+            let Ok(list) = git(project, &args).await else {
+                continue;
+            };
+            let written: Vec<_> = names(&list).map(String::from).collect();
+            if !written.is_empty() {
+                self.paths.remove(&path);
+                let rows = written.into_iter().map(|name| (name.to_lowercase(), name));
+                self.paths.extend(rows);
+            }
+        }
+        self
     }
 }
 

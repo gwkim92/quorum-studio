@@ -430,7 +430,8 @@ pub async fn finish(
     let after = snapshot(project).await?;
     let history = History::between(project, &before.position, &after.position).await;
     let (project, store) = (project.to_owned(), store.to_owned());
-    let touched = touched.paths(named);
+    let known = before.known().chain(after.known());
+    let touched = touched.paths(named).spelled_by_git(&project, known).await;
     let data = data_folder(named, &store);
     let ended = tokio::task::spawn_blocking(move || {
         let step = Step {
