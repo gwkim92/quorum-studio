@@ -356,6 +356,56 @@ async fn a_command_that_only_names_a_secret_is_shown_even_with_full_access() {
 }
 
 #[tokio::test]
+async fn full_access_reads_a_typed_text_like_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let gate = Gate::test_related_workspace(&root, &root.join("related"), true);
+    let raw = json!({"cwd":gate.cwd});
+    // Enter as a line break and as a terminal sends it.
+    for enter in ['\n', '\r'] {
+        // Whether it needs a card with full access, and whether it stays
+        // inside the working folder of an automatic run.
+        for (text, card, stays) in [
+            ("y", false, true),
+            ("npm install", false, true),
+            ("grep -rn password src", true, false),
+            ("open https://example.com", true, false),
+            ("curl https://example.com", false, false),
+        ] {
+            let command = format!("write_stdin --session-id 5 '{text}{enter}'");
+            for auto in [false, true] {
+                gate.test_change(|room| {
+                    let mode = if auto { "auto" } else { "work" };
+                    room["nativeRun"]["requestedMode"] = json!(mode);
+                });
+                let run = gate.input(&raw, &command, &Value::Null, None);
+                tokio::pin!(run);
+                let (verdict, asked) = tokio::select! {
+                    biased;
+                    verdict = &mut run => (verdict, false),
+                    card = gate.test_card() => {
+                        gate.test_answer(&card, true, false).unwrap();
+                        (run.await, true)
+                    }
+                };
+                let refused = (auto && !stays).then_some(Refusal::ChecksOnly);
+                assert_eq!(verdict.unwrap().refusal, refused, "{command:?} {auto}");
+                assert_eq!(asked, card && !auto, "{command:?} {auto}");
+            }
+        }
+    }
+    // Permission for tests is about commands. Nobody knows the program here.
+    let (_dir, gate) = testing();
+    let raw = json!({"cwd":gate.cwd});
+    let typed = "write_stdin --session-id 5 'npm test\n'";
+    let (verdict, ()) = tokio::join!(gate.input(&raw, typed, &Value::Null, None), async {
+        let card = gate.test_card().await;
+        gate.test_answer(&card, false, false).unwrap();
+    });
+    assert_eq!(verdict.unwrap().refusal, Some(Refusal::User));
+}
+
+#[tokio::test]
 async fn no_card_opens_a_place_that_the_turn_hides() {
     let (dir, mut gate) = asking();
     let records = dir.path().canonicalize().unwrap().join("records");

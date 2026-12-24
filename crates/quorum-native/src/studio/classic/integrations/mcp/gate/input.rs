@@ -71,16 +71,21 @@ pub(crate) fn typed_request(command: &str, program: Option<&str>) -> String {
     shown(&into(program), command)
 }
 
-/// Why nobody is asked about such a text. A shell runs each line of it as a
-/// command. Keys can change what stands in a line, so they come alone.
+/// What the rules about commands have to read. A shell runs each line of such
+/// a text as a command. None if nobody can tell what would be typed.
+pub(super) fn lines(command: &str) -> Option<String> {
+    typed_text(command).map(|text| text.replace('\r', "\n"))
+}
+
+/// Why nobody is asked about such a text. Keys can change what stands in a
+/// line, so they come alone.
 pub(super) fn refusal(command: &str) -> Option<Refusal> {
-    let Some(text) = typed_text(command) else {
+    let Some(lines) = lines(command) else {
         return Some(Refusal::Unreadable);
     };
-    if keys(&text).is_some() {
+    if keys(&lines).is_some() {
         return None;
     }
-    let lines = text.replace('\r', "\n");
     if is_forbidden(&lines) {
         return Some(why_forbidden(&lines));
     }

@@ -264,6 +264,12 @@ fn automatic<'a>(
     root: &Path,
 ) -> Result<Option<(&'static str, &'a str)>> {
     let tool = ask.tool;
+    // The rules read what a running program gets, not how Codex writes it.
+    let typed = match ask.kind {
+        Kind::Input => input::lines(tool),
+        _ => None,
+    };
+    let text = typed.as_deref().unwrap_or(tool);
     let folder = ask.dir.path(root);
     let n = &r["nativeRun"];
     let review = step["role"] == "review"
@@ -275,14 +281,14 @@ fn automatic<'a>(
     if review && workflow::targeted_review(n, step) && !(tool.starts_with("git ") && inspects) {
         return Err("WORKSPACE_COMMAND_BLOCKED");
     }
-    if command::opens_browser(tool) || command::names_secret(tool) {
+    if command::opens_browser(text) || command::names_secret(text) {
         return Ok(None);
     }
     Ok(if access.0 {
         Some(("전체 권한으로 명령 실행", ""))
     } else if !ask.extra.is_empty() {
         None
-    } else if workflow::sandboxed_shell_access(r, step, &s.project) && !command::is_external(tool) {
+    } else if workflow::sandboxed_shell_access(r, step, &s.project) && !command::is_external(text) {
         Some(("작업 폴더 전체 권한으로 명령 실행", ""))
     } else if review && inspects {
         Some(("검토에 필요한 명령 실행", tool))
