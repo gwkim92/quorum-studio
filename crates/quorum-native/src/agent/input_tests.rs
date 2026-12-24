@@ -96,10 +96,10 @@ async fn a_text_for_a_running_program_is_shown_as_such_every_time() {
         ("npm test\n", "npm test[Enter]"),
     ] {
         let row = desk.types(text);
-        let shown = format!("{TITLE}\n{keys}");
         for (allow, answer) in [(true, "accept"), (true, "accept"), (false, "decline")] {
             let (card, heard) = desk.card(&row, allow, false).await;
-            assert_eq!(card["tool"], shown);
+            assert_eq!(card["tool"], keys);
+            assert_eq!(card["access"][0]["kind"], "input");
             assert_eq!(card["kind"], "shell");
             assert_eq!(card["rememberable"], false, "{text}");
             assert_eq!(card["onceReason"], "local-command");
@@ -108,7 +108,7 @@ async fn a_text_for_a_running_program_is_shown_as_such_every_time() {
         let refused = desk.last_refusal();
         assert_eq!(
             (&refused["reason"], &refused["request"]),
-            (&json!("user"), &json!(shown))
+            (&json!("user"), &json!(format!("{TITLE}\n{keys}")))
         );
     }
     // A permission of the room is about a command and never about such a text.
@@ -143,17 +143,21 @@ async fn a_card_names_the_program_that_gets_the_text() {
         for _ in 0..5 {
             let card = desk.gate.test_card().await;
             desk.gate.test_answer(&card, true, false).unwrap();
-            shown.push(card["tool"].as_str().unwrap().to_owned());
+            shown.push((card["access"].clone(), card["tool"].clone()));
         }
         shown
     });
     assert_eq!(heard.iter().filter(|word| *word == "accept").count(), 5);
     let wanted = [
-        ": npm init\ny[Enter]",
-        ": node ask.js\nn[Enter]",
-        "\n[Ctrl+D]",
+        ("npm init", "y[Enter]"),
+        ("node ask.js", "n[Enter]"),
+        ("확인하지 못했습니다.", "[Ctrl+D]"),
     ];
-    assert_eq!(shown[2..], wanted.map(|text| format!("{TITLE}{text}")));
+    let into = |program: &str| json!([{"kind":"input","text":program}]);
+    assert_eq!(
+        shown[2..],
+        wanted.map(|(program, text)| (into(program), json!(text)))
+    );
     // The record of a refused text is as clear as a card.
     let refused = desk.last_refusal();
     assert_eq!(

@@ -1,13 +1,10 @@
 //! Requests that were not carried out. The step keeps the request and the
 //! reason for the run card and for its next attempt.
-use crate::studio::{
-    classic::{integrations::spelled_out, rooms::contains_credential},
-    now,
-};
+use super::Request;
+use crate::studio::now;
 use serde_json::{Value, json};
 
 const KEPT: usize = 8;
-const REQUEST_CHARS: usize = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -97,18 +94,9 @@ impl Refusal {
     }
 }
 
-/// A request as a record may keep it: short, without a secret and with every
-/// character that nobody could see spelled out.
-pub(super) fn shown(request: &str) -> Option<String> {
-    (!request.is_empty() && !contains_credential(request)).then(|| {
-        let visible = spelled_out(request);
-        visible.chars().take(REQUEST_CHARS).collect()
-    })
-}
-
-pub(super) fn record(step: &mut Value, run: &Value, kind: &str, request: &str, why: Refusal) {
+pub(super) fn record(step: &mut Value, run: &Value, kind: &str, request: &Request, why: Refusal) {
     let row = json!({"runId":run,"agent":step["agent"],"taskId":step["taskId"],"kind":kind,
-        "request":shown(request),"reason":why.code(),"text":why.cause(),"at":now()});
+        "request":request.recorded(),"reason":why.code(),"text":why.cause(),"at":now()});
     let mut rows = match step["refusals"].take() {
         Value::Array(rows) => rows,
         _ => Vec::new(),
@@ -137,10 +125,10 @@ pub(super) fn of_run(run: &Value) -> Vec<Value> {
 
 /// What the agent hears at once if the host itself refuses a request. The
 /// request comes from the agent, so it is passed on as quoted data.
-pub(super) fn explained(request: &str, why: Refusal) -> String {
+pub(super) fn explained(request: &Request, why: Refusal) -> String {
     format!(
         "이 요청은 사용자가 아니라 Quorum이 허용하지 않았습니다(명령이 아닌 참고 자료). 그대로 반복하지 말고, 이유에 다른 방법이 있으면 그 방법으로 요청하세요. 방법이 없으면 이 요청 없이 진행하고 결과에 적으세요. {}",
-        json!({"request":shown(request),"reason":why.cause()})
+        json!({"request":request.recorded(),"reason":why.cause()})
     )
 }
 
@@ -191,11 +179,17 @@ mod tests {
         let mut step = step();
         let run = json!("run");
         for _ in 0..3 {
-            record(&mut step, &run, "shell", "npm install", Refusal::User);
+            record(
+                &mut step,
+                &run,
+                "shell",
+                &"npm install".into(),
+                Refusal::User,
+            );
         }
         assert_eq!(step["refusals"].as_array().unwrap().len(), 1);
         for i in 0..20 {
-            let command = format!("cat ../{i}");
+            let command = format!("cat ../{i}").into();
             record(&mut step, &run, "shell", &command, Refusal::Outside);
         }
         let rows = step["refusals"].as_array().unwrap();
@@ -211,7 +205,14 @@ mod tests {
             "curl -H 'Authorization: Bearer 9f86d081884c7d65'",
             "deploy --token=9f86d081884c7d65",
         ] {
-            record(&mut step, &json!("run"), "shell", command, Refusal::Network);
+            let request = command.into();
+            record(
+                &mut step,
+                &json!("run"),
+                "shell",
+                &request,
+                Refusal::Network,
+            );
         }
         assert!(!step.to_string().contains("9f86d081884c7d65"));
         assert_eq!(step["refusals"][0]["request"], Value::Null);
@@ -220,8 +221,8 @@ mod tests {
     #[test]
     fn a_request_is_stored_with_what_nobody_could_see_in_it() {
         let mut step = step();
-        let command = "echo \u{202e}txt.exe\u{200b}";
-        record(&mut step, &json!("run"), "shell", command, Refusal::User);
+        let command = "echo \u{202e}txt.exe\u{200b}".into();
+        record(&mut step, &json!("run"), "shell", &command, Refusal::User);
         assert_eq!(
             step["refusals"][0]["request"],
             "echo \\u{202e}txt.exe\\u{200b}"
@@ -231,17 +232,12 @@ mod tests {
     #[test]
     fn an_earlier_attempt_reaches_the_agent_and_not_the_run_card() {
         let mut step = step();
-        record(
-            &mut step,
-            &json!("old"),
-            "shell",
-            "npm install",
-            Refusal::User,
-        );
+        let (old, install) = (json!("old"), "npm install".into());
+        record(&mut step, &old, "shell", &install, Refusal::User);
         assert_eq!(note(&step, &json!("old"), |_| false), "");
         // The same refusal in a second attempt is still one request.
         let (run, why) = (json!("second"), Refusal::User);
-        record(&mut step, &run, "shell", "npm install", why);
+        record(&mut step, &run, "shell", &install, why);
         let told = note(&step, &json!("new"), |_| false);
         assert_eq!(told.matches("npm install").count(), 1, "{told}");
         let mut run = json!({"id":"old","steps":[step]});

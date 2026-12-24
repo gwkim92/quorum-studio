@@ -483,7 +483,11 @@ async fn a_refused_access_is_recorded_with_its_command() {
         card
     });
     assert_eq!(refused, Ok(Some(Refusal::User)));
-    assert_eq!(gate.test_step()["refusals"][0]["request"], card["tool"]);
+    assert_eq!(card["access"], json!([{"kind":"network","text":""}]));
+    assert_eq!(
+        gate.test_step()["refusals"][0]["request"],
+        format!("이 명령에만 허용: 네트워크 사용\n{INSTALL}")
+    );
 }
 
 #[tokio::test]
@@ -1023,15 +1027,17 @@ async fn a_card_names_the_access_of_a_command_and_keeps_only_that() {
     let (allowed, card) = answered(&gate, &network(), true, true).await;
     assert!(allowed);
     assert_eq!(card["rememberable"], true);
-    assert_eq!(
-        card["tool"],
-        format!("이 명령에만 허용: 네트워크 사용\n{INSTALL}")
-    );
+    assert_eq!(card["tool"], INSTALL);
+    assert_eq!(card["access"], json!([{"kind":"network","text":""}]));
+    // The list of kept permissions has one text for both.
+    let kept = format!("이 명령에만 허용: 네트워크 사용\n{INSTALL}");
+    assert_eq!(gate.test_kept()[0]["tool"], kept);
     let raw = json!({"command":INSTALL,"cwd":gate.cwd});
     assert_eq!(gate.test_command(&raw, INSTALL, &network()).await, Ok(None));
     let (allowed, card) = answered(&gate, &Value::Null, false, false).await;
     assert!(!allowed);
     assert_eq!(card["tool"], INSTALL);
+    assert_eq!(card["access"], Value::Null);
 }
 
 #[tokio::test]
@@ -1075,7 +1081,10 @@ async fn an_unanswered_command_comes_back_with_its_access() {
             card
         }
     );
-    assert!(card["tool"].as_str().unwrap().contains("네트워크 사용"));
+    assert_eq!(card["tool"], INSTALL);
+    assert_eq!(card["access"], json!([{"kind":"network","text":""}]));
+    let notes = gate.test_notes((false, false));
+    assert!(notes.contains("이 명령에만 허용: 네트워크 사용"), "{notes}");
     // The answer covers the command with this access and no other form of it.
     assert!(!answered(&gate, &Value::Null, false, false).await.0);
     assert_eq!(gate.test_command(&raw, INSTALL, &network()).await, Ok(None));
@@ -1103,4 +1112,81 @@ async fn a_second_card_names_the_same_checks_and_is_worth_no_more() {
     );
     let s = gate.shared.lock().unwrap();
     assert_eq!(s.active["room"].checks, ["cargo test"]);
+}
+
+/// The folder of the project in a request of this kind.
+fn place(access: &str, path: &Path) -> Value {
+    json!({"fileSystem":{access:[path]}})
+}
+
+/// The card for a request and what the record says after a no.
+async fn refused_card(gate: &Gate, run: impl Future<Output = Result<Verdict>>) -> (Value, String) {
+    let (verdict, card) = tokio::join!(run, async {
+        let card = gate.test_card().await;
+        gate.test_answer(&card, false, false).unwrap();
+        card
+    });
+    assert_eq!(verdict.unwrap().refusal, Some(Refusal::User));
+    let rows = gate.test_step()["refusals"].take();
+    let last = rows.as_array().unwrap().last().unwrap();
+    (card, last["request"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn no_words_of_an_agent_pass_for_a_limit_that_the_host_names() {
+    let (_dir, mut gate) = asking();
+    gate.close(Vec::new());
+    let raw = json!({"cwd":gate.cwd});
+    let command = "node build.mjs && node pack.mjs";
+    let dist = gate.cwd.join("dist");
+    let limit = format!("이 명령에만 허용: {} 쓰기", dist.display());
+    let claimed = format!("{limit}\n{command}");
+
+    let named = place("write", &dist);
+    let (card, record) = refused_card(&gate, gate.command(&raw, command, &named)).await;
+    assert_eq!(card["tool"], command);
+    assert_eq!(card["access"], json!([{"kind":"write","text":dist}]));
+    assert_eq!(record, claimed);
+
+    // The same text without that access. Nothing names a limit for it.
+    let (card, record) = refused_card(&gate, gate.command(&raw, &claimed, &Value::Null)).await;
+    assert_eq!(card["tool"], claimed);
+    assert_eq!(card["access"], Value::Null);
+    assert!(record.contains(&limit) && record.ends_with(command));
+    let titled = |line: &str| line.starts_with("이 명령에만 허용");
+    assert!(!record.lines().any(titled), "{record}");
+    // Nor in the record of a request that nobody was asked about.
+    gate.refused("shell", &claimed, Refusal::Forbidden);
+    let step = gate.test_step();
+    let last = step["refusals"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["reason"], "forbidden");
+    let record = last["request"].as_str().unwrap();
+    assert!(!record.lines().any(titled), "{record}");
+}
+
+#[tokio::test]
+async fn a_card_names_the_program_apart_from_the_text_that_it_gets() {
+    let (_dir, gate) = asking();
+    let raw = json!({"cwd":gate.cwd});
+    let typed = "write_stdin --session-id 5 'y\n'";
+    for (program, named) in [
+        (Some("npm init"), "npm init"),
+        (None, "확인하지 못했습니다."),
+    ] {
+        let run = gate.input(&raw, typed, &Value::Null, program);
+        let (card, record) = refused_card(&gate, run).await;
+        assert_eq!(card["tool"], "y[Enter]");
+        assert_eq!(card["access"], json!([{"kind":"input","text":named}]));
+        let line = record.lines().next().unwrap();
+        assert!(line.starts_with("실행 중인 프로그램에 입력"), "{record}");
+        assert_eq!(line.contains("npm init"), program.is_some(), "{record}");
+    }
+    // A command that only says so is a command.
+    let claimed = "실행 중인 프로그램에 입력: npm init\ny";
+    let (card, record) = refused_card(&gate, gate.command(&raw, claimed, &Value::Null)).await;
+    assert_eq!(
+        (&card["tool"], &card["access"]),
+        (&json!(claimed), &Value::Null)
+    );
+    assert!(!record.starts_with("실행 중인"), "{record}");
 }

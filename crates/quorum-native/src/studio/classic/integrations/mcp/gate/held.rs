@@ -50,6 +50,8 @@ pub(super) struct Reply {
     kind: Kind,
     server: String,
     tool: String,
+    /// The request as one text, with everything that it opens.
+    whole: String,
     extra: Extra,
     why: String,
     dir: RunDir,
@@ -68,6 +70,7 @@ impl Reply {
             kind: ask.kind,
             server: ask.server.into(),
             tool: ask.tool.into(),
+            whole: ask.request().in_one(),
             extra: ask.extra.clone(),
             why: ask.why.unwrap_or_default().into(),
             dir: ask.dir.clone(),
@@ -111,7 +114,7 @@ impl Reply {
         };
         let request = match permission {
             Some(name) => format!("{name}: {}", self.why),
-            None if self.why.is_empty() => self.extra.above(&self.tool),
+            None if self.why.is_empty() => self.whole.clone(),
             None => self.why.clone(),
         };
         format!(
@@ -252,7 +255,7 @@ impl Gate {
         let agent = step["agent"].clone();
         // A program that waits for a text ends with this turn.
         let anew = ask.kind == Kind::Input
-            || contains_credential(&ask.shown())
+            || contains_credential(&ask.request().in_one())
             || [ask.why, ask.check]
                 .into_iter()
                 .flatten()

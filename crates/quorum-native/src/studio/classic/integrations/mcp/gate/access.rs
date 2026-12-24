@@ -10,7 +10,7 @@ pub(super) struct Grant {
     pub(super) selection: String,
     pub(super) agent: String,
     pub(super) server: String,
-    pub(super) tool: String,
+    pub(super) request: Request,
     /// With the places to which its names led when the user kept it.
     pub(super) extra: Extra,
 }
@@ -19,7 +19,7 @@ impl Grant {
         room["id"] == self.room && room["workspace"] == self.workspace && room["demo"] != true
     }
     fn public(&self) -> Value {
-        json!({"agent":self.agent,"server":self.server,"tool":self.tool})
+        json!({"agent":self.agent,"server":self.server,"tool":self.request.in_one()})
     }
 }
 
@@ -187,7 +187,7 @@ pub(super) fn forget(s: &mut Studio, id: &str, body: &Value) -> Result<Value> {
         !(g.room == id
             && body["agent"] == g.agent
             && body["server"] == g.server
-            && body["tool"] == g.tool)
+            && body["tool"] == g.request.in_one())
     });
     if s.tool_access.grants.len() == n {
         return Err("APPROVAL_EXPIRED");

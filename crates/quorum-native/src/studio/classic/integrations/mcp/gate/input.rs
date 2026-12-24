@@ -2,8 +2,9 @@
 //! exactly as it stands in the request. A text without Enter stays in the line
 //! of the program and joins the next one, so a card has to name every key.
 use super::{
-    INPUT, Refusal,
+    Refusal,
     command::{is_forbidden, why_forbidden},
+    request::{Access, Request},
 };
 use crate::{studio::classic::integrations::spelled_out, terminal::typed_text};
 
@@ -20,7 +21,7 @@ const KEYS: [(&str, &str); 10] = [
     ("\u{1b}[D", "←"),
     ("\u{1b}", "Esc"),
 ];
-/// As much of the running command as fits above the text.
+/// As much of the running command as a card shows.
 const PROGRAM_CHARS: usize = 60;
 
 /// The names of the keys, if the text consists of nothing else.
@@ -46,11 +47,12 @@ fn read(text: &str) -> String {
     })
 }
 
-/// The line above such a text, with the command that has started the program.
-pub(super) fn into(program: Option<&str>) -> String {
-    let Some(program) = program.map(str::trim) else {
-        return INPUT.to_owned();
-    };
+/// The program that gets such a text, by the command that has started it.
+pub(super) fn into(program: Option<&str>) -> Access {
+    Access::Input(program.map(|program| first_line(program.trim())))
+}
+
+fn first_line(program: &str) -> String {
     let line = program.lines().next().unwrap_or_default();
     let line: String = line.chars().take(PROGRAM_CHARS).collect();
     let more = if line.len() < program.len() {
@@ -58,17 +60,20 @@ pub(super) fn into(program: Option<&str>) -> String {
     } else {
         ""
     };
-    format!("{INPUT}: {}{more}", spelled_out(&line))
+    spelled_out(&line) + more
 }
 
-pub(super) fn shown(into: &str, command: &str) -> String {
-    let text = typed_text(command).map_or_else(|| spelled_out(command), |text| read(&text));
-    format!("{into}\n{text}")
+/// Such a text with the names of its keys.
+pub(super) fn shown(command: &str) -> String {
+    typed_text(command).map_or_else(|| spelled_out(command), |text| read(&text))
 }
 
-/// The same for the record of a refused request.
-pub(crate) fn typed_request(command: &str, program: Option<&str>) -> String {
-    shown(&into(program), command)
+/// The whole request in words.
+pub(crate) fn typed_request(command: &str, program: Option<&str>) -> Request {
+    Request {
+        access: vec![into(program)],
+        words: shown(command),
+    }
 }
 
 /// What the rules about commands have to read. A shell runs each line of such
@@ -116,7 +121,7 @@ mod tests {
             ("\u{1b}[B\u{1b}[B\t\n", "[↓][↓][Tab][Enter]"),
         ] {
             let command = asked(text);
-            assert_eq!(typed_request(&command, None), format!("{INPUT}\n{shown}"));
+            assert_eq!(super::shown(&command), shown);
             assert_eq!(refusal(&command), None, "{text:?}");
         }
     }
@@ -144,13 +149,9 @@ mod tests {
             ("npm publisx\u{7f}h\n", "npm publisx\\u{7f}h[Enter]"),
             ("npm\tpublish\n", "npm[Tab]publish[Enter]"),
         ] {
-            let request = typed_request(&asked(text), None);
-            assert_eq!(request, format!("{INPUT}\n{shown}"));
+            assert_eq!(super::shown(&asked(text)), shown);
         }
-        assert_eq!(
-            typed_request("npm test", None),
-            format!("{INPUT}\nnpm test")
-        );
+        assert_eq!(super::shown("npm test"), "npm test");
     }
 
     #[test]
@@ -164,8 +165,8 @@ mod tests {
             (format!("{long}y"), format!("{long}…")),
             ("run \u{202e}x".into(), "run \\u{202e}x".into()),
         ] {
-            assert_eq!(into(Some(&program)), format!("{INPUT}: {shown}"));
+            assert_eq!(into(Some(&program)), Access::Input(Some(shown)));
         }
-        assert_eq!(into(None), INPUT);
+        assert_eq!(into(None), Access::Input(None));
     }
 }
