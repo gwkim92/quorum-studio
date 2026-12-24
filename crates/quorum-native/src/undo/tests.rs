@@ -75,6 +75,24 @@ impl Repo {
         fs::read_to_string(self.root.join(path)).ok()
     }
 
+    /// Every file with its content, as the folders spell its name.
+    fn tree(&self) -> BTreeMap<String, String> {
+        fn walk(root: &Path, folder: &Path, found: &mut BTreeMap<String, String>) {
+            for entry in fs::read_dir(folder).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() && entry.file_name() != ".git" {
+                    walk(root, &path, found);
+                } else if path.is_file() {
+                    let name = path.strip_prefix(root).unwrap().to_str().unwrap();
+                    found.insert(name.to_owned(), fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        walk(&self.root, &self.root, &mut found);
+        found
+    }
+
     /// One writing step. `named` are the files its tools reported.
     async fn step(&self, named: &[&str], work: impl FnOnce(&Self)) -> Value {
         let before = snapshot(&self.root).await;
@@ -506,6 +524,136 @@ async fn steps_of_one_run_unwind_together_and_come_back_together() {
     assert_eq!(repo.read("a.js").unwrap(), "three\n");
     assert_eq!(repo.read("old/b.js"), None);
     assert_eq!(repo.read("new.js").unwrap(), "new\n");
+}
+
+/// The usual macOS volume finds a file under every spelling of its name.
+#[tokio::test]
+async fn a_name_that_only_changed_its_spelling_goes_back_and_forth() {
+    type Work = fn(&Repo);
+    let layouts: [(&str, Work); 6] = [
+        ("renamed where Git minds the case", |repo| {
+            repo.git(&["config", "core.ignorecase", "false"]);
+            let place = |name: &str| repo.root.join(name);
+            fs::rename(place("src/button.js"), place("src/Button.js")).unwrap();
+        }),
+        ("renamed", |repo| {
+            repo.git(&["mv", "src/button.js", "src/Button.js"]);
+        }),
+        ("renamed and edited", |repo| {
+            repo.git(&["mv", "src/button.js", "src/Button.js"]);
+            repo.write("src/Button.js", "agent\n");
+        }),
+        ("renamed for Git alone", |repo| {
+            repo.git(&["rm", "-q", "--cached", "src/button.js"]);
+            let id = "5626abf0f72e58d7a153368ba57db4c673c0e171";
+            let entry = format!("100644,{id},Src/button.js");
+            repo.git(&["update-index", "--add", "--cacheinfo", &entry]);
+            repo.write("Src/button.js", "agent\n");
+        }),
+        ("never committed", |repo| {
+            let place = |name: &str| repo.root.join(name);
+            fs::rename(place("draft.md"), place("Draft.md")).unwrap();
+        }),
+        ("the folder", |repo| {
+            repo.git(&["mv", "src", "between"]);
+            repo.git(&["mv", "between", "Src"]);
+            repo.write("Src/deep/page.js", "agent\n");
+            repo.write("Src/new.js", "agent\n");
+        }),
+    ];
+    for (layout, work) in layouts {
+        let repo = Repo::committed(&[
+            ("src/button.js", "one\n"),
+            ("src/deep/page.js", "page\n"),
+            (".gitignore", "own.txt\n"),
+        ]);
+        repo.write("draft.md", "my unsaved work\n");
+        repo.write("src/own.txt", "mine\n");
+        let before = repo.tree();
+        let mut record = repo.step(&[], work).await;
+        let after = repo.tree();
+        let unmarked = |plan: Vec<Restore>| {
+            let mut plan = plan.into_iter();
+            plan.all(|file| !file.changed_since(&repo.root))
+        };
+        for redo in [false, true] {
+            let records = std::slice::from_ref(&record);
+            let plan = plan(&repo.store, records, redo).await.unwrap();
+            assert!(unmarked(plan), "{layout}, {redo}");
+            let done = repo.undo(records, redo, &[]).await;
+            assert!(done.is_ok(), "{layout}, {redo}: {done:?}");
+            if redo && layout == "renamed for Git alone" {
+                // No record says that the folder kept its old name.
+                assert_eq!(repo.read("Src/button.js").unwrap(), "agent\n");
+            } else {
+                let expected = if redo { &after } else { &before };
+                assert_eq!(&repo.tree(), expected, "{layout}, {redo}");
+            }
+            for change in record["changes"].as_array_mut().unwrap() {
+                change["undone"] = json!(!redo);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_file_with_two_rows_is_never_split_or_taken_from_the_user() {
+    let repo = Repo::committed(&[("src/button.js", "one\n")]);
+    let work = |repo: &Repo| {
+        repo.git(&["mv", "src/button.js", "src/Button.js"]);
+        repo.write("src/Button.js", "agent\n");
+    };
+    let records = [repo.step(&[], work).await];
+    let both = ["src/Button.js", "src/button.js"];
+    let one = repo.read("SRC/button.js").is_some();
+    for path in &both {
+        let plan = plan(&repo.store, &records, false).await.unwrap();
+        let picked = pick(plan, &repo.root, |file| file.path == *path);
+        let picked: Vec<_> = picked.iter().map(|file| file.path.as_str()).collect();
+        let alone = std::slice::from_ref(path);
+        assert_eq!(picked, if one { &both[..] } else { alone });
+    }
+    // The user went on with the file since then.
+    repo.write("src/Button.js", "mine\n");
+    assert_eq!(repo.undo(&records, false, &[]).await, Err(CONFLICT));
+    assert_eq!(repo.read("src/Button.js").unwrap(), "mine\n");
+    // Or brought the earlier one back without the app.
+    fs::remove_file(repo.root.join("src/Button.js")).unwrap();
+    repo.write("src/button.js", "one\n");
+    let before = repo.tree();
+    let plan = plan(&repo.store, &records, false).await.unwrap();
+    assert!(!plan.iter().any(|file| file.changed_since(&repo.root)));
+    repo.undo(&records, false, &[]).await.unwrap();
+    assert_eq!(repo.tree(), before);
+}
+
+#[tokio::test]
+async fn the_commit_of_a_run_holds_what_the_run_left() {
+    let repo = Repo::committed(&[("src/button.js", "one\n"), ("old/a.js", "a\n")]);
+    repo.git(&["config", "core.ignorecase", "false"]);
+    let work = |repo: &Repo| {
+        let place = |name: &str| repo.root.join(name);
+        fs::rename(place("src/button.js"), place("src/Button.js")).unwrap();
+        fs::remove_dir_all(place("old")).unwrap();
+    };
+    let record = repo.step(&[], work).await;
+    assert_eq!(
+        names(&record["changes"]),
+        ["old/a.js", "src/Button.js", "src/button.js"]
+    );
+    let mut identity = String::new();
+    for args in [
+        &["rev-parse", "HEAD"][..],
+        &["rev-parse", "--abbrev-ref", "HEAD"],
+        &["ls-files", "--stage", "-z"],
+    ] {
+        let part = listing::git(&repo.root, args).await.unwrap();
+        identity += &String::from_utf8(part).unwrap();
+    }
+    let verify = || verify_parent(&repo.root, &repo.store, &record, &identity);
+    assert_eq!(verify(), Ok(()));
+    repo.write("src/Button.js", "mine\n");
+    assert_eq!(verify(), Err(CONFLICT));
 }
 
 #[tokio::test]

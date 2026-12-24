@@ -16,6 +16,9 @@ pub(crate) struct Restore {
     redo: bool,
     /// Somebody else edited the file between two steps.
     gap: bool,
+    /// Rows for other spellings of this name, with both versions. The usual
+    /// macOS volume has one file for all of them.
+    twins: Vec<(String, [Option<Seal>; 2])>,
 }
 
 impl Restore {
@@ -33,6 +36,7 @@ impl Restore {
             after: image_at(project, path, MAX_FILE)?,
             redo: false,
             gap: false,
+            twins: Vec::new(),
         })
     }
 
@@ -60,11 +64,7 @@ impl Restore {
     /// have done it already, and so may the user.
     fn state(&self, project: &Path) -> Result<bool> {
         let (expected, target) = self.sides();
-        let now = match image_at(project, &self.path, MAX_FILE) {
-            // It makes way for the file once nothing is left in it.
-            Err(_) if expected.is_none() && project.join(&self.path).is_dir() => None,
-            now => now?,
-        };
+        let now = self.now(project)?;
         if now == *target {
             Ok(false)
         } else if now == *expected && !self.gap {
@@ -72,6 +72,28 @@ impl Restore {
         } else {
             Err(CONFLICT)
         }
+    }
+
+    /// What is under this name, as far as the recorded change is about it.
+    fn now(&self, project: &Path) -> Result<Option<Image>> {
+        let (expected, target) = self.sides();
+        let now = match image_at(project, &self.path, MAX_FILE) {
+            // It makes way for the file once nothing is left in it.
+            Err(_) if expected.is_none() && project.join(&self.path).is_dir() => None,
+            now => now?,
+        };
+        // A name that came or went is free while the file has the other one.
+        let elsewhere = |found: &Image| {
+            let mine = expected.as_ref() == Some(found) || expected.is_some() && target.is_some();
+            !mine && !self.twins.is_empty() && {
+                let found = Some(Seal::of(found));
+                let mut twins = self.twins.iter();
+                twins.any(|(path, versions)| {
+                    versions.contains(&found) && one_file(project, &self.path, path)
+                })
+            }
+        };
+        Ok(now.filter(|found| !elsewhere(found)))
     }
 
     /// What the run changed, as `git diff` would show it. None for binary
@@ -142,6 +164,7 @@ fn combine(store: &Path, records: &[Value], redo: bool) -> Result<Vec<Restore>> 
                 after: after.clone(),
                 redo,
                 gap: false,
+                twins: Vec::new(),
             });
             entry.known &= known(&changes[j]);
             entry.gap |= entry.before != after;
@@ -149,7 +172,49 @@ fn combine(store: &Path, records: &[Value], redo: bool) -> Result<Vec<Restore>> 
             entry.cells.push((i, j));
         }
     }
+    let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for path in plan.keys() {
+        let spellings = names.entry(path.to_lowercase()).or_default();
+        spellings.push(path.clone());
+    }
+    for spellings in names.into_values().filter(|names| names.len() > 1) {
+        let seal = |image: &Option<Image>| image.as_ref().map(Seal::of);
+        let twins: Vec<_> = spellings
+            .iter()
+            .map(|path| &plan[path])
+            .map(|file| (file.path.clone(), [seal(&file.before), seal(&file.after)]))
+            .collect();
+        for path in &spellings {
+            if let Some(file) = plan.get_mut(path) {
+                let others = twins.iter().filter(|(other, _)| other != path);
+                file.twins = others.cloned().collect();
+            }
+        }
+    }
     Ok(plan.into_values().collect())
+}
+
+/// The wanted files of a plan. What the volume keeps in one file goes along
+/// under both spellings of its name. So does a name that is free already.
+pub(crate) fn pick(
+    mut plan: Vec<Restore>,
+    project: &Path,
+    wanted: impl Fn(&Restore) -> bool,
+) -> Vec<Restore> {
+    let picked: BTreeSet<_> = plan
+        .iter()
+        .filter(|file| wanted(file))
+        .flat_map(|file| {
+            let twins = file.twins.iter().filter(|_| !file.unchanged());
+            let twins = twins.filter_map(|(path, _)| plan.iter().find(|row| row.path == *path));
+            let along = twins.filter(|twin| {
+                one_file(project, &file.path, &twin.path) || twin.state(project) == Ok(false)
+            });
+            along.chain([file]).map(|file| file.path.clone())
+        })
+        .collect();
+    plan.retain(|file| picked.contains(&file.path));
+    plan
 }
 
 /// What files were before a run that did not finish them.
@@ -431,12 +496,13 @@ pub(crate) fn verify_parent(
     if data["key"] != format!("{:x}", Sha256::digest(identity.as_bytes())) {
         return Err("UNDO_GIT_CHANGED");
     }
-    for row in data["rows"].as_array().ok_or(IO)? {
-        let path = row["path"].as_str().ok_or(IO)?;
-        let (dir, name) = parent(project, path)?;
-        if read(&dir, name)? != Image::decode(&row["after"])? {
-            return Err(CONFLICT);
-        }
+    let files = combine(store, std::slice::from_ref(record), false)?;
+    if files
+        .iter()
+        .all(|file| file.now(project).as_ref() == Ok(&file.after))
+    {
+        Ok(())
+    } else {
+        Err(CONFLICT)
     }
-    Ok(())
 }

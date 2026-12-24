@@ -43,13 +43,13 @@ type Done<T = ()> = std::result::Result<T, Trouble>;
 
 /// One version of a file without its content.
 #[derive(Clone, Debug, PartialEq)]
-enum Seal {
+pub(super) enum Seal {
     File { mode: u32, sha256: String },
     Link(String),
 }
 
 impl Seal {
-    fn of(image: &Image) -> Self {
+    pub(super) fn of(image: &Image) -> Self {
         Self::File {
             mode: image.mode,
             sha256: format!("{:x}", Sha256::digest(&image.bytes)),
@@ -142,6 +142,9 @@ pub(crate) struct Exchange {
     swaps: Vec<Swap>,
     /// Folders that this exchange creates.
     folders: BTreeSet<String>,
+    /// Folders of which it only changes the spelling, the outer ones first:
+    /// their names now and afterwards.
+    spellings: Vec<(String, String)>,
     /// Empty folders where Git has another repository: name and whether it
     /// is there afterwards.
     places: Vec<(String, bool)>,
@@ -175,6 +178,7 @@ impl Exchange {
             note: data.join(format!("{OPEN}{id}.json")),
             swaps: Vec::new(),
             folders: BTreeSet::new(),
+            spellings: Vec::new(),
             places: Vec::new(),
             tidy: false,
             about: Value::Null,
@@ -227,8 +231,8 @@ impl Exchange {
             })
             .collect();
         json!({"version":1,"root":self.root,"project":self.own,"ready":ready,"files":files,
-            "folders":self.folders,"places":self.places,"recovery":self.keeper.label(),
-            "about":self.about})
+            "folders":self.folders,"spellings":self.spellings,"places":self.places,
+            "recovery":self.keeper.label(),"about":self.about})
         .to_string()
     }
 
@@ -348,6 +352,7 @@ impl Exchange {
             })
             .map(str::to_owned)
             .collect();
+        self.spellings = self.respelled();
         for swap in &self.swaps {
             if let Some(Seal::File { .. }) = swap.new {
                 let staged = File::open(self.root.join(self.side(NEW, &swap.path)));
@@ -361,10 +366,66 @@ impl Exchange {
         quorum_files::write(&self.note, &self.text(true)).map_err(|_| Trouble::Write)
     }
 
+    /// The usual macOS volume keeps the spelling of a folder when its files
+    /// come back under another one.
+    fn respelled(&self) -> Vec<(String, String)> {
+        let (gone, new): (Vec<_>, Vec<_>) = self.swaps.iter().partition(|swap| swap.new.is_none());
+        let gone: BTreeMap<_, _> = gone
+            .iter()
+            .map(|swap| (swap.path.to_lowercase(), swap.path.as_str()))
+            .collect();
+        let pairs = new
+            .iter()
+            .filter_map(|swap| Some((*gone.get(&swap.path.to_lowercase())?, &*swap.path)));
+        let folders: BTreeSet<_> = pairs
+            .flat_map(|(old, new)| parents(old).zip(parents(new)))
+            .filter(|(old, new)| old != new)
+            .collect();
+        // The name that the folder has now, which Git does not always know.
+        let named = |(old, new): (&str, &str)| {
+            let (mut dir, name) = existing_parent(&self.root, old).ok()??;
+            let mut names = dir.iter().flatten().filter_map(|entry| {
+                let name = entry.file_name().to_str().ok()?;
+                Some(name.to_owned())
+            });
+            let found = names.find(|found| found.to_lowercase() == name.to_lowercase())?;
+            let outer = old.strip_suffix(name)?;
+            Some((format!("{outer}{found}"), new.to_owned()))
+        };
+        folders
+            .into_iter()
+            .filter(|(old, new)| one_file(&self.root, old, new))
+            .filter_map(named)
+            .collect()
+    }
+
+    fn respell(&self, forward: bool) {
+        for (old, new) in &self.spellings {
+            let (from, to) = if forward { (old, new) } else { (new, old) };
+            let last = from.rsplit('/').next().unwrap_or(from);
+            // On other volumes these are two folders.
+            if let Ok(Some((dir, name))) = existing_parent(&self.root, to)
+                && one_file(&self.root, from, to)
+            {
+                step();
+                let _ = renameat(&dir, last, &dir, name);
+            }
+        }
+    }
+
+    /// Where the swaps begin that put something in place. The others come
+    /// first.
+    fn coming(&self) -> usize {
+        self.swaps.partition_point(|swap| swap.new.is_none())
+    }
+
     /// Every new version takes its place, or none does.
     pub(crate) fn go(&mut self) -> Done {
         self.open = true;
         for at in 0..self.swaps.len() {
+            if at == self.coming() {
+                self.respell(true);
+            }
             if let Err(trouble) = self.turn(&self.swaps[at], true) {
                 let mut left = self.back(at);
                 if let Trouble::Stuck(paths) = &trouble {
@@ -502,17 +563,12 @@ impl Exchange {
     /// Another file with the same content does not count, for example one that
     /// only has a new spelling of its name.
     fn twice(&self, side: &str, swap: &Swap) -> bool {
-        let stat = |path: &str| {
-            let (dir, name) = existing_parent(&self.root, path).ok()??;
-            fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW).ok()
-        };
-        let Some((here, there)) = stat(&swap.path).zip(stat(&self.side(side, &swap.path))) else {
-            return false;
-        };
+        let there = self.side(side, &swap.path);
         let version = if side == NEW { &swap.new } else { &swap.old };
-        (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
+        one_file(&self.root, &swap.path, &there)
             // A link has no second name. It is made again.
             || matches!(version, Some(Seal::Link(_)))
+                && place_of(&self.root, &there).is_some()
                 && look(&self.root, &swap.path).as_ref() == Ok(version)
     }
 
@@ -546,7 +602,11 @@ impl Exchange {
             changed.for_each(|(path, _)| self.set_place(path, there));
         };
         places(false);
-        for swap in self.swaps[..count].iter().rev() {
+        let coming = self.coming();
+        for (at, swap) in self.swaps[..count].iter().enumerate().rev() {
+            if at + 1 == coming {
+                self.respell(false);
+            }
             let done = match self.stand(swap) {
                 Stand::Before => true,
                 Stand::After => self.turn(swap, false).is_ok(),
@@ -690,6 +750,11 @@ impl Exchange {
                 })
             })?,
             folders: listed(&data["folders"], |row| Some(row.as_str()?.to_owned()))?,
+            // An older note has none.
+            spellings: listed(&data["spellings"], |row| {
+                Some((row[0].as_str()?.to_owned(), row[1].as_str()?.to_owned()))
+            })
+            .unwrap_or_default(),
             places: listed(&data["places"], |row| {
                 Some((row[0].as_str()?.to_owned(), row[1].as_bool()?))
             })?,

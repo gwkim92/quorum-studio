@@ -572,7 +572,7 @@ impl Work {
         {
             return Err("UNDO_GIT_CHANGED");
         }
-        let mut plan = undo::plan(&self.store, &self.records, self.redo).await?;
+        let plan = undo::plan(&self.store, &self.records, self.redo).await?;
         if let Some(chosen) = &self.chosen {
             let unavailable = |path: &&String| plan.iter().all(|file| file.path != **path);
             if let Some(path) = chosen.iter().find(unavailable) {
@@ -584,7 +584,7 @@ impl Work {
                 });
             }
         }
-        plan.retain(|file| {
+        let plan = undo::pick(plan, &self.root, |file| {
             let own = || {
                 let mut cells = file.cells.iter();
                 cells.any(|&(i, j)| agents(&self.records[i]["changes"][j]))

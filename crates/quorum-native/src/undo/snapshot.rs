@@ -2,7 +2,7 @@
 //! count: a commit, a staged file or another branch in between never hides
 //! which files the step changed.
 use super::{
-    listing::{Listing, git, names},
+    listing::{Listing, Named, git, names},
     marks::{Mark, Stat},
     *,
 };
@@ -268,6 +268,17 @@ fn read_all(project: &Path, position: Position, listing: Listing) -> Snapshot {
         copies: listing.copies,
         position,
     };
+    // Git can mind upper and lower case where the volume does not. A new
+    // spelling is then a second name of one file, and the index has the old one.
+    let new: BTreeMap<_, _> = listed
+        .iter()
+        .filter(|file| !file.tracked)
+        .map(|file| (file.path.to_lowercase(), file.path.clone()))
+        .collect();
+    let renamed = |file: &Named| {
+        let other = new.get(&file.path.to_lowercase());
+        file.tracked && other.is_some_and(|other| one_file(project, other, &file.path))
+    };
     let mut remaining = MAX_TOTAL;
     for file in listed {
         let reason = match file_rule::reason(&file.path, file.known) {
@@ -279,6 +290,10 @@ fn read_all(project: &Path, position: Position, listing: Listing) -> Snapshot {
                 | Reason::Foreign),
             ) => kind,
             _ if taken.files.len() >= MAX_FILES || remaining == 0 => Reason::Limit,
+            _ if renamed(&file) => {
+                taken.files.insert(file.path, None);
+                continue;
+            }
             _ => match image_at(project, &file.path, remaining as u64) {
                 Ok(image) => {
                     remaining -= image.as_ref().map_or(0, |i| i.bytes.len());

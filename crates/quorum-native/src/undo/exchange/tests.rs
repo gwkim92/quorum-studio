@@ -228,6 +228,64 @@ fn wherever_the_process_ends_the_next_start_finds_the_way_back() {
     assert!(total > 20, "{total}");
 }
 
+/// The usual macOS volume has one folder for both names, others have two.
+#[test]
+fn a_folder_changes_its_spelling_together_with_its_files() {
+    let staged = |world: &World, tidy: bool| {
+        for (path, text) in [("deep/x.md", "one\n"), ("y.md", "one\n"), ("own", "mine\n")] {
+            world.write(&format!("lib/{path}"), text);
+        }
+        let mut exchange = Exchange::begin(&world.root, &world.data, true).unwrap();
+        exchange.tidy = tidy;
+        let image = Image {
+            mode: 0o644,
+            bytes: b"two\n".to_vec(),
+        };
+        for path in ["lib/deep/x.md", "lib/y.md"] {
+            exchange.add(path, true, false).unwrap();
+        }
+        for path in ["Lib/Deep/x.md", "Lib/y.md"] {
+            exchange.swap(path, None, Some(&image)).unwrap();
+        }
+        exchange.ready(json!({"kind":"test"})).unwrap();
+        exchange
+    };
+    for tidy in [false, true] {
+        let world = World::new();
+        let mut exchange = staged(&world, tidy);
+        let one = world.root.join("LIB").exists();
+        exchange.go().unwrap();
+        let mut after = World::tree(&world.root);
+        after.retain(|path, what| path.to_lowercase().starts_with("lib") && what != "folder");
+        let own = if one { "Lib/own" } else { "lib/own" };
+        let expected: Tree = [
+            ("Lib/Deep/x.md", "644 two\n"),
+            ("Lib/y.md", "644 two\n"),
+            (own, "644 mine\n"),
+        ]
+        .map(|(path, what)| (path.to_owned(), what.to_owned()))
+        .into();
+        assert_eq!(after, expected, "{tidy}");
+        drop(exchange);
+
+        let total = steps(|count| {
+            (0..12).all(|again| {
+                let world = World::new();
+                let mut exchange = staged(&world, tidy);
+                let mut before = World::tree(&world.root);
+                before.retain(|path, _| !path.starts_with('.'));
+                let done = cut(count, move || exchange.go().unwrap()).is_some();
+                cut(again, || world.settle());
+                assert_eq!(world.settle(), [""; 0], "{tidy}, {count}, {again}");
+                assert_eq!(World::tree(&world.root), before, "{tidy}, {count}, {again}");
+                world.quiet();
+                done
+            })
+        });
+        assert!(total > 5, "{total}");
+    }
+}
+
 #[test]
 fn a_change_on_record_stays_wherever_the_process_ends() {
     let total = steps(|count| {
