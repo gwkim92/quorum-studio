@@ -149,12 +149,61 @@ async fn what_nobody_can_read_or_needs_to_read_is_named_only() {
     let (own, _) = lists(&handout(&run(&head, json!(changed)), &root, &Versions::new()).await);
     for row in rows(&own) {
         let expected = match row["path"].as_str() {
-            Some("env.js") => json!("@@ -0,0 +1,2 @@\n+a\n[redacted]"),
+            Some("env.js") => json!("@@ -0,0 +1,2 @@\n+a\n+[redacted]"),
             _ => Value::Null,
         };
         assert_eq!(row["diff"], expected, "{row}");
     }
     assert_eq!(rows(&own).len(), 5);
+}
+
+#[tokio::test]
+async fn no_diff_shows_a_secret_in_a_form_that_was_once_shown() {
+    let folder = tempfile::tempdir().unwrap();
+    let run = run("", json!([]));
+    for removed in [true, false] {
+        for cases in source::measured().chunks(SHOWN / 2) {
+            let version = |text: &str| match removed {
+                true => (text.to_owned(), String::new()),
+                false => (String::new(), text.to_owned()),
+            };
+            let names = (0..cases.len()).map(|at| format!("{at:02}.txt"));
+            let files = names.zip(cases.iter().map(|case| version(&case.text)));
+            let text = handout(&run, folder.path(), &files.collect()).await;
+            let (own, _) = lists(&text);
+            // Both are in the order of the names.
+            assert_eq!(rows(&own).len(), cases.len());
+            for (row, case) in rows(&own).iter().zip(cases) {
+                let diff = row["diff"].as_str().unwrap();
+                let mut secrets = case.secrets.iter();
+                let left = secrets.any(|secret| diff.contains(secret.as_str()));
+                assert_eq!(left, case.harmless, "{}: {diff}", case.name);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_secret_that_changed_below_its_name_is_not_shown() {
+    let (_tmp, root, _) = shop().await;
+    let text = |value: &str| format!("one\napi_key=\n    \"{value}\"\ntwo\n");
+    let (old, new) = (
+        text("Kx7Pq2Lm9Rt4Vw8Zs3Nd6Fg1"),
+        text("Hj5Bc0Ty4Ua9We2Qi7Ro6Pz3"),
+    );
+    fs::write(root.join("cart.js"), &old).unwrap();
+    git(&root, &["commit", "-qam", "two"]).await;
+    let head = git(&root, &["rev-parse", "HEAD"]).await;
+    fs::write(root.join("cart.js"), &new).unwrap();
+    let row = json!([{"path":"cart.js","status":"M"}]);
+    let from_git = handout(&run(&head, row), &root, &Versions::new()).await;
+    let around = "@@ -1,4 +1,4 @@\n one\n api_key=\n-[redacted]\n+[redacted]\n two";
+    assert_eq!(lists(&from_git).0[0]["diff"], around);
+    // Between two attempts only the changed lines are known.
+    let versions = Versions::from([("cart.js".to_owned(), (old, new))]);
+    let between = handout(&run("", json!([])), &root, &versions).await;
+    let changed = "@@ -3,1 +3,1 @@\n-[redacted]\n+[redacted]";
+    assert_eq!(lists(&between).0[0]["diff"], changed);
 }
 
 #[tokio::test]
