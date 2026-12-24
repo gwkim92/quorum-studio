@@ -12,6 +12,7 @@
 mod code;
 mod deletes;
 mod effects;
+mod environment;
 mod find;
 mod git;
 mod others;
@@ -20,7 +21,9 @@ mod places;
 mod programs;
 mod roles;
 mod shell;
+mod steps;
 mod values;
+mod written;
 
 #[cfg(test)]
 mod tests;
@@ -49,7 +52,10 @@ enum Care {
     /// The permissions of the room decide.
     #[default]
     Usual,
-    /// The user decides every time, also with full access.
+    /// Nobody can tell what a part of it does, so the user decides every time,
+    /// also with full access.
+    Unclear,
+    /// The user decides every time about this step.
     Ask,
 }
 
@@ -82,7 +88,11 @@ fn judge(text: &str) -> Judged {
     if values::holds_secret(text) {
         return Err(Rule::SecretValue.on(""));
     }
-    script(text, &Scene::default())
+    let scene = Scene {
+        about_logins: environment::is_about_logins(text),
+        ..Scene::default()
+    };
+    script(text, &scene)
 }
 
 /// What is known where a text runs.
@@ -98,10 +108,16 @@ struct Scene {
     /// Every value that the text gives to a variable. Nobody knows which of its
     /// parts run, and in which order.
     values: HashMap<String, Vec<String>>,
+    /// Variables that keep the value from outside, as in `A=${A:-b}`.
+    kept: HashSet<String>,
     /// Files that the text itself has written, by name.
     written: HashMap<String, String>,
     /// The names of files that it has loaded from somewhere else.
     loaded: HashSet<String>,
+    /// It could start a file, or a text around it could.
+    starts_files: bool,
+    /// The text at the very beginning names a login somewhere.
+    about_logins: bool,
 }
 
 impl Scene {
@@ -178,7 +194,7 @@ fn script(text: &str, scene: &Scene) -> Judged {
     let Some(read) = shell::read(text) else {
         return unread(text, scene);
     };
-    if let Some(shell) = programs::run_a_download(&read.commands) {
+    if let Some(shell) = written::run_a_download(&read.commands) {
         return Err(Rule::Downloaded.on(&shell));
     }
     let mut judge = Judge::new(scene, &read.commands);
@@ -190,10 +206,11 @@ fn script(text: &str, scene: &Scene) -> Judged {
     for place in judge.settled.iter().chain(&read.comments) {
         left[place.clone()].fill(' ');
     }
-    match places::named_in(&left.iter().collect::<String>()) {
-        Some(refused) => Err(refused),
-        None => Ok(judge.care),
+    if let Some(refused) = places::named_in(&left.iter().collect::<String>()) {
+        return Err(refused);
     }
+    judge.written(&read.commands);
+    Ok(judge.care)
 }
 
 /// A text of which nobody knows what a shell makes. It never passes without
@@ -204,14 +221,16 @@ fn unread(text: &str, scene: &Scene) -> Judged {
     }
     let plain = text.replace(['\'', '"', '\\', '$'], "");
     let parts = plain.split(|c: char| ";&|(){}<>`\n".contains(c));
+    let mut care = Care::Unclear;
     for part in parts.take(MOST) {
         let commands = shell::read(part).unwrap_or_default().commands;
         let mut judge = Judge::new(scene, &commands);
         for command in &commands {
             judge.command(command, Output::Named)?;
         }
+        care = care.max(judge.care);
     }
-    Ok(Care::Ask)
+    Ok(care)
 }
 
 /// The name of a program without its folder.

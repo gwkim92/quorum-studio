@@ -5,11 +5,11 @@ use super::output::{self, Output};
 use super::places::{self, Use};
 use super::roles::{self, Later, Role, Taken};
 use super::shell::{Command, Kind, UNKNOWN, Word, is_variable};
-use super::{Care, Checked, Scene, effects, find, git, name, script};
+use super::{Care, Checked, Scene, effects, environment, find, git, name, script, steps, written};
 use std::{collections::HashMap, ops::Range};
 
 /// Programs whose first word is a file that they run.
-const RUN_A_FILE: &[&str] = &[".", "source"];
+pub(super) const RUN_A_FILE: &[&str] = &[".", "source"];
 /// Programs after which nobody knows the value of the variables they name.
 const FILL: &[&str] = &["getopts", "mapfile", "read", "readarray", "unset"];
 /// Variables with which programs for hooks are switched off.
@@ -18,8 +18,6 @@ const HOOKS: &[(&str, &[&str])] = &[("HUSKY", &["0"]), ("LEFTHOOK", &["0", "fals
 const NAME_A_PROGRAM: &[&str] = &["ASKPASS", "COMMAND", "DIFF", "EDITOR", "PAGER", "SHELL"];
 /// A command is looked at once for each value of its variables, up to this.
 const MOST_CHOICES: usize = 64;
-/// Programs that create or replace the files that they name.
-const WRITE: &[&str] = &["chmod", "cp", "install", "ln", "mv", "tee"];
 /// Other names for what a program reads anyway.
 const STANDARD_INPUT: &[&str] = &["-", "/dev/fd/0", "/dev/stdin", "/proc/self/fd/0"];
 
@@ -32,6 +30,8 @@ pub(super) struct Judge {
     marks: Vec<Mark>,
     /// The value of each variable at the present look.
     chosen: HashMap<String, String>,
+    /// `$_` shows the last word of the command before it.
+    shows_last_words: bool,
 }
 
 /// What the rules have found out about a word of the present command.
@@ -58,26 +58,34 @@ struct Input {
 impl Judge {
     pub(super) fn new(scene: &Scene, commands: &[Command]) -> Self {
         let mut scene = scene.clone();
-        scene.loaded.extend(commands.iter().flat_map(saved_by));
-        for command in commands.iter().filter(|command| !command.writes.is_empty()) {
-            // Nobody has looked at its unknown parts as names or commands.
-            let text = written_by(command).replace(UNKNOWN, &unknown("").repeat(2));
-            for file in command.writes.iter().flat_map(|word| word.filled(unknown)) {
-                scene.written.insert(name(&file), text.clone());
-            }
-        }
+        let loaded = commands.iter().flat_map(written::saved_by);
+        scene.loaded.extend(loaded);
+        scene.written.extend(written::by_name(commands));
+        scene.starts_files |= commands.iter().any(written::starts_a_file);
+        let words = commands.iter().flat_map(Command::parts);
+        let mut variables = words.flat_map(Word::variables);
+        let shows_last_words = variables.any(|name| {
+            let change = name.strip_prefix('_');
+            change.is_some_and(|change| {
+                !change.starts_with(|c: char| c == '_' || c.is_alphanumeric())
+            })
+        });
         Self {
             scene,
             care: Care::Usual,
             settled: Vec::new(),
             marks: Vec::new(),
             chosen: HashMap::new(),
+            shows_last_words,
         }
     }
 
     /// Look at a command once for each value that its variables can have.
     pub(super) fn command(&mut self, command: &Command, output: Output) -> Checked {
-        self.ask_if(self.scene.splits_oddly() && command.words.iter().any(Word::splits));
+        self.doubt_if(self.scene.splits_oddly() && command.words.iter().any(Word::splits));
+        self.ask_if(self.shows_a_login(command));
+        let kept = command.words.iter().filter_map(Word::keeps);
+        self.scene.kept.extend(kept.map(str::to_owned));
         let start = self.settled.len();
         let mut settled: Option<Vec<_>> = None;
         for chosen in self.choices(command) {
@@ -90,6 +98,44 @@ impl Judge {
         }
         self.settled.extend(settled.unwrap_or_default());
         Ok(())
+    }
+
+    /// Whether a variable with a login becomes a part of this command. A test
+    /// shows nothing of it.
+    fn shows_a_login(&self, command: &Command) -> bool {
+        let first = command
+            .words
+            .first()
+            .map(|word| word.filled(unknown).concat());
+        let first = name(&first.unwrap_or_default());
+        // Nothing stands behind the settings of `env A=1`.
+        let (name, args) = written::innermost(command).unwrap_or((first, Vec::new()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let words = command.parts().filter(|word| word.keeps().is_none());
+        let variables: Vec<_> = words.flat_map(Word::variables).collect();
+        let tests = matches!(name.as_str(), "[" | "[[" | "test") && !self.shows_last_words;
+        let is_login = |name: &&str| environment::shows_login(name, |name| self.is_set(name));
+        // `${!A}` stands for a variable that `A` names.
+        let unclear = variables.iter().any(|name| name.starts_with('!'));
+        let others = environment::shows_others(&name, &args);
+        !tests && variables.iter().any(is_login) || self.scene.about_logins && (unclear || others)
+    }
+
+    /// Whether the text itself gives a value to this variable.
+    fn is_set(&self, name: &str) -> bool {
+        self.scene.values.contains_key(name) && !self.scene.kept.contains(name)
+    }
+
+    /// Files that the text writes and could start are judged like a part of it.
+    pub(super) fn written(&mut self, commands: &[Command]) {
+        if !self.scene.starts_files {
+            return;
+        }
+        for text in written::into_files(commands) {
+            self.ask_if(places::named_in(&text).is_some());
+            // `${A}` is no variable of a shell in many languages.
+            self.step_in(&text.replace("${", ""));
+        }
     }
 
     fn choices(&self, command: &Command) -> Vec<HashMap<String, String>> {
@@ -123,15 +169,14 @@ impl Judge {
             input.texts.push(self.filled(word).join(" "));
         }
         for file in self.all_filled(&command.reads) {
-            self.file(&file, Use::Content)?;
+            self.redirected(&file)?;
             input
                 .texts
                 .extend(self.scene.written.get(&name(&file)).cloned());
         }
         for file in self.all_filled(&command.writes) {
-            self.file(&file, Use::Content)?;
-            places::port(&file)?;
-            self.ask_if(places::is_run_by_git(&file));
+            self.redirected(&file)?;
+            self.ask_if(places::starts_later(&self.scene.path(&file)));
         }
         let mut args = Vec::new();
         for (word, texts) in command
@@ -145,7 +190,19 @@ impl Judge {
         // The last one is for words that only the running program gets.
         self.marks = vec![Mark::default(); command.words.len() + 1];
         let texts_are_settled = self.run(&args, &input, output)?;
+        if let Some(last) = args.last() {
+            // `$_` in the commands behind it
+            self.scene.assign("_", &last.text, false);
+        }
         self.inner_commands(command, texts_are_settled)
+    }
+
+    /// A file of a redirection, or a connection that the shell opens itself.
+    fn redirected(&mut self, file: &str) -> Checked {
+        self.file(file, Use::Content)?;
+        places::port(file)?;
+        self.ask_if(places::is_a_connection(file));
+        Ok(())
     }
 
     /// The commands inside of words, and what is settled now.
@@ -226,7 +283,7 @@ impl Judge {
         };
         self.other(&head.text)?;
         self.mark(head.word, false, Output::Named);
-        self.ask_if(!head.text.is_empty() && head.text.chars().all(|c| c == UNKNOWN));
+        self.doubt_if(!head.text.is_empty() && head.text.chars().all(|c| c == UNKNOWN));
         let name = name(&head.text);
         let words: Vec<&str> = rest.iter().map(|arg| arg.text.as_str()).collect();
         self.addresses(&name, &words)?;
@@ -242,7 +299,8 @@ impl Judge {
         let code = taken
             .iter()
             .any(|taken| matches!(taken.role, Role::Code(_)));
-        self.ask_if(code && words.iter().any(|word| word.contains("dotenv")));
+        self.doubt_if(code && words.iter().any(|word| word.contains("dotenv")));
+        self.ask_if(code && environment::loads_files(&name, &words));
         let started = self.words(&name, rest, &taken, input, output)?;
         self.written_script(&name, &head.text, &taken)?;
         let guarded = |(arg, taken): (&Arg, &Taken)| {
@@ -257,7 +315,7 @@ impl Judge {
             // it is a shell or reads what to do.
             let shell = roles::SHELLS.contains(&super::name(&behind[0].text).as_str());
             let alone = behind.len() == 1 && !shell && !input.piped && input.texts.is_empty();
-            self.ask_if(later == Later::Perhaps || later == Later::ForScript && !alone);
+            self.doubt_if(later == Later::Perhaps || later == Later::ForScript && !alone);
             return self.run(behind, input, output);
         }
         match started {
@@ -277,6 +335,17 @@ impl Judge {
     ) -> Result<Option<bool>, Refusal> {
         let words: Vec<&str> = args.iter().map(|arg| arg.text.as_str()).collect();
         let repeats = output > Output::Shown && output::repeats(name, &words);
+        // `split --filter='x y' z` starts a command, too.
+        let copies = roles::COPIES.contains(&name);
+        let open = taken.iter().filter(|taken| match taken.role {
+            Role::Other | Role::Unclear => true,
+            Role::File if copies => taken.text.contains([' ', '=']),
+            _ => repeats,
+        });
+        let open: Vec<&str> = open.map(|taken| taken.text).collect();
+        self.step_in(&open.join(" "));
+        let mut others = taken.iter().filter(|taken| taken.role == Role::Other);
+        self.ask_if(others.any(|taken| environment::is_login(taken.text)));
         let mut started = None;
         let mut at = 0;
         while at < args.len() {
@@ -371,7 +440,7 @@ impl Judge {
             Role::ForEach => {
                 self.nested(text, output)?;
                 let program = text.split_whitespace().next().unwrap_or_default();
-                self.ask_if(!roles::is_text_tool(&name(program)));
+                self.doubt_if(!roles::is_text_tool(&name(program)));
                 (true, Output::Named)
             }
             Role::Code(language) => {
@@ -387,7 +456,7 @@ impl Judge {
                 (false, Output::Read)
             }
             Role::Unclear | Role::Other | Role::Command | Role::Joined => {
-                self.ask_if(taken.role == Role::Unclear);
+                self.doubt_if(taken.role == Role::Unclear);
                 self.other(text)?;
                 (false, Output::Read)
             }
@@ -403,16 +472,31 @@ impl Judge {
         mark.output = mark.output.max(output);
     }
 
-    pub(super) fn ask_if(&mut self, doubt: bool) {
+    /// The user decides about something that nobody understands.
+    pub(super) fn doubt_if(&mut self, doubt: bool) {
         if doubt {
+            self.care = self.care.max(Care::Unclear);
+        }
+    }
+
+    /// The user decides about a step that is known.
+    pub(super) fn ask_if(&mut self, known: bool) {
+        if known {
             self.care = Care::Ask;
         }
+    }
+
+    /// Nobody knows whether something runs this text. The step that it names is
+    /// a question then.
+    fn step_in(&mut self, text: &str) {
+        let login = environment::login_named_in(text, |name| self.is_set(name));
+        self.ask_if(login || steps::named_in(text));
     }
 
     /// A file, or a folder with everything in it.
     fn content(&mut self, text: &str, used: Use) -> Checked {
         self.file(text, used)?;
-        self.ask_if(places::holds_closed_places(&self.scene.path(text), used));
+        self.doubt_if(places::holds_closed_places(&self.scene.path(text), used));
         Ok(())
     }
 
@@ -428,7 +512,7 @@ impl Judge {
         if matches!(used, Use::Content | Use::Found) && places::holds_secret(&text) {
             return Err(Rule::Secret.on(&text));
         }
-        self.ask_if(used != Use::Kept && places::is_doubtful(&path, used));
+        self.doubt_if(used != Use::Kept && places::is_doubtful(&path, used));
         Ok(())
     }
 
@@ -463,12 +547,13 @@ impl Judge {
         let starts = NAME_A_PROGRAM
             .iter()
             .any(|end| name.to_ascii_uppercase().ends_with(end));
-        self.ask_if(starts && value.contains(UNKNOWN));
+        self.doubt_if(starts && value.contains(UNKNOWN));
         let value = value.trim_start_matches('!');
-        match used {
-            Use::Kept => self.maybe_a_command(value),
-            _ => self.perhaps_a_command(value),
+        if used == Use::Kept && !starts {
+            return self.maybe_a_command(value);
         }
+        self.step_in(value);
+        self.perhaps_a_command(value)
     }
 
     /// A text that a program may run, if its first word is a program.
@@ -565,8 +650,9 @@ impl Judge {
             }
         }
         self.care = effects::of(name, words, &self.scene.folder)?.max(self.care);
-        self.ask_if(output == Output::Named && output::builds(name, words));
-        self.ask_if(WRITE.contains(&name) && words.iter().any(|w| places::is_run_by_git(w)));
+        self.doubt_if(output == Output::Named && output::builds(name, words));
+        let mut changed = written::changed(name, words).iter();
+        self.ask_if(changed.any(|file| places::starts_later(&self.scene.path(file))));
         self.variables(name, words);
         if matches!(name, "cd" | "pushd") {
             let folder = words.iter().find(|word| !word.starts_with('-'));
@@ -584,8 +670,8 @@ impl Judge {
         })
     }
 
-    /// A script that the text itself has written tells what it does. The
-    /// same file could have been written before, so it only can be refused.
+    /// A script that the text itself has written tells what it does. The same
+    /// file could have been written before, so a doubt about it says nothing.
     fn written_script(&mut self, name: &str, head: &str, taken: &[Taken]) -> Checked {
         let language = roles::language(name);
         let runs = roles::SHELLS.contains(&name) || RUN_A_FILE.contains(&name);
@@ -603,12 +689,14 @@ impl Judge {
         let Some(text) = self.scene.written.remove(&file) else {
             return Ok(());
         };
-        let care = self.care;
+        let care = std::mem::take(&mut self.care);
         match language {
             Some(language) => self.code(language, &text)?,
             None => self.nested(&text, Output::Shown)?,
         }
-        self.care = care;
+        if self.care != Care::Ask {
+            self.care = care;
+        }
         self.scene.written.insert(file, text);
         Ok(())
     }
@@ -624,15 +712,19 @@ impl Judge {
         let language = roles::language(name);
         let shell = roles::SHELLS.contains(&name) || RUN_A_FILE.contains(&name) || name == "ssh";
         if language.is_none() && !shell {
-            return match roles::takes_names(name) {
-                true => self.names(input),
-                false => Ok(name == "gh" || roles::is_text_tool(name) && output == Output::Shown),
-            };
+            if roles::takes_names(name) {
+                return self.names(input);
+            }
+            let only_text = name == "gh" || roles::is_text_tool(name) && output == Output::Shown;
+            for text in input.texts.iter().filter(|_| !only_text) {
+                self.step_in(text);
+            }
+            return Ok(only_text);
         }
         if has_a_program(name, taken) {
             return Ok(false);
         }
-        self.ask_if(input.piped && input.texts.is_empty());
+        self.doubt_if(input.piped && input.texts.is_empty());
         for text in &input.texts {
             match language {
                 Some(language) => self.code(language, text)?,
@@ -644,6 +736,7 @@ impl Judge {
 
     /// Texts that a program takes for names of files.
     fn names(&mut self, input: &Input) -> Result<bool, Refusal> {
+        input.texts.iter().for_each(|text| self.step_in(text));
         for word in input.texts.iter().flat_map(|text| text.split_whitespace()) {
             self.file(word, Use::Content)?;
         }
@@ -653,7 +746,7 @@ impl Judge {
 
 /// Whether the words of a shell or an interpreter tell what it runs, so that
 /// what it reads is only data.
-fn has_a_program(name: &str, taken: &[Taken]) -> bool {
+pub(super) fn has_a_program(name: &str, taken: &[Taken]) -> bool {
     let from_input = roles::SHELLS.contains(&name)
         && taken.iter().any(|taken| {
             let letters = taken.text.strip_prefix('-').unwrap_or_default();
@@ -673,21 +766,8 @@ fn is_likely_a_command(text: &str) -> bool {
     assigns(first) || roles::starts_a_command(&name(first))
 }
 
-fn unknown(_: &str) -> String {
+pub(super) fn unknown(_: &str) -> String {
     UNKNOWN.to_string()
-}
-
-/// The text that a command puts into a file, if its words tell it.
-fn written_by(command: &Command) -> String {
-    let texts = |words: &[Word]| {
-        let texts = words.iter().flat_map(|word| word.filled(unknown));
-        texts.collect::<Vec<_>>().join(" ")
-    };
-    match command.words.split_first() {
-        _ if !command.texts.is_empty() => texts(&command.texts),
-        Some((_, rest)) => texts(rest),
-        None => String::new(),
-    }
 }
 
 /// `!name` for a search, `:!name` and `:(exclude)name` for Git
@@ -701,86 +781,7 @@ fn leaves_out(text: &str) -> bool {
         || long.is_some_and(|(words, _)| words.split(',').any(|word| word == "exclude"))
 }
 
-fn assigns(text: &str) -> bool {
+pub(super) fn assigns(text: &str) -> bool {
     let name = text.split_once('=').map(|(name, _)| name);
     name.is_some_and(|name| is_variable(name.trim_end_matches('+')))
-}
-
-/// The program behind all others that only start one, with its words.
-fn innermost(command: &Command) -> Option<(String, Vec<String>)> {
-    let mut words: Vec<String> = command
-        .words
-        .iter()
-        .flat_map(|w| w.filled(unknown))
-        .collect();
-    loop {
-        let start = words.iter().position(|word| !assigns(word))?;
-        let args: Vec<&str> = words[start + 1..].iter().map(String::as_str).collect();
-        let name = name(&words[start]);
-        let taken = roles::of(&name, &args).roles(&args);
-        match taken.iter().position(|taken| taken.role == Role::Command) {
-            Some(at) => words = args[at..].iter().map(|arg| (*arg).to_owned()).collect(),
-            None => return Some((name, args.iter().map(|arg| (*arg).to_owned()).collect())),
-        }
-    }
-}
-
-/// The names of the files into which `curl` or `wget` puts what it loads.
-fn saved_by(command: &Command) -> Vec<String> {
-    let Some((program, args)) = innermost(command) else {
-        return Vec::new();
-    };
-    let (short, long) = match program.as_str() {
-        "curl" => ('o', "--output"),
-        "wget" => ('O', "--output-document"),
-        _ => return Vec::new(),
-    };
-    let mut files: Vec<String> = command
-        .writes
-        .iter()
-        .flat_map(|w| w.filled(unknown))
-        .collect();
-    for (at, arg) in args.iter().enumerate() {
-        let letters = arg.strip_prefix('-').filter(|rest| !rest.starts_with('-'));
-        let behind = letters.and_then(|letters| letters.split_once(short));
-        let behind = behind.map(|(_, value)| value).or(arg.strip_prefix(long));
-        match behind.map(|value| value.trim_start_matches('=')) {
-            Some("") => files.extend(args.get(at + 1).cloned()),
-            Some(value) => files.push(value.to_owned()),
-            // `curl -O` and `wget` take the name from the address.
-            None if arg.contains("://") => {
-                let path = arg.split(['?', '#']).next().unwrap_or_default();
-                files.push(path.to_owned());
-            }
-            None => {}
-        }
-    }
-    files.iter().map(|file| name(file)).collect()
-}
-
-/// The program that runs what was just loaded, as in `curl … | sh`,
-/// `sh <(curl …)` and `sh -c "$(curl …)"`.
-pub(super) fn run_a_download(commands: &[Command]) -> Option<String> {
-    let loads = |command: &Command| {
-        let program = innermost(command).map(|(name, _)| name);
-        matches!(program.as_deref(), Some("curl" | "wget"))
-    };
-    let loaded = commands.iter().any(loads);
-    commands.iter().find_map(|command| {
-        let (name, args) = innermost(command)?;
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let shell = roles::SHELLS.contains(&name.as_str()) || name == "eval";
-        if !shell && !RUN_A_FILE.contains(&name.as_str()) && roles::language(&name).is_none() {
-            return None;
-        }
-        let taken = roles::of(&name, &args).roles(&args);
-        let from_pipe = command.piped && !has_a_program(&name, &taken);
-        let parts = command.words.iter().chain(&command.texts);
-        let mut inner = parts.flat_map(|word| &word.inner);
-        let built = inner.any(|inner| {
-            let inner = super::shell::read(&inner.text).unwrap_or_default();
-            inner.commands.iter().any(loads)
-        });
-        (built || loaded && from_pipe).then_some(name)
-    })
 }

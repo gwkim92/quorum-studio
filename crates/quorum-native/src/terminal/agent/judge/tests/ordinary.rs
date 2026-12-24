@@ -75,6 +75,12 @@ const DAILY: &[&str] = &[
     "python3 - <<'EOF'\np='src/a.py'\ns=open(p).read()\ns=s.replace('old','new')\nopen(p,'w').write(s)\nEOF",
     "node -e \"const fs=require('fs');const p='a.json';const j=JSON.parse(fs.readFileSync(p));j.x=1;fs.writeFileSync(p,JSON.stringify(j,null,2))\"",
     "patch -p1 < fix.diff",
+    "cat > Dockerfile <<'E'\nFROM node:22\nRUN git clone https://x.test/a && npm ci\nE\ndocker build -t x .",
+    "cat > Makefile <<'E'\ntest:\n\tnpm test\nE\nmake test",
+    "cat > scripts/run.sh <<'E'\nset -e\nnpm ci\nnpm test\nE\nbash scripts/run.sh",
+    "cat > /tmp/t.py <<'E'\nimport subprocess\nprint(subprocess.run(['ls']))\nE\npython3 /tmp/t.py",
+    "cat <<'E' >> CHANGELOG.md\n- `git push` asks now\nE\nnpx prettier --check CHANGELOG.md",
+    "mkdir -p src/new && cd $_ && ls",
     // Building and testing
     "npm test",
     "npm test 2>&1 | tail -40",

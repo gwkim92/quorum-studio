@@ -79,6 +79,15 @@ impl Word {
         starts.filter_map(|text| text.split(END).next())
     }
 
+    /// The variable that gets its own value back, as in `A=${A:-b}`.
+    pub(super) fn keeps(&self) -> Option<&str> {
+        let (name, value) = self.text.split_once('=')?;
+        let inside = value.strip_prefix([QUOTED, BARE])?.strip_prefix(name)?;
+        let only = inside.find(END) == Some(inside.len() - 1);
+        let whole = !inside.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        (is_variable(name) && only && whole).then_some(name)
+    }
+
     /// Whether its variables can become several words.
     pub(super) fn splits(&self) -> bool {
         self.text.contains(BARE)
@@ -217,6 +226,14 @@ impl Reader {
                 continue;
             }
             if sign == '#' {
+                // `(#i)x` is a pattern of some shells.
+                let behind = self.signs.get(self.at + 1);
+                if self.at > 0
+                    && self.signs[self.at - 1] == '('
+                    && behind.is_some_and(|c| c.is_alphanumeric())
+                {
+                    return None;
+                }
                 self.comment();
                 continue;
             }
@@ -235,8 +252,14 @@ impl Reader {
                 // `2>` and `1>&2`
                 let number = matches!(self.peek(), Some('<' | '>'))
                     && word.text.chars().all(|c| c.is_ascii_digit());
-                if !number {
-                    command.words.push(word);
+                if number {
+                    continue;
+                }
+                // Some shells take a command right behind `[[ … ]]`.
+                let tested = word.text == "]]" && command.words.iter().any(|w| w.text == "[[");
+                command.words.push(word);
+                if tested {
+                    all.push(std::mem::take(&mut command));
                 }
                 continue;
             }
@@ -602,6 +625,9 @@ mod tests {
             ("a \\\n b", vec!["a·b"]),
             ("a b\\\nc", vec!["a·bc"]),
             ("case x in y) a;; esac", vec!["case·x·in·y", "a", "esac"]),
+            ("if [[ a ]] b", vec!["if·[[·a·]]", "b"]),
+            ("[[ a ]] && b | c", vec!["[[·a·]]", "b", "| c"]),
+            ("a ]] b", vec!["a·]]·b"]),
         ] {
             assert_eq!(seen(text), commands, "{text}");
         }
@@ -613,6 +639,7 @@ mod tests {
             "a ${b",
             "a ${b:-$(c)}",
             "a *(D)",
+            "a (#i)b",
         ] {
             assert!(read(open).is_none(), "{open}");
         }

@@ -62,8 +62,8 @@ pub(super) type Options = &'static [(&'static str, &'static [Role])];
 pub(super) struct Program {
     pub(super) options: Options,
     pub(super) more: Options,
-    /// All options without a value. Only a program in front of a command
-    /// needs them.
+    /// Options without a value that are known to be harmless. A program in
+    /// front of a command needs all of its options here.
     flags: &'static str,
     /// Letters of options without a value, as they stand in front of another
     /// option in `-rne`.
@@ -457,7 +457,7 @@ const ACTIONS: &[(&str, &[&str])] = &[
 
 pub(super) const SHELLS: &[&str] = &["bash", "dash", "fish", "ksh", "sh", "zsh"];
 /// Programs that show, copy or change the files that they name.
-const COPIES: &[&str] = &[
+pub(super) const COPIES: &[&str] = &[
     "base64", "bat", "bzip2", "cat", "column", "cp", "cut", "dd", "diff", "fold", "gzip", "head",
     "hexdump", "install", "less", "ln", "more", "mv", "nl", "od", "paste", "pbcopy", "rev", "rm",
     "shasum", "split", "strings", "tac", "tail", "tee", "tr", "uniq", "wc", "xxd", "xz", "zip",
@@ -620,6 +620,9 @@ pub(super) fn starts_a_command(name: &str) -> bool {
 }
 
 const EVERY_WORD: Program = Program::new(&[], Other);
+/// For programs that build or load everything once more with this option. With
+/// others it can mean that nothing is asked before data is lost.
+const FORCE: &str = "--force";
 
 pub(super) fn of(name: &str, args: &[&str]) -> Program {
     let starter = STARTERS.iter().find(|(names, ..)| names.contains(&name));
@@ -670,12 +673,15 @@ pub(super) fn of(name: &str, args: &[&str]) -> Program {
         "bun" | "cargo" | "npm" | "pnpm" | "yarn" => {
             let options = if name == "bun" { JAVASCRIPT } else { &[] };
             let known = operand.is_some_and(|action| PACKAGE_ACTIONS.contains(action));
+            // `npm` keeps every option in front of `--` for itself.
+            let flags = if known || name == "npm" { FORCE } else { "" };
             // `npm test` and `npm run test:unit`
             let mut actions = args.iter().filter(|arg| !arg.starts_with('-')).take(2);
             let tests = actions.any(|action| *action == "t" || action.starts_with("test"));
             let program = new(options, Other).more(if tests { TEST_NAMES } else { &[] });
             let program = Program {
                 hands_on: true,
+                flags,
                 ..program
             };
             if known {
@@ -685,14 +691,25 @@ pub(super) fn of(name: &str, args: &[&str]) -> Program {
             }
         }
         "docker" | "kubectl" | "podman" => {
-            match args.iter().any(|a| matches!(*a, "exec" | "run")) {
-                true => EVERY_WORD.later(Later::Runs),
-                false => EVERY_WORD,
+            let removes = matches!(operand, Some(&("container" | "image" | "rm" | "rmi")));
+            let runs = args.iter().any(|a| matches!(*a, "exec" | "run"));
+            Program {
+                flags: if removes { FORCE } else { "" },
+                later: if runs { Later::Runs } else { Later::Nothing },
+                ..EVERY_WORD
             }
         }
         "jest" | "mocha" | "playwright" | "pytest" | "vitest" => {
-            new(TEST_NAMES, Other).letters("lqsvx")
+            let program = new(TEST_NAMES, Other).letters("lqsvx");
+            Program {
+                flags: FORCE,
+                ..program
+            }
         }
+        "tsc" | "turbo" | "vite" => Program {
+            flags: FORCE,
+            ..EVERY_WORD.strange()
+        },
         "curl" | "http" | "wget" => new(SENDS, File).letters("afgGiIkLNOqsSv#0123456"),
         "rsync" | "tar" => new(PACKS, File).letters(PACK_LETTERS),
         "sort" => new(SORTS, File).letters("bcCdfghiMmnrRsuVz"),
@@ -787,6 +804,7 @@ impl Program {
         // Whether an option has given what the first word is for otherwise.
         let mut first = self.first;
         let mut options = true;
+        let mut own = true;
         let word = |role, text| Taken {
             role,
             text,
@@ -810,12 +828,17 @@ impl Program {
             }
             if text == "--" {
                 options = self.hands_on;
+                own = false;
                 taken.push(word(Text, text));
                 continue;
             }
             let option = self.option(text).filter(|_| !self.is_flag(text));
             let Some((option, roles, attached)) = option else {
-                taken.push(word(self.without_value(text), text));
+                let role = match self.without_value(text) {
+                    Text if !own => self.rest,
+                    role => role,
+                };
+                taken.push(word(role, text));
                 continue;
             };
             first = first.filter(|(_, given_by)| !given_by.contains(&option.as_str()));
@@ -857,7 +880,8 @@ impl Program {
         let number = text[1..].parse::<u32>().is_ok();
         let mut letters = text[1..].chars();
         match self.rest {
-            Command if self.is_flag(text) || number => Text,
+            _ if self.is_flag(text) => Text,
+            Command if number => Text,
             Command if letters.all(|letter| self.is_flag(&format!("-{letter}"))) => Text,
             Command => Role::Unclear,
             Joined => Other,

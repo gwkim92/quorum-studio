@@ -112,6 +112,7 @@ const ACTIONS: &[&str] = &[
     "for-each-ref",
     "format-patch",
     "fsck",
+    "gc",
     "hash-object",
     "help",
     "init",
@@ -155,6 +156,8 @@ const ACTIONS: &[&str] = &[
     "whatchanged",
     "worktree",
 ];
+
+const LFS_USUAL: &[&str] = &["fetch", "ls-files", "pull", "status", "track", "version"];
 
 /// One role for each word behind `git`.
 pub(super) fn roles<'a>(words: &[&'a str]) -> Vec<Taken<'a>> {
@@ -249,6 +252,9 @@ fn action_effects(action: &str, words: &[&str]) -> Judged {
         "credential" => Rule::Login.on("git credential"),
         "config" => return Ok(Care::Ask),
         "grep" => return Ok(Care::Usual),
+        "lfs" if words.first().is_some_and(|word| LFS_USUAL.contains(word)) => {
+            return Ok(Care::Usual);
+        }
         // A number instead of a path can name every version of every file.
         "cat-file" if !words.iter().any(|word| word.contains(':')) => {
             let shows = words.iter().any(|word| word.starts_with("--batch"));
@@ -296,6 +302,7 @@ fn throws_away(action: &str, words: &[&str]) -> bool {
     match action {
         "branch" => letters(&['D', 'M', 'C']),
         "checkout" => everything,
+        "gc" => words.iter().any(|word| word.starts_with("--prune")),
         "reflog" => matches!(first, "delete" | "drop" | "expire"),
         "remote" => !matches!(first, "" | "get-url" | "show" | "update"),
         // Without the files it only takes back what `git add` has done.

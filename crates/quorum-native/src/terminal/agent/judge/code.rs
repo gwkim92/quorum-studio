@@ -1,11 +1,12 @@
 //! Small programs inside of a command: the code of an interpreter, and the
 //! programs of `sed`, `awk` and `jq`.
 use super::super::refusal::Rule;
+use super::environment;
 use super::places::{self, Use};
 use super::programs::Judge;
 use super::roles::Language;
 use super::shell::UNKNOWN;
-use super::{Checked, Output};
+use super::{Checked, Output, reserved};
 
 /// Words that start another program or run code that the text does not show.
 const STARTS: &[&str] = &[
@@ -66,6 +67,7 @@ const STARTS_IN: &[&str] = &[
     "doShellScript",
     "dotenv",
     "process.binding",
+    "quit app",
     "subprocess",
     "tell app",
 ];
@@ -169,7 +171,7 @@ impl Judge {
             }
         }
         let Some(parts) = Parts::of(text, language) else {
-            self.ask_if(true);
+            self.doubt_if(true);
             return places::named_in(text).map_or(Ok(()), Err);
         };
         let strings = parts.strings.join("\n");
@@ -179,21 +181,27 @@ impl Judge {
             return Err(refused);
         }
         let opens = has(text, &[], OPENS);
+        let mut numbers = words(&parts.code).filter_map(|word| word.parse().ok());
+        self.ask_if(numbers.any(reserved));
         for string in &parts.strings {
-            self.ask_if(places::is_doubtful(string, Use::Content));
+            places::port(string)?;
+            self.doubt_if(places::is_doubtful(string, Use::Content));
             if opens {
                 self.file(string, Use::Content)?;
             }
             self.maybe_a_command(string)?;
         }
-        self.ask_if(text.contains(UNKNOWN) || is_hidden(&parts, language, opens));
-        self.ask_if(has(&parts.code, &[], DELETES));
+        self.doubt_if(text.contains(UNKNOWN) || is_hidden(&parts, language, opens));
+        self.doubt_if(has(&parts.code, &[], DELETES));
+        self.ask_if(environment::read_by_code(language, text));
+        let about_logins = self.scene.about_logins;
+        self.ask_if(about_logins && environment::reached_by_code(language, text));
         Ok(())
     }
 
     fn sed(&mut self, text: &str) -> Checked {
         let Some(steps) = Steps::of(text) else {
-            self.ask_if(true);
+            self.doubt_if(true);
             return places::named_in(text).map_or(Ok(()), Err);
         };
         for file in &steps.files {
@@ -202,15 +210,16 @@ impl Judge {
         for command in &steps.commands {
             self.nested(command, Output::Shown)?;
         }
-        self.ask_if(!steps.commands.is_empty());
+        self.doubt_if(!steps.commands.is_empty());
         Ok(())
     }
 
     /// The strings of `awk` are only text until it opens a file or starts a
     /// program.
     fn awk(&mut self, text: &str) -> Checked {
+        self.ask_if(environment::read_by_code(Language::Awk, text));
         let Some(parts) = Parts::of(text, Language::Awk) else {
-            self.ask_if(true);
+            self.doubt_if(true);
             return places::named_in(text).map_or(Ok(()), Err);
         };
         let code = parts.code.replace("||", "");
@@ -229,12 +238,13 @@ impl Judge {
             self.file(string, Use::Content)?;
             self.maybe_a_command(string)?;
         }
-        self.ask_if(starts || reads || places::named_in(&parts.joined()).is_some());
+        self.doubt_if(starts || reads || places::named_in(&parts.joined()).is_some());
         Ok(())
     }
 
     /// The filters of `jq` only change data, apart from some that open files.
     fn filter(&mut self, text: &str) -> Checked {
+        self.ask_if(environment::read_by_code(Language::Filter, text));
         let opens = |word| matches!(word, "import" | "include" | "load" | "load_str" | "strload");
         match words(text).any(opens) {
             true => self.file(text, Use::Content),

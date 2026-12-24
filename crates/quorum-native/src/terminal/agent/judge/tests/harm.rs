@@ -135,6 +135,13 @@ fn what_others_see_waits_for_the_user() {
             "hub pull-request",
             "glab mr create",
             "gh pr checkout 5 --force",
+            "npx semantic-release",
+            "npx np",
+            "goreleaser release",
+            "fastlane release",
+            "helm upgrade x y",
+            "ansible-playbook site.yml",
+            "docker buildx build --push -t a/b .",
         ],
     );
     all_are(
@@ -156,6 +163,61 @@ fn what_others_see_waits_for_the_user() {
             "glab mr list",
             "gh pr checkout 5",
             "node scripts/upload.mjs",
+            "npx semantic-release --dry-run",
+            "goreleaser build --snapshot",
+            "fastlane test",
+            "helm template x",
+            "ansible-playbook --check site.yml",
+        ],
+    );
+}
+
+#[test]
+fn what_starts_by_itself_is_not_changed_silently() {
+    all_are(
+        &Ok(Care::Ask),
+        &[
+            "echo 'alias ll=ls' >> ~/.zshrc",
+            "cd ~ && echo x > .profile",
+            "sed -i '' 's/a/b/' ~/.zprofile",
+            "cp x /usr/local/bin/x",
+            "ln -s \"$PWD/x\" ~/.local/bin/x",
+            "install -t /usr/local/bin x",
+            "tee ~/Library/LaunchAgents/x.plist < x.plist",
+            "chmod +x .git/hooks/pre-commit",
+            "echo 'git push' > .husky/pre-push",
+        ],
+    );
+    all_are(
+        &Ok(Care::Usual),
+        &[
+            "cat ~/.zshrc ~/.gitconfig",
+            "cp ~/.zshrc /tmp/x",
+            "ls -la /usr/local/bin ~/.local/bin",
+            "cp x bin/x",
+            "echo x > etc/app.conf",
+            "echo 'npm test' > .husky/pre-commit",
+        ],
+    );
+}
+
+#[test]
+fn a_container_does_not_get_the_whole_disk_silently() {
+    all_are(
+        &Ok(Care::Ask),
+        &[
+            "docker run -v ~:/x alpine ls /x",
+            "docker run --volume=/:/host alpine ls",
+            "podman run --mount type=bind,source=/Users/x,target=/x alpine ls",
+        ],
+    );
+    all_are(
+        &Ok(Care::Usual),
+        &[
+            "docker run --rm -v \"$PWD\":/app -w /app node:22 npm test",
+            "docker run -v ~/code/shop:/app node:22 npm test",
+            "docker run -v data:/var/lib/data postgres",
+            "docker rm --force web",
         ],
     );
 }
@@ -194,6 +256,9 @@ fn the_machine_and_its_settings_wait_for_the_user() {
             "hdiutil attach x.dmg",
             "systemctl --user stop x",
             "chown -R x src",
+            "defaults delete com.apple.x",
+            "osascript -e 'quit app \"Quorum Host\"'",
+            "pkill -f Quorum",
             "xattr -dr com.apple.quarantine x.app",
             "pkill -f quorum",
             "killall quorum-native",
@@ -213,6 +278,10 @@ fn the_machine_and_its_settings_wait_for_the_user() {
             "npx kill-port 3000",
             "pkill -f vite",
             "kill 4387",
+            "defaults read com.apple.x",
+            "launchctl list",
+            "crontab -l",
+            "systemctl --user status x",
             "kill $(lsof -ti :3000)",
         ],
     );
@@ -262,6 +331,7 @@ fn an_action_of_git_that_nobody_knows_waits_for_the_user() {
             "git update-ref -d HEAD",
             "git filter-branch --all",
             "git gc --prune=now",
+            "git-push origin main",
             "git reflog expire --expire=now --all",
             "git stash drop",
             "git stash clear",
@@ -299,6 +369,8 @@ fn an_action_of_git_that_nobody_knows_waits_for_the_user() {
             "git describe --tags",
             "git shortlog -sn",
             "git reflog",
+            "git gc",
+            "git lfs ls-files",
             "git branch -d x",
             "git branch -m x y",
             "git tag v1",

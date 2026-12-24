@@ -1,27 +1,35 @@
 //! What a program does, apart from the files that it names: steps that nobody
 //! can undo, and steps that others see.
 use super::super::refusal::{Refusal, Rule};
-use super::{Care, Judged, deletes, git, others, reserved, roles};
+use super::places::{self, Use};
+use super::{Care, Judged, deletes, environment, git, others, output, reserved, roles};
 
-/// Programs for the settings, services and users of the whole computer.
-const MACHINE: &[&str] = &[
-    "chgrp",
-    "chown",
-    "crontab",
-    "csrutil",
-    "defaults",
-    "dscl",
-    "hdiutil",
-    "launchctl",
-    "networksetup",
-    "nvram",
-    "passwd",
-    "pmset",
-    "softwareupdate",
-    "spctl",
-    "systemctl",
-    "systemsetup",
-    "tmutil",
+/// Programs for the settings, services and users of the whole computer, and
+/// the beginnings of the actions with which they only tell something.
+const MACHINE: &[(&str, &[&str])] = &[
+    ("chgrp", &[]),
+    ("chown", &[]),
+    ("crontab", &["-l"]),
+    ("csrutil", &["status"]),
+    ("defaults", &["domains", "find", "read"]),
+    ("dscl", &["-list", "-read", "-search"]),
+    ("hdiutil", &["imageinfo", "info"]),
+    (
+        "launchctl",
+        &["blame", "getenv", "list", "print", "version"],
+    ),
+    ("networksetup", &["-get", "-list"]),
+    ("nvram", &["-p"]),
+    ("passwd", &[]),
+    ("pmset", &["-g"]),
+    ("softwareupdate", &["--history", "--list", "-l"]),
+    ("spctl", &["--assess", "--status", "-a"]),
+    ("systemctl", &["cat", "is-", "list-", "show", "status"]),
+    ("systemsetup", &["-get", "-list"]),
+    (
+        "tmutil",
+        &["destinationinfo", "latestbackup", "list", "status"],
+    ),
 ];
 /// What the keychain tool of macOS does without showing or changing a login.
 const KEYCHAIN_LOOKS: &[&str] = &[
@@ -45,6 +53,8 @@ const TAKE_PORTS: &[&str] = &[
     "telnet",
 ];
 
+const STEPS_OF_GIT: &[&str] = &["clean", "config", "credential", "push", "reset"];
+
 /// `folder` is the one to which the text has changed before.
 pub(super) fn of(name: &str, args: &[&str], folder: &str) -> Judged {
     // `python3 -m twine upload`
@@ -61,6 +71,11 @@ pub(super) fn of(name: &str, args: &[&str], folder: &str) -> Judged {
     }
     if name == "git" {
         return git::effects(args);
+    }
+    // `git-push` in the folder of Git's own programs
+    let action = name.strip_prefix("git-");
+    if let Some(action) = action.filter(|action| STEPS_OF_GIT.contains(action)) {
+        return git::effects(&[&[action], args].concat());
     }
     let judged = deletes::of(name, args, folder).or_else(|| others::of(name, args));
     judged.unwrap_or(Ok(Care::Usual))
@@ -105,15 +120,57 @@ fn is_a_question(name: &str, args: &[&str]) -> bool {
         // They load the settings file of a project for another program.
         "dotenv" | "dotenv-cli" | "dotenvx" => true,
         // They would stop this host with the others.
-        "killall" | "pgrep" | "pkill" => args.iter().any(|arg| arg.contains("quorum")),
+        "killall" | "pgrep" | "pkill" => {
+            let mut args = args.iter().map(|arg| arg.to_ascii_lowercase());
+            args.any(|arg| arg.contains("quorum"))
+        }
         "xattr" => args.iter().any(|arg| arg.contains("quarantine")),
-        _ if MACHINE.contains(&name) => true,
+        // `less +!x` starts a program.
+        "less" | "more" => args
+            .iter()
+            .any(|arg| arg.starts_with('+') && arg.contains(['!', '|'])),
+        "printenv" => environment::printed(args),
+        "docker" | "podman" => mounts_a_home(args),
+        "fd" => {
+            let mut args = args.iter();
+            output::builds(name, args.as_slice())
+                && args.any(|arg| matches!(*arg, "-X" | "-x") || arg.starts_with("--exec"))
+        }
+        // It makes a variable of every file.
+        "zmodload" => args.iter().any(|arg| arg.ends_with("mapfile")),
+        _ if changes_the_machine(name, args) => true,
         // Patterns can match hidden files from here on.
         _ => args.iter().any(|arg| {
             let arg = arg.to_ascii_lowercase().replace('_', "");
             matches!(arg.as_str(), "dotglob" | "globdots")
         }),
     }
+}
+
+/// Whether a container gets a whole home folder, or the whole disk.
+fn mounts_a_home(args: &[&str]) -> bool {
+    let holds = |path: &str| places::holds_closed_places(path, Use::Content);
+    let short = |value: &str| value.split_once(':').is_some_and(|(path, _)| holds(path));
+    let mut pairs = args.iter().zip(args.iter().skip(1).chain(&[""]));
+    pairs.any(|(option, next)| match option.split_once('=') {
+        Some(("-v" | "--volume", value)) => short(value),
+        None if matches!(*option, "-v" | "--volume") => short(next),
+        _ => option.split(',').any(|part| {
+            let path = part.trim_start_matches("--mount=");
+            let path = path.strip_prefix("source=").or(path.strip_prefix("src="));
+            path.is_some_and(holds)
+        }),
+    })
+}
+
+fn changes_the_machine(name: &str, args: &[&str]) -> bool {
+    let Some((_, looks)) = MACHINE.iter().find(|(program, _)| *program == name) else {
+        return false;
+    };
+    // `systemctl --user status` and `dscl . -read`
+    let mut words = args.iter().filter(|arg| !matches!(**arg, "--user" | "."));
+    let action = words.next().copied().unwrap_or_default();
+    !looks.iter().any(|look| action.starts_with(look))
 }
 
 /// Whether this mode of `chmod` lets everybody change a file.

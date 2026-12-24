@@ -52,6 +52,7 @@ fn deleted(name: &str, args: &[&str], folder: &str) -> Judged {
             Place::Absolute | Place::Outside | Place::Whole if recursive => {
                 return Err(Rule::DeletesOutside.on(&format!("{name} -r {target}")));
             }
+            Place::Unknown => care = care.max(Care::Unclear),
             _ => care = Care::Ask,
         }
     }
@@ -84,6 +85,7 @@ fn found(args: &[&str], folder: &str) -> Judged {
             Place::Absolute | Place::Outside | Place::Whole if !chooses => {
                 return Err(Rule::DeletesOutside.on(&format!("find {start} {action}")));
             }
+            Place::Unknown => care = care.max(Care::Unclear),
             _ => care = Care::Ask,
         }
     }
@@ -97,7 +99,8 @@ fn moved(args: &[&str], folder: &str) -> Care {
         .iter()
         .any(|arg| arg.starts_with("-t") || arg.starts_with("--target"));
     let from = &words[..words.len().saturating_sub(usize::from(!into))];
-    ask_if(from.iter().any(|path| is_far(path, folder)))
+    let care = from.iter().map(|path| care_for(path, folder)).max();
+    care.unwrap_or_default()
 }
 
 /// `rsync` deletes what only the target has, or what it has copied.
@@ -107,18 +110,22 @@ fn mirrored(args: &[&str], folder: &str) -> Care {
     let Some((target, sources)) = words.split_last() else {
         return Care::Usual;
     };
-    let there = |path: &&str| path.contains(':') || is_far(path, folder);
-    let target = has("--del") && there(target);
-    ask_if(target || has("--remove-source") && sources.iter().any(there))
+    let there = |path: &&str| match path.contains(':') {
+        true => Care::Ask,
+        false => care_for(path, folder),
+    };
+    let target = Some(target).filter(|_| has("--del")).map(there);
+    let sources = sources.iter().filter(|_| has("--remove-source")).map(there);
+    sources.chain(target).max().unwrap_or_default()
 }
 
-fn ask_if(doubt: bool) -> Care {
-    if doubt { Care::Ask } else { Care::Usual }
-}
-
-fn is_far(path: &str, folder: &str) -> bool {
-    let near = [Place::Inside, Place::Temporary, Place::Absolute];
-    !near.contains(&place(path, folder))
+/// Whether the user decides when files leave this place.
+fn care_for(path: &str, folder: &str) -> Care {
+    match place(path, folder) {
+        Place::Inside | Place::Temporary | Place::Absolute => Care::Usual,
+        Place::Unknown => Care::Unclear,
+        Place::Whole | Place::History | Place::Outside => Care::Ask,
+    }
 }
 
 /// The words that are no options.

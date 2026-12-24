@@ -98,6 +98,51 @@ const ACCOUNT: &[&str] = &[
     "unpublish",
     "yank",
 ];
+/// Programs that show a login or hand something over, and the words with which
+/// they do it. Those without a word always do.
+const ASK: &[(&str, &[&str])] = &[
+    ("age", &["--decrypt", "-d"]),
+    ("ansible-playbook", &[]),
+    ("ansible-vault", &["decrypt", "edit", "view"]),
+    ("aws", &["--with-decryption"]),
+    ("bw", &["export", "get", "list", "unlock"]),
+    ("doppler", &["secrets"]),
+    ("eas", &["submit", "update"]),
+    (
+        "fastlane",
+        &["beta", "deliver", "deploy", "pilot", "release", "supply"],
+    ),
+    ("goreleaser", &["release"]),
+    (
+        "gpg",
+        &[
+            "--export-secret-key",
+            "--export-secret-keys",
+            "--export-secret-subkeys",
+        ],
+    ),
+    ("helm", &["install", "rollback", "uninstall", "upgrade"]),
+    ("infisical", &["export", "secrets"]),
+    ("np", &[]),
+    ("op", &["document", "inject", "item", "read"]),
+    ("pass", &["-c", "show"]),
+    ("pulumi", &["--show-secrets"]),
+    ("release-it", &[]),
+    ("semantic-release", &[]),
+    ("sops", &["--decrypt", "-d", "decrypt"]),
+    ("stripe", &["config"]),
+    ("vault", &["kv", "login", "read", "token"]),
+];
+/// With these nothing leaves the computer.
+const ONLY_TRY: &[&str] = &[
+    "--check",
+    "--dry-run",
+    "--help",
+    "--syntax-check",
+    "--version",
+];
+/// The ends of an action that is about logins, as in `get-session-token`.
+const LOGINS: &[&str] = &["credential", "password", "secret", "secret-value", "token"];
 /// Programs that act on servers with the login of the user, and how many
 /// words name an action, as in `aws s3 ls`.
 const REMOTE: &[(&str, usize)] = &[
@@ -155,6 +200,9 @@ pub(super) fn of(name: &str, args: &[&str]) -> Option<Judged> {
     if PACKAGE_MANAGERS.contains(&name) {
         return Some(package(name, args));
     }
+    if name.starts_with("docker-credential-") || shows_or_hands_over(name, args) {
+        return Some(Ok(Care::Ask));
+    }
     let words = operands(args, &[]);
     let length = |all: &[(&str, usize)]| {
         let known = all.iter().find(|(program, _)| *program == name);
@@ -165,16 +213,45 @@ pub(super) fn of(name: &str, args: &[&str]) -> Option<Judged> {
             // `aws ec2 describe-instances`
             let looks = |word: &&str| LOOKS.contains(&word.split('-').next().unwrap_or(word));
             let help = |arg: &&str| matches!(*arg, "-h" | "--help" | "--version");
-            !words.iter().take(length).any(looks) && !args.iter().any(help)
+            let changes = !words.iter().take(length).any(looks) && !args.iter().any(help);
+            let names = name == "kubectl" && shows_only_names(args);
+            changes || !names && is_about_logins(&words)
         }
         None => {
             let strange = roles::of(name, args).later == Later::Perhaps;
             let length = length(SENDERS).unwrap_or(usize::from(strange));
             let mut action = words.iter().take(length);
             action.any(|word| HANDS_OVER.contains(word))
+                || length > 1 && (args.contains(&"--push") || is_about_logins(&words))
         }
     };
     asks.then_some(Ok(Care::Ask))
+}
+
+fn shows_or_hands_over(name: &str, args: &[&str]) -> bool {
+    let Some((_, words)) = ASK.iter().find(|(program, _)| *program == name) else {
+        return false;
+    };
+    let does = words.is_empty() || args.iter().any(|arg| words.contains(arg));
+    does && !args.iter().any(|arg| ONLY_TRY.contains(arg))
+}
+
+/// `kubectl get secret/x` and `aws sts get-session-token`
+fn is_about_logins(words: &[&str]) -> bool {
+    words.iter().take(2).any(|word| {
+        let word = word.split('/').next().unwrap_or(word).trim_end_matches('s');
+        LOGINS.iter().any(|login| word.ends_with(login))
+    })
+}
+
+/// `kubectl get` shows what is in a secret only in some formats.
+fn shows_only_names(args: &[&str]) -> bool {
+    let plain = |pair: &[&str]| matches!(pair, ["-o" | "--output", "name" | "wide"]);
+    let formats = ["--output", "--template", "-o"];
+    let mut args_with_format = args
+        .iter()
+        .filter(|arg| formats.iter().any(|format| arg.starts_with(format)));
+    args.windows(2).any(plain) || args_with_format.next().is_none()
 }
 
 fn operands<'a>(args: &[&'a str], options: Options) -> Vec<&'a str> {
@@ -202,7 +279,8 @@ fn package(name: &str, args: &[&str]) -> Judged {
         };
     }
     let settings = matches!(action, "c" | "config" | "get");
-    if let Some(login) = args.iter().find(|arg| settings && arg.contains("_auth")) {
+    let auth = |arg: &&&str| arg.to_ascii_lowercase().contains("auth");
+    if let Some(login) = args.iter().find(auth).filter(|_| settings) {
         return Err(Rule::Login.on(login));
     }
     let changes = settings && matches!(words.get(1), Some(&("delete" | "edit" | "set")));

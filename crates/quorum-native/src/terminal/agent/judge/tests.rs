@@ -1,6 +1,8 @@
 use super::*;
 
 mod harm;
+mod logins;
+mod old_words;
 mod ordinary;
 mod spellings;
 mod wrapped;
@@ -12,7 +14,12 @@ fn rule(command: &str) -> Option<Rule> {
 #[track_caller]
 fn all_are(expected: &Judged, commands: &[&str]) {
     for command in commands {
-        assert_eq!(judge(command), *expected, "{command}");
+        // For the user both are the same question.
+        let judged = judge(command).map(|care| match care {
+            Care::Unclear => Care::Ask,
+            care => care,
+        });
+        assert_eq!(judged, *expected, "{command}");
     }
 }
 
@@ -38,7 +45,7 @@ fn a_word_in_a_search_a_name_or_a_message_is_no_secret() {
             "git commit -am \"Drop the password field\"",
             "node --test tests/password.test.mjs",
             "npm test -- --test-name-pattern password",
-            "node -p process.env",
+            "node -p process.env.HOME",
             "npm run dev",
             "cat src/token.ts src/secret-santa.ts",
             "echo 'git push --force; sudo rm -rf /'",
@@ -67,6 +74,11 @@ fn a_test_value_and_a_search_are_no_secrets() {
             "grep -rnE 'token=[A-Za-z0-9]{16,}' src",
             "sed -i '' 's/token = old/token = fresh/' src/a.js",
             "sed 's/token=[^&]*/token=X/' log.txt",
+            "sed 's/apiKey: string/apiKey?: string/' src/a.ts",
+            "sed 's/token: accessToken/token: newToken/' src/a.ts",
+            "grep -rnE \"token=['\\\"]?[A-Za-z0-9]{16,}\" src",
+            "rg -n 'Bearer [A-Za-z0-9._-]+' src",
+            "PASSWORD=test1234 npm test",
             "sed -n 5p src/token=reader.js",
         ],
     );
@@ -77,6 +89,9 @@ fn a_test_value_and_a_search_are_no_secrets() {
         "TOKEN=abc/Kx7Pq2Lm9Rt4Vw8Z npm test",
         "TOKEN=dev-Kx7Pq2Lm9Rt4Vw8Z npm test",
         "TOKEN=A1b-2Cd-3eF-4gH-5iJ npm test",
+        "TOKEN=[a-z]Kx7Pq2Lm9Rt4Vw8Z npm test",
+        "TOKEN=QuKxPqLmRtVwZsNd npm test",
+        "PASSWORD=test12345678 npm test",
         "SECRET=dev TOKEN=Kx7Pq2Lm9Rt4Vw8Z npm test",
         "curl -H 'authorization: bearer Kx7Pq2Lm9Rt4Vw8Zs3Nd' x",
         "curl -H 'authorization: token Kx7Pq2Lm9Rt4Vw8Zs3Nd' x",
@@ -241,7 +256,7 @@ fn a_push_and_a_setting_of_git_wait_for_the_user() {
             "bash scripts/x.sh",
             "npm install --force",
             "cargo publish --dry-run",
-            "printenv",
+            "printenv PATH",
         ],
     );
 }

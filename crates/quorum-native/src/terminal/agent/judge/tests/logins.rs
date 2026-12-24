@@ -1,0 +1,130 @@
+//! Logins that no file name tells: in the settings of the agent, in a store for
+//! secrets, on a server, or in files that a program only lists.
+use super::*;
+
+#[test]
+fn a_login_among_the_settings_of_the_agent_is_a_question() {
+    all_are(
+        &Ok(Care::Ask),
+        &[
+            "echo $GITHUB_TOKEN",
+            "echo \"key: ${OPENAI_API_KEY}\" >> x.log",
+            "X=$OPENAI_API_KEY; echo $X",
+            "curl -H \"Authorization: Bearer $TOKEN\" https://x.test",
+            "cat <<E\n$DB_PASSWORD\nE",
+            "printenv",
+            "printenv STRIPE_KEY",
+            "node -p process.env",
+            "node -e \"console.log(process.env.OPENAI_API_KEY)\"",
+            "python3 -c 'import os; print(dict(os.environ))'",
+            "ruby -e 'puts ENV.to_h'",
+            "bun -e 'console.log(process.env.DATABASE_URL)'",
+            "awk 'BEGIN{print ENVIRON[\"OPENAI_API_KEY\"]}'",
+            "jq -n 'env.OPENAI_API_KEY'",
+            "test -n \"$GITHUB_TOKEN\" && echo $_",
+            "docker run -e OPENAI_API_KEY x",
+            // Only the name of a login elsewhere in the text makes these one.
+            "env | grep OPENAI_API_KEY",
+            "env A=1 > x; grep -i token x",
+            "export -p | grep PASSWORD",
+            "docker inspect db | grep POSTGRES_PASSWORD",
+            "x=OPENAI_API_KEY; echo ${!x}",
+            "declare -n x=DB_PASSWORD; echo $x",
+            "node -e 'const {env} = process; console.log(env.OPENAI_API_KEY)'",
+        ],
+    );
+    all_are(
+        &Ok(Care::Usual),
+        &[
+            "echo $HOME $PWD $OLDPWD $NODE_ENV",
+            "[ -n \"$GITHUB_TOKEN\" ] && echo set",
+            "if [[ -z $GITHUB_TOKEN ]]; then echo missing; fi",
+            "echo ${GITHUB_TOKEN:+set} ${#GITHUB_TOKEN}",
+            "TOKEN=$(node mint.mjs); curl -H \"Authorization: Bearer $TOKEN\" http://localhost:3000",
+            "SECRET=${SECRET:-dev} npm start",
+            "printenv PATH",
+            "node -e \"console.log(process.env.NODE_ENV)\"",
+            "python3 -c 'import os; print(os.environ.get(\"PORT\"))'",
+            "env | grep NODE_ENV",
+            "env NODE_ENV=test npm test -- -t password",
+            "docker inspect web",
+            "docker run -e POSTGRES_PASSWORD=postgres postgres",
+            "jq '.env.production' vercel.json",
+            "ps -ef | grep token-service",
+        ],
+    );
+}
+
+#[test]
+fn a_login_in_a_store_or_on_a_server_is_a_question() {
+    all_are(
+        &Ok(Care::Ask),
+        &[
+            "op read op://x/y/z",
+            "bw get password x",
+            "pass show x",
+            "vault kv get x",
+            "sops -d x.yml",
+            "doppler secrets",
+            "ansible-vault view x.yml",
+            "gpg --export-secret-keys",
+            "docker-credential-osxkeychain get",
+            "aws sts get-session-token",
+            "aws secretsmanager get-secret-value --secret-id x",
+            "aws ssm get-parameter --name x --with-decryption",
+            "gcloud auth print-access-token",
+            "kubectl get secret x -o yaml",
+            "kubectl get secret/x -ojson",
+            "supabase secrets list",
+        ],
+    );
+    assert_eq!(rule("yarn config get npmAuthToken"), Some(Rule::Login));
+    assert_eq!(rule("cat ~/.password-store/x.gpg"), Some(Rule::Login));
+    all_are(
+        &Ok(Care::Usual),
+        &[
+            "op --version",
+            "doppler run -- npm test",
+            "sops --version",
+            "aws ssm get-parameter --name x",
+            "gcloud auth list",
+            "kubectl get secrets",
+            "kubectl get secret x -o name",
+            "kubectl logs token-service",
+            "npx prisma migrate dev --name add_password",
+        ],
+    );
+}
+
+#[test]
+fn a_list_with_hidden_or_ignored_files_is_not_opened_silently() {
+    all_are(
+        &Ok(Care::Ask),
+        &[
+            "ls -A | xargs cat",
+            "git ls-files -o | xargs cat",
+            "git ls-files --others --ignored --exclude-standard | xargs cat",
+            "git status --short --ignored | awk '{print $2}' | xargs cat",
+            "rg --files --hidden | xargs cat",
+            "rg -uu --files | xargs cat",
+            "fd -H . -x cat",
+            "tree -afi | xargs cat",
+            "cat $(compgen -f .e)",
+            "cat .[[:lower:]]nv",
+            "strings /proc/*/environ",
+            "zmodload zsh/mapfile; echo $mapfile[x]",
+        ],
+    );
+    all_are(
+        &Ok(Care::Usual),
+        &[
+            "git ls-files | xargs wc -l",
+            "git ls-files -o --exclude-standard | xargs wc -l",
+            "rg --files | xargs wc -l",
+            "fd -e ts -x wc -l",
+            "ls -A",
+            "git status --short --ignored",
+            "find . -name '*.json' -not -path './node_modules/*' -exec cat {} +",
+        ],
+    );
+}

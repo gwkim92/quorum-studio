@@ -46,7 +46,7 @@ fn has_inner(command: &Command, kind: Kind) -> bool {
     inner.any(|inner| inner.kind == kind)
 }
 
-fn ends_a_group(command: &Command) -> bool {
+pub(super) fn ends_a_group(command: &Command) -> bool {
     let word = command
         .words
         .first()
@@ -151,12 +151,33 @@ pub(super) fn builds(name: &str, words: &[&str]) -> bool {
             .iter()
             .all(|word| word.chars().all(|c| "-ds\\nrt0 \n".contains(c))),
         "basename" => words.len() > 1,
-        // It names hidden files, which a pattern leaves out.
-        "ls" => words
-            .iter()
-            .any(|word| word.starts_with('-') && word.contains(['a', 'A'])),
-        "base64" | "bc" | "column" | "dc" | "fold" | "iconv" | "join" | "od" | "openssl"
-        | "paste" | "pr" | "rev" | "xxd" => true,
+        // They name hidden or ignored files, which a pattern leaves out.
+        "du" | "ls" | "tree" => has_letter(words, &['a', 'A']),
+        "ag" | "rg" => has_letter(words, &['u', '.']) || names_all(words),
+        "fd" => has_letter(words, &['H', 'I', 'u']) || names_all(words),
+        "git" => match program {
+            "ls-files" => {
+                has_letter(words, &['i'])
+                    || words.contains(&"--ignored")
+                    || (has_letter(words, &['o']) || words.contains(&"--others"))
+                        && !words.contains(&"--exclude-standard")
+            }
+            _ => names_all(words),
+        },
+        "base64" | "bc" | "column" | "compgen" | "dc" | "fold" | "iconv" | "join" | "od"
+        | "openssl" | "paste" | "pr" | "rev" | "xxd" => true,
         _ => roles::language(name).is_some(),
     }
+}
+
+/// Whether one of the short options, also in a word such as `-la`, is this one.
+fn has_letter(words: &[&str], letters: &[char]) -> bool {
+    let mut short = words.iter().filter_map(|word| word.strip_prefix('-'));
+    short.any(|word| !word.starts_with('-') && word.contains(letters))
+}
+
+fn names_all(words: &[&str]) -> bool {
+    let options = ["--hidden", "--ignored", "--no-ignore", "--unrestricted"];
+    let mut words = words.iter();
+    words.any(|word| options.iter().any(|option| word.starts_with(option)))
 }

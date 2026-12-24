@@ -18,22 +18,31 @@ const LOGINS: &[&str] = &[
     ".config/gh",
     ".config/git/credentials",
     ".config/google-chrome",
+    ".config/hub",
+    ".config/op",
     ".docker/config.json",
     ".gem/credentials",
     ".gemini/oauth_creds.json",
     ".git-credentials",
     ".gnupg",
+    ".irb_history",
     ".kube",
+    ".local/share/fish",
+    ".local/share/keyrings",
     ".mozilla",
     ".my.cnf",
     ".mysql_history",
     ".netrc",
     ".node_repl_history",
+    ".password-store",
     ".psql_history",
     ".pypirc",
     ".python_history",
     ".ssh",
+    ".terraform.d/credentials.tfrc.json",
+    ".vault-token",
     ".zsh_history",
+    ".zsh_sessions",
     "library/cookies",
     "library/keychains",
     "~/.npmrc",
@@ -48,6 +57,31 @@ const BROWSERS: &[&str] = &[
     "application support/firefox",
     "application support/google",
     "application support/microsoft edge",
+];
+/// What the shell, Git, the system and the agents start by themselves.
+const START_AT_HOME: &[&str] = &[
+    ".bash_login",
+    ".bash_profile",
+    ".bashrc",
+    ".claude/settings.json",
+    ".codex/config.toml",
+    ".config/fish",
+    ".config/git",
+    ".gitconfig",
+    ".local/bin",
+    ".profile",
+    ".zlogin",
+    ".zprofile",
+    ".zshenv",
+    ".zshrc",
+    "library/launchagents",
+];
+const START_ANYWHERE: &[&str] = &[
+    "etc",
+    "library/launchagents",
+    "library/launchdaemons",
+    "opt/homebrew/bin",
+    "usr/local/bin",
 ];
 const PRIVATE_KEYS: &[&str] = &["id_dsa", "id_ecdsa", "id_ed25519", "id_rsa", "id_xmss"];
 const QUORUM: &[&str] = &[
@@ -125,8 +159,9 @@ fn closed(path: &str) -> Option<Rule> {
         return None;
     }
     let steps = steps(&path);
-    let last = steps.last()?;
-    let key = PRIVATE_KEYS.iter().any(|key| last.starts_with(key)) && !last.ends_with(".pub");
+    // Everybody may know the public half of a key.
+    let last = steps.last().filter(|last| !last.ends_with(".pub"))?;
+    let key = PRIVATE_KEYS.iter().any(|key| last.starts_with(key));
     // Linux shows the settings of every process below its number.
     let process = path.starts_with("/proc/") && steps.len() > 2;
     let login = |place: &&str| {
@@ -168,7 +203,7 @@ pub(super) fn holds_secret(word: &str) -> bool {
 /// Whether a pattern or an unknown part of this word can stand for a closed
 /// place. The text says too little to be sure, so the user decides.
 pub(super) fn is_doubtful(word: &str, used: Use) -> bool {
-    values(word).any(|path| {
+    values(&without_classes(word)).any(|path| {
         let path = at_home(&folded(path));
         let steps = steps(&path);
         let Some(last) = steps.last().filter(|_| path.contains(is_wild)) else {
@@ -179,10 +214,13 @@ pub(super) fn is_doubtful(word: &str, used: Use) -> bool {
         let mut names = ENVIRONMENTS.iter().chain(PRIVATE_KEYS);
         let mut places = LOGINS.iter().chain(QUORUM);
         built
+            || path.starts_with("/proc/")
             || ends_like_an_environment(last)
             || names.any(|name| stand_for(&[last], &[name], used))
             || places.any(|place| {
                 let place: Vec<_> = place.split('/').collect();
+                // `*.json` in a project does not mean `~/.claude.json`.
+                let used = if place.len() == 1 { Use::Content } else { used };
                 let mut parts = steps.windows(place.len());
                 parts.any(|part| stand_for(part, &place, used))
             })
@@ -194,10 +232,9 @@ pub(super) fn is_doubtful(word: &str, used: Use) -> bool {
 pub(super) fn holds_closed_places(path: &str, used: Use) -> bool {
     let path = at_home(&folded(path));
     let steps = steps(&path);
-    let in_home = match steps.as_slice() {
-        ["~", rest @ ..] => rest,
-        ["users" | "home", _, rest @ ..] if path.starts_with('/') => rest,
-        [] | ["users" | "home"] if path.starts_with('/') => &[],
+    let in_home = match (below_home(&path, &steps), steps.as_slice()) {
+        (Some(rest), _) => rest,
+        (None, [] | ["users" | "home"]) if path.starts_with('/') => &[],
         _ => return false,
     };
     let mut places = LOGINS.iter().chain(QUORUM).chain(BROWSERS);
@@ -207,6 +244,15 @@ pub(super) fn holds_closed_places(path: &str, used: Use) -> bool {
         let place: Vec<_> = library.chain(self::steps(place)).collect();
         lead_to(in_home, place.strip_prefix(&["~"]).unwrap_or(&place), used)
     })
+}
+
+/// The steps behind a home folder, whoever it belongs to.
+fn below_home<'a>(path: &str, steps: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    match steps {
+        ["~", rest @ ..] => Some(rest),
+        ["users" | "home", _, rest @ ..] if path.starts_with('/') => Some(rest),
+        _ => None,
+    }
 }
 
 /// Whether this text is a piece of the name of an environment file. A program
@@ -225,12 +271,31 @@ fn ends_like_an_environment(pattern: &str) -> bool {
     })
 }
 
-/// Whether Git starts what stands in this file.
-pub(super) fn is_run_by_git(path: &str) -> bool {
-    let path = folded(path);
+/// Whether the shell opens a connection when a redirection names this file.
+pub(super) fn is_a_connection(path: &str) -> bool {
+    ["/dev/tcp/", "/dev/udp/"]
+        .iter()
+        .any(|device| path.starts_with(device))
+}
+
+/// Whether a program starts what stands in this file by itself, when somebody
+/// commits or logs in.
+pub(super) fn starts_later(path: &str) -> bool {
+    let path = at_home(&folded(path));
     let steps = steps(&path);
     let mut pairs = steps.windows(2);
-    pairs.any(|pair| pair[0] == ".git" && matches!(pair[1], "hooks" | "config"))
+    if pairs.any(|pair| pair[0] == ".git" && matches!(pair[1], "hooks" | "config")) {
+        return true;
+    }
+    let (steps, places) = match below_home(&path, &steps) {
+        Some(steps) => (steps, START_AT_HOME),
+        None if path.starts_with('/') => (steps.as_slice(), START_ANYWHERE),
+        None => return false,
+    };
+    places.iter().any(|place| {
+        let place: Vec<_> = place.split('/').collect();
+        steps.starts_with(&place)
+    })
 }
 
 /// The parts of a word that can be a path, as in `--file=x`, `f=@x`, `a:b` or
@@ -254,6 +319,12 @@ fn stand_for(steps: &[&str], place: &[&str], used: Use) -> bool {
         |step: &&str| step.starts_with('.') || step.contains(char::is_alphanumeric);
     let open = steps.iter().any(|step| step.contains(is_wild));
     open && steps.iter().any(says_something) && lead_to(steps, place, used)
+}
+
+/// Whether the last step of a path, which can be a pattern, stands for a file
+/// with this name.
+pub(super) fn can_be(path: &str, name: &str) -> bool {
+    matches(&super::name(path), name)
 }
 
 /// Whether these steps match the first ones of a place, or all of them.
@@ -307,6 +378,19 @@ fn in_set(set: &str, sign: char) -> bool {
     let inside =
         signs.contains(&sign) || ranges.any(|w| w[1] == '-' && (w[0]..=w[2]).contains(&sign));
     inside != without.is_some()
+}
+
+/// The pattern with the signs that `[:alpha:]` and the like can stand for.
+fn without_classes(pattern: &str) -> String {
+    let mut parts = pattern.split("[:");
+    let mut all = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        match part.split_once(":]") {
+            Some((_, rest)) => all.push_str(&format!("a-z0-9._{rest}")),
+            None => all.push_str(&format!("[:{part}")),
+        }
+    }
+    all
 }
 
 /// The path with `~` for the home folder.
