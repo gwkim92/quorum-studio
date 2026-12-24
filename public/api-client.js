@@ -134,11 +134,14 @@ function offline(cause) {
   throw Object.assign(TypeError('연결이 끊겨 요청을 마치지 못했습니다. 다시 시도하세요.', { cause }), { code: 'OFFLINE' });
 }
 
+// 짝지은 기기에서 오면 Mac에 묻지 않고 거절하는 요청입니다(web/remote_policy.rs). 세션을 열거나 볼 때 화면이 스스로 보내는 것만 적습니다.
+const macRoutes = /^\/api\/rooms\/[^/]+\/(?:project-mcp|project-cli|daemons|seen|settings)$/u;
+
 export async function api(path, data, options = {}) {
   if (studioPage) {
     const url = new URL(path, location.origin);
     if (!studioMarker || !path.startsWith('/api/') || url.origin !== location.origin ||
-        !url.pathname.startsWith('/api/') || url.pathname.startsWith('/api/local-auth/')) {
+        !url.pathname.startsWith('/api/') || url.pathname.startsWith('/api/local-auth/') || macRoutes.test(url.pathname)) {
       throw Object.assign(Error('원격 접속에서는 쓸 수 없는 기능입니다. Quorum을 실행 중인 Mac에서 사용하세요.'), { status: 403 });
     }
   } else if (!path.startsWith('/api/local-auth/') && await needsLocalConnect()) {

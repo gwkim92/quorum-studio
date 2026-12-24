@@ -3466,6 +3466,7 @@ function renderTask(force = false, live = false) {
     statusText($('task-worktree-status'), `작업 사본: ${shortPath(task.worktree)}`);
     $('task-worktree-merge').disabled = running() || sending || taskRetrying;
     $('task-worktree-remove').disabled = running() || sending || taskRetrying;
+    $('task-worktree-remove').hidden = studioPage;
   }
   statusText($('task-draft-label'), assignedName(task) + '에게 이어서 지시');
   renderTaskRecovery('', task);
@@ -5558,7 +5559,8 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     const { runId } = await api(route(roomId) + '/message', {
       text: outgoingText,
       mode,
-      ...(inRoom && !taskId && mode === 'auto' && {
+      // 고른 작업은 이 Mac의 화면만 알립니다. 짝지은 기기의 글에 함께 있으면 글까지 거절됩니다.
+      ...(inRoom && !taskId && mode === 'auto' && !studioPage && {
         planSelection: inlinePlanSelection(room?.plan, inlinePlanId, inlinePlanDrafts),
       }),
       ...(preset && { preset }),
@@ -7459,11 +7461,12 @@ $('task-worktree-merge')?.addEventListener('click', async () => {
       statusText(statusEl, reason);
       return;
     }
-    const agreed = agreeToMerge(status, '병합하고 작업 사본을 정리할까요?');
+    // 짝지은 기기에서는 병합만 할 수 있습니다. 작업 사본을 지우는 일까지 요청하면 병합도 거절됩니다.
+    const agreed = agreeToMerge(status, studioPage ? '병합할까요?' : '병합하고 작업 사본을 정리할까요?');
     if (!agreed) {
       return;
     }
-    const out = await api(route() + '/worktree-merge', { worktree: task.worktree, cleanup: true, ...agreed });
+    const out = await api(route() + '/worktree-merge', { worktree: task.worktree, cleanup: studioPage ? undefined : true, ...agreed });
     takeRoom(out.room);
     await fetchGitInfo(room.id);
     render();

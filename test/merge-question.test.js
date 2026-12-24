@@ -19,7 +19,7 @@ async function press(undecided, answer) {
     $: () => ({ addEventListener: (_, act) => { click = act; } }),
     window: { confirm: text => { asked.push(text); return answer; } },
     api: async (path, body) => { if (body) sent.push(JSON.parse(JSON.stringify(body))); return status; },
-    room: { id: 'r1' }, sessionTaskId: 't1', taskById: () => ({ id: 't1', worktree: '/copies/t1' }),
+    studioPage: false, room: { id: 'r1' }, sessionTaskId: 't1', taskById: () => ({ id: 't1', worktree: '/copies/t1' }),
     route: () => '/api/rooms/r1', running: () => false, sending: false,
     fetchGitInfo: async () => {}, render() {}, takeRoom() {}, statusText() {},
   });
