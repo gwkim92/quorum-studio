@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, RUN_STATES, needsUser, runStateKey, sessionStateKey, stageText, stateInfo } from '../public/run-state.js';
+import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, RUN_STATES, isOpen, isSettled, isUnread, needsLook, needsUser, renamed, runStateKey, sessionSide, sessionStateKey, stageText, stateInfo } from '../public/run-state.js';
 
 test('실행 단계 값은 화면에 영어로 나오지 않는다', () => {
   assert.equal(stageText('work'), '작업 중');
@@ -66,4 +66,70 @@ test('이름표에는 빈 말과 오류 코드가 없다', () => {
   }
   for (const [key, value] of Object.entries(RUN_ACTIONS)) assert.match(value.label, /[가-힣]/u, key);
   assert.equal(stateInfo('없는 값'), RUN_STATES.idle);
+});
+
+const openRows = [
+  { state: 'approval', status: 'running', attention: 'approval' }, { state: 'reply', status: 'done', attention: 'reply' }, { state: 'plan', status: 'done', pendingPlan: true },
+  { state: 'failed', status: 'error', attention: 'failed' }, { state: 'needs_fix', status: 'done', attention: 'review' }, { state: 'merge_pending', status: 'done', attention: 'review' },
+  { state: 'blocked', status: 'blocked', attention: 'blocked' }, { state: 'interrupted', status: 'stopped' }, { state: 'unverified', status: 'done', attention: 'review' },
+];
+test('해결하지 않은 일은 열어 봐도 남고, 정리하거나 끝나야 빠진다', () => {
+  for (const row of openRows) {
+    const { state } = row;
+    assert.equal(isOpen({ ...row, seen: false }), true, state);
+    assert.equal(isOpen({ ...row, seen: true }), true, state);
+    assert.equal(isOpen({ ...row, seen: true, settled: true }), false, state);
+    assert.equal(isOpen({ ...row, demo: true }), false, state);
+    // 앱 아이콘의 수는 새로 볼 것만 셉니다. 답할 것은 답할 때까지 새것입니다.
+    assert.equal(needsLook({ ...row, seen: false }), true, state);
+    assert.equal(needsLook({ ...row, seen: true }), ['approval', 'reply', 'plan'].includes(state), state);
+  }
+  for (const state of ['done', 'accepted', 'answered', 'stopped', 'reverted']) {
+    assert.equal(isOpen({ state, status: 'done', seen: false }), false, state);
+    assert.equal(isSettled(state), true, state);
+  }
+  assert.equal(isSettled('running') || isSettled('failed'), false);
+  // 질문만 주고받은 뒤에도 그 전에 남은 일은 남습니다.
+  assert.equal(isOpen({ state: 'failed', status: 'done', seen: true, openRun: { id: 'a' } }), true);
+  // 본 것을 적어 두지 않는 호스트는 예전처럼 attention만으로 셉니다.
+  assert.equal(isOpen({ status: 'error', attention: 'failed' }), true);
+  assert.equal(isOpen({ status: 'stopped', state: 'interrupted' }), false);
+});
+
+test('읽지 않은 세션은 표시를 시작한 뒤에 끝났고 아직 열지 않은 것이다', () => {
+  const since = '2026-01-01T00:00:00.000Z', after = '2026-01-01T00:00:01.123456Z';
+  assert.equal(isUnread({ status: 'done', seen: false, updatedAt: after }, since), true);
+  assert.equal(isUnread({ status: 'done', seen: true, updatedAt: after }, since), false);
+  assert.equal(isUnread({ status: 'done', updatedAt: after }, since), false, '본 것을 적어 두지 않는 호스트');
+  assert.equal(isUnread({ status: 'running', seen: false, updatedAt: after }, since), false);
+  assert.equal(isUnread({ status: 'done', seen: false, updatedAt: since }, since), false, '업데이트하기 전에 끝난 결과');
+  assert.equal(isUnread({ status: 'done', seen: false, updatedAt: after }, null), false);
+});
+
+test('검증하지 못한 결과를 부르는 말은 한곳에서 정하고, 호스트가 적어 둔 예전 기록도 그 말로 보인다', () => {
+  const { word, short } = RUN_STATES.unverified;
+  assert.deepEqual([word, short], ['완료 · 검증 안 됨', '검증 안 됨']);
+  assert.equal(sessionSide({ state: 'unverified', status: 'done', attention: 'verify', name: '정산' }).text, short, '좁은 목록의 말');
+  assert.equal(renamed('구현 완료 · 미확인'), '구현 완료 · ' + short);
+  assert.equal(renamed('미확인 · 결과를 확인하지 못했습니다.'), short + ' · 결과를 확인하지 못했습니다.');
+  for (const text of ['미확인된 값이 있습니다', '모델 미확인', '구현 완료', '']) assert.equal(renamed(text), text);
+  assert.equal(renamed(undefined), '');
+  // 호스트는 화면의 파일을 읽지 못하므로 같은 말을 따로 갖고 있습니다.
+  const host = readFileSync(new URL('../crates/quorum-native/src/studio/classic/rooms.rs', import.meta.url), 'utf8');
+  assert.equal(host.match(/const UNCHECKED: &str = "([^"]*)";/u)?.[1], short);
+});
+
+test('기다리는 세션의 줄은 시각 대신 까닭을 말하고 시각은 도움말로 간다', () => {
+  for (const row of openRows) {
+    const side = sessionSide({ ...row, name: '정산', seen: true }, { time: '3시간' });
+    const { word, short = word, tone } = stateInfo(row.state);
+    assert.equal(side.text, short);
+    assert.equal(side.title, `정산 · ${word} · 3시간`);
+    assert.equal(side.tone, tone);
+  }
+  const done = { state: 'done', status: 'done', name: '정산' };
+  assert.deepEqual(sessionSide(done, { time: '3시간' }), { text: '3시간', title: '정산 · 완료', tone: 'quiet' });
+  assert.equal(sessionSide(done, { filtered: true, time: '3시간' }).text, '완료');
+  assert.equal(sessionSide({ ...openRows[3], settled: true, name: '정산' }, { time: '3시간' }).text, '3시간');
+  assert.equal(sessionSide({ demo: true, state: 'answered', name: '예시' }, { time: '방금' }).text, '데모');
 });

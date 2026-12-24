@@ -202,6 +202,14 @@ impl Lab {
         result
     }
 
+    /// A click that changes the session and starts nothing.
+    pub(super) fn settle(&self, run: &str) -> Result<Value> {
+        let entries = self.projects.entries().unwrap();
+        let body = json!({"runId":run});
+        let call = self.call(&entries[0], "ack-failure", &body);
+        rooms::handle(&mut entries[0].app.lock().unwrap(), &call, None)
+    }
+
     /// A click on a private copy, for example to bring it into the project
     /// once more.
     pub(super) async fn on_copy(&self, action: &str) -> Result<Value> {
@@ -299,6 +307,12 @@ impl Lab {
     /// What the question on this Mac shows for a click on a paired device.
     pub(super) fn said(&self, body: &Value) -> Value {
         answers::said(&self.projects, "/api/rooms/r/message", body)
+    }
+
+    /// The tasks of a waiting plan that this request of a paired device can
+    /// start.
+    pub(super) fn startable(&self, action: &str, body: &Value) -> Vec<Value> {
+        plan_choice::startable(&self.projects, &format!("/api/rooms/r/{action}"), body)
     }
 
     pub(super) fn act(&self, body: Value) -> Result<Value> {

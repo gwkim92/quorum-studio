@@ -1,14 +1,14 @@
 // 화면 모듈을 브라우저 없이 돌려 보는 작은 DOM입니다. 이 저장소의 화면 코드가 쓰는 만큼만 흉내 냅니다.
-const simple = /^([a-z0-9*]+)?((?:#[\w-]+|\.[\w-]+|\[[^\]]+\]|:not\([^)]+\)|:disabled|:focus)*)$/iu;
+const simple = /^([a-z0-9*]+)?((?:#[\w-]+|\.[\w-]+|\[[^\]]+\]|:not\([^)]+\)|:disabled|:focus(?:-visible)?)*)$/iu;
 
 function matchesSimple(element, selector) {
   const [, tag, rest] = simple.exec(selector) || (() => { throw new Error('이 DOM이 모르는 선택자: ' + selector); })();
   if (tag && tag !== '*' && element.tagName !== tag.toUpperCase()) return false;
-  for (const part of rest.match(/#[\w-]+|\.[\w-]+|\[[^\]]+\]|:not\([^)]+\)|:disabled|:focus/gu) || []) {
+  for (const part of rest.match(/#[\w-]+|\.[\w-]+|\[[^\]]+\]|:not\([^)]+\)|:disabled|:focus(?:-visible)?/gu) || []) {
     if (part[0] === '#' ? element.id !== part.slice(1)
       : part[0] === '.' ? !element.classList.contains(part.slice(1))
         : part === ':disabled' ? !element.disabled
-          : part === ':focus' ? element.ownerDocument.activeElement !== element
+          : part.startsWith(':focus') ? element.ownerDocument.activeElement !== element
             : part.startsWith(':not(') ? matchesSimple(element, part.slice(5, -1))
               : !matchesAttribute(element, part.slice(1, -1))) return false;
   }

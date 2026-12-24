@@ -142,6 +142,19 @@ test('요청 위치를 알리는 점들도 Tab 정거장 하나이고, 누를 �
   assert.match(css, /\.diff-rail-dot \{[^}]*width: 24px;/);
 });
 
+test('요청 위치를 알리는 점은 요청이 다섯 개일 때부터 나오고, 커밋하지 않은 변경은 요청으로 세지 않는다', () => {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  const container = doc.createElement('nav');
+  const gitInfo = { isGit: true, branch: 'main', changedCount: 1, files: ['a.js'] };
+  const dots = count => {
+    const messages = Array.from({ length: count }, (_, index) => ({ id: 'u' + index, author: 'user', text: '요청 ' + index }));
+    renderDiffRail({ container, room: { id: 'r', messages, history: [] }, gitInfo, node: doc.node });
+    return container.hidden ? 0 : container.querySelectorAll('.diff-rail-dot').length;
+  };
+  assert.deepEqual([4, 5, 4].map(dots), [0, 6, 0]);
+});
+
 function page(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const doc = fakeDocument();

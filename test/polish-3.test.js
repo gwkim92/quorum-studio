@@ -57,28 +57,31 @@ test('H1: 상단 바는 한 줄이고 폴더, 에이전트, 진행자는 단추�
   assert.match(rule(css, '.workspace-head'), /display: flex;[^}]*height: calc\(var\(--head-h\) - 1px\);/, '줄바꿈 없는 한 줄');
 });
 
-test('C1: 보낼 대상은 도구 줄 맨 앞의 작은 선택이고, 입력 상자는 입력란과 도구 줄 2단이다', () => {
+test('C1: 받는 곳은 권한과 계정 뒤의 작은 선택이고, 입력 상자는 입력란과 도구 줄 2단이다', () => {
   const form = html.slice(html.indexOf('<form id="composer"'), html.indexOf('</form>'));
   const toolbar = form.slice(form.indexOf('<div class="composer-toolbar">'));
   assert.ok(form.indexOf('id="draft"') < form.indexOf('<div class="composer-toolbar">'), '입력란 다음에 도구 줄이 온다');
-  assert.ok(toolbar.indexOf('id="composer-target"') < toolbar.indexOf('class="composer-left-tools"'), '대상 선택이 도구 줄 맨 앞에 있다');
+  // 맨 앞에 있으면 첫 작업이 생길 때 +와 권한이 86px 밀려, 누르려던 단추가 달아났습니다.
+  for (const id of ['composer-tools-trigger', 'composer-full-access', 'composer-gh-account']) assert.ok(toolbar.indexOf('id="' + id + '"') < toolbar.indexOf('id="composer-target"'), id);
   for (const id of ['target-task', 'open-target-task', 'clear-target-task']) assert.match(toolbar, new RegExp('id="' + id + '"'), id + '는 도구 줄 안에서 그대로 쓴다');
-  assert.match(toolbar, /<label for="target-task" class="sr-only">보낼 대상<\/label>/, '이름표는 화면 읽기 프로그램에 남긴다');
-  assert.match(toolbar, /<select id="target-task" title="보낼 대상"/);
+  assert.match(toolbar, /<label for="target-task" class="sr-only">받는 곳<\/label>/, '이름표는 화면 읽기 프로그램에 남긴다');
+  assert.match(toolbar, /<select id="target-task" title="받는 곳"/);
   const select = rule(css, '.composer-target select');
   assert.match(select, /field-sizing: content;/);
   assert.match(select, /height: 32px;/, '넓은 화면에서 32px(5차 D: 같은 줄의 +·모드 묶음·보내기와 같은 높이)');
-  assert.match(narrowCss(), /\.composer-target select \{ height: var\(--touch-h-sub\);/, '620px 이하에서 40px');
 });
 
-test('C1: 대상 선택이 있어도 도구 줄은 한 줄이고(4차 D: + 버튼은 늘 보임), 작업을 고르면 좁은 화면에서만 대상이 한 줄을 차지한다', () => {
+test('C1: 받는 곳이 있어도 도구 줄은 어느 폭에서나 한 줄이고, 좁은 창에서는 + 목록과 입력란 위의 줄이 대신한다', () => {
   assert.match(rule(css, '.composer-toolbar'), /flex-wrap: nowrap;/);
   assert.match(html, /id="composer-tools"[\s\S]*id="show-commands"/, '작업 대상을 고른 뒤에도 명령 목록은 + 뒤에 남는다');
   assert.doesNotMatch(css, /\.composer-left-tools:not\(:has\([^}]*display: none;/);
-  // 풀 리뉴얼: 좁은 화면 작업 대상 도구 줄은 gap·padding-top을 함께 주므로 flex-wrap 선언만 확인한다.
-  assert.match(narrowCss(), /\.composer \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \{ flex-wrap: wrap;/);
+  // 줄을 나누면 중단이 나타날 때 입력창의 높이가 바뀌므로, 좁은 창에서도 나누지 않습니다.
+  assert.doesNotMatch(css, /\.composer-toolbar[^{}]*\{[^}]*flex-wrap: wrap;/);
+  assert.match(css, /@media \(max-width: 820px\) \{\n {2}body:not\(\.native-ready\) \.composer-target \{ display: none; \}/);
+  assert.match(html, /<label class="computer-option target-option" id="target-task-row" hidden><span>받는 곳<\/span><span class="select-chevron"><select id="target-task-menu"><\/select><\/span><\/label>/);
   assert.match(app, /\$\('open-target-task'\)\.hidden = !task;/);
   assert.match(app, /\$\('clear-target-task'\)\.hidden = !task;/);
+  assert.match(app, /\$\('composer-target-line'\)\.hidden = !task;/);
 });
 
 // 4차 B가 390px 상한을 32%에서 45% 이하로 바꿨고(넓은 화면과 같은 40%), 라이트 테마용 가까운 그림자를 겹쳤다(test/polish-4-b.test.js).

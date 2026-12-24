@@ -612,7 +612,8 @@ test('화면 다듬기: 알림은 상태 줄과 대화 사이의 한 줄로 끼�
   const toast = css.slice(css.indexOf('.app-toast {'), css.indexOf('}', css.indexOf('.app-toast {')));
   assert.match(toast, /position: relative;/);
   assert.doesNotMatch(toast, /position: fixed/);
-  assert.ok(html.indexOf('id="room-brief"') < html.indexOf('id="app-toast"') && html.indexOf('id="app-toast"') < html.indexOf('class="conversation-stage"'), '상태 줄 아래, 대화 위');
+  // 요약 띠는 바로 아래의 대화 위에 겹치므로, 알림은 그 위에 끼어듭니다.
+  assert.match(html, /id="app-toast"[\s\S]*id="room-brief"[^>]*>(?:(?!<section|<\/section>)[\s\S])*<\/section>\s*<div class="conversation-stage">/, '알림, 요약 띠, 대화 순서');
   assert.match(html, /id="app-toast-view" class="quiet-button" hidden>보기</);
 });
 

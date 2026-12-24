@@ -1,6 +1,7 @@
 // Sidebar: projects and their sessions, the "needs you" filter, the new-session form helpers and the settings list (strict CSP safe).
 import { collectNeedsYouItems } from './needs-you-ui.js';
-import { mostUrgent, sessionStateKey, stateInfo } from './run-state.js';
+import { isOpen, isSettled, isUnread, mostUrgent, needsLook, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
+import { pointerRest, reorderAfter } from './layout-rules.js';
 import { createStatusIcon } from './uistacks-ui.js';
 
 function sidebarSvg(paths, className) {
@@ -283,6 +284,12 @@ export async function detectTestCommand({ list, read }) {
   return /^test\s*:(?!=)/mu.test(await text('Makefile')) ? 'make test' : '';
 }
 
+// '확인 필요'의 수를 말로 풉니다. fresh는 그 가운데 아직 열어 보지 않았거나 답을 기다리는 세션의 수입니다.
+function waitingText(count, fresh) {
+  if (!fresh) return `확인을 마치지 않은 세션 ${count}개`;
+  return `새로 확인할 세션 ${fresh}개` + (count > fresh ? `, 남은 세션 ${count - fresh}개` : '');
+}
+
 export function createSidebarController({
   $,
   node,
@@ -306,6 +313,11 @@ export function createSidebarController({
   chooseProject,
   newRequest,
   isReadOnlyProject = () => false,
+  getProjects = () => [],
+  projectOrder = [],
+  saveProjectOrder = () => {},
+  unreadSince = '',
+  onWaiting,
 }) {
   // 세션 줄과 프로젝트 묶음은 화면에 있는 동안 같은 요소를 씁니다.
   const sessionLinks = new Map(), projectSections = new Map();
@@ -314,8 +326,30 @@ export function createSidebarController({
 
   filter.addEventListener('click', () => {
     onlyWaiting = !onlyWaiting;
-    renderRooms();
+    renderRooms({ moveNow: true });
   });
+
+  // 목록 위에서 포인터를 움직이거나 키보드로 안을 다니는 동안과 그 뒤 잠깐은 그려 둔 차례(프로젝트 → 세션 id)를 지킵니다.
+  // 줄을 누르면 초점이 그 줄에 남으므로, 마우스가 두고 간 초점까지 치면 새 세션이 다른 곳을 누를 때까지 나타나지 않습니다.
+  const list = $('rooms');
+  let drawnOrder = new Map(), pointed = false, pointedProject = '', held = 0, lastHere = '';
+  const inUse = () => Boolean(held) || (list.contains(document.activeElement) && document.activeElement.matches(':focus-visible'));
+  function hold(time) {
+    clearTimeout(held);
+    held = setTimeout(() => {
+      held = 0;
+      if (!inUse()) renderRooms();
+    }, time);
+  }
+  for (const type of ['pointerenter', 'pointermove', 'wheel']) {
+    list.addEventListener(type, ({ target }) => {
+      pointed = true;
+      pointedProject = target.closest('.project-group')?.dataset.projectKey;
+      hold(pointerRest);
+    }, { passive: true });
+  }
+  list.addEventListener('pointerleave', () => { pointed = false; hold(reorderAfter); });
+  list.addEventListener('focusout', () => { if (!held) hold(reorderAfter); });
 
   function sessionLink(id) {
     let link = sessionLinks.get(id);
@@ -329,79 +363,103 @@ export function createSidebarController({
 
   function renderSession(value) {
     const link = sessionLink(value.id);
-    const { word, tone, icon } = stateInfo(sessionStateKey(value));
-    const unread = value.mail?.unread || 0;
-    // 거른 목록에서는 언제인지보다 무엇을 기다리는지가 먼저입니다.
-    const side = value.demo ? '데모' : onlyWaiting && word ? word : relativeAge(value.updatedAt);
+    const key = sessionStateKey(value);
+    const { word, short = word, tone, icon } = stateInfo(key);
+    const mail = value.mail?.unread || 0;
+    const unread = isUnread(value, unreadSince);
+    const side = sessionSide(value, { filtered: onlyWaiting, time: relativeAge(value.updatedAt) });
+    const spoken = [unread && '새 결과', short !== side.text && word].filter(Boolean).join(' · ');
     link.dataset.tone = tone;
-    link.title = [value.name, word].filter(Boolean).join(' · ');
-    fill(link, [value.name, icon, word, side, unread], () => [
-      createStatusIcon(icon, 13),
+    link.title = side.title;
+    link.classList.toggle('is-open', isOpen(value));
+    link.classList.toggle('is-unread', unread);
+    // 읽은 결과의 그림은 조용해집니다. 해결하지 않은 일의 색은 남습니다.
+    link.classList.toggle('is-read', isSettled(key) && !unread);
+    const time = node('span', 'session-time', side.text);
+    time.dataset.tone = side.tone;
+    fill(link, [value.name, icon, side, mail, spoken, unread], () => [
+      createStatusIcon(icon, 14),
       node('span', 'room-name', value.name),
-      ...(unread ? [node('span', 'count-badge', '새 글 ' + unread)] : []),
-      ...(word && word !== side ? [node('span', 'sr-only', word)] : []),
-      ...(side ? [node('span', 'session-time', side)] : []),
+      ...(mail ? [node('span', 'count-badge', '새 글 ' + mail)] : []),
+      ...(unread ? [node('span', 'unread-dot')] : []),
+      ...(spoken ? [node('span', 'sr-only', spoken)] : []),
+      ...(side.text ? [time] : []),
     ]);
     if (getRoom?.()?.id === value.id) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
     return link;
   }
 
-  function collectProjects() {
-    const rooms = getRooms?.() || [];
-    const byKey = new Map();
-    for (let i = 0; i < rooms.length; i += 1) {
-      const item = rooms[i];
-      if (item.demo) continue;
-      const key = projectKeyForRoom(item);
-      let group = byKey.get(key);
-      if (!group) {
-        group = {
-          key,
-          workspace: item.workspace || '',
-          rawName: '',
-          sessions: [],
-          order: i,
-        };
-        byKey.set(key, group);
-      }
-      if (item.projectName) group.rawName = item.projectName;
-      group.sessions.push({ item, index: i });
+  // 세션의 자리는 사용자가 마지막으로 요청한 때(requestedAt)가 정합니다. 실행이 끝나거나 답이 와도 자리는 그대로입니다.
+  // 그 때를 모르는 호스트에서는 처음 본 차례를 지키고, 실행을 시작할 때만 맨 위로 올립니다.
+  const places = new Map();
+  function placeOf(item) {
+    const running = ['running', 'stopping'].includes(item.status);
+    const known = places.get(item.id);
+    let at = Date.parse(item.requestedAt);
+    if (!Number.isFinite(at)) {
+      at = !known ? Date.parse(item.updatedAt) || 0
+        : running && !known.running ? Math.max(...[...places.values()].map(place => place.at)) + 1 : known.at;
     }
-    const rankSession = entry => {
-      const running = ['running', 'stopping'].includes(entry.item.status) ? 1 : 0;
-      const ts = Date.parse(entry.item.updatedAt || '') || 0;
-      return { running, ts };
+    const place = { at, running, first: known?.first ?? places.size };
+    places.set(item.id, place);
+    return place;
+  }
+
+  // 프로젝트의 자리는 등록한 순서입니다. 그다음에 목록에 없는 폴더를 첫 세션을 만든 순서로, 맨 끝에 폴더 없는 묶음을 둡니다.
+  // 등록한 목록은 세션보다 늦게 오므로 지난번 순서를 적어 두었다가 먼저 씁니다. 원격 기기는 그 목록을 받지 못합니다.
+  let keptOrder = [...projectOrder];
+  function orderProjects(groups) {
+    const listed = getProjects().map(project => projectKeyForRoom({ workspace: project.path }));
+    const found = [...groups].sort((a, b) => a.born - b.born || 0);
+    const next = [...new Set([...listed, ...keptOrder, ...found.map(group => group.key)])].slice(0, 200);
+    if (next.join('\n') !== keptOrder.join('\n')) {
+      keptOrder = next;
+      saveProjectOrder(next);
+    }
+    const rank = group => (group.workspace ? next.indexOf(group.key) : next.length);
+    return groups.sort((a, b) => rank(a) - rank(b));
+  }
+
+  function collectProjects() {
+    const byKey = new Map();
+    const groupOf = workspace => {
+      const key = projectKeyForRoom({ workspace });
+      if (!byKey.has(key)) byKey.set(key, { key, workspace, rawName: '', missing: false, sessions: [] });
+      return byKey.get(key);
     };
-    // 실행 중인 줄끼리는 자리를 지킵니다. 최근 순서로 두면 소식이 올 때마다 서로 자리를 바꿉니다.
-    const byActivity = (a, b, order) => b.running - a.running || (a.running ? 0 : b.ts - a.ts) || order;
-    const groups = [...byKey.values()].map(group => {
-      group.sessions.sort((a, b) => byActivity(rankSession(a), rankSession(b), a.index - b.index));
-      const sessions = group.sessions.map(e => e.item);
-      const latest = rankSession(group.sessions[0]);
-      const name = group.workspace ? (group.rawName || pathBase(group.workspace)) : t('sidebar.generalGroup');
-      const hasRunning = sessions.some(s => ['running', 'stopping'].includes(s.status));
-      const sample = sessions[0];
+    // 세션이 없는 프로젝트도 자리를 갖습니다. 앱이 만든 폴더(general)는 폴더 없는 묶음이 대신합니다.
+    for (const project of getProjects()) {
+      if (project.general || !project.path) continue;
+      const group = groupOf(project.path);
+      if (project.name && project.name !== pathBase(project.path)) group.rawName = project.name;
+      group.missing = project.status === 'missing';
+    }
+    for (const item of getRooms?.() || []) {
+      if (item.demo) continue;
+      const group = groupOf(item.workspace || '');
+      if (item.projectName) group.rawName = item.projectName;
+      if (item.projectStatus === 'missing') group.missing = true;
+      group.sessions.push({ item, place: placeOf(item) });
+    }
+    return orderProjects([...byKey.values()].map(group => {
+      const sessions = group.sessions.sort((a, b) => b.place.at - a.place.at || a.place.first - b.place.first).map(entry => entry.item);
+      const running = sessions.some(item => ['running', 'stopping'].includes(item.status));
       return {
         key: group.key,
         workspace: group.workspace,
-        name,
+        born: Math.min(...sessions.map(item => Date.parse(item.createdAt) || Infinity)),
+        name: group.workspace ? (group.rawName || pathBase(group.workspace)) : t('sidebar.generalGroup'),
         hasCustomName: Boolean(group.rawName),
+        missing: group.missing,
+        empty: !sessions.length,
         sessions,
-        // 접은 프로젝트의 한 줄 상태: 사용자를 기다리는 것이 도는 것보다 먼저입니다.
-        state: mostUrgent(sessions.map(sessionStateKey)) || (hasRunning ? 'running' : ''),
-        coordinator: sample?.coordinator || 'codex',
-        ghAccount: sample?.ghAccount || '',
-        score: latest,
-        order: group.order,
+        // 접은 프로젝트의 한 줄 상태: 사용자를 기다리는 것이 도는 것보다 먼저입니다. 정리한 결과는 기다리지 않습니다.
+        state: mostUrgent(sessions.filter(item => !item.settled).map(sessionStateKey)) || (running ? 'running' : ''),
+        coordinator: sessions[0]?.coordinator || 'codex',
+        ghAccount: sessions[0]?.ghAccount || '',
       };
-    });
-    groups.sort((a, b) => {
-      const aGeneral = a.key === '__general__' ? 1 : 0;
-      const bGeneral = b.key === '__general__' ? 1 : 0;
-      return aGeneral - bGeneral || byActivity(a.score, b.score, a.order - b.order);
-    });
-    return groups;
+    }));
   }
 
   function openProjectRename(group) {
@@ -436,7 +494,7 @@ export function createSidebarController({
     };
     box.hidden = false;
     box.replaceChildren(
-      ...collectProjects().filter(group => group.workspace).map(p => chip(p.workspace, p.name, () => pick(p.workspace, p.name, p.coordinator, p.ghAccount))),
+      ...collectProjects().filter(group => group.workspace && !(group.empty && group.missing)).map(p => chip(p.workspace, p.name, () => pick(p.workspace, p.name, p.coordinator, p.ghAccount))),
       chip('', '폴더 없음', () => pick('')),
     );
     if (chooseProject) {
@@ -508,14 +566,18 @@ export function createSidebarController({
     entry.rename = button('project-action-btn', undefined, () => openProjectRename(entry.group));
     entry.rename.append(sidebarSvg(['M10.75 2.75 13.25 5.25 6 12.5H3.5V10z']));
     entry.rename.title = '프로젝트 이름 변경';
-    entry.add = button('project-action-btn', undefined, () => openCreateSession({
+    const addSession = () => openCreateSession({
       workspace: entry.group.workspace,
       coordinator: entry.group.coordinator,
       ghAccount: entry.group.ghAccount,
       projectName: entry.group.workspace ? entry.group.name : '',
-    }));
+    });
+    entry.add = button('project-action-btn', undefined, addSession);
     entry.add.append(sidebarSvg(['M8 3.25v9.5M3.25 8h9.5']));
     entry.add.title = '새 세션 추가';
+    // 세션이 없는 프로젝트의 한 줄입니다.
+    entry.empty = button('room-link is-empty', undefined, addSession);
+    entry.empty.append(sidebarSvg(['M8 3.25v9.5M3.25 8h9.5']), node('span', 'room-name', '새 세션'));
     const head = node('div', 'project-header'), actions = node('div', 'project-actions');
     actions.append(entry.rename, entry.add);
     head.append(entry.toggle, entry.missing, entry.access, actions);
@@ -540,46 +602,84 @@ export function createSidebarController({
       ...(state ? [createStatusIcon(stateInfo(state).icon, 13)] : []),
     ]);
     // 폴더가 없으면 편집 허용은 그다음 일입니다.
-    const missing = group.sessions.some(item => item.projectStatus === 'missing');
+    const { missing } = group;
     entry.missing.hidden = !missing || !openProjects;
     entry.access.hidden = missing || !isReadOnlyProject(group.workspace);
     entry.rename.hidden = !group.workspace;
     entry.rename.setAttribute('aria-label', `${group.name} 프로젝트 이름 변경`);
     entry.add.setAttribute('aria-label', `${group.name}에 새 세션 추가`);
     entry.sessions.hidden = collapsed;
-    placeChildren(entry.sessions, group.sessions.map(renderSession));
+    entry.empty.setAttribute('aria-label', `새 세션 · ${group.name}`);
+    placeChildren(entry.sessions, group.empty && !missing ? [entry.empty] : group.sessions.map(renderSession));
     return entry.section;
   }
 
-  function renderFilter(count) {
+  // 단추의 수는 해결하지 않은 세션 전부이고, 색은 그 가운데 새로 볼 것이 있는지를 말합니다.
+  function renderFilter(count, fresh) {
     onlyWaiting = onlyWaiting && count > 0;
     filter.hidden = !count;
     filter.textContent = '확인 필요 ' + count;
-    filter.title = onlyWaiting ? '모든 세션 보기' : '확인할 일이 남은 세션만 보기';
+    filter.classList.toggle('is-new', fresh > 0);
+    filter.title = onlyWaiting ? '모든 세션 보기' : waitingText(count, fresh);
     filter.setAttribute('aria-pressed', String(onlyWaiting));
+    onWaiting?.({ count, fresh });
   }
 
-  function renderRooms() {
+  // 쓰는 중인 목록에서는 줄을 옮기지 않고, 거르는 동안 해결된 줄도 바로 빼지 않습니다. 지운 세션은 사라집니다.
+  // 새 줄은 그 프로젝트의 맨 아래에, 방금 연 세션만 맨 위에 넣습니다. 가리키는 줄이 밀리지 않도록 그 위의 프로젝트는 손이 멎을 때까지 기다립니다.
+  function keepPlaces(wanted, all) {
+    const here = getRoom?.()?.id;
+    const groups = new Map(all.map(group => [group.key, group]));
+    const drawn = new Set([...drawnOrder.values()].flat());
+    const fresh = new Map(wanted.map(group => [group.key, group.sessions.filter(item => !drawn.has(item.id))]));
+    const keys = [...drawnOrder.keys(), ...[...fresh.keys()].filter(key => !drawnOrder.has(key))];
+    const first = held && pointed ? keys.indexOf(pointedProject) : 0;
+    return keys.filter(key => groups.has(key)).map(key => {
+      const group = groups.get(key);
+      const byId = new Map(group.sessions.map(item => [item.id, item]));
+      const kept = (drawnOrder.get(key) || []).filter(id => byId.has(id)).map(id => byId.get(id));
+      const added = fresh.get(key) || [];
+      return { ...group, sessions: [
+        ...added.filter(item => item.id === here), ...kept,
+        ...added.filter(item => item.id !== here && keys.indexOf(key) >= first),
+      ] };
+    });
+  }
+
+  // moveNow: 사용자가 목록을 바꾸는 단추를 직접 눌렀을 때입니다. 그때는 기다리지 않습니다.
+  function renderRooms({ moveNow = false } = {}) {
     const rooms = getRooms?.() || [];
     const waiting = new Set(collectNeedsYouItems(rooms).map(item => item.id));
-    renderFilter(waiting.size);
+    renderFilter(waiting.size, rooms.filter(needsLook).length);
+    const here = getRoom?.()?.id;
     // 거르는 중에도 지금 보는 세션은 남깁니다. 답을 보내자마자 줄이 사라지면 어디에 있는지 알 수 없습니다.
-    const shown = item => !onlyWaiting || waiting.has(item.id) || item.id === getRoom?.()?.id;
-    const groups = collectProjects()
+    const shown = item => !onlyWaiting || waiting.has(item.id) || item.id === here;
+    const all = collectProjects();
+    const wanted = all
       .map(group => ({ ...group, sessions: group.sessions.filter(shown) }))
-      .filter(group => group.sessions.length);
-    placeChildren($('rooms'), [...groups.map(renderProject), ...rooms.filter(item => item.demo && shown(item)).map(renderSession)]);
+      .filter(group => group.sessions.length || !onlyWaiting);
+    const groups = inUse() && drawnOrder.size && !moveNow ? keepPlaces(wanted, all) : wanted;
+    const isNew = ![...drawnOrder.values()].some(ids => ids.includes(here));
+    drawnOrder = new Map(groups.map(group => [group.key, group.sessions.map(item => item.id)]));
+    placeChildren(list, [...groups.map(renderProject), ...rooms.filter(item => item.demo && shown(item)).map(renderSession)]);
     for (const kept of [sessionLinks, projectSections]) {
       for (const [key, item] of kept) if (!(item.section || item).isConnected) kept.delete(key);
     }
+    // 연 세션의 줄이 목록 밖에 있으면 보이는 곳까지만 굴립니다. 줄을 눌러 열었으면 이미 보입니다.
+    // 화면을 여는 첫 그림에서는 이 뒤에 다른 부분이 나타나 목록이 짧아지므로, 다 그린 다음에 한 번 더 굴립니다.
+    if (here !== lastHere && (isNew || !pointed)) {
+      const show = () => sessionLinks.get(here)?.scrollIntoView({ block: 'nearest' });
+      show();
+      if (!lastHere) requestAnimationFrame(show);
+    }
+    lastHere = here;
     renderOtherProjects?.(); // 호스트가 직접 여는 화면이 다른 프로젝트를 이 목록 아래에 그립니다.
     onList?.();
     const wsList = $('recent-workspaces');
     if (wsList) {
-      const uniquePaths = [...new Set(rooms.filter(r => !r.demo && r.workspace).map(r => r.workspace))];
-      wsList.replaceChildren(...uniquePaths.map(p => {
+      wsList.replaceChildren(...all.filter(group => group.workspace).map(group => {
         const opt = document.createElement('option');
-        opt.value = p;
+        opt.value = group.workspace;
         return opt;
       }));
     }

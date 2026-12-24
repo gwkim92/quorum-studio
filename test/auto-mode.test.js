@@ -414,7 +414,9 @@ test('좁은 화면도 같은 입력창을 쓰고 폴더·수신 대상·권한�
   const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
   const narrow = css.slice(css.indexOf('@media (max-width: 620px)'));
   assert.doesNotMatch(narrow, /#mode-segment|\.mode-menu|\.mode-seg-btn/);
-  assert.match(narrow, /\.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \.composer-target \{ flex: 1 1 100%;/);
+  // 고른 작업은 도구 줄을 둘로 나누는 대신 입력란 위의 줄에 적습니다. 도구 줄의 단추가 자리를 지킵니다.
+  assert.match(css, /@media \(max-width: 820px\) \{[^@]*\.composer-target-line:not\(\[hidden\]\) \{ display: flex;/);
+  assert.match(html, /id="composer-target-line"[\s\S]*?id="clear-target-line"[\s\S]*?id="draft"/);
   for (const id of ['composer-tools', 'set-folder', 'permission-menu', 'target-task', 'worktree-picker']) {
     assert.ok(html.includes('id="' + id + '"'));
   }

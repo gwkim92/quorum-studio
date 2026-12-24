@@ -5,6 +5,11 @@ import { runStageText, runStateKey, stateInfo } from './run-state.js';
 // 입력란이 늘어날 수 있는 최대 줄 수입니다. 넘으면 입력란 안에서 스크롤합니다.
 export const draftMaxRows = 8;
 
+// 세션 목록은 포인터나 초점이 떠난 뒤 이만큼(ms) 지나서 줄의 자리를 바꿉니다. 누르려던 줄이 손끝에서 달아나지 않게 합니다.
+export const reorderAfter = 300;
+// 포인터가 목록 위에 그냥 놓여 있으면 이만큼(ms) 지나서 목록을 쓰지 않는 것으로 봅니다. 줄을 누른 손은 그 자리에 오래 남습니다.
+export const pointerRest = 3000;
+
 // CSS `field-sizing: content`를 지원하지 않는 브라우저에서 입력란의 rows 값을 정합니다.
 // rows를 1로 둔 상태의 scrollHeight에서 위아래 여백을 빼고 줄 높이로 나눠 1~max 줄 사이로 맞춥니다.
 // 인라인 style 대신 rows 속성만 바꾸므로 CSP(style-src 'self')에 걸리지 않습니다.
