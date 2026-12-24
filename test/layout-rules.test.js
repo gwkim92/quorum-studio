@@ -65,6 +65,12 @@ test('중단과 보내기는 한 묶음이고 보내기가 늘 오른쪽 끝이�
   assert.match(narrowCss, /\.primary\.send \{ width: var\(--touch-h\); height: var\(--touch-h\); \}/);
 });
 
+// 휴대폰에서 '맨 아래로'가 열린 세션 목록 위에 그려져, 줄을 누르려다 그 단추를 눌렀습니다.
+test('대화와 입력창에 떠 있는 것은 열린 서랍과 가림막 위로 나오지 않는다', () => {
+  for (const layer of ['.conversation-stage', '.composer-area']) assert.match(rule(css, layer), /isolation: isolate;/, layer);
+  assert.match(css, /:is\(\.show-inspector, \.show-rooms\) \.scrim \{[^}]*z-index: 1;/);
+});
+
 test('화면 스크립트는 인라인 style을 쓰지 않는다(CSP style-src self)', () => {
   assert.doesNotMatch(app, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText|style=/);
   assert.doesNotMatch(html, /\sstyle="/);
