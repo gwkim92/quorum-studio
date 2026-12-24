@@ -694,15 +694,16 @@ test('a private copy is accepted and merged only as its card showed it',async t 
   writeFileSync(copy,'before the click\n');
   assert.equal((await refused(s,runId)).outcome.files.count,3);
 
-  // Another session looks at the project, so the merge has to wait.
-  const {id} = await s.classic('rooms',{body:{name:'질문',workspace:s.workspace,enabledAgents:['claude']},status:201});
-  s.hold('answer');
-  await s.classic('rooms/'+id+'/message',{body:{mode:'discuss',text:'합계는 어디서 계산해?'},status:202});
-  await s.started('answer');
+  // Another session is at work in the project itself, so the merge has to wait.
+  const {id} = await s.classic('rooms',{body:{name:'배송',workspace:s.workspace,enabledAgents:['claude']},status:201});
+  s.reply('write',{});
+  s.hold('write');
+  await s.classic('rooms/'+id+'/message',{body:{mode:'work',text:'@클로 배송비를 확인하고 필요하면 고쳐줘'},status:202});
+  await s.started('write',3);
   const next = await s.post('run-action',{runId,action:'accept'});
   await s.until('the merge to wait',async () => (await s.classic(s.path)).run.stage === 'mergeWait');
   writeFileSync(copy,'after the click\n');
-  s.release('answer');
+  s.release('write');
   const held = await s.ended(next.runId);
   assert.deepEqual([held.run.outcome.state,held.run.outcome.cause],['unverified','source_changed'],held.run.error);
   assert.ok(!existsSync(late));
