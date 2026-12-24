@@ -149,6 +149,9 @@ pub(crate) enum Standing {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Compared {
     pub(crate) standing: Standing,
+    // The check from before the run is another command. It may never have run
+    // the tests of this one.
+    elsewhere: bool,
     pub(crate) old_failures: Names,
     pub(crate) old_skips: Names,
     new_failures: Names,
@@ -228,7 +231,10 @@ impl Before {
             return Compared::default();
         }
         let due = self.broken.clone().with(&self.asked);
-        let mut seen = Compared::default();
+        let mut seen = Compared {
+            elsewhere: !same,
+            ..Compared::default()
+        };
         match self.failures(&now, same, &due, &mut seen) {
             Failures::Old => {}
             Failures::New => return seen,
@@ -276,7 +282,6 @@ impl Before {
                 false => Failures::New,
             };
         }
-        seen.new_failures = now.failing.clone().unwrap_or_default();
         // Without names, only the same command that was red in the same way
         // leaves a doubt.
         let as_before = same
@@ -314,10 +319,11 @@ impl Before {
                 .partition(|name| due.running || due.tests.contains(name));
             seen.old_skips = old;
             seen.skipped_before = seen.old_skips.len() as u64;
-            return groups(&[
-                ("새로 건너뛴 테스트", &(is - was)),
-                ("아직 건너뛰는 테스트", &still),
-            ]);
+            let new = match seen.elsewhere {
+                true => "작업 전 검사에 없던 건너뛴 테스트",
+                false => "새로 건너뛴 테스트",
+            };
+            return groups(&[(new, &(is - was)), ("아직 건너뛰는 테스트", &still)]);
         }
         // The same tests from the same files, so the same ones were left out.
         if unchanged && !due.running && now.skipped <= before.skipped && now.total >= before.total {
@@ -419,9 +425,13 @@ impl Compared {
 
     /// Why the result does not count, or which tests the run broke.
     pub(crate) fn reason(&self) -> Option<String> {
+        let new = match self.elsewhere {
+            true => "작업 전 검사에 없던 실패",
+            false => "새로 실패한 테스트",
+        };
         self.reason.clone().or_else(|| {
             groups(&[
-                ("새로 실패한 테스트", &self.new_failures),
+                (new, &self.new_failures),
                 ("아직 실패하는 테스트", &self.still_failing),
             ])
         })
@@ -441,7 +451,11 @@ impl Compared {
             Standing::Open => reason?,
             Standing::Plain if reason.is_none() => return None,
             Standing::Plain => {
-                "newFailures는 작업 전에 실패하지 않던 테스트이고, stillFailing은 요청대로라면 통과해야 하는 테스트입니다. failedBefore는 작업 전에도 실패했으니 이번 요청과 관련이 있을 때만 고치세요.".into()
+                let elsewhere = match self.elsewhere && !self.new_failures.is_empty() {
+                    true => " 작업 전 검사는 다른 명령이어서 newFailures의 테스트를 실행하지 않았을 수 있습니다. 이번 변경이 원인인지 확인하세요.",
+                    false => "",
+                };
+                format!("newFailures는 작업 전 검사에서 실패하지 않은 테스트이고, stillFailing은 요청대로라면 통과해야 하는 테스트입니다. failedBefore는 작업 전에도 실패했으니 이번 요청과 관련이 있을 때만 고치세요.{elsewhere}")
             }
         };
         let mut told = json!({"meaning":meaning});

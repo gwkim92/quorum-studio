@@ -85,6 +85,36 @@ fn a_new_failure_is_never_excused() {
     assert_eq!(seen.standing, Standing::Plain);
 }
 
+// A reviewer may choose a test that the check of the project never runs.
+#[test]
+fn a_test_of_another_command_is_not_called_new() {
+    let before = measured(&tap(&["adds"], &["old"], &["later"]));
+    let part =
+        |report: &Value| before.compare("node --test pay.test.mjs", "rules", exit(report), report);
+    let seen = part(&tap(&["pays"], &["refunds"], &[]));
+    assert_eq!(seen.standing, Standing::Plain);
+    assert_eq!(seen.reason().unwrap(), "작업 전 검사에 없던 실패: refunds");
+    let told = seen.explained().unwrap();
+    assert_eq!(told["newFailures"], json!(["refunds"]));
+    let meaning = told["meaning"].as_str().unwrap();
+    assert!(meaning.contains("다른 명령"), "{meaning}");
+    let seen = part(&tap(&["pays"], &[], &["later", "someday"]));
+    assert_eq!(seen.standing, Standing::Open);
+    let reason = seen.reason().unwrap();
+    assert_eq!(reason, "작업 전 검사에 없던 건너뛴 테스트: someday");
+}
+
+#[test]
+fn nobody_knows_which_failures_are_new_if_the_earlier_ones_had_no_names() {
+    let before = measured(&totals(9, 1, 0));
+    let report = tap(&["adds"], &["old", "works"], &[]);
+    for command in ["npm test", "node --test cart.test.mjs"] {
+        let seen = before.compare(command, "rules", exit(&report), &report);
+        assert_eq!(seen.standing, Standing::Plain);
+        assert_eq!(seen.reason(), None);
+    }
+}
+
 // The record in a run with this request and this check of the user.
 fn in_run(before: &Before, text: &str, check: Option<&str>) -> Before {
     let run = json!({"text":text,"verifyCommand":check,"testsBefore":before});
