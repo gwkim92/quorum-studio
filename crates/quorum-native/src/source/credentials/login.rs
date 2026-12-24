@@ -31,9 +31,11 @@ pub(super) fn in_addresses(text: &str) -> impl Iterator<Item = Range<usize>> + '
 
 /// The word is the user of an address with a login, like `https://token:x@host`.
 pub(super) fn is_user(text: &str, word: &Range<usize>) -> bool {
-    let end = |c: char| c.is_whitespace() || c == '/';
-    let host = reach(&text[word.end..]).split(end).next();
-    text[..word.start].ends_with("://") && host.is_some_and(|host| host.contains('@'))
+    text[..word.start].ends_with("://") && {
+        let end = |c: char| c.is_whitespace() || c == '/';
+        let host = reach(&text[word.end..]).split(end).next();
+        host.is_some_and(|host| host.contains('@'))
+    }
 }
 
 /// `curl -u user:password`
@@ -75,14 +77,11 @@ fn options(text: &str) -> impl Iterator<Item = (usize, &str)> {
 /// The part of a login that nobody else may know. Only a plain name is none.
 fn secret(user: &str, password: Option<&str>) -> Option<Range<usize>> {
     let end = user.len() + password.map_or(0, |password| 1 + password.len());
-    if !user.is_empty() && !is_name(user) && !harmless::word(user, true) {
+    if !user.is_empty() && !is_name(user) && !harmless::text(user) {
         return Some(0..end);
     }
     let known = |password: &str| {
-        password.is_empty()
-            || password == user
-            || password == "pass"
-            || harmless::word(password, true)
+        password.is_empty() || password == user || password == "pass" || harmless::text(password)
     };
     let password = password.filter(|password| !known(password))?;
     Some(end - password.len()..end)

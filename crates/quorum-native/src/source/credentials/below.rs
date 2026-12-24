@@ -2,11 +2,14 @@
 //! to the right, or if the line with the name ends with an opening quote, a
 //! backslash or the start of a here-document. Tools put signs of their own in
 //! front of every line.
-use super::{BLANKS, QUOTES, REACH, Range, reach};
+use super::known::At;
+use super::{BLANKS, QUOTES, REACH, Range};
 
 // A word with a number is shorter: in a line with more, and all that is in it
 pub(super) const LONG: usize = 12;
 const ALONE: usize = 10;
+// Behind one of these the text of a line can begin.
+const SIGNS: &[char] = &[' ', '\t', '+', '-', ':', '|', '>', '#', '*', '/'];
 
 /// The line up to here, unless that is a long way.
 pub(super) fn start_of_line(front: &str) -> Option<&str> {
@@ -40,8 +43,9 @@ pub(super) fn wraps(front: &str) -> bool {
 /// Where the text of the next line begins if this one ends here or with an
 /// opening bracket. That line has to belong to it if nobody is `sure`. Behind a
 /// backslash it does.
-pub(super) fn next_line(above: &str, rest: &str, sure: bool) -> Option<usize> {
-    let line = this_line(rest)?.trim_end();
+pub(super) fn next_line(above: &str, from: At, sure: bool) -> Option<usize> {
+    let line = from.line_above()?.trim_end();
+    let rest = from.rest();
     let goes_on = line == "\\";
     // YAML and code write these in front of a text in the lines below.
     let ends = line.trim_start_matches(['|', '>', '-', '+', '(', '[']);
@@ -49,28 +53,30 @@ pub(super) fn next_line(above: &str, rest: &str, sure: bool) -> Option<usize> {
     if call && !(line.ends_with(['(', '[']) && wraps(line)) {
         return None;
     }
-    let next = lines(above, rest).next()?;
+    let next = lines(above, from).next()?;
     let quoted = || is_quoted(&rest[next.at.clone()]);
     let there = goes_on || (sure || next.belongs) && (!call || quoted());
     there.then_some(next.at.start)
 }
 
 /// Whether this line could open a text. Not each of its places has to be tried.
-pub(super) fn opens(rest: &str) -> bool {
+pub(super) fn opens(from: At) -> bool {
     let quoted = |line: &str| line.trim_end_matches('\\').ends_with(QUOTES);
-    this_line(rest).is_some_and(|line| quoted(line.trim_end()) || line.contains("<<"))
+    from.line_above()
+        .is_some_and(|line| quoted(line.trim_end()) || line.contains("<<"))
 }
 
 /// The lines of a text that begins below this place: behind `"""`, `Some("\`
 /// or `$(cat <<EOF`. An `open` quote is the end of a text around the name.
 pub(super) fn opened(
     above: &str,
-    rest: &str,
+    from: At,
     open: impl Fn(char) -> bool,
 ) -> Option<Vec<Range<usize>>> {
-    let end = End::of(this_line(rest)?.trim_end(), open)?;
+    let end = End::of(from.line_above()?.trim_end(), open)?;
+    let rest = from.rest();
     let mut found = Vec::new();
-    for Line { at, .. } in lines(above, rest).take_while(|line| line.at.start < REACH) {
+    for Line { at, .. } in lines(above, from).take_while(|line| line.at.start < REACH) {
         let text = &rest[at.clone()];
         if let Some(last) = end.find(text) {
             let last = text[..last].trim_end().len();
@@ -137,12 +143,6 @@ fn document(line: &str) -> Option<&str> {
     (named && !rest.contains(word)).then_some(word)
 }
 
-/// The rest of this line if there is one below
-fn this_line(rest: &str) -> Option<&str> {
-    let near = reach(rest);
-    Some(&near[..near.find(['\n', '\r'])?])
-}
-
 /// The text of a line without what stands in front of it
 struct Line {
     at: Range<usize>,
@@ -150,46 +150,69 @@ struct Line {
 }
 
 /// The lines below that are not empty
-fn lines<'a>(above: &'a str, rest: &'a str) -> impl Iterator<Item = Line> + 'a {
-    let mut end = 0;
-    let lines = rest.split_inclusive(['\n', '\r']).map(move |line| {
-        end += line.len();
-        (end - line.len(), line)
-    });
-    lines.skip(1).filter_map(move |(start, line)| {
-        let front = front(above, line);
-        // A changed line has a sign where the one above can have another front.
-        let rest = line[front..].strip_prefix(['+', '-']);
-        let rest = rest.unwrap_or(&line[front..]);
-        let text = rest.trim();
-        let at = start + line.len() - rest.trim_start().len();
-        // A message has its values between two of these lines.
-        let fence = text.starts_with("```");
-        (!text.is_empty() && !fence).then(|| Line {
-            at: at..at + text.len(),
-            belongs: belongs(&above[front..], rest) || in_list(above, line),
-        })
+fn lines<'a>(above: &'a str, from: At<'a>) -> impl Iterator<Item = Line> + 'a {
+    let rest = from.rest();
+    let mut end = rest.len().min(from.line().len() + 1);
+    std::iter::from_fn(move || {
+        loop {
+            let start = end;
+            let line = rest[start..].split_inclusive(['\n', '\r']).next()?;
+            end += line.len();
+            let front = front(above, line);
+            // A changed line has a sign where the one above can have another front.
+            let behind = line[front..].strip_prefix(['+', '-']);
+            let behind = behind.unwrap_or(&line[front..]);
+            let text = behind.trim();
+            // A message has its values between two of these lines.
+            if text.starts_with("```") {
+                if start > REACH {
+                    end = from.known.below_marks(above, from.at + end) - from.at;
+                }
+                continue;
+            }
+            let at = start + line.len() - behind.trim_start().len();
+            if !text.is_empty() {
+                return Some(Line {
+                    at: at..at + text.len(),
+                    belongs: belongs(&above[front..], behind) || in_list(above, line),
+                });
+            }
+        }
     })
 }
 
 /// How much a tool has put in front of both lines: the sign of a diff, a number,
 /// a time or a name.
 pub(super) fn front(above: &str, line: &str) -> usize {
-    let same = |a: char, b: char| {
-        let both = |kind: fn(char) -> bool| kind(a) && kind(b);
-        a == b || both(|c| c.is_ascii_digit()) || both(|c| " +-:".contains(c))
-    };
     let (mut front, mut end) = (0, 0);
     for (a, b) in above.chars().zip(line.chars()) {
-        if !same(a, b) {
+        if alike(a) != alike(b) {
             break;
         }
         end += b.len_utf8();
-        if " \t+-:|>#*/".contains(b) {
+        if SIGNS.contains(&b) {
             front = end;
         }
     }
     front
+}
+
+/// The same sign for all that can stand in one place of a front
+fn alike(c: char) -> char {
+    match c {
+        '0'..='9' => '0',
+        '+' | '-' | ':' => ' ',
+        _ => c,
+    }
+}
+
+/// The start of a line with the mark of a code block, up to the sign behind it.
+/// Only below a line with the same one the mark is a part of the front.
+pub(super) fn marked(line: &str) -> Option<String> {
+    let (front, behind) = line.split_once("```")?;
+    let sign = line.len() - behind.len() + behind.find(SIGNS)?;
+    let blank = front.chars().all(|c| alike(c).is_whitespace());
+    blank.then(|| line[..=sign].chars().map(alike).collect())
 }
 
 /// A line belongs to the one above if it stands further to the right, begins

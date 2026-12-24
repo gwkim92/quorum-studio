@@ -329,16 +329,21 @@ fn add(shape: &mut String, c: char) {
 /// Where a line can go on behind a front like this one. A sign or a number at
 /// its end can also belong to the key.
 fn starts(line: &str, front: &str) -> Vec<usize> {
-    let behind = |at: usize| line.len() - line[at..].trim_start().len();
-    let mut starts = Vec::new();
+    let mut starts: Vec<usize> = Vec::new();
+    // Behind each blank of many the line goes on in the same place.
+    let add_start = |starts: &mut Vec<usize>, at: usize| {
+        if starts.last().is_none_or(|last| *last < at) {
+            starts.push(line.len() - line[at..].trim_start().len());
+        }
+    };
     if front.is_empty() {
-        starts.push(behind(0));
+        add_start(&mut starts, 0);
     }
     let mut shape = String::new();
     for (at, c) in line.char_indices() {
         add(&mut shape, c);
         if shape == front {
-            starts.push(behind(at + c.len_utf8()));
+            add_start(&mut starts, at + c.len_utf8());
         } else if !starts.is_empty() || shape.len() > front.len() {
             break;
         }

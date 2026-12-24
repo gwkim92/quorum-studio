@@ -2,12 +2,14 @@
 //! and tokens all the time. Whoever refuses a whole text for one of them asks
 //! `contains_credential`, which weighs whether the value is a real one. Whoever
 //! passes a text on hides them, and then every value counts in doubt.
+use known::Known;
 use std::ops::Range;
 use value::{Form, plausible};
 
 mod assigned;
 mod below;
 mod guard;
+mod known;
 mod login;
 mod private_key;
 mod service_key;
@@ -55,14 +57,18 @@ pub(crate) fn hands_over_secret(url: &str) -> bool {
 }
 
 fn holds_credential(text: &str) -> bool {
+    let known = &Known::new(text);
     let real = |word: Range<usize>| {
-        service_key::is_key(text, &word) || !real_values(text, &word).is_empty()
+        service_key::is_key(text, &word) || {
+            let found = real_values(known, &word);
+            !found.values.is_empty() || !found.beside.is_empty()
+        }
     };
     private_key::is_named(text)
         || login::in_addresses(text).next().is_some()
         || login::real_in_options(text).next().is_some()
         || words(text).any(real)
-        || shown::assigns(text)
+        || shown::assigns(known)
 }
 
 fn without_lines(text: &str) -> (String, usize) {
@@ -95,10 +101,11 @@ fn has_parameter(url: &str) -> bool {
         .any(|(name, _)| assigned::names_secret(name).is_some())
 }
 
-/// The real-looking values that stand behind this word.
-fn real_values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
-    let mut found = assigned::values(text, word);
-    found.extend(in_header(text, word));
+/// The real-looking values that stand behind this word, without those that were
+/// found behind a word in front of it.
+fn real_values<'a>(known: &'a Known<'a>, word: &Range<usize>) -> assigned::Found {
+    let mut found = assigned::values(known, word);
+    found.values.extend(in_header(known.text, word));
     found
 }
 
