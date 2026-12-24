@@ -6186,6 +6186,7 @@ const canChooseFolder = Boolean(window.quorumNativeClassic && !studioPage && nav
 const storageUi = createStorageController({
   $, node, button, openModal, togglePanel, statusText, api, runDate, quantity, pathBase,
   getRooms: () => rooms,
+  isOwn: path => projectsUi.isOwn(path),
   onSessions: reloadSessions,
   openSession(id) {
     $('app-settings').close();
