@@ -33,6 +33,8 @@ fn a_file_outside_of_the_project_is_not_deleted_silently() {
             "rmdir ~/x",
             "unlink ~/x",
             "cd .. && rm x",
+            // The first folder is missing if nothing was built.
+            "cd web && npm run build; cd .. && rm -rf dist",
             "shred -u ~/x",
             "trash ~/x",
             "mv ~/Documents /tmp/x",
@@ -95,8 +97,6 @@ fn a_file_outside_of_the_project_is_not_deleted_silently() {
             "rm /work/shop/src/old.ts",
             "mv /work/shop/a.ts /work/shop/b.ts",
             "find /work/shop -name '*.orig' -delete",
-            "cd web && npm run build; cd .. && rm -rf dist",
-            "cd \"$(git rev-parse --show-toplevel)\" && rm -rf dist",
             "node -e \"fs.unlinkSync('a.js')\"",
         ],
     );

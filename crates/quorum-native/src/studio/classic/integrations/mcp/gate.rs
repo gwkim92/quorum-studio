@@ -15,6 +15,20 @@ use std::{
 };
 use tokio::{sync::oneshot, time::timeout};
 
+/// The names under which a provider tells the folder of a command.
+const CWD_KEYS: &[&str] = &[
+    "cwd",
+    "Cwd",
+    "CWD",
+    "workdir",
+    "workingDir",
+    "WorkingDir",
+    "workingDirectory",
+    "WorkingDirectory",
+    "working_directory",
+    "working_dir",
+];
+
 #[derive(PartialEq, Clone)]
 struct Grant {
     room: String,
@@ -477,20 +491,7 @@ impl Gate {
                 }
             }
         }
-        [
-            "cwd",
-            "Cwd",
-            "CWD",
-            "workdir",
-            "workingDir",
-            "WorkingDir",
-            "workingDirectory",
-            "WorkingDirectory",
-            "working_directory",
-            "working_dir",
-        ]
-        .iter()
-        .all(|k| match raw.get(*k) {
+        CWD_KEYS.iter().all(|k| match raw.get(*k) {
             None | Some(Value::Null) => true,
             Some(Value::String(v)) if v == "." || v.is_empty() => true,
             Some(Value::String(v)) => {
@@ -580,15 +581,45 @@ impl Gate {
                 _ => return Err("PERMISSION_REQUIRED"),
             }
         }
-        self.request("Quorum", key, true, Some(why), false).await
+        self.request("Quorum", key, true, Some(why), false, true)
+            .await
     }
     pub(crate) async fn ask(&self, server: &str, tool: &str, command: bool) -> Result<bool> {
-        self.request(server, tool, command, None, false).await
+        let always =
+            command && crate::terminal::asks_every_time_in(tool, Some(&self.cwd), &self.cwd);
+        self.request(server, tool, command, None, false, always)
+            .await
+    }
+
+    /// A command that the provider starts itself, after `permits_command` has
+    /// checked its request. What it deletes lies in the folder that it names.
+    pub(crate) async fn ask_command(&self, raw: &Value, command: &str) -> Result<bool> {
+        let folder = self.folder(raw);
+        let related = self.extra_cwds.iter();
+        let mut related =
+            related.filter(|root| folder.as_ref().is_some_and(|f| f.starts_with(root)));
+        let root = related.next().unwrap_or(&self.cwd);
+        let always = crate::terminal::asks_every_time_in(command, folder.as_deref(), root);
+        self.request("명령 실행", command, true, None, false, always)
+            .await
+    }
+
+    /// The one folder that a request names.
+    fn folder(&self, raw: &Value) -> Option<PathBuf> {
+        let named = CWD_KEYS.iter().filter_map(|key| raw.get(*key));
+        let folders = named.filter(|value| !value.is_null()).map(|value| {
+            let folder = self.cwd.join(value.as_str()?);
+            folder.canonicalize().ok()
+        });
+        let mut folders = folders.collect::<Option<Vec<_>>>()?;
+        folders.dedup();
+        folders.pop().filter(|_| folders.is_empty())
     }
     // This is host-formatted review text, never an executable command.
     // It always needs a new one-time decision and cannot share shell grants.
     pub(crate) async fn github_approval(&self, summary: &str) -> Result<bool> {
-        self.request("GitHub", summary, true, None, true).await
+        self.request("GitHub", summary, true, None, true, true)
+            .await
     }
     async fn request(
         &self,
@@ -597,6 +628,7 @@ impl Gate {
         command: bool,
         why: Option<&str>,
         github: bool,
+        always: bool,
     ) -> Result<bool> {
         if command
             && !github
@@ -640,7 +672,7 @@ impl Gate {
             }
             if shell
                 && !opens_browser(tool)
-                && !crate::terminal::asks_every_time_in(tool, &self.cwd, &self.cwd)
+                && !always
                 && (access.0
                     || (sandboxed_full && !is_external_workspace_command(tool))
                     || ((review_shell || (access.1 && workflow::workspace_only(n, step)))
@@ -819,6 +851,59 @@ mod tests {
         assert!(!gate.permits_command(&json!({"cwd": outside})));
         assert!(!gate.permits_related_read(&extra));
         assert!(!gate.permits_related_read(&outside));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_deletion_is_judged_in_the_folder_that_the_request_names() {
+        let tmp = tempfile::tempdir_in(crate::tools::home().unwrap()).unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (primary, extra) = (root.join("primary"), root.join("extra"));
+        for folder in [
+            primary.join("src/inner"),
+            extra.join("dist"),
+            root.join("other"),
+        ] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let link = |at: PathBuf| std::os::unix::fs::symlink(root.join("other"), at).unwrap();
+        link(primary.join("src/away"));
+        link(extra.join("away"));
+        let gate = Gate::test_related_workspace(&root, &extra, true);
+        let waits = async |raw: Value, command: &str| {
+            assert!(gate.permits_command(&raw), "{raw}");
+            let answer = gate.ask_command(&raw, command);
+            match timeout(Duration::from_millis(200), answer).await {
+                Ok(answer) => {
+                    assert_eq!(answer, Ok(true), "{command}");
+                    false
+                }
+                Err(_) => true,
+            }
+        };
+        let src = primary.join("src");
+        for (raw, command) in [
+            (json!({"cwd":src}), "rm -rf away/"),
+            (json!({"cwd":"src"}), "rm -rf away/"),
+            (json!({"cwd":extra}), "rm -rf away/"),
+            (json!({"cwd":src}), "mv away/a.txt b.txt"),
+            // Nobody knows in which folder this runs.
+            (json!({}), "rm -rf dist"),
+            (json!({"cwd":null}), "mv a.txt b.txt"),
+            (json!({"cwd":primary,"workdir":src}), "rm -rf dist"),
+        ] {
+            assert!(waits(raw.clone(), command).await, "{raw}: {command}");
+        }
+        for (raw, command) in [
+            (json!({"cwd":primary}), "rm -rf dist"),
+            (json!({"cwd":""}), "rm -rf dist"),
+            (json!({"cwd":src}), "rm -rf inner/"),
+            (json!({"cwd":src,"workdir":"src"}), "rm -rf inner/"),
+            (json!({"cwd":extra}), "rm -rf dist/"),
+            (json!({}), "ls src"),
+        ] {
+            assert!(!waits(raw.clone(), command).await, "{raw}: {command}");
+        }
     }
 
     #[tokio::test]

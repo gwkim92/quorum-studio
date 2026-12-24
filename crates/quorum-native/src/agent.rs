@@ -328,7 +328,7 @@ impl Link {
         if crate::terminal::denied_agent_command(cmd) {
             return CommandReply::Denied("denied-command");
         }
-        let allowed = match gate.ask("명령 실행", cmd, true).await {
+        let allowed = match gate.ask_command(raw, cmd).await {
             Ok(allowed) => allowed,
             Err("WORKSPACE_COMMAND_BLOCKED") => {
                 return CommandReply::Denied("workspace-command-blocked");

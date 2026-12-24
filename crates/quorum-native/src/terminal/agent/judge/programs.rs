@@ -5,7 +5,7 @@ use super::links::Target;
 use super::output::{self, Output};
 use super::places::{self, Use};
 use super::roles::{self, Later, Role, Taken};
-use super::shell::{Command, Kind, UNKNOWN, Word, is_variable};
+use super::shell::{Command, Joint, Kind, Script, UNKNOWN, Word, is_variable};
 use super::{Care, Checked, MOST, Scene, deletes, effects, environment, find, git, name, script};
 use super::{steps, written};
 use crate::accounts::HOST_LOGINS;
@@ -17,6 +17,8 @@ pub(super) const RUN_A_FILE: &[&str] = &[".", "source"];
 const FILL: &[&str] = &["getopts", "mapfile", "read", "readarray", "unset"];
 /// Variables with which programs for hooks are switched off.
 const HOOKS: &[(&str, &[&str])] = &[("HUSKY", &["0"]), ("LEFTHOOK", &["0", "false"])];
+/// Words of a shell that change its folder.
+const MOVES: &[&str] = &["cd", "chdir", "popd", "pushd"];
 /// Ends of the variables that name a program.
 const NAME_A_PROGRAM: &[&str] = &["ASKPASS", "COMMAND", "DIFF", "EDITOR", "PAGER", "SHELL"];
 /// A command is looked at once for each value of its variables, up to this.
@@ -35,6 +37,10 @@ pub(super) struct Judge {
     chosen: HashMap<String, String>,
     /// `$_` shows the last word of the command before it.
     shows_last_words: bool,
+    /// The present command is a `cd` that tells where the next one runs.
+    leads_on: bool,
+    /// This text has changed the folder.
+    moved: bool,
 }
 
 /// What the rules have found out about a word of the present command.
@@ -80,7 +86,17 @@ impl Judge {
             marks: Vec::new(),
             chosen: HashMap::new(),
             shows_last_words,
+            leads_on: false,
+            moved: false,
         }
+    }
+
+    /// Before each command of a text. Behind a `cd` only an unbroken row of
+    /// `&&` tells where a command runs.
+    pub(super) fn goes_on(&mut self, script: &Script, at: usize) {
+        let command = &script.commands[at];
+        self.scene.lost |= self.moved && !command.piped && command.joint != Joint::And;
+        self.leads_on = script.leads_on(at);
     }
 
     /// Look at a command once for each value that its variables can have.
@@ -235,7 +251,10 @@ impl Judge {
                     Kind::File => Output::Named,
                     Kind::Part | Kind::Reader => output,
                 };
+                // It runs in a shell of its own.
+                let lost = self.scene.lost;
                 self.nested(&inner.text, output)?;
+                self.scene.lost = lost;
                 self.settled.push(inner.place.clone());
             }
             if settled {
@@ -363,8 +382,18 @@ impl Judge {
             let end = at + same.count();
             match role {
                 Role::Command => {
+                    // `env -C x rm y`
+                    let elsewhere = taken[..at].iter().any(|taken| {
+                        let time = taken.text.starts_with(|c: char| c.is_ascii_digit());
+                        taken.role == Role::Other && !time
+                    });
+                    let lost = self.scene.lost;
+                    self.scene.lost |= elsewhere;
                     started =
                         Some(self.started(name, &words[..at], &args[at..end], input, output)?);
+                    if elsewhere {
+                        self.scene.lost = lost;
+                    }
                     at = end;
                     continue;
                 }
@@ -417,7 +446,10 @@ impl Judge {
                 word: self.marks.len() - 1,
             });
         }
+        let from_file = |word: &&str| word.starts_with("-a") || word.starts_with("--arg-file");
+        self.scene.handed = input.piped && input.texts.is_empty() && !own.iter().any(from_file);
         self.run(&args, &Input::default(), output)?;
+        self.scene.handed = false;
         self.names(input)
     }
 
@@ -593,9 +625,12 @@ impl Judge {
         let scene = Scene {
             depth: self.scene.depth + 1,
             output,
+            handed: false,
             ..self.scene.clone()
         };
+        let moves = scene.moves.get();
         self.care = script(text, &scene)?.max(self.care);
+        self.scene.lost |= scene.moves.get() > moves;
         Ok(())
     }
 
@@ -660,46 +695,71 @@ impl Judge {
         }
         self.care = effects::of(name, words, &self.scene.folder)?.max(self.care);
         self.takes(deletes::targets(name, words));
-        if name == "ln" {
-            let names = words.iter().filter(|word| !word.starts_with('-'));
-            self.scene
-                .linked
-                .extend(names.map(|word| super::name(word)));
-        }
+        let (names, place) = written::placed(name, words);
+        // Something else stands there if the text has taken away the first one.
+        let place = place.filter(|place| self.scene.took_away(place));
+        self.scene.linked.extend(names.into_iter().chain(place));
         self.doubt_if(output == Output::Named && output::builds(name, words));
         let mut changed = written::changed(name, words).iter();
         self.ask_if(changed.any(|file| places::starts_later(&self.scene.path(file))));
         self.variables(name, words);
-        if matches!(name, "cd" | "pushd") {
-            let folder = words.iter().find(|word| !word.starts_with('-'));
-            self.scene.folder = self.scene.path(folder.unwrap_or(&"~"));
+        if MOVES.contains(&name) {
+            self.changes_folder(name, words);
         }
         Ok(())
     }
 
+    fn changes_folder(&mut self, name: &str, words: &[&str]) {
+        let folder = words.iter().find(|word| !word.starts_with('-'));
+        let home = (name == "cd" && words.is_empty()).then_some(&"~");
+        // `cd -` and `popd` go back to a place that only the shell knows.
+        if let Some(folder) = folder.or(home) {
+            self.scene.folder = self.scene.path(folder);
+        }
+        self.scene.moves.set(self.scene.moves.get() + 1);
+        // Other folders than this one can hold the place.
+        self.scene.lost |= !self.leads_on || self.scene.values.contains_key("CDPATH");
+        self.moved = true;
+    }
+
     /// Remember what a command deletes or moves. Where it lies is looked at
-    /// before the start, and a link of this text is not there yet.
+    /// before the start. The user decides if the text does not tell where that
+    /// is, or if it can put a link on the way first.
     pub(super) fn takes(&mut self, targets: Vec<Target>) {
         for target in targets {
-            let lower = target.path.to_ascii_lowercase();
-            let mut steps = lower.split('/').filter(|step| !step.is_empty());
-            let through = target.follows || lower.contains('/');
-            let new = |step: &str| {
-                self.scene
-                    .linked
-                    .iter()
-                    .any(|name| places::matches(step, name))
+            let relative = !target.path.starts_with(['/', '~']);
+            let whole = target.path == "{}";
+            let target = Target {
+                path: self.scene.path(&target.path),
+                makes_more: self.scene.makes_more,
+                ..target
             };
-            let behind_new = through && steps.any(new);
-            self.doubt_if(behind_new);
-            let path = self.scene.path(&target.path);
+            let unknown = |step: &str| step.starts_with(UNKNOWN) && !self.scene.handed;
+            // `find` puts the names from its folders there.
+            let found = |step: &str| step.starts_with("{}") && !whole;
+            let (followed, taken) = target.steps();
+            let mut all = followed.iter().chain(taken.as_ref());
+            let doubt = relative && self.scene.lost
+                || all.any(|step| unknown(step) || found(step))
+                || self.scene.links_to(&target);
+            self.doubt_if(doubt);
             let mut all = self.scene.targets.borrow_mut();
             if all.len() < MOST {
-                all.push(Target { path, ..target });
+                all.push(target);
             } else {
                 drop(all);
                 self.doubt_if(true);
             }
+        }
+    }
+
+    /// The commands of a loop run once more behind all others in it. `first` is
+    /// the first of their targets.
+    pub(super) fn runs_again(&mut self, first: usize, moved: bool) {
+        let all = self.scene.targets.clone();
+        for target in all.borrow_mut().iter_mut().skip(first) {
+            target.makes_more |= self.scene.makes_more;
+            self.doubt_if(moved || self.scene.links_to(target));
         }
     }
 

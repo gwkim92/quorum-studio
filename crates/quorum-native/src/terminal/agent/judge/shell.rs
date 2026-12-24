@@ -52,12 +52,52 @@ pub(super) struct Command {
     pub(super) piped: bool,
     /// A group in brackets ends behind it.
     pub(super) closes: bool,
+    pub(super) joint: Joint,
+}
+
+/// What stands between a command and the one before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Joint {
+    /// `&&`: it only runs if the one before it was successful.
+    And,
+    /// `||`
+    Or,
+    /// Anything else, such as `;`, a new line or a bracket.
+    #[default]
+    Other,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Script {
     pub(super) commands: Vec<Command>,
     pub(super) comments: Vec<Range<usize>>,
+    /// Some commands stand in brackets, a condition, a loop or a function.
+    pub(super) blocks: bool,
+    /// Some of them can run again, so their order in the text says nothing.
+    pub(super) repeats: bool,
+}
+
+/// Words that begin a part with commands of its own.
+const BLOCKS: &[&str] = &["{", "case", "if"];
+/// The same for parts that can run several times.
+const REPEATED: &[&str] = &[
+    "for", "foreach", "function", "repeat", "select", "until", "while",
+];
+
+impl Script {
+    /// Whether this is a `cd` to a place that the text tells for sure, and the
+    /// next command only runs there.
+    pub(super) fn leads_on(&self, at: usize) -> bool {
+        let command = &self.commands[at];
+        let words: Vec<_> = command.words.iter().map(Word::plain).collect();
+        let named = matches!(words[..], [Some("cd"), Some(path)] if !path.starts_with('-'));
+        let next = self.commands.get(at + 1);
+        named
+            && !self.blocks
+            && !command.piped
+            && command.joint != Joint::Or
+            && next.is_none_or(|next| next.joint == Joint::And)
+    }
 }
 
 impl Command {
@@ -73,6 +113,12 @@ impl Command {
 }
 
 impl Word {
+    /// Its text, if no shell makes anything else of it.
+    fn plain(&self) -> Option<&str> {
+        let open = |c: char| matches!(c, '*' | '?' | '[' | '{' | QUOTED | BARE | UNKNOWN);
+        (self.inner.is_empty() && !self.text.contains(open)).then_some(&self.text)
+    }
+
     /// The variables in it, each as it stands between the braces.
     pub(super) fn variables(&self) -> impl Iterator<Item = &str> {
         let starts = self.text.split([QUOTED, BARE]).skip(1);
@@ -132,7 +178,14 @@ pub(super) fn is_variable(name: &str) -> bool {
 pub(super) fn read(text: &str) -> Option<Script> {
     let mut reader = Reader::new(text, 0);
     let commands = reader.commands(false)?;
+    let begins = |words: &[&str]| {
+        let mut first = commands.iter().filter_map(|command| command.words.first());
+        first.any(|word| words.contains(&word.text.as_str()))
+    };
+    let repeats = reader.functions || begins(REPEATED);
     Some(Script {
+        blocks: repeats || reader.brackets || begins(BLOCKS),
+        repeats,
         commands,
         comments: reader.comments,
     })
@@ -152,6 +205,9 @@ struct Reader {
     at: usize,
     depth: usize,
     comments: Vec<Range<usize>>,
+    // Round brackets around commands, and those behind the name of a function.
+    brackets: bool,
+    functions: bool,
 }
 
 impl Reader {
@@ -161,6 +217,8 @@ impl Reader {
             at: 0,
             depth,
             comments: Vec::new(),
+            brackets: false,
+            functions: false,
         }
     }
 
@@ -264,7 +322,16 @@ impl Reader {
                 continue;
             }
             self.at += 1;
-            let piped = sign == '|' && !self.eat("|") || command.is_empty() && command.piped;
+            // A line can end behind such a sign.
+            let same = command.is_empty() && matches!(sign, '\n' | '(');
+            let joint = match sign {
+                '&' if self.eat("&") => Joint::And,
+                '|' if self.eat("|") => Joint::Or,
+                _ if same => command.joint,
+                _ => Joint::Other,
+            };
+            let pipe = sign == '|' && joint == Joint::Other;
+            let piped = pipe || command.is_empty() && command.piped;
             if piped {
                 self.eat("&");
             }
@@ -272,6 +339,11 @@ impl Reader {
                 all.push(std::mem::take(&mut command));
             }
             command.piped = piped;
+            command.joint = joint;
+            if !group {
+                self.brackets |= matches!(sign, '(' | ')');
+                self.functions |= sign == '(' && self.peek() == Some(')');
+            }
             match sign {
                 '\n' => self.documents(&mut all, &mut waiting)?,
                 '(' => open += 1,
@@ -418,6 +490,10 @@ impl Reader {
                 // `*(D)` includes hidden files.
                 if inside.contains('D') && !inside.contains('|') {
                     return None;
+                }
+                // `@(a|b)`, `!(a)` and the like: the sign belongs to it.
+                if word.text.ends_with(['!', '*', '+', '?', '@']) {
+                    word.text.pop();
                 }
                 word.text.push(UNKNOWN);
                 continue;
@@ -618,7 +694,7 @@ mod tests {
             ("a <(b) >(c) =(d)", vec!["a·?·?·?"]),
             ("a > >(b) c", vec!["a·?·c"]),
             ("a .{b,c}d '{e,f}'", vec!["a·.bd·.cd·{e,f}"]),
-            ("a .(b|c) @(d)e", vec!["a·.?·@?e"]),
+            ("a .(b|c) @(d)e", vec!["a·.?·?e"]),
             ("a() { b; }", vec!["a", "{·b", "}"]),
             ("a=(b c)", vec!["a=", "b·c"]),
             ("a $'\\x2eb\\'' $\"c\"", vec!["a·.b'·c"]),

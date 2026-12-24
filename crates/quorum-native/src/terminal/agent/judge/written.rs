@@ -1,6 +1,7 @@
 //! Files that a text loads or writes itself, and whether it can run them
 //! afterwards. A script that a command line writes and starts does the same as
 //! its commands.
+use super::deletes;
 use super::name;
 use super::output::ends_a_group;
 use super::places;
@@ -55,6 +56,47 @@ pub(super) fn starts_a_file(command: &Command) -> bool {
         !alone && !roles::is_text_tool(name) && !START_NOTHING.contains(&name)
     }) || files(command).iter().any(|file| file.contains(".husky/"))
         || inner_commands(command).any(|inner| inner.iter().any(starts_a_file))
+}
+
+/// The names that something gets which a program copies, moves or links, and
+/// the name of the place to which it goes. Only a plain copy makes no link.
+pub(super) fn placed(program: &str, args: &[&str]) -> (Vec<String>, Option<String>) {
+    let puts = PUT_FILES.contains(&program) || program == "rsync";
+    if !puts || copies_files(program, args) {
+        return (Vec::new(), None);
+    }
+    let words = args.iter().filter(|arg| !arg.starts_with('-'));
+    let names = words.map(|word| name(word.trim_end_matches('/')));
+    let named = |name: &String| !matches!(name.as_str(), "" | "." | "..");
+    let mut names: Vec<_> = names.filter(named).collect();
+    // The last word of `ln` is the link itself.
+    let place = if program == "ln" { None } else { names.pop() };
+    (names, place)
+}
+
+fn copies_files(program: &str, args: &[&str]) -> bool {
+    matches!(program, "cp" | "install") && !args.iter().any(|arg| arg.starts_with('-'))
+}
+
+/// Whether a command could make a link of which its words tell nothing, as a
+/// program does that unpacks or builds something.
+pub(super) fn could_link(command: &Command) -> bool {
+    let program = innermost(command).is_some_and(|(program, args)| {
+        let name = program.as_str();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let puts = PUT_FILES.contains(&name) && !copies_files(name, &args);
+        let reads = roles::is_text_tool(name) && name != "git";
+        let nothing = START_NOTHING.contains(&name) && name != "gh";
+        puts || !reads && !nothing && !deletes::DELETE.contains(&name)
+    });
+    program || inner_commands(command).any(|inner| inner.iter().any(could_link))
+}
+
+/// Whether the program is the first word, so that no other one gives it names.
+pub(super) fn is_alone(command: &Command) -> bool {
+    let first = command.words.iter().flat_map(|word| word.filled(unknown));
+    let first = first.map(|word| name(&word)).next();
+    innermost(command).map(|(name, _)| name) == first
 }
 
 fn inner_commands(command: &Command) -> impl Iterator<Item = Vec<Command>> {

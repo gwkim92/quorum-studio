@@ -2,11 +2,12 @@
 //! ordinary work. Outside of it nobody can undo it.
 use super::super::refusal::Rule;
 use super::links::Target;
+use super::output::ends_a_group;
 use super::places::steps;
 use super::shell::{self, Command, UNKNOWN};
 use super::{Care, Judged, written};
 
-const DELETE: &[&str] = &["rm", "rmdir", "shred", "srm", "trash", "unlink"];
+pub(super) const DELETE: &[&str] = &["rm", "rmdir", "shred", "srm", "trash", "unlink"];
 /// Programs that hand over a list of names as they get it.
 const HAND_ON: &[&str] = &["cat", "sort", "tee", "tr", "uniq"];
 /// Options with which a search names some of the files only.
@@ -16,9 +17,23 @@ const CHOOSE: &[&str] = &[
     "-empty", "-iname", "-ipath", "-mmin", "-mtime", "-name", "-path", "-regex", "-size",
 ];
 
+/// Other words with which its tests and actions can begin. In front of the
+/// folders stand options, and some of them take a word of their own.
+const BEGIN: &[&str] = &[
+    "-delete",
+    "-depth",
+    "-follow",
+    "-maxdepth",
+    "-mindepth",
+    "-not",
+    "-type",
+];
 /// With these `find` follows a link that it gets, and with the last two every
 /// link on its way.
 const FOLLOW: &[&str] = &["-H", "-L", "-follow"];
+
+/// Programs that hand on some of the lines, each as it is.
+const SELECT: &[&str] = &["egrep", "fgrep", "grep", "head", "tail"];
 
 /// Where a path lies, as far as its text tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,20 +65,18 @@ pub(super) fn of(name: &str, args: &[&str], folder: &str) -> Option<Judged> {
 
 /// The paths that the program takes away or fills.
 pub(super) fn targets(name: &str, args: &[&str]) -> Vec<Target> {
-    let target = |follows: bool| {
-        move |path: &str| Target {
-            path: path.to_owned(),
-            follows,
-        }
-    };
+    let target = |follows: bool| move |path: &str| Target::new(path, follows);
     let has = |start: &str| args.iter().any(|arg| arg.starts_with(start));
     // `--target-directory=x`
     let named = args.iter().filter_map(|arg| arg.strip_prefix("--"));
     let named = named.filter_map(|arg| Some(arg.split_once('=')?.1));
     match name {
-        "find" if deletes_in(args).is_some() => {
+        "find" if takes_in(args) => {
             let follows = args.iter().any(|arg| FOLLOW.contains(arg));
-            starts(args).into_iter().map(target(follows)).collect()
+            match starts(args) {
+                (folders, true) => folders.into_iter().map(target(follows)).collect(),
+                _ => vec![Target::unknown()],
+            }
         }
         // The last word is the place to which they go, and a link there leads
         // on.
@@ -85,22 +98,51 @@ pub(super) fn targets(name: &str, args: &[&str]) -> Vec<Target> {
     }
 }
 
-/// The paths of the commands that hand a list of names over to one that
-/// deletes, as in `find x | xargs rm`.
-pub(super) fn handed_over(commands: &[Command]) -> Vec<Target> {
-    let mut all = Vec::new();
-    for list in lists(commands) {
-        for (name, args) in list.iter().filter_map(written::innermost) {
-            let args: Vec<_> = args.iter().map(String::as_str).collect();
-            let args = match name.as_str() {
-                "find" => [&args[..], &["-delete"]].concat(),
-                _ => args,
-            };
-            let name = if name == "find" { "find" } else { "rm" };
-            all.extend(targets(name, &args));
-        }
+/// What a command deletes or moves that gets the names from others, as in
+/// `find x | xargs rm`.
+pub(super) fn handed_over(commands: &[Command], at: usize) -> Vec<Target> {
+    let command = &commands[at];
+    let program = written::innermost(command).map(|(name, _)| name);
+    let takes = program.is_some_and(|name| name == "mv" || DELETE.contains(&name.as_str()));
+    if !command.piped || !takes || written::is_alone(command) {
+        return Vec::new();
     }
-    all
+    let start = commands[..at].iter().rposition(|command| !command.piped);
+    let start = start.unwrap_or(0);
+    let mut programs = commands[start..at].iter().map(written::innermost);
+    let first = programs.next().flatten();
+    let first = first.filter(|_| !ends_a_group(&commands[start]));
+    let hands_on = |name: &str| HAND_ON.contains(&name) || SELECT.contains(&name);
+    let whole = programs.all(|program| program.is_some_and(|(name, _)| hands_on(&name)));
+    match first {
+        Some((name, args)) if whole => {
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            listed(&name, &args)
+        }
+        _ => vec![Target::unknown()],
+    }
+}
+
+/// The places of the names that a program writes. Only for a few of them the
+/// words tell this.
+fn listed(name: &str, args: &[&str]) -> Vec<Target> {
+    let names = |letters: [char; 2]| {
+        let mut short = args.iter().filter(|arg| !arg.starts_with("--"));
+        short.any(|arg| arg.starts_with('-') && arg.contains(letters))
+    };
+    let known = match name {
+        "find" => return targets("find", &[args, &["-delete"]].concat()),
+        "echo" | "printf" => !args.iter().any(|arg| arg.contains(char::is_whitespace)),
+        "fd" | "ls" => true,
+        "git" => args.contains(&"ls-files") || args.contains(&"--name-only"),
+        "ag" | "rg" => names(['l', 'L']) || args.contains(&"--files"),
+        "egrep" | "fgrep" | "grep" => names(['l', 'L']),
+        _ => false,
+    };
+    match known {
+        true => targets("rm", args),
+        false => vec![Target::unknown()],
+    }
 }
 
 fn deleted(name: &str, args: &[&str], folder: &str) -> Judged {
@@ -135,15 +177,31 @@ fn deletes_in(args: &[&str]) -> Option<String> {
     }
 }
 
-/// The folders in which `find` begins
-fn starts<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    let args = args.iter().skip_while(|arg| FOLLOW.contains(arg));
-    let folders = args.take_while(|arg| !arg.starts_with(['-', '(', '!']));
+/// Whether `find` deletes or moves something
+fn takes_in(args: &[&str]) -> bool {
+    let moves = |pair: &[&str]| {
+        let starts = pair[0].starts_with("-exec") || pair[0].starts_with("-ok");
+        starts && matches!(super::name(pair[1]).as_str(), "mv" | "rsync")
+    };
+    deletes_in(args).is_some() || args.windows(2).any(moves)
+}
+
+/// The folders in which `find` begins, and whether this is certain.
+fn starts<'a>(args: &[&'a str]) -> (Vec<&'a str>, bool) {
+    let option = |arg: &&&str| arg.starts_with(['-', '(', '!']);
+    let known = |arg: &&str| matches!(*arg, "-H" | "-L" | "-P");
+    let before = args.iter().take_while(option).count();
+    let (options, rest) = args.split_at(before);
+    let folders = rest.iter().take_while(|arg| !option(arg));
     let folders: Vec<_> = folders.copied().collect();
-    if folders.is_empty() {
-        return vec!["."];
+    let first = options.iter().find(|arg| !known(arg));
+    let begins = first.is_some_and(|arg| {
+        arg.starts_with(['(', '!']) || CHOOSE.contains(arg) || BEGIN.contains(arg)
+    });
+    if begins || folders.is_empty() {
+        return (vec!["."], begins || first.is_none());
     }
-    folders
+    (folders, first.is_none())
 }
 
 fn found(args: &[&str], folder: &str) -> Judged {
@@ -151,11 +209,12 @@ fn found(args: &[&str], folder: &str) -> Judged {
         return Ok(Care::Usual);
     };
     let chooses = args.iter().any(|arg| CHOOSE.contains(arg));
-    let mut care = match args.iter().any(|arg| FOLLOW[1..].contains(arg)) {
+    let (starts, certain) = starts(args);
+    let mut care = match !certain || args.iter().any(|arg| FOLLOW[1..].contains(arg)) {
         true => Care::Ask,
         false => Care::Usual,
     };
-    for start in starts(args) {
+    for start in starts {
         match place(start, folder) {
             Place::Inside | Place::Temporary => {}
             Place::Absolute | Place::Whole if chooses => {}

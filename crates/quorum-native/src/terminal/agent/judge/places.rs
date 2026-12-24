@@ -351,9 +351,7 @@ pub(super) fn matches(pattern: &str, name: &str) -> bool {
             }
             continue;
         }
-        let set = (sign == '[')
-            .then(|| rest.as_str().split_once(']'))
-            .flatten();
+        let set = (sign == '[').then(|| set_of(rest.as_str())).flatten();
         if let Some((_, after)) = set {
             rest = after.chars();
         }
@@ -370,8 +368,33 @@ pub(super) fn matches(pattern: &str, name: &str) -> bool {
     covered[name.len()]
 }
 
-/// `abc`, `a-z` and `!a` between square brackets
+/// The signs up to the closing bracket, and what stands behind it. A bracket at
+/// the very beginning is one of the signs, and `[:alpha:]` has its own ones.
+fn set_of(rest: &str) -> Option<(&str, &str)> {
+    let mut at = usize::from(rest.starts_with(['!', '^']));
+    at += usize::from(rest[at..].starts_with(']'));
+    loop {
+        at += rest[at..].find(['[', ']'])?;
+        if rest[at..].starts_with(']') {
+            return Some((&rest[..at], &rest[at + 1..]));
+        }
+        let class = CLASSES.iter().find_map(|(start, end)| {
+            let inside = rest[at..].strip_prefix(start)?;
+            Some(start.len() + inside.find(end)? + end.len())
+        });
+        at += class.unwrap_or(1);
+    }
+}
+
+/// Names for many signs between the brackets of a pattern
+const CLASSES: &[(&str, &str)] = &[("[:", ":]"), ("[.", ".]"), ("[=", "=]")];
+
+/// `abc`, `a-z` and `!a` between square brackets. A name for many signs can
+/// stand for each of them.
 fn in_set(set: &str, sign: char) -> bool {
+    if CLASSES.iter().any(|(start, _)| set.contains(start)) {
+        return true;
+    }
     let without = set.strip_prefix(['!', '^']);
     let signs: Vec<char> = without.unwrap_or(set).chars().collect();
     let mut ranges = signs.windows(3);
@@ -532,6 +555,38 @@ mod tests {
 
     fn rule(text: &str) -> Option<Rule> {
         named_in(text).map(|refused| refused.rule)
+    }
+
+    #[test]
+    fn a_pattern_matches_what_any_shell_reads_in_it() {
+        for (pattern, name) in [
+            ("a*c", "abbc"),
+            ("a?c", "abc"),
+            ("a[bx]c", "abc"),
+            ("a[a-c]c", "abc"),
+            ("a[!x]c", "abc"),
+            ("a[]b]c", "abc"),
+            ("a[!]x]c", "abc"),
+            ("a[[:alpha:]]c", "abc"),
+            ("a[[:alpha:][:digit:]_]c", "abc"),
+            ("a[[.b.]x]c", "abc"),
+            ("a[b", "a[b"),
+            ("a[]", "a[]"),
+        ] {
+            assert!(matches(pattern, name), "{pattern}");
+        }
+        for (pattern, name) in [
+            ("a?c", "ac"),
+            ("a[bx]c", "acc"),
+            ("a[!b]c", "abc"),
+            ("a[]b]c", "abd"),
+            ("a[]b]c", "abbc"),
+            ("a[[:alpha:]]c", "bbc"),
+            ("a[[:alpha:]]c", "abbc"),
+            ("a*c", "abcd"),
+        ] {
+            assert!(!matches(pattern, name), "{pattern}");
+        }
     }
 
     #[test]

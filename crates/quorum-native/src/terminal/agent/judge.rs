@@ -86,13 +86,15 @@ pub(crate) fn asks_every_time(command: &str) -> bool {
 
 /// The same where the folder is known in which the command starts. What it
 /// deletes or moves can lie behind a link that leads out of the project.
-pub(crate) fn asks_every_time_in(command: &str, folder: &Path, project: &Path) -> bool {
+///
+/// Without a folder nobody knows where that is.
+pub(crate) fn asks_every_time_in(command: &str, folder: Option<&Path>, project: &Path) -> bool {
     leads_out(command, folder, project, links::is_kept_by_nobody)
 }
 
 fn leads_out(
     command: &str,
-    folder: &Path,
+    folder: Option<&Path>,
     project: &Path,
     temporary: impl Fn(&Path) -> bool,
 ) -> bool {
@@ -101,6 +103,9 @@ fn leads_out(
         return true;
     }
     let targets = scene.targets.take();
+    let Some(folder) = folder else {
+        return !targets.is_empty();
+    };
     targets
         .iter()
         .any(|target| links::lead_out(target, folder, project, &temporary))
@@ -130,6 +135,10 @@ struct Scene {
     output: Output,
     /// The folder to which the text has changed.
     folder: String,
+    /// Nobody can tell from the text whether it is this one.
+    lost: bool,
+    /// How often the text has changed it, over all depths.
+    moves: Rc<Cell<usize>>,
     /// Every value that the text gives to a variable. Nobody knows which of its
     /// parts run, and in which order.
     values: HashMap<String, Vec<String>>,
@@ -145,8 +154,13 @@ struct Scene {
     about_logins: bool,
     /// What the text deletes or moves, over all depths.
     targets: Rc<RefCell<Vec<Target>>>,
-    /// The names of links that it makes itself.
+    /// The names under which it puts something that can be a link.
     linked: Vec<String>,
+    /// A command before this one could have made more in the project than the
+    /// text tells.
+    makes_more: bool,
+    /// `xargs` gets the names from a command that is judged with them.
+    handed: bool,
 }
 
 impl Scene {
@@ -212,6 +226,23 @@ impl Scene {
             .any(|sign| !sign.is_whitespace())
     }
 
+    /// Whether the text has deleted or moved something with this name.
+    fn took_away(&self, name: &str) -> bool {
+        let all = self.targets.borrow();
+        let mut last = all.iter().filter_map(|target| target.steps().1);
+        last.any(|step| places::matches(&step.to_ascii_lowercase(), name))
+    }
+
+    /// Whether the way to this place can go over a link that the text makes.
+    fn links_to(&self, target: &Target) -> bool {
+        let fits = |step: &&str| {
+            let step = step.to_ascii_lowercase();
+            let mut names = self.linked.iter();
+            names.any(|name| name.contains(UNKNOWN) || places::matches(&step, name))
+        };
+        target.steps().0.iter().any(fits)
+    }
+
     /// The path from the folder in which the text started.
     fn path(&self, text: &str) -> String {
         match self.folder.is_empty() || text.starts_with(['/', '~']) {
@@ -235,9 +266,18 @@ fn script(text: &str, scene: &Scene) -> Judged {
     }
     let mut judge = Judge::new(scene, &read.commands);
     judge.ask_if(deletes::takes_a_whole_list(&read.commands));
+    let known = (scene.moves.get(), scene.targets.borrow().len());
     let outputs = output::of_all(&read.commands, scene.output);
-    for (command, output) in read.commands.iter().zip(outputs) {
+    for (at, (command, output)) in read.commands.iter().zip(outputs).enumerate() {
+        judge.goes_on(&read, at);
         judge.command(command, output)?;
+        judge.takes(deletes::handed_over(&read.commands, at));
+        judge.scene.makes_more |= written::could_link(command);
+    }
+    if read.repeats {
+        // The next round begins where this one has ended.
+        let (moves, targets) = known;
+        judge.runs_again(targets, scene.moves.get() > moves);
     }
     let mut left: Vec<char> = text.chars().collect();
     for place in judge.settled.iter().chain(&read.comments) {
@@ -247,7 +287,6 @@ fn script(text: &str, scene: &Scene) -> Judged {
         return Err(refused);
     }
     judge.written(&read.commands);
-    judge.takes(deletes::handed_over(&read.commands));
     Ok(judge.care)
 }
 

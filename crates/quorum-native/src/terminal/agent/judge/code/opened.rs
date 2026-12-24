@@ -148,11 +148,13 @@ const NO_PATH: &[&str] = &[
 ];
 /// Libraries whose `load` takes what is open already
 const DATA: &[&str] = &["json", "marshal", "pickle", "tomllib", "yaml"];
-/// Methods of a path in Python that open it
+/// Methods of a path in Python that open it or delete it
 const OF_A_PATH: &[&str] = &[
     "open",
     "read_bytes",
     "read_text",
+    "rmdir",
+    "unlink",
     "write_bytes",
     "write_text",
 ];

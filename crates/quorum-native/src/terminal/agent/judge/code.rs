@@ -9,6 +9,7 @@ mod tokens;
 
 use super::super::refusal::Rule;
 use super::environment;
+use super::links::Target;
 use super::places::{self, Use};
 use super::programs::Judge;
 use super::roles::Language;
@@ -160,6 +161,18 @@ const DELETES: &[&str] = &[
     "rmtree(",
 ];
 
+/// Calls that delete or move the files that they get.
+const TAKES: &[&str] = &[
+    ".delete(",
+    ".unlink",
+    "move(",
+    "os.remove",
+    "os.replace(",
+    "rename",
+    "rmdir",
+    "unlink(",
+];
+
 impl Judge {
     pub(super) fn code(&mut self, language: Language, text: &str) -> Checked {
         match language {
@@ -200,6 +213,10 @@ impl Judge {
         let opened = opened::by(&program);
         for path in &opened.paths {
             self.file(path, Use::Content)?;
+        }
+        if has(&parts.code, &[], TAKES) {
+            let paths = opened.paths.iter();
+            self.takes(paths.map(|path| Target::new(path, false)).collect());
         }
         let opens = has(text, &[], OPENS);
         self.doubt_if(opened.hidden || opens && opened.unnamed);

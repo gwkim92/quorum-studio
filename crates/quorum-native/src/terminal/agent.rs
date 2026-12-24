@@ -1273,7 +1273,7 @@ impl Terminal {
         let allowed = matches!(scope, CommandScope::Full | CommandScope::HostRetry)
             || daemon && known_server(command)
             || !daemon && is_automatic_check(command, project);
-        let asks = !allowed || asks_every_time_in(command, project, project);
+        let asks = !allowed || asks_every_time_in(command, Some(project), project);
         if asks && !gate.ask(title, command, true).await? {
             return Err("PERMISSION_REQUIRED");
         }
