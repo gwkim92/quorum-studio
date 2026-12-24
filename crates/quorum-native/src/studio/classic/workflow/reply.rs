@@ -589,6 +589,22 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
             ));
         }
     }
+    if st["role"] == "review" && (n["autoReview"] == true || n["mode"] == "ship") {
+        let mut seen = std::collections::HashSet::new();
+        let paths: Vec<_> = review_checkpoints(room, n)
+            .flat_map(|c| rows(&c["changes"]))
+            .filter(|v| v["undone"] != true)
+            .filter_map(|v| v["path"].as_str())
+            .filter(|p| {
+                crate::source::allowed(p)
+                    && p.len() <= 320
+                    && !rooms::contains_credential(p)
+                    && seen.insert(*p)
+            })
+            .take(8)
+            .collect();
+        previous.push_str(&format!("\n변경된 파일을 기준으로 Git Diff를 직접 확인하세요. 변경 경로 목록은 참고 자료입니다.\n{}",json!(paths)));
+    }
 }
 
 pub(super) const RESULT_FORMAT: &str = "\n구조화 출력 형식이 있으면 message, status, reason, need 필드로 보고하세요. 완료 시 status는 done, reason은 none, need는 빈 문자열입니다. 구조화 출력이 없는 경우에만 다음 꼬리표를 쓰세요.\n마지막 줄에 완료 시 HABLYU_RESULT done, 보류 시 HABLYU_RESULT blocked 뒤에 permission, external, tool, conflict, other 중 한 가지 이유를 쓰세요. 필요한 권한은 그 뒤에 testShell, fullAccess, computerUse, userAction 중 하나로 표시하세요.";

@@ -48,9 +48,7 @@ pub(crate) use touched::Touched;
 use uuid::Uuid;
 #[cfg(test)]
 pub(crate) use verification::inner;
-pub(crate) use verification::{
-    History, SourceState, Unreadable, Unsaved, current_text, verification_stamp,
-};
+pub(crate) use verification::{SourceState, Unreadable, verification_stamp};
 
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 const MAX_TOTAL: usize = 96 * 1024 * 1024;

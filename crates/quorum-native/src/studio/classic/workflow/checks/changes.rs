@@ -2,14 +2,14 @@
 //! the files it was measured on. When somebody else saves a file, the host
 //! measures again. It never trusts the old result.
 use super::*;
-use crate::undo::{History, SourceState, Unreadable, Unsaved};
+use crate::undo::{SourceState, Unreadable};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 mod edits;
 mod kinds;
-pub(super) use edits::{Edit, Edits};
+pub(super) use edits::Edits;
 pub(super) use kinds::holds_tests;
 pub(crate) use kinds::{data, governs_checks, output};
 
@@ -18,8 +18,6 @@ const RECORDED: usize = 1000;
 // Stored in place of the list when an attempt left no complete record. No
 // later attempt turns it back into a list.
 const UNKNOWN: &str = "unknown";
-// How many of the files that were changed before a run are kept by name.
-const NAMED: usize = 50;
 // Somebody who saves a file does so during one run of a check, or during two. A
 // file that moves in every run is written by the check.
 const WRITTEN: u64 = 2;
@@ -219,8 +217,6 @@ impl Moved {
 /// project itself need one.
 pub(crate) struct SourceWatch {
     before: Option<std::result::Result<Arc<SourceState>, Unreadable>>,
-    // Nothing for a review, and where Git cannot tell.
-    unsaved: Option<Unsaved>,
 }
 
 impl SourceWatch {
@@ -234,26 +230,14 @@ impl SourceWatch {
         let edits = writes(run, step) && run["isolated"] != true;
         let reviews = step["role"] == "review" && run["requiresEdit"] == true;
         if run["demo"] == true || run["remote"] == true || !(edits || reviews) {
-            return Self {
-                before: None,
-                unsaved: None,
-            };
+            return Self { before: None };
         }
-        let history = match edits {
-            true => History::open(project).await.ok(),
-            false => None,
-        };
-        let unsaved = match history {
-            Some(history) => history.unsaved().await.ok(),
-            None => None,
-        };
         let before = match earlier {
             Some(state) => Ok(state),
             None => SourceState::read(project).await.map(Arc::new),
         };
         Self {
             before: Some(before),
-            unsaved,
         }
     }
 
@@ -261,20 +245,12 @@ impl SourceWatch {
         self.before.as_ref()?.as_ref().ok()
     }
 
-    /// Nobody knows what an attempt changed until it has ended. What had
-    /// changed before the run is only known now.
+    /// Nobody knows what an attempt changed until it has ended.
     pub(crate) fn begin(&self, run: &mut Value, index: usize) {
         if self.before.is_none() || run["steps"][index]["role"] != "work" {
             return;
         }
         run["steps"][index]["editedFiles"] = json!(UNKNOWN);
-        if run["priorChanges"].is_null() && run["recordsEdits"] == true {
-            run["priorChanges"] = match &self.unsaved {
-                Some(Unsaved { head, files }) => json!({"head":head,"count":files.len(),
-                    "files":files.iter().take(NAMED).collect::<Vec<_>>()}),
-                None => json!(UNKNOWN),
-            };
-        }
     }
 
     /// The files that a step changed in all of its attempts so far, as it was
@@ -289,7 +265,6 @@ impl SourceWatch {
         let Ok(after) = SourceState::read(project).await else {
             return json!(UNKNOWN);
         };
-        let known = Edits::of(run).files;
         let mut files = Edits::default();
         files.read(rows(&step["editedFiles"]));
         for path in after.changed_since(before) {
@@ -298,13 +273,7 @@ impl SourceWatch {
                 (_, false) => "D",
                 _ => "M",
             };
-            // What another step of this run left unsaved is no earlier change.
-            let unsaved = self.unsaved.as_ref();
-            let earlier = known.get(&path).map_or_else(
-                || unsaved.is_some_and(|start| start.files.contains(&path)),
-                |edit| edit.earlier,
-            );
-            files.add(path, Edit { status, earlier });
+            files.add(path, status);
         }
         match files.rows() {
             files if files.len() <= RECORDED => Value::Array(files),
@@ -459,61 +428,6 @@ mod tests {
             second.edits(&run, &run["steps"][0], &root).await,
             json!([{"path":"README.md","status":"M"},{"path":"cart.js","status":"M"},
                 {"path":"new.js","status":"A"},{"path":"old.js","status":"D"}])
-        );
-    }
-
-    #[tokio::test]
-    async fn changes_from_before_the_run_are_told_apart() {
-        let (_tmp, root) = project();
-        for args in [
-            &["init", "-q"][..],
-            &["add", "-A"],
-            &[
-                "-c",
-                "user.name=T",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "one",
-            ],
-        ] {
-            crate::tools::git_bytes(&root, args, 1024).await.unwrap();
-        }
-        fs::write(root.join("cart.js"), "mine").unwrap();
-        fs::write(root.join("notes.txt"), "mine").unwrap();
-        let mut run = run(Value::Null);
-        let first = SourceWatch::start(&run, &run["steps"][0], &root, None).await;
-        first.begin(&mut run, 0);
-        assert_eq!(run["steps"][0]["editedFiles"], UNKNOWN);
-        assert_eq!(run["priorChanges"]["count"], 2);
-        assert_eq!(
-            run["priorChanges"]["files"],
-            json!(["cart.js", "notes.txt"])
-        );
-        assert_eq!(run["priorChanges"]["head"].as_str().unwrap().len(), 40);
-        run["steps"][0]["editedFiles"] = Value::Null;
-        fs::write(root.join("cart.js"), "both").unwrap();
-        fs::write(root.join("old.js"), "two").unwrap();
-        run["steps"][0]["editedFiles"] = first.edits(&run, &run["steps"][0], &root).await;
-        assert_eq!(
-            run["steps"][0]["editedFiles"],
-            json!([{"path":"cart.js","status":"M","earlier":true},{"path":"old.js","status":"M"}])
-        );
-
-        // The next step finds the same files unsaved. They belong to the run.
-        let start = run["priorChanges"].clone();
-        let next = SourceWatch::start(&run, &run["steps"][2], &root, None).await;
-        next.begin(&mut run, 2);
-        assert_eq!(run["priorChanges"], start);
-        run["steps"][2]["editedFiles"] = Value::Null;
-        for name in ["cart.js", "notes.txt", "old.js"] {
-            fs::write(root.join(name), "three").unwrap();
-        }
-        assert_eq!(
-            next.edits(&run, &run["steps"][2], &root).await,
-            json!([{"path":"cart.js","status":"M","earlier":true},
-                {"path":"notes.txt","status":"M","earlier":true},{"path":"old.js","status":"M"}])
         );
     }
 

@@ -5,10 +5,8 @@ use super::*;
 use crate::studio::classic::{devtools, project_read};
 use std::path::{Component, PathBuf};
 mod apart;
-mod history;
 #[cfg(test)]
 pub(crate) mod inner;
-pub(crate) use history::{History, Unsaved, current_text};
 
 // Changed files of a repository, or all entries of a folder without Git.
 const LIMIT: usize = 20_000;
@@ -407,8 +405,6 @@ struct Checkout {
     repository: PathBuf,
     // Keep Git from following a setting of it.
     options: Vec<String>,
-    // Its commits are the ones of this folder.
-    own: bool,
     // Stands in for the directory of the repository.
     _apart: Option<tempfile::TempDir>,
 }
@@ -461,7 +457,6 @@ async fn with_settings(dir: &Path) -> Read<Checkout> {
     Ok(Checkout {
         repository: repository.into(),
         options: without_filters(&keys).ok_or(fail(UNSAFE))?,
-        own: true,
         _apart: None,
     })
 }
@@ -1273,18 +1268,6 @@ mod tests {
             assert_eq!(after.changed_since(&before), ["logs", "src/new.js"]);
             notices_edits(&root, key).await;
             assert!(!root.join("ran-remote").exists(), "{key}");
-
-            let history = History::open(&root).await.unwrap();
-            let start = history.unsaved().await.unwrap();
-            assert_eq!(
-                start.files.iter().collect::<Vec<_>>(),
-                ["logs", "src/cart.js", "src/new.js"],
-                "{key}"
-            );
-            let head = start.head.unwrap();
-            let hunks = history.hunks(&head, None, "src/cart.js").await.unwrap();
-            assert!(hunks.unwrap().starts_with("@@ -1 +1 @@\n-shop\n"));
-            assert!(!root.join("ran-remote").exists(), "{key}");
         }
     }
 
@@ -1367,11 +1350,6 @@ mod tests {
         run(&root, SSH);
         let copy = root.join("../copy").canonicalize().unwrap();
         notices_edits(&copy, "worktree").await;
-        let start = History::open(&copy).await.unwrap().unsaved().await;
-        assert_eq!(
-            start.unwrap().files,
-            BTreeSet::from(["src/cart.js".to_owned()])
-        );
         run(&root, &["worktree", "add", "-q", "inner", "-b", "inner"]);
         let before = state(&root).await;
         fs::write(root.join("inner/src/cart.js"), "someone else").unwrap();
@@ -1534,8 +1512,6 @@ mod tests {
         let before = state(&other).await;
         fs::write(other.join("new.js"), "new").unwrap();
         assert_eq!(state(&other).await.changed_since(&before), ["new.js"]);
-        // Nobody compares it with the commits of somebody else.
-        assert!(History::open(&other).await.is_err());
     }
 
     #[tokio::test]

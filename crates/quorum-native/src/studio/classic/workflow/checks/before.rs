@@ -234,7 +234,7 @@ impl Before {
         before.expect(&wish);
         before.chosen = run["verifyCommand"].is_string() || wish.names(&before.command);
         let edits = Edits::of(run).files.into_iter();
-        let deleted = edits.filter(|(path, edit)| edit.status == "D" && holds_tests(path));
+        let deleted = edits.filter(|(path, status)| *status == "D" && holds_tests(path));
         let deleted = deleted.filter(|_| !wish.removing);
         before.deleted = deleted.map(|(path, _)| known_as(&path)).collect();
         Some(before)

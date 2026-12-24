@@ -13,10 +13,10 @@ const SHA256: &str =
 
 pub(super) async fn checkout(dir: &Path) -> Result<Checkout> {
     let place = dir.to_owned();
-    let (repository, own, apart) = project_read(move || {
+    let (repository, apart) = project_read(move || {
         let found = Found::at(&place).ok_or(CONFLICT)?;
         let apart = found.stand_in().map_err(|_| IO)?;
-        Ok((found.shared, found.own, apart))
+        Ok((found.shared, apart))
     })
     .await?;
     let settings = format!("--file={}", repository.join("config").display());
@@ -42,7 +42,6 @@ pub(super) async fn checkout(dir: &Path) -> Result<Checkout> {
     Ok(Checkout {
         repository,
         options,
-        own,
         _apart: Some(apart),
     })
 }

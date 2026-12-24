@@ -3257,7 +3257,7 @@ pub(crate) fn prompt_with_access(n: &Value, st: &Value, base: &mut String, full_
         base.push_str("\n서로 다른 모듈·파일을 다루는 독립적인 단계는 불필요하게 직렬 dependsOn으로 연결하지 말고 같은 선행 조건(예: dependsOn: [])으로 묶어 서로 다른 참여자에게 배정하세요. 실제 파일·스키마·결과 의존성이 있는 경우에만 dependsOn을 지정하세요. verify(검토) 단계는 가능한 한 구현자가 아닌 동료에게 배정하세요.");
     }
     if st["role"] == "review" && n["autoReview"] == true {
-        base.push_str("\n작업자가 변경한 내용을 읽기 전용으로 검토하세요. 회귀, 결함, 경계 조건과 검증 누락이 있으면 근거와 경로를 적으세요.");
+        base.push_str("\n작업자가 변경한 Git Diff를 읽기 전용으로 검토하세요. 회귀, 결함, 경계 조건과 검증 누락이 있으면 근거와 경로를 적으세요.");
     }
     if st["role"] == "review" && n["requiresEdit"] == true {
         let reviewer = st["agent"].as_str().unwrap_or_default();
