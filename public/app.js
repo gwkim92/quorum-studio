@@ -4498,11 +4498,12 @@ async function fileDiff(run, { path, from, joined }) {
 
 // 파일 머리의 메뉴에서 할 수 있는 일입니다. 되돌리기는 보이는 내용과 같은 기록이 있을 때만 내고, 바로 되돌리지 않고 창에서 묻습니다.
 function fileActions(run, file, result) {
-  const { path, from, label, paths, same, joined, check } = file;
+  const { path, from, label, paths, same, joined } = file;
   const copy = run?.worktree && run.worktree !== room.workspace;
-  // 내용이 같은 이름 바꾸기는 읽을 것이 없어 기록(result)도 없습니다.
-  const recorded = result ? result.runId && !result.changedSince && !result.asBefore : run?.undo && same && !joined && !check;
-  const restorable = recorded && !running() && !sending;
+  // 내용이 같은 이름 바꾸기는 읽을 것이 없어 기록(result)도 없습니다. 되돌리기 창이 보는 기록으로 가릅니다.
+  const facts = result || byName(run && heldRecord(run)?.files || []).get(path);
+  const recorded = result ? result.runId : run?.undo && same && !joined;
+  const restorable = recorded && !facts?.changedSince && !facts?.asBefore && !running() && !sending;
   const undone = result ? result.undone : file.undone;
   return [
     !copy && label !== '삭제' && result?.kind !== 'denied' && !file.hidden && { label: '코드에서 열기', act: () => openInCode(path) },

@@ -920,6 +920,23 @@ test('이름을 바꾼 파일은 파일의 메뉴에서도 두 이름을 함께 
   assert.deepEqual(plain(calls.findLast(call => call[1]?.files)[1]), { runId: 'a', files: ['docs/new.md', 'docs/old.md'], redo: true });
 });
 
+// 되돌리기 창에는 있는 파일인데 파일의 메뉴에는 '코드에서 열기'뿐이었습니다.
+test('내용이 같은 이름 바꾸기는 기록이 없는 파일이어도 메뉴에서 되돌릴 수 있고, 그 뒤에 바뀌었으면 되돌릴 수 없다', async t => {
+  const files = [{ path: 'src/same.js', kind: 'delete', renamedTo: 'src/core/same.js', maybeMine: true }, { path: 'src/core/same.js', kind: 'add', renamedFrom: 'src/same.js', same: true, maybeMine: true }];
+  const run = work({ changes: { kind: 'git', files: [] }, undo: { files: 2, maybeMine: 2, undone: 0 } });
+  const { context, on, model } = changesApp(t, run, { reply: (path, body) => (body ? {} : { files }) });
+  const open = { isGit: true, changedCount: 2, files: [{ path: 'src/core/same.js', after: '??', renamedFrom: 'src/same.js', same: true }, { path: 'src/same.js', after: ' D', renamedTo: 'src/core/same.js' }] };
+  context.gitInfo = open;
+  model();
+  await settled();
+  const [file] = model().files;
+  assert.deepEqual([file.path, file.same, Boolean(file.check)], ['src/core/same.js', true, true]);
+  const labels = () => plain(on.fileActions(file, undefined).map(({ label }) => label));
+  assert.deepEqual(labels(), ['코드에서 열기', '이름 바꾸기 되돌리기…']);
+  files[1].changedSince = true;
+  assert.deepEqual(labels(), ['코드에서 열기'], '되돌리기 창도 이 파일은 고르지 못한다');
+});
+
 test('이름을 바꾼 파일의 한쪽이 다시 바뀌었으면 되돌리기를 취소할 때 두 이름을 모두 그대로 둔다', async t => {
   const files = [{ path: 'old.md', kind: 'delete', renamedTo: 'new.md', undone: true, changedSince: true }, { path: 'new.md', kind: 'add', renamedFrom: 'old.md', undone: true }, { path: 'a.js', undone: true }];
   const { context, calls } = appWith(t, roomOf({ run: work({ undo: { files: 0, maybeMine: 0, undone: 3 } }) }), { reply: (path, body) => (body ? {} : { files }) });
