@@ -667,19 +667,14 @@ test('초점이 있던 동작이 사라지면 다른 동작이 아니라 카드�
   assert.equal(document.activeElement, document.body, '카드 밖의 초점은 건드리지 않는다');
 });
 
-// 카드를 놓거나 바꾸거나 되물으면 누르던 자리에 다른 버튼이 옵니다. 화면이 바로 이어진 누름을 막도록 알립니다(press-guard.js).
-test('카드가 놓이거나 바뀌거나 되물을 때마다 화면에 알린다', async t => {
+// 되묻는 줄과 다시 그린 카드는 초점을 받습니다. 이어진 Enter가 실행을 시작하거나 버리지 않게 쉴 버튼에 적어 둡니다(press-guard.js).
+test('시작하거나 버리는 버튼과 되묻는 답에는 쉰다고 적고, 보기만 하는 버튼과 취소에는 적지 않는다', async t => {
   installDom(t);
-  let moves = 0;
-  const cards = createRunCards({ node, button, act: async () => {}, moved: () => { moves++; } });
-  const model = extra => runCard(run({ outcome: outcome({ state: 'failed', cause: 'timeout', actions: [{ id: 'resume', primary: true }, { id: 'discard_copy' }] }) }), { current: true, ...extra });
-  const count = async change => { const before = moves; await change(); return moves - before; };
-  const list = node('div');
-  document.body.append(list);
-  assert.equal(await count(() => list.append(cards.render(model({ canSettle: true })))), 1, '처음 놓일 때');
-  assert.equal(await count(() => cards.render(model({ canSettle: true }))), 0, '그대로면 알리지 않는다');
-  assert.equal(await count(() => cards.render(model())), 1);
-  assert.equal(await count(() => press(list.querySelector('.run-card'), 'discard_copy')), 1, '되묻는 줄');
+  const { card } = mount(runCard(run({ outcome: outcome({ state: 'failed', cause: 'timeout', files, actions: [{ id: 'resume', primary: true }, { id: 'view_changes' }, { id: 'discard_copy' }] }) }), { current: true }));
+  const marked = () => card().querySelectorAll('.run-card-actions button').map(item => [item.textContent, item.dataset.press]);
+  assert.deepEqual(marked(), [['이어서 진행', 'rest'], ['변경 보기', undefined], ['작업 결과 버리기', 'rest']]);
+  await press(card(), 'discard_copy');
+  assert.deepEqual(marked().map(([, mark]) => mark), ['rest', undefined]);
 });
 
 test('처리하는 동안에는 되묻는 줄도 열지 않는다', async t => {

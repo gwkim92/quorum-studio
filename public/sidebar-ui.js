@@ -581,6 +581,7 @@ export function createSidebarController({
     entry.empty.append(sidebarSvg(['M8 3.25v9.5M3.25 8h9.5']), node('span', 'room-name', '새 세션'));
     const head = node('div', 'project-header'), actions = node('div', 'project-actions');
     actions.append(entry.rename, entry.add);
+    entry.toggle.dataset.press = 'repeat';
     head.append(entry.toggle, entry.missing, entry.access, actions);
     entry.section.append(head, entry.sessions);
     projectSections.set(key, entry);

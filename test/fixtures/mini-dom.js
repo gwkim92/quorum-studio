@@ -76,7 +76,7 @@ export class MiniElement {
     this.parentElement = null;
   }
   contains(other) { return other === this || this.children.some(child => child.contains(other)); }
-  closest(selector) { return matches(this, selector) ? this : this.parentElement?.closest(selector) || null; }
+  closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) || null; }
   matches(selector) { return selector.split(',').some(part => matches(this, part.trim())); }
   querySelectorAll(selector) {
     const found = [];

@@ -190,6 +190,7 @@ export function renderDiffRail({
 
   // 점이 서른 개가 넘을 수 있어 Tab은 한 번만 멈추고, 점 사이는 화살표로 옮깁니다.
   const list = node('ol', 'diff-rail-list');
+  list.dataset.press = 'repeat';
   list.addEventListener('keydown', event => {
     const dots = [...list.querySelectorAll('.diff-rail-dot')];
     if (dots.includes(event.target)) moveFocus(event, dots);

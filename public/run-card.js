@@ -358,8 +358,7 @@ export function runCard(run, { current = false, actions, committable = true, age
 
 const openLimit = 3;
 
-// moved는 카드를 놓거나 바꾸거나 되묻기 바로 전에 부릅니다. 그 자리에 있던 버튼이 다른 버튼이 되므로 화면이 바로 이어진 누름을 막습니다(press-guard.js).
-export function createRunCards({ node, button, act, moved = () => {} }) {
+export function createRunCards({ node, button, act }) {
   const opened = new Set();
   const cards = new Map();
   const offline = new Set();
@@ -478,7 +477,7 @@ export function createRunCards({ node, button, act, moved = () => {} }) {
     const cancel = button('quiet-button', '취소', () => closeAsk(model, action, row));
     // 묻는 동안 카드가 새로 그려지면 초점은 이 질문을 연 버튼으로 갑니다.
     for (const item of [...choices, cancel]) item.dataset.action = action.id;
-    moved();
+    for (const item of choices) item.dataset.press = 'rest';
     row.replaceChildren(node('span', 'run-card-ask', text), ...choices, cancel);
     // 버릴지 물을 때는 취소에서 시작합니다. Enter를 길게 눌러도 질문을 읽기 전에 버리지 않습니다.
     (action.confirm ? cancel : choices[0]).focus();
@@ -486,7 +485,6 @@ export function createRunCards({ node, button, act, moved = () => {} }) {
 
   function closeAsk(model, action, row) {
     const inside = row.contains(document.activeElement);
-    moved();
     row.replaceChildren(...actionButtons(model));
     if (inside) focusPart(row.closest('.run-card'), action.id);
   }
@@ -534,6 +532,7 @@ export function createRunCards({ node, button, act, moved = () => {} }) {
     const waiting = model.busy && !viewOnly.has(action.id);
     const item = button(action.primary ? 'primary' : 'quiet-button', actionLabel(action, model.agents), () => { if (!waiting) choose(model, action); });
     item.dataset.action = action.id;
+    if (!viewOnly.has(action.id)) item.dataset.press = 'rest';
     if (waiting) {
       item.setAttribute('aria-disabled', 'true');
       item.title = '지금 하는 실행이 끝나면 누를 수 있습니다.';
@@ -568,8 +567,6 @@ export function createRunCards({ node, button, act, moved = () => {} }) {
     const focused = before?.element.contains(document.activeElement) ? document.activeElement : null;
     const element = build(model);
     cards.set(model.runId, { signature, element });
-    // 처음 놓는 카드도 그 자리에 있던 것(열던 목록의 줄, 진행 표시)을 밀어냅니다.
-    moved();
     if (before?.element.parentElement) before.element.replaceWith(element);
     if (focused) focusPart(element, focused.dataset.action);
     return element;

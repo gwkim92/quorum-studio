@@ -61,8 +61,7 @@ import {
 
 const $ = id => document.getElementById(id);
 // 누르는 동안 화면이 바뀌어도 한 손짓은 한 가지 일만 합니다. 다른 처리보다 먼저 보도록 맨 앞에서 겁니다.
-const guard = pressGuard();
-guard.watch();
+pressGuard().watch();
 // 이 Mac의 화면이 아직 연결되지 않았으면 공용 요청 함수가 401을 받는 순간 연결 창을 엽니다.
 if (!studioPage) createLocalAuthGate();
 // ⌘는 Apple 자판에만 있습니다. 다른 컴퓨터에서는 같은 일을 하는 Ctrl로 적습니다.
@@ -1311,8 +1310,7 @@ function runCardModels() {
   return models;
 }
 
-const chatMoved = () => guard.moved($('scroll'), { keep: true });
-const runCards = createRunCards({ node, button, act: runCardAct, moved: chatMoved });
+const runCards = createRunCards({ node, button, act: runCardAct });
 
 // 화면 안에서 여는 동작입니다. 나머지는 서버가 처리합니다.
 const cardViews = {
@@ -2052,9 +2050,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     placeCards(unitIndex);
   });
   for (const card of element.querySelectorAll(':scope > .run-card')) {
-    if (keepCards.has(card)) continue;
-    chatMoved();
-    card.remove();
+    if (!keepCards.has(card)) card.remove();
   }
   for (const [id, item] of cached) if (!keep.has(id)) item.remove();
   for (const [, group] of cachedGroups) if (!keepGroups.has(group)) group.remove();
@@ -3232,6 +3228,7 @@ function renderMcpAllowed() {
       }
     });
     release.dataset.key = key;
+    release.dataset.press = 'rest';
     release.setAttribute('aria-label', `${agent}의 ${allowedToolLabel(item)} 계속 허용 해제`);
     li.append(info, release);
     return li;
@@ -5116,16 +5113,12 @@ let toastAction = null;
 let toastRoom = '';
 // 사용자를 기다리는 다른 세션의 알림이면 그 세션의 id입니다. 열거나 해결될 때까지 닫지 않습니다.
 let toastWaiting = '';
-// 알림은 머리 줄 아래에 떠 있어 대화를 밀지 않습니다. 나타나면 그 자리에 있던 것 대신, 사라지면 그 밑에 있던 것이 눌리므로 그 자리에 바로 이어진 누름은 받지 않습니다.
+// 알림은 머리 줄 아래에 떠 있어 대화를 밀지 않습니다.
 function hideAppToast() {
   clearTimeout(toastTimer);
   toastAction = null;
   toastRoom = toastWaiting = '';
-  const el = $('app-toast');
-  if (el.hidden) return;
-  const under = el.getBoundingClientRect();
-  el.hidden = true;
-  for (const id of ['room-brief', 'scroll']) guard.moved($(id), { under });
+  $('app-toast').hidden = true;
 }
 // state는 세션의 상태(run-state.js)이고, 그 밖의 안내는 kind로 그림을 고릅니다. 기다리는 세션의 알림과 답이 필요한 안내(stay)는 스스로 닫히지 않습니다.
 function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'done', title = '', body = '', action = null, from = '', waiting = '', stay = Boolean(waiting) } = {}) {
@@ -5144,7 +5137,6 @@ function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'do
   act.hidden = !action;
   if (action) statusText(act, action.label);
   el.hidden = false;
-  guard.moved(el);
   if (!stay) toastTimer = setTimeout(hideAppToast, 7500);
 }
 $('app-toast-close').addEventListener('click', hideAppToast);
@@ -5525,10 +5517,8 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
       togglePanel(null);
       closeRoomDialogs();
     }
-    if (switchingRoom) {
-      room = selected;
-      guard.moved($('main'), { keep: true });
-    } else takeRoom(selected);
+    if (switchingRoom) room = selected;
+    else takeRoom(selected);
     if (!selected.demo) {
       const key = projectKeyForRoom(selected);
       if (collapsedProjects.delete(key)) saveCollapsedProjects();
@@ -7709,11 +7699,7 @@ $('draft').addEventListener('paste', event => {
 
 for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-form'], ['split-task-draft', 'split-task-form'], ['create-request', 'create-form']]) {
   $(textareaId).addEventListener('keydown', event => {
-    if (textareaId === 'draft' && composerExtras.handleDraftKeydown(event)) {
-      // 추천에서 고른 Enter가 이어지면 적다 만 글을 보냅니다.
-      if (event.key === 'Enter') guard.moved(event.currentTarget);
-      return;
-    }
+    if (textareaId === 'draft' && composerExtras.handleDraftKeydown(event)) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       // 누르고 있는 Enter는 한 번 누른 것입니다.

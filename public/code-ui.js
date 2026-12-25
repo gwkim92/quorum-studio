@@ -122,6 +122,13 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }
   }
 
+  // 새 쪽을 읽으면 버튼을 다시 그리므로, 잇따라 넘길 수 있다고 적습니다(press-guard.js).
+  function pageButton(label, action) {
+    const item = button('quiet-button', label, action);
+    item.dataset.press = 'repeat';
+    return item;
+  }
+
   async function loadFile(filePath, startLine = 1, targetLine = 0) {
     const room = getRoom();
     const viewer = $('code-file-viewer');
@@ -154,10 +161,10 @@ export function createCodeController({ $, node, button, statusText, api, route, 
         navControls.push(button('quiet-button', '질문하기', () => onPrefillDraft(quoteText(data.path) + '\n\n이 파일에 대해 질문: ')));
       }
       if (data.startLine > 1) {
-        navControls.push(button('quiet-button', '이전 200줄', () => loadFile(filePath, Math.max(1, data.startLine - 200), 0)));
+        navControls.push(pageButton('이전 200줄', () => loadFile(filePath, Math.max(1, data.startLine - 200), 0)));
       }
       if (data.truncated) {
-        navControls.push(button('quiet-button', '다음 200줄', () => loadFile(filePath, data.endLine + 1, 0)));
+        navControls.push(pageButton('다음 200줄', () => loadFile(filePath, data.endLine + 1, 0)));
       }
       head.replaceChildren(node('code', 'code-file-path', data.path), meta, ...navControls);
 
