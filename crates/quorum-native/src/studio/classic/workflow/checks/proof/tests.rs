@@ -21,6 +21,12 @@ fn command(id: &str, status: &str, evidence: &str) -> Value {
     json!({"id":id,"status":status,"basis":"command","evidence":evidence,"recheckCommand":TEST})
 }
 
+fn command_named(id: &str, name: &str) -> Value {
+    let mut check = command(id, "not_run", "실행하지 못했습니다.");
+    check["recheckCommand"] = json!(name);
+    check
+}
+
 fn report(verdict: &str, checks: [Value; 2]) -> Value {
     json!({"message":"검토했습니다.","verdict":verdict,"findings":[],"checks":checks})
 }
@@ -601,4 +607,28 @@ fn another_review_takes_back_only_what_it_has_proven() {
         .iter()
         .map(|open| &open["command"]);
     assert_eq!(left.collect::<Vec<_>>(), [other]);
+}
+
+/// Another repository has commands of the same name, and a part of a command is
+/// another one.
+#[test]
+fn the_next_review_names_only_open_commands_of_the_project_itself() {
+    let types = "npm run typecheck";
+    for (command, cwd, kept) in [
+        (
+            types,
+            "",
+            json!({"runId":"run","checks":{},"unstarted":[types]}),
+        ),
+        (types, "/api", Value::Null),
+        ("npm run e2e -- --token=q8Zk2LmN4pRtVx7", "", Value::Null),
+        ("", "", Value::Null),
+    ] {
+        let mut room = room();
+        let mut open = command_named("b", command);
+        open["recheckCwd"] = json!(cwd);
+        let report = report("BLOCKED", [passed("a"), open]);
+        prove(&mut room, &report, &ProofView::default());
+        assert_eq!(room["nativeRun"]["redChecks"], kept, "{command} {cwd}");
+    }
 }

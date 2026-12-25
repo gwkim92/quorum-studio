@@ -46,12 +46,16 @@ async function provider() {
     const fields = schema?.properties ?? {};
     const kind = fields.action ? 'decide' : fields.verdict ? 'review' : 'write';
     const calls = fs.existsSync(at('calls')) ? fs.readFileSync(at('calls'),'utf8').trim().split('\n') : [];
-    const nth = calls.filter(line => JSON.parse(line).kind === kind).length;
+    // The turns of a review follow each other in the folder of its session.
+    const same = call => call.kind === kind && (kind !== 'review' || call.cwd === process.cwd());
+    const nth = calls.filter(line => same(JSON.parse(line))).length;
     const replies = JSON.parse(fs.readFileSync(at('turns.json'),'utf8'))[kind] ?? [];
     const reply = replies[Math.min(nth,replies.length - 1)] ?? {};
     const ids = JSON.parse(/"requiredCheckIds":(\[[^\]]*\])/u.exec(prompt)?.[1] ?? '[]');
     const seen = reply.ask ? await asked(reply.ask,ids[0]) : [];
     fs.appendFileSync(at('calls'),JSON.stringify({kind,prompt,seen,cwd:process.cwd()}) + '\n');
+    // A reviewer that is Codex has its own shell, too.
+    if (kind === 'review') for (const command of reply.run ?? []) await shell(command);
     // Edits until the writer of another session has started, too.
     for (let i = 0; reply.beside && i < 600 && fs.readFileSync(at('calls'),'utf8').split('"kind":"write"').length < 3; i++) await wait(50);
     if (kind === 'decide') return {action:'work',write:true,computerUse:false,message:'고치겠습니다.',questions:[],
@@ -72,8 +76,9 @@ async function provider() {
       for (const command of reply.run ?? []) await shell(command);
       return {message:'수정했습니다.',status:'done',reason:'none',need:''};
     }
-    // The last result that it has seen.
-    const given = [prompt,...seen].flatMap(text => /"verification":\s*\{[^}]*?"id":\s*"([^"]+)"/u.exec(text)?.[1] ?? []).at(-1) ?? '';
+    // The last result that it has seen, in an earlier turn if it is told to remember.
+    const earlier = reply.recall ? calls.map(line => JSON.parse(line)).filter(same).map(call => call.prompt) : [];
+    const given = [...earlier,prompt,...seen].flatMap(text => /"verification":\s*\{[^}]*?"id":\s*"([^"]+)"/u.exec(text)?.[1] ?? []).at(-1) ?? '';
     // The names that the host has shown, if the reviewer blames an old failure.
     const known = JSON.parse(/"failedBefore":(\[[^\]]*\])/u.exec(prompt)?.[1] ?? '[]');
     const failedBefore = reply.old ? known : [];
@@ -83,7 +88,7 @@ async function provider() {
       findings:(reply.findings ?? []).map(evidence => ({scope,evidence,...blames})),
       checks:ids.map(id => ({id,status:reply.status ?? 'passed',basis:reply.basis ?? (given || reply.status ? 'command' : 'inspection'),
         evidence:reply.evidence ?? 'src/cart.js를 확인했습니다.',failedBefore,verificationId:reply.uncited ? '' : given,
-        recheckCommand:reply.status ? 'npm test' : '',recheckCwd:''}))};
+        recheckCommand:reply.command ?? (reply.status ? 'npm test' : ''),recheckCwd:''}))};
   }
 
   if (args.join(' ') === 'auth status --json') return emit({loggedIn:true});
@@ -717,9 +722,9 @@ test('the second look remembers the checks from before the edit',async t => {
 
 // Two sessions edit one project at once, so the second one works in a private
 // copy. Files that Git ignores are not there. A third session follows it.
-async function beside(t,{files,edit,review}) {
+async function beside(t,{files,edit,review,writer = 'codex'}) {
   const file = name => ({[`src/${name}.js`]:`export const ${name} = 1;\n`});
-  const s = await shop(t,{decide:[{agent:'codex'}],review:[review],write:[
+  const s = await shop(t,{decide:[{agent:writer}],review:[review].flat(),write:[
     {only:true,files:file('first'),beside:true},{only:true,files:{...file('second'),...edit}},{}]},{allowed:true,files});
   const writes = () => s.calls().filter(call => call.kind === 'write');
   const first = s.say(FIX);
@@ -836,6 +841,61 @@ test('a private copy names a command that did not start and that nobody cites',a
   assert.deepEqual(row,{state:'done',quiet:false,attention:false});
   assert.ok(brought,'the edit is in the project');
   assert.ok(await next(),'the follow-up ran');
+});
+
+// The next review only reads the same change.
+test('a private copy still names a command that did not start in the next review',async t => {
+  const note = '결과를 확인하지 못한 프로젝트 검사: npm run test:e2e';
+  const review = {ask:['npm run test:e2e'],status:'not_run',verdict:'BLOCKED',uncited:true};
+  const {run,again,next} = await beside(t,{files:venv,review});
+  unproven(run,'first');
+  assert.ok(run.outcome.notes.includes(note),told(run));
+  const {run:second,...end} = await again('retry_review',reads);
+  assert.equal(second.outcome.state,'done',told(second));
+  assert.ok(second.outcome.notes.includes(note),told(second));
+  assert.deepEqual(end,{row:{state:'done',quiet:false,attention:false},brought:true});
+  assert.ok(await next(),'the follow-up ran');
+});
+
+// The tests have one old failure, and the edit breaks the types. The host asks
+// about old failures only if the report is about that result.
+const honest = {status:'not_run',verdict:'BLOCKED',uncited:true,evidence:'형식 검사를 실행하지 못했습니다.'};
+const takes = {status:'passed',basis:'command',command:'',recall:true};
+const [byForm,byName] = ['node tools/types.mjs','npm run typecheck'];
+const other = [
+  ['that the host refused',byForm,{...honest,ask:[byForm],command:byForm},'claude'],
+  ['that nobody tried',byName,{...honest,command:byName},'claude'],
+  ['that failed in the shell of the reviewer',byName,{...honest,status:'failed',run:[byName],command:byName},'codex'],
+];
+for (const [what,command,first,reviewer] of other) for (const copy of [true,false]) {
+  test(`an old failure in ${copy ? 'a private copy' : 'the project'} proves no other command ${what}`,async t => {
+    const files = copy ? typed : {...typed,'test/env.test.js':BROKEN,'.env':null,'.gitignore':null};
+    const writer = reviewer === 'codex' ? 'claude' : 'codex';
+    const review = [first,takes];
+    let run, again, brought = null;
+    if (copy) ({run,again,brought} = await beside(t,{files,review,writer}));
+    else {
+      const s = await shop(t,{decide:[{agent:writer}],review,write:[{files:{'src/second.js':'export const second = 1;\n'}}]},{allowed:true,files});
+      run = await s.say(FIX);
+      again = async (action,review) => { s.plan({review:[review]}); return {run:await s.act(run,action)}; };
+    }
+    unproven(run,what);
+    assert.ok(run.outcome.open.some(item => item.command === command),told(run));
+    assert.notEqual(brought,true,'the review did not pass');
+    // The released version ends this one as done, too, if the host never runs the command.
+    const {run:second} = await again('retry_review',reads);
+    assert.ok(told(second).includes(command),told(second));
+    if (command === byName) unproven(second,what);
+  });
+}
+
+test('a report about the tests themselves still ends by their old failure',async t => {
+  const files = {...typed,'test/env.test.js':BROKEN,'.env':null,'.gitignore':null};
+  const s = await shop(t,{review:[{...honest,command:'npm test'},takes]},{allowed:true,files});
+  const run = await s.say(FIX);
+  assert.deepEqual(kinds(s),['decide','write','review','review']);
+  assert.equal(run.outcome.state,'done',told(run));
+  assert.match(run.outcome.notes.join('\n'),/작업 전부터 실패한 테스트: 할인/u);
 });
 
 for (const [what,files] of [['a test that was green',{'package.json':manifest({test:'node --test'})}],['one more test',env]]) {

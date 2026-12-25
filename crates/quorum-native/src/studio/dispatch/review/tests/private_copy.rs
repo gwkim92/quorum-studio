@@ -6,7 +6,7 @@ use super::*;
 const COPY: &str = "Git에 올리지 않는 파일이 작업 사본에 없어서일 수 있습니다.";
 
 // The setting stands in a file that Git ignores.
-const NEEDS_ENV: &str = "import test from 'node:test'; import fs from 'node:fs';
+pub(super) const NEEDS_ENV: &str = "import test from 'node:test'; import fs from 'node:fs';
 test('합계', () => {});
 test('설정', () => { fs.readFileSync(new URL('.env', import.meta.url)); });
 ";
@@ -31,12 +31,12 @@ impl Scene {
     }
 }
 
-fn scripts(scene: &Scene, scripts: &Value) {
+pub(super) fn scripts(scene: &Scene, scripts: &Value) {
     scene.save("package.json", &json!({"scripts":scripts}).to_string());
 }
 
 /// A run in a private copy, or in the project itself, that is about to edit.
-async fn begins(copy: bool, tests: &str, script: &str) -> Option<Scene> {
+pub(super) async fn begins(copy: bool, tests: &str, script: &str) -> Option<Scene> {
     let mut scene = Scene::with_tests(tests)?;
     if copy {
         scene.works_in_a_copy();
@@ -50,7 +50,7 @@ async fn begins(copy: bool, tests: &str, script: &str) -> Option<Scene> {
 }
 
 /// Everything that the card says.
-fn card(proof: &Value) -> String {
+pub(super) fn card(proof: &Value) -> String {
     format!("{} {} {}", proof["detail"], proof["open"], proof["notes"])
 }
 
@@ -271,6 +271,94 @@ async fn a_command_that_did_not_start_keeps_its_name_after_a_correction() {
     let proof = scene.proof();
     assert_eq!(result(&proof), ("verified", "none"), "{proof}");
     assert!(notes(&proof).contains(UNCHECKED), "{proof}");
+}
+
+/// The first card names it. The next attempt only reads the same change, and
+/// nobody has started the command in the meantime.
+#[tokio::test]
+async fn a_command_that_did_not_start_keeps_its_name_in_the_next_attempt() {
+    let Some(scene) = beside_an_old_failure("shop-tool-x").await else {
+        return;
+    };
+    let open = async |r: &Reviewer<'_>| {
+        runs_unit(r).await;
+        let mut report = not_run();
+        report["checks"][0]["recheckCommand"] = json!(TEST);
+        report
+    };
+    while scene.reported(open).await.goes_on {}
+    assert_eq!(scene.proof()["status"], "unverified");
+    assert!(notes(&scene.proof()).contains(UNCHECKED));
+    let mut attempt = 0;
+    let mut reads = async || {
+        attempt += 1;
+        scene.change(|room| {
+            let run = &mut room["nativeRun"];
+            workflow::renew(run, json!(format!("attempt {attempt}")));
+        });
+        assert!(scene.review(async |r| r.receipt()).await.passed());
+        scene.proof()
+    };
+    // It holds nothing up, in this attempt and in the one after it.
+    for _ in 0..2 {
+        let proof = reads().await;
+        assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+        assert!(notes(&proof).contains(UNCHECKED), "{proof}");
+    }
+    let kept = scene.run();
+
+    // An older host did not write it down, and another run has its own ones.
+    let older = |run: &mut Value| {
+        run["redChecks"] = json!({"runId":run["id"],"checks":{}});
+    };
+    let another = |run: &mut Value| run["redChecks"]["runId"] = json!("another run");
+    let forgets: [&dyn Fn(&mut Value); 2] = [&older, &another];
+    for forget in forgets {
+        scene.change(|room| {
+            room["nativeRun"] = kept.clone();
+            forget(&mut room["nativeRun"]);
+        });
+        let proof = reads().await;
+        assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+        assert!(!card(&proof).contains(UNIT), "{proof}");
+    }
+
+    // Its result is the last word about it.
+    scene.change(|room| room["nativeRun"] = kept.clone());
+    scripts(&scene, &json!({"test":CHECK,"test:unit":"exit 0"}));
+    assert!(scene.review(runs_unit).await.passed());
+    for proof in [scene.proof(), reads().await] {
+        assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+        assert!(!notes(&proof).contains(UNIT), "{proof}");
+    }
+}
+
+/// Python has two names, and one of them may not be there.
+#[tokio::test]
+async fn the_other_name_of_python_ends_the_note_about_a_command() {
+    let Some(scene) = beside_an_old_failure("exit 0").await else {
+        return;
+    };
+    let (old, new) = ("python -m unittest", "python3 -m unittest");
+    scene.change(|room| {
+        let run = &mut room["nativeRun"];
+        run["redChecks"] = json!({"runId":run["id"],"checks":{},"unstarted":[old]});
+    });
+    assert!(scene.review(async |r| r.receipt()).await.passed());
+    assert!(notes(&scene.proof()).contains(old), "{}", scene.proof());
+    if crate::tools::locate("python3").is_err() {
+        return;
+    }
+    scene.save(
+        "test_cart.py",
+        "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n",
+    );
+    let runs = async |r: &Reviewer<'_>| {
+        r.runs(new).await;
+        r.receipt()
+    };
+    scene.review(runs).await;
+    assert!(!notes(&scene.proof()).contains(old), "{}", scene.proof());
 }
 
 /// The command ran to its end and was red, whatever else it says.

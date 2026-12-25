@@ -9,6 +9,7 @@ use super::verdict::UNRECORDED;
 use super::*;
 use crate::source;
 use crate::terminal::{misses_unnamed, names_program};
+use serde::de::DeserializeOwned;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -279,14 +280,27 @@ pub(crate) fn renew(run: &mut Value, id: Value) {
     }
 }
 
+/// What the reviews of this run have left open, if the host wrote that down.
+fn kept<T: DeserializeOwned + Default>(run: &Value, key: &str) -> T {
+    let kept = Some(&run[RED]).filter(|kept| kept["runId"] == run["id"]);
+    let kept = kept.and_then(|kept| serde_json::from_value(kept[key].clone()).ok());
+    kept.unwrap_or_default()
+}
+
+/// The commands without any result. The card only names them.
+fn unstarted(run: &Value, proofs: &ProofView) -> BTreeSet<String> {
+    let mut left: BTreeSet<String> = kept(run, "unstarted");
+    left.extend(proofs.unstarted().into_iter().cloned());
+    left.retain(|command| !proofs.ran(command));
+    left
+}
+
 /// The commands whose last result in this run was red and that nobody can
 /// compare, each with the reason. The next review does not have to run them
 /// again, so the run keeps them. One that did not start only counts if the
 /// report rests on it, and it is no answer to an earlier result.
 fn red(run: &Value, proofs: &ProofView, cited: &BTreeSet<String>) -> BTreeMap<String, String> {
-    let kept = Some(&run[RED]).filter(|kept| kept["runId"] == run["id"]);
-    let kept = kept.and_then(|kept| serde_json::from_value(kept["checks"].clone()).ok());
-    let mut red: BTreeMap<_, _> = kept.unwrap_or_default();
+    let mut red: BTreeMap<_, _> = kept(run, "checks");
     for (command, tally) in proofs.results_here() {
         let absent = tally.compared.absent();
         if !absent {
@@ -334,6 +348,7 @@ struct Review<'a> {
     judgement: &'a Judgement,
     proofs: &'a ProofView,
     red: BTreeMap<String, String>,
+    unstarted: BTreeSet<String>,
 }
 
 impl Review<'_> {
@@ -390,6 +405,10 @@ impl Review<'_> {
             if check["status"] == "failed" {
                 failed.push(check);
             } else {
+                let unnamed = check["recheckCommand"].is_null() && takes_command(&check);
+                if let Some(command) = self.proofs.open_command(id).filter(|_| unnamed) {
+                    check["recheckCommand"] = json!(command);
+                }
                 missing.push(check);
             }
         }
@@ -561,10 +580,11 @@ impl Review<'_> {
         // Somebody who says that it ran a command did not only read, and nobody
         // has confirmed what waits for a test.
         let claimed = |check: &Value| check["evidence"] == UNRECORDED;
+        let (_, missing) = self.checks();
         let mut reported = rows(&self.judgement.report["checks"]).iter();
         let ran = results().any(|tally| tally.compared.outcome >= Outcome::Passed)
             || reported.any(|check| check["status"] == "not_run")
-            || self.checks().1.iter().any(claimed);
+            || missing.iter().any(claimed);
         let read = if ran {
             ""
         } else {
@@ -572,9 +592,14 @@ impl Review<'_> {
         };
         let mut notes = Vec::new();
         let (empty, mut open) = (of(Outcome::Empty), of(Outcome::Unusable));
-        let own = |ran: &str| checks.iter().any(|one| declared::runs(ran, &one.command));
-        let others: BTreeSet<_> = self.red.keys().chain(self.proofs.unstarted()).collect();
-        open.extend(others.into_iter().filter(|ran| !told(ran) && !own(ran)));
+        let none = |ran: &str| row == Some(Row::NoCheck) && project::starts_tests(ran);
+        let own =
+            |ran: &str| none(ran) || checks.iter().any(|one| declared::runs(ran, &one.command));
+        // An open item has its command beside it.
+        let item = |ran: &str| missing.iter().any(|check| check["recheckCommand"] == *ran);
+        let others: BTreeSet<_> = self.red.keys().chain(&self.unstarted).collect();
+        let others = others.into_iter().filter(|ran| !told(ran) && !own(ran));
+        open.extend(others.filter(|ran| !item(ran)));
         if row == Some(Row::NoCheck) && empty.is_empty() {
             notes.push(format!("프로젝트 폴더에서 테스트 명령을 찾지 못했습니다.{read} 테스트 명령은 세션 설정에서 정할 수 있습니다."));
         } else if row.is_some() && !empty.is_empty() {
@@ -856,10 +881,19 @@ pub(crate) fn prove_review(
         judgement,
         proofs,
         red: red(run, proofs, &judgement.cited),
+        unstarted: unstarted(run, proofs),
     };
     let proof = review.prove();
-    let red = json!({"runId":run["id"],"checks":review.red});
-    let red = Some(red).filter(|_| !review.red.is_empty() || run[RED].is_object());
+    // The next review may only read. Then nobody else names what is open here.
+    let (_, missing) = review.checks();
+    let here = missing.iter().filter(|check| check["recheckCwd"].is_null());
+    let open = here.filter_map(|check| Some(whole(check["recheckCommand"].as_str()?)));
+    let mut left = review.unstarted;
+    let done = matches!(judgement.outcome, ReviewOutcome::Pass);
+    left.extend(open.filter(|command| !done && !command.is_empty() && !proofs.ran(command)));
+    let empty = review.red.is_empty() && left.is_empty();
+    let red = json!({"runId":run["id"],"checks":review.red,"unstarted":left});
+    let red = Some(red).filter(|_| !empty || run[RED].is_object());
     let run = &mut room["nativeRun"];
     if let Some(red) = red {
         run[RED] = red;

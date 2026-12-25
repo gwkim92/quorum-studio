@@ -33,8 +33,11 @@ async fn allowing_tests_continues_the_review_with_that_permission_only() {
 /// it, whichever way it starts.
 #[tokio::test]
 async fn a_red_command_stays_open_as_long_as_the_change_is_there() {
-    let red =
-        |id: &Value| json!({"runId":id,"checks":{"npm run typecheck":"통과하지 못했습니다."}});
+    // Beside the names of the commands that did not even start.
+    let red = |id: &Value| {
+        json!({"runId":id,"checks":{"npm run typecheck":"통과하지 못했습니다."},
+            "unstarted":["npm run test:e2e"]})
+    };
     let marked = |lab: Lab| {
         lab.edit(|room, _| room["nativeRun"]["redChecks"] = red(&json!("first")));
         lab

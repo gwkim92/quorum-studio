@@ -527,9 +527,11 @@ impl ReviewSpec {
         let key = proofs.recheck_key(&report.checks, &pending);
         // Running a check again changes nothing if the host has compared its
         // result with the one from before the run.
-        let compared = |id: &str| proofs.settled(id).is_some() || proofs.excused(id).is_some();
+        let compared =
+            |check: &Check| proofs.settled(&check.id).is_some() || proofs.answers(check).is_some();
+        let mut checks = report.checks.iter();
         if key.is_some()
-            && recheck.iter().any(|id| !compared(id))
+            && checks.any(|check| recheck.contains(&&check.id) && !compared(check))
             && recheck
                 .iter()
                 .all(|id| rows(&pending).iter().any(|s| s["check"] == **id))

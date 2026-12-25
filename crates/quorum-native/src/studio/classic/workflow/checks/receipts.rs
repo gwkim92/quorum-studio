@@ -293,6 +293,8 @@ pub(crate) struct ProofView {
     // every check that needs the same command.
     targeted: bool,
     unrun: Option<Unrun>,
+    // Commands that the host may not start, each with the item that needs it.
+    refused: BTreeSet<[String; 2]>,
     // Checks that the project had before the run and does not have any more.
     lost: Lost,
     // The command that the reviewer may run in its own shell, and the ID that
@@ -452,15 +454,27 @@ impl ProofView {
     /// The other commands that did not start in a private copy. One of them needs
     /// no word if its check ran by the other name of Python.
     pub(super) fn unstarted(&self) -> BTreeSet<&String> {
-        let plain = |command: &str| command.replacen("python3", "python", 1);
-        let ran = |check: &str| {
-            let mut ended = self.results_here().filter(|(_, tally)| tally.executed);
-            ended.any(|(command, _)| runs(&plain(command), &plain(check)))
-        };
         let here = self.latest.iter().filter(|([cwd, _], _)| cwd.is_empty());
         let absent = here.filter(|(_, tally)| tally.compared.absent());
         let absent = absent.map(|([_, command], _)| command);
-        absent.filter(|command| !ran(command)).collect()
+        absent.filter(|command| !self.ran(command)).collect()
+    }
+
+    /// Whether this command came to an end in the project itself.
+    pub(super) fn ran(&self, command: &str) -> bool {
+        let plain = |command: &str| command.replacen("python3", "python", 1);
+        let mut ended = self.results_here().filter(|(_, tally)| tally.executed);
+        ended.any(|(ran, _)| runs(&plain(ran), &plain(command)))
+    }
+
+    /// A command in the project itself that this item still waits for.
+    pub(super) fn open_command(&self, check: &str) -> Option<&str> {
+        let pending = self.pending.iter().filter(|suite| suite.cwd.is_empty());
+        let pending = pending.map(|suite| (&suite.check, &suite.command));
+        let refused = self.refused.iter().map(|[id, command]| (id, command));
+        let refused = refused.filter(|(_, command)| !self.ran(command));
+        let mut open = pending.chain(refused).filter(|(id, _)| *id == check);
+        open.next().map(|(_, command)| command.as_str())
     }
 
     /// The commands that these checks of a report rest on, by their results or by
@@ -512,6 +526,7 @@ impl ProofView {
             .collect();
         self.noise = earlier.noise;
         self.unrun = earlier.unrun;
+        self.refused = earlier.refused;
         self.lost = earlier.lost;
     }
 
@@ -815,9 +830,14 @@ impl ProofView {
     }
 
     /// A complete result for this check in which only tests failed that had
-    /// failed before the first edit.
-    pub(super) fn excused(&self, check: &str) -> Option<(&str, &Compared)> {
-        self.receipts.iter().rev().find_map(|receipt| {
+    /// failed before the first edit. `speaks` chooses among the commands.
+    fn excused_by(
+        &self,
+        check: &str,
+        speaks: impl Fn(&Suite) -> bool,
+    ) -> Option<(&str, &Compared)> {
+        let receipts = self.receipts.iter().rev();
+        receipts.filter(|r| speaks(&r.suite)).find_map(|receipt| {
             let compared = &self
                 .executions
                 .get(&self.slot(&receipt.suite))?
@@ -825,6 +845,20 @@ impl ProofView {
                 .compared;
             (compared.outcome == Outcome::Old && self.confirms(check, &receipt.id, false))
                 .then_some((receipt.id.as_str(), compared))
+        })
+    }
+
+    pub(super) fn excused(&self, check: &str) -> Option<(&str, &Compared)> {
+        self.excused_by(check, |_| true)
+    }
+
+    /// The one that answers this item of a report. It says nothing about another
+    /// command that the report names or that the host still waits for.
+    pub(super) fn answers(&self, check: &Check) -> Option<(&str, &Compared)> {
+        let (named, cwd) = (&check.recheck_command, &check.recheck_cwd);
+        let free = named.is_empty() && self.open_command(&check.id).is_none();
+        self.excused_by(&check.id, |suite| {
+            free || suite.cwd == *cwd && runs(&suite.command, named)
         })
     }
 
@@ -1182,6 +1216,14 @@ impl ReviewProofs {
         }
         if let Some(moved) = moved {
             self.note_noise(&moved.incidental);
+        }
+    }
+
+    /// Only its ID says which item needs a command that the host may not start.
+    pub(crate) fn note_refused(&self, args: &Value) {
+        let text = |key: &str| args[key].as_str().unwrap_or_default().trim().to_owned();
+        if let Ok(mut view) = self.state.lock() {
+            view.refused.insert(["checkId", "command"].map(text));
         }
     }
 

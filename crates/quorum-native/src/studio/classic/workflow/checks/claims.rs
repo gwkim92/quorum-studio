@@ -7,6 +7,7 @@ use super::declared::quoted;
 use super::receipts::ProofView;
 use super::tally::list;
 use super::verdict::{Basis, Check, Review, UNRECORDED};
+use crate::terminal::review_test;
 use serde_json::Value;
 
 const COUNTED: &str = "호스트가 실행한 결과에는 작업 전에도 실패하던 테스트만 남아 있습니다.";
@@ -42,8 +43,13 @@ pub(super) fn take_out_old_failures(report: &mut Review, proofs: &ProofView) -> 
     let failed = |check: &&mut Check| {
         check.status == "failed" && check.basis == Some(Basis::Command) && old(&check.failed_before)
     };
+    // A type check runs no tests that could be old.
+    let tests = |check: &Check| {
+        let named = &check.recheck_command;
+        named.is_empty() || review_test(named) || proofs.answers(check).is_some()
+    };
     for check in report.checks.iter_mut().filter(failed) {
-        if let Some((receipt, _)) = proofs.excused(&check.id) {
+        if let Some((receipt, _)) = proofs.excused(&check.id).filter(|_| tests(check)) {
             check.verification_id = receipt.to_owned();
             check.status = "passed".into();
             said.push(std::mem::replace(&mut check.evidence, COUNTED.into()));
@@ -63,7 +69,7 @@ pub(super) fn take_out_old_failures(report: &mut Review, proofs: &ProofView) -> 
 pub(super) fn only_lacks_tests(report: &Review, proofs: &ProofView) -> bool {
     let lacks = |check: &Check| {
         check.status == "not_run"
-            && crate::terminal::review_test(&check.recheck_command)
+            && review_test(&check.recheck_command)
             && check.evidence != UNRECORDED
             && !proofs.saw_failure(&check.id)
     };
@@ -88,7 +94,7 @@ pub(super) fn about_old_failures(report: &Review, proofs: &ProofView) -> Vec<Cla
             && !proofs.saw_failure(&check.id)
     });
     open.filter_map(|check| {
-        let (_, compared) = proofs.excused(&check.id)?;
+        let (_, compared) = proofs.answers(check)?;
         Some(Claim {
             check: check.id.clone(),
             tests: list(&compared.old_failures, 5),
