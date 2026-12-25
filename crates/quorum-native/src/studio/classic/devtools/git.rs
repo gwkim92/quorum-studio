@@ -12,7 +12,10 @@ use crate::{
     refusal, tools, undo,
 };
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::Path,
+};
 
 pub(super) const GIT: &str = "GIT";
 const NOT_THE_ROOT: &str = "GIT_ROOT_REQUIRED";
@@ -204,6 +207,7 @@ async fn inspected_since<'a>(root: &Path, base: &str, raw: &'a str) -> Result<Ve
             reason,
             disk,
             base: start(entry.path),
+            was: kept.get(entry.path).and_then(|kept| kept.program),
             ..entry
         })
         // A file that was only taken out of the index has a second row.
@@ -217,7 +221,7 @@ async fn inspected_since<'a>(root: &Path, base: &str, raw: &'a str) -> Result<Ve
 async fn renamed<'a>(root: &Path, mut found: Vec<Entry<'a>>) -> Vec<Entry<'a>> {
     const COMPARED: usize = 200;
     let gone = |entry: &&Entry<'_>| entry.plain() && entry.deleted() && entry.disk.is_none();
-    let new = |entry: &&Entry<'_>| entry.plain() && entry.untracked() && entry.has_text();
+    let new = |entry: &&Entry<'_>| entry.plain() && entry.made() && entry.has_text();
     let mut gone: Vec<_> = found.iter().filter(gone).copied().collect();
     let new: Vec<_> = found.iter().filter(new).copied().collect();
     if gone.is_empty() || new.is_empty() || gone.len().max(new.len()) > COMPARED {
@@ -242,17 +246,20 @@ async fn renamed<'a>(root: &Path, mut found: Vec<Entry<'a>>) -> Vec<Entry<'a>> {
             };
             let at = now.iter().position(same);
             if let Some(at) = at {
-                pairs.push((old.path, now.swap_remove(at).1.path, true));
+                pairs.push((old.path, now.swap_remove(at).1.path, true, None));
             }
             at.is_none()
         });
     }
     let new = now.into_iter().map(|(_, entry)| entry).collect();
     pairs.extend(edited(root, gone, new).await);
-    for (old, new, same) in pairs {
+    for (old, new, same, lines) in pairs {
+        let was = found.iter().find(|entry| entry.path == old);
+        let was = was.and_then(|entry| entry.was);
         for entry in &mut found {
             if entry.path == new {
                 entry.other = Some(Other { path: old, same });
+                (entry.was, entry.lines) = (was, lines);
             } else if entry.path == old {
                 entry.other = Some(Other { path: new, same });
             }
@@ -261,13 +268,13 @@ async fn renamed<'a>(root: &Path, mut found: Vec<Entry<'a>>) -> Vec<Entry<'a>> {
     found
 }
 
+/// An old name, the new one, whether the text is the same, and the lines that
+/// are not.
+type Pair<'a> = (&'a str, &'a str, bool, Option<(usize, usize)>);
+
 /// The files that got another name and another text. Both texts have to be
 /// read for that, so only a few files are looked at.
-async fn edited<'a>(
-    root: &Path,
-    gone: Vec<Entry<'a>>,
-    mut new: Vec<Entry<'a>>,
-) -> Vec<(&'a str, &'a str, bool)> {
+async fn edited<'a>(root: &Path, gone: Vec<Entry<'a>>, mut new: Vec<Entry<'a>>) -> Vec<Pair<'a>> {
     const READ: usize = 8;
     const TEXT: u64 = 256 * 1024;
     new.retain(|entry| entry.size() <= TEXT);
@@ -301,9 +308,70 @@ async fn edited<'a>(
     }
     let (old, now) = (sides(&gone, &before), sides(&new, &after));
     let pairs = undo::renames(&old, &now).into_iter();
+    let mut lines = undo::Lines::default();
     pairs
-        .map(|(i, j, same)| (gone[i].path, new[j].path, same))
+        .map(|(i, j, same)| {
+            let lines = lines.between(old[i].1, now[j].1);
+            (gone[i].path, new[j].path, same, lines)
+        })
         .collect()
+}
+
+/// A folder on a disk without modes shows every file as a program, and Git
+/// takes no notice then.
+async fn without_modes(root: &Path, found: &mut [Entry<'_>]) {
+    let args = ["config", "--type=bool", "--get", "core.filemode"];
+    let told = found.iter().any(|entry| entry.another_mode().is_some());
+    if told && git(root, &args).await.is_ok_and(|keeps| keeps == "false") {
+        for entry in found {
+            entry.was = None;
+        }
+    }
+}
+
+/// How many lines a commit of each file adds and takes away. What takes long
+/// to read stays without a number.
+async fn counted(root: &Path, found: &mut [Entry<'_>]) {
+    const TEXT: u64 = 512 * 1024;
+    const ALL: u64 = 8 * 1024 * 1024;
+    let mut left = ALL;
+    let new = found.iter().filter(|entry| {
+        let small = entry.countable() && entry.size() <= TEXT.min(left);
+        left -= if small { entry.size() } else { 0 };
+        small
+    });
+    let new: Vec<_> = new.map(|entry| entry.path.to_owned()).collect();
+    let folder = root.to_owned();
+    let read = super::super::project_read(move || {
+        let count = |path: String| {
+            let text = undo::changed_text(&folder, &path, TEXT).ok()?;
+            Some((path, (text.lines().count(), 0)))
+        };
+        Ok(new.into_iter().filter_map(count).collect::<HashMap<_, _>>())
+    });
+    let args = [
+        "diff",
+        "--numstat",
+        "-z",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "HEAD",
+        "--",
+        ".",
+    ];
+    let (new, known) = tokio::join!(read, git(root, &args));
+    let (mut lines, known) = (new.unwrap_or_default(), known.unwrap_or_default());
+    // Git writes a dash instead of the number of lines in what is no text.
+    lines.extend(known.split_terminator('\0').filter_map(|row| {
+        let mut cells = row.splitn(3, '\t');
+        let (added, removed) = (cells.next()?.parse().ok()?, cells.next()?.parse().ok()?);
+        Some((cells.next()?.to_owned(), (added, removed)))
+    }));
+    for entry in found.iter_mut().filter(|entry| entry.other.is_none()) {
+        entry.lines = lines.get(entry.path).copied();
+    }
 }
 
 /// The text that the last commit has under this name.
@@ -445,7 +513,11 @@ pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> 
                 .unwrap_or_else(|_| "HEAD".into()),
         )
     })?;
-    let found = renamed(root, inspected(root, &raw).await?).await;
+    let mut found = renamed(root, inspected(root, &raw).await?).await;
+    without_modes(root, &mut found).await;
+    if workflow {
+        counted(root, &mut found).await;
+    }
     let mut result = summary(found.into_iter());
     result["isGit"] = json!(true);
     // The rows carry stamps, and a commit takes them back.
@@ -598,7 +670,7 @@ pub(super) async fn diff(root: &Path, path: &str, from: &str) -> Result<Value> {
 async fn beside(root: &Path, entry: Entry<'_>, from: &str) -> Result<Value> {
     let path = entry.path;
     let gone = root.join(from).symlink_metadata().is_err();
-    if !entry.untracked() || !gone || !entry.plain() {
+    if !entry.made() || !gone || !entry.plain() {
         return compared(root, entry, "HEAD").await;
     }
     let known = Known::read(root, "HEAD", [from]).await?;
@@ -711,7 +783,10 @@ async fn compared(root: &Path, entry: Entry<'_>, base: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::lab_tests::Lab, *};
+    use super::{
+        super::lab_tests::{Lab, commit},
+        *,
+    };
     #[test]
     fn a_git_marker_cannot_grant_an_unrelated_checkout() {
         let temp = tempfile::tempdir().unwrap();
@@ -912,6 +987,133 @@ mod tests {
             assert!(to(&format!("lib/{path}.js")).is_null(), "{path}");
             assert!(from(&format!("src/{path}.js")).is_null(), "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_became_a_program_is_in_another_state() {
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+        let lab = Lab::new(&[("run.sh", "one\n"), ("a.txt", "one\n")]).await;
+        let mode = |mode| {
+            let path = lab.project.join("run.sh");
+            std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+        };
+        let look = async || {
+            let view = status(&lab.project, true, None).await.unwrap();
+            assert!(row(&view, "a.txt")["executable"].is_null());
+            let row = row(&view, "run.sh");
+            (row["executable"].clone(), row["stamp"].clone())
+        };
+        lab.write(&[("run.sh", "two\n"), ("a.txt", "two\n")]);
+        let (told, before) = look().await;
+        assert!(told.is_null());
+        // The text and its time stay as they are.
+        mode(0o755);
+        let (told, after) = look().await;
+        assert_eq!(told, true);
+        assert_ne!(before, after);
+        let raw = raw_status(&lab.project).await.unwrap();
+        let entries = inspected(&lab.project, &raw).await.unwrap();
+        let picked = json!({"files":["run.sh"],"stamps":[before]});
+        assert_eq!(
+            changes::selection(entries, &picked).err(),
+            Some("STALE_RUN")
+        );
+        let shown = diff(&lab.project, "run.sh", "").await.unwrap();
+        assert_eq!(shown["stamp"], after);
+        // Git takes no notice of a mode here, and neither does a commit.
+        git(&lab.project, &["config", "core.fileMode", "false"])
+            .await
+            .unwrap();
+        assert!(look().await.0.is_null());
+        git(&lab.project, &["config", "core.fileMode", "true"])
+            .await
+            .unwrap();
+        commit(&lab.project).await;
+        lab.write(&[("run.sh", "three\n"), ("a.txt", "three\n")]);
+        assert!(look().await.0.is_null());
+        mode(0o644);
+        assert_eq!(look().await.0, false);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_git_itself_moved_is_one_file_too() {
+        let text = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+        let new = async || {
+            let lab = Lab::new(&[("a.txt", text), ("b.txt", text), ("c.txt", "c\n")]).await;
+            lab.run(
+                json!({"id":"a","batch":"a","classic":true,"mode":"discuss","status":"done",
+                "steps":[]}),
+            );
+            for args in [
+                &["config", "user.name", "t"][..],
+                &["config", "user.email", "t@localhost"],
+                &["mv", "a.txt", "a-2.txt"],
+                &["rm", "-q", "b.txt"],
+            ] {
+                git(&lab.project, args).await.unwrap();
+            }
+            // One that has another line as well, and only later in the index.
+            lab.write(&[("a-2.txt", &text.replace('5', "five"))]);
+            lab
+        };
+        let lab = new().await;
+        let view = status(&lab.project, true, None).await.unwrap();
+        assert_eq!(row(&view, "a-2.txt")["after"], "AM");
+        assert_eq!(row(&view, "a-2.txt")["renamedFrom"], "a.txt");
+        assert_eq!(row(&view, "a.txt")["renamedTo"], "a-2.txt");
+        let shown = diff(&lab.project, "a-2.txt", "a.txt").await.unwrap();
+        let shown = shown["content"].as_str().unwrap();
+        assert!(shown.contains("\n-5\n+five\n") && !shown.contains("+1\n"));
+        // Both names, or only one of them.
+        let listed = async |lab: &Lab, args: &[&str]| git(&lab.project, args).await.unwrap();
+        let show = ["show", "--format=", "--name-status", "--no-renames"];
+        for (files, saved, rest) in [
+            (
+                &["a-2.txt", "a.txt"][..],
+                "A\ta-2.txt\nD\ta.txt",
+                "D  b.txt",
+            ),
+            (&["a-2.txt"], "A\ta-2.txt", "D  a.txt\nD  b.txt"),
+            (&["a.txt"], "D\ta.txt", "AM a-2.txt\nD  b.txt"),
+        ] {
+            let lab = new().await;
+            lab.post("git-commit", json!({"message":"Move","files":files}))
+                .await
+                .unwrap();
+            assert_eq!(listed(&lab, &show).await, saved);
+            let now = ["status", "--porcelain=v1", "--no-renames"];
+            assert_eq!(listed(&lab, &now).await, rest);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_list_says_how_many_lines_a_commit_changes() {
+        let text = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+        let lab = Lab::new(&[("a.txt", "one\ntwo\n"), ("b.txt", text), ("c.txt", text)]).await;
+        lab.write(&[
+            ("a.txt", "one\n2\n3\n"),
+            ("b-2.txt", &text.replace('5', "five")),
+            ("new.txt", "one\ntwo\n"),
+            ("staged.txt", "one\n"),
+            ("data.bin", "\0\0"),
+        ]);
+        for name in ["b.txt", "c.txt"] {
+            std::fs::remove_file(lab.project.join(name)).unwrap();
+        }
+        git(&lab.project, &["add", "staged.txt"]).await.unwrap();
+        let view = status(&lab.project, true, None).await.unwrap();
+        let lines = |path: &str| {
+            let row = row(&view, path);
+            (row["added"].as_u64(), row["removed"].as_u64())
+        };
+        assert_eq!(lines("a.txt"), (Some(2), Some(1)));
+        assert_eq!(lines("new.txt"), (Some(2), Some(0)));
+        assert_eq!(lines("staged.txt"), (Some(1), Some(0)));
+        assert_eq!(lines("c.txt"), (Some(0), Some(9)));
+        // The new name says what is another line, and the old one nothing.
+        assert_eq!(lines("b-2.txt"), (Some(1), Some(1)));
+        assert_eq!(lines("b.txt"), (None, None));
+        assert_eq!(lines("data.bin"), (None, None));
     }
 
     #[tokio::test]

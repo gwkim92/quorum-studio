@@ -21,8 +21,13 @@ pub(super) struct Entry<'a> {
     pub disk: Option<Disk>,
     /// The start of the name that Git gave to the content in the last commit.
     pub base: Option<u64>,
+    /// Whether the last commit has it as a program. None if it does not have
+    /// this file, or if the folder keeps no modes.
+    pub was: Option<bool>,
     /// The other name of a file that got a new one.
     pub other: Option<Other<'a>>,
+    /// The lines that a commit adds and takes away, once somebody counted.
+    pub lines: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -32,28 +37,41 @@ pub(super) struct Other<'a> {
     pub same: bool,
 }
 
-/// One state of a file. Another text, or another file in its place, has
-/// another one.
+/// One state of a file. Another text, another mode, or another file in its
+/// place has another one.
 #[derive(Clone, Copy)]
 pub(super) struct Disk {
     file: u64,
     size: u64,
     /// In nanoseconds.
     modified: i128,
+    /// The last change of any kind. A file that was moved here keeps the time
+    /// of its text, and so does one that became a program.
+    touched: i128,
+    /// Whether it can be run. None for what is no file.
+    program: Option<bool>,
 }
 
 impl Disk {
     fn of(meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
+        let time = |seconds, rest| i128::from(seconds) * 1_000_000_000 + i128::from(rest);
+        let modified = time(meta.mtime(), meta.mtime_nsec());
         Self {
             file: meta.ino(),
             size: meta.size(),
-            modified: i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+            modified,
+            touched: modified.max(time(meta.ctime(), meta.ctime_nsec())),
+            program: meta.is_file().then(|| meta.mode() & 0o100 != 0),
         }
     }
 
     fn stamp(&self) -> String {
-        format!("{:x}-{:x}-{:x}", self.file, self.size, self.modified)
+        let program = if self.program == Some(true) { "-x" } else { "" };
+        format!(
+            "{:x}-{:x}-{:x}{program}",
+            self.file, self.size, self.modified
+        )
     }
 }
 
@@ -75,7 +93,9 @@ pub(super) fn entries<'a>(raw: &'a str, known: &Known) -> impl Iterator<Item = E
             unfamiliar: file_rule::unfamiliar(path, known),
             disk: None,
             base: None,
+            was: None,
             other: None,
+            lines: None,
         }
     })
 }
@@ -87,6 +107,24 @@ impl Entry<'_> {
 
     pub(super) fn deleted(&self) -> bool {
         self.status.ends_with('D') || self.status == "D "
+    }
+
+    /// The last commit has nothing under this name, whatever the index says.
+    pub(super) fn made(&self) -> bool {
+        let staged = self.status.starts_with('A') || self.status == " A";
+        self.disk.is_some() && !self.unmerged() && (self.untracked() || staged)
+    }
+
+    /// Whether it can be run now, if that is not as in the last commit.
+    pub(super) fn another_mode(&self) -> Option<bool> {
+        let now = self.disk?.program?;
+        (self.was? != now).then_some(now)
+    }
+
+    /// A new file whose lines are quick to count.
+    pub(super) fn countable(&self) -> bool {
+        let file = self.disk.is_some_and(|disk| disk.program.is_some());
+        self.untracked() && self.plain() && file
     }
 
     /// Two empty files have nothing in common.
@@ -159,7 +197,14 @@ impl Entry<'_> {
             row["stamp"] = self.stamp();
         }
         if let Some(disk) = self.disk {
-            row["modified"] = json!((disk.modified / 1_000_000) as i64);
+            row["modified"] = json!((disk.touched / 1_000_000) as i64);
+        }
+        if let Some(program) = self.another_mode() {
+            row["executable"] = json!(program);
+        }
+        if let Some((added, removed)) = self.lines {
+            row["added"] = json!(added);
+            row["removed"] = json!(removed);
         }
         if let Some(other) = self.other {
             row[if self.deleted() {
@@ -448,6 +493,22 @@ mod tests {
         assert_eq!(left_out[0]["reason"], Reason::Staged.key());
         let body = json!({"files":["a"]});
         assert_eq!(selection(found, &body).err(), Some("COMMIT_UNSAFE"));
+    }
+
+    #[test]
+    fn a_file_that_was_put_in_the_place_of_another_is_a_later_one() {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        let root = tempfile::tempdir().unwrap();
+        let [new, path] = ["new.txt", "a.txt"].map(|name| root.path().join(name));
+        std::fs::write(&new, "x").unwrap();
+        let long_ago = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let file = std::fs::File::options().write(true).open(&new).unwrap();
+        file.set_modified(long_ago).unwrap();
+        let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        std::fs::rename(new, &path).unwrap();
+        let view = summary(entries("?? a.txt\0", &known()).map(|entry| entry.inspect(root.path())));
+        let told = view["files"][0]["modified"].as_i64().unwrap();
+        assert!(told + 2000 > start.as_millis() as i64, "{told}");
     }
 
     #[test]
