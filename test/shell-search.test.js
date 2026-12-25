@@ -37,7 +37,7 @@ function palette(t, { rooms = sessions, current = 'now', answer = { runs: [], me
     api: async path => { const { searchParams } = new URL(path, 'http://x'); asked.push(searchParams.get('q')); sent.push([...searchParams.keys()]); return typeof answer === 'function' ? answer() : answer; },
     selectRoom: async (id, target = {}) => { opened.push({ id, ...target }); return true; },
     getRooms: () => rooms, getRoom: () => rooms.find(item => item.id === current),
-    getQuickActions: () => actions || [
+    getQuickActions: () => (typeof actions === 'function' ? actions() : actions) || [
       { label: '터미널 열기', keywords: 'terminal', keys: '⌘J', run: () => ran.push('terminal') },
       { label: '새 세션', run: () => ran.push('new') },
     ],
@@ -467,7 +467,7 @@ test('Esc는 한 번에 한 가지만 한다: 열린 서랍을 닫고, 열린 �
 });
 
 // 검색 창의 명령을 app.js에서 꺼내 돌립니다.
-function commandsOf({ buttons = '', stop = {}, open = [], order = ['a', 'b', 'c', 'd'], current = 'b', git, running = false, mac = false, expanded = false, touch = false } = {}) {
+function commandsOf({ buttons = '', stop = {}, open = [], order = ['a', 'b', 'c', 'd'], current = 'b', git, running = false, mac = false, expanded = false, touch = false, more = {} } = {}) {
   const doc = fakeDocument();
   const did = [];
   const add = (tag, props, parent = doc.body) => { const item = doc.element(tag, props); parent.append(item); return item; };
@@ -485,13 +485,14 @@ function commandsOf({ buttons = '', stop = {}, open = [], order = ['a', 'b', 'c'
   assert.ok(from > 0 && to > from);
   const rooms = order.map(id => ({ id, status: open.includes(id) ? 'error' : 'done', ...(open.includes(id) && { attention: 'failed' }) }));
   const labels = app.slice(app.indexOf('const keyLabels ='), app.indexOf("for (const item of document.querySelectorAll('kbd')"));
-  const commands = runPart(`(() => { ${labels} ${app.slice(from, to)}; markChangesKey(); return frequentCommands(); })()`, {
+  const page = {
     document: doc, $: doc.getElementById, commandKeys, apple: mac, touchScreen: { matches: touch }, commandKey: mac ? '⌘' : 'Ctrl+', rooms, room: { id: current, name: '초성 검색', workspace: '/work/shop' }, opening: null,
     byId: (all, id) => all.find(item => item.id === id), isOpen: item => item.attention === 'failed', running: () => running, sending: false,
-    gitInfo: git, changeTotal: info => info?.count || 0, commitAll: () => did.push('commit all'), selectRoom: id => did.push('room ' + id), terminalUi: { toggle: () => did.push('terminal') },
-  });
+    gitInfo: git, changeTotal: info => info?.count || 0, commitAll: () => did.push('commit all'), selectRoom: id => did.push('room ' + id), terminalUi: { toggle: () => did.push('terminal') }, ...more,
+  };
+  const { commands, move } = runPart(`(() => { ${labels} ${app.slice(from, to)}; markChangesKey(); return { commands: frequentCommands(), move: (to, wait) => { room = to; opening = wait; } }; })()`, page);
   const run = label => commands.find(item => item.label === label).run();
-  return { doc, commands, did, run, labels: commands.map(item => item.label), keys: Object.fromEntries(commands.map(item => [item.label, item.keys])) };
+  return { doc, commands, did, run, move, labels: commands.map(item => item.label), keys: Object.fromEntries(commands.map(item => [item.label, item.keys])) };
 }
 
 test('명령은 지금 할 수 있는 것만 있고, 화면의 단추와 같은 일을 한다', () => {
@@ -509,6 +510,46 @@ test('명령은 지금 할 수 있는 것만 있고, 화면의 단추와 같은 
   own.run('커밋');
   assert.deepEqual(own.did, ['commit all']);
   assert.ok(!commandsOf({ git: { count: 2 }, running: true }).labels.includes('커밋'));
+});
+
+test('실행 중단은 이름을 적은 세션만 멈춘다', () => {
+  const stop = { hidden: false };
+  const other = commandsOf({ stop });
+  other.move({ id: 'c', name: '다른 세션' }, null);
+  other.run('실행 중단');
+  assert.deepEqual(other.did, [], '창이 열린 사이 다른 세션으로 바뀌었다');
+  const waiting = commandsOf({ stop });
+  waiting.move({ id: 'b', name: '초성 검색' }, { id: 'c' });
+  waiting.run('실행 중단');
+  assert.deepEqual(waiting.did, [], '다른 세션을 여는 중이다');
+  const same = commandsOf({ stop });
+  same.move({ id: 'b', name: '초성 검색', updatedAt: '새 소식' }, null);
+  same.run('실행 중단');
+  assert.deepEqual(same.did, ['stop'], '같은 세션을 다시 읽어 온 것은 바뀐 것이 아니다');
+  assert.ok(!commandsOf({ stop, more: { opening: { id: 'c' } } }).labels.includes('실행 중단'), '여는 중에는 어느 세션을 멈출지 정해지지 않았다');
+});
+
+test('창이 열린 사이 세션이 바뀌면 바로 바꾸는 명령은 새로 그리고 고른 것을 푼다', async t => {
+  let name = '초성 검색';
+  const stopped = [], rested = [];
+  const { controller, press, options, chosen, dialog } = palette(t, {
+    rooms: [], rest: item => rested.push(item),
+    actions: () => [{ label: '실행 중단', target: name, changes: true, run: () => stopped.push(name) }, { label: '설정', run() {} }],
+  });
+  await press('ArrowUp');
+  assert.match(chosen()[0], /실행 중단/);
+  name = '다른 세션';
+  controller.roomChanged();
+  assert.equal(options()[0].querySelector('.palette-side').textContent, '다른 세션');
+  assert.deepEqual(chosen(), [], '앞 세션을 보고 고른 것이다');
+  assert.deepEqual(rested, [options()[0]], '같은 자리를 이어 눌러도 잠깐 받지 않는다');
+  await press('Enter');
+  assert.deepEqual(stopped, []);
+  await press('ArrowDown');
+  assert.match(chosen()[0], /실행 중단/, '화살표로 다시 고르면 된다');
+  dialog.close();
+  controller.roomChanged();
+  assert.equal(rested.length, 1, '닫힌 창은 그대로 둔다');
 });
 
 test('다음 확인할 세션은 목록의 순서로 지금 세션 다음이고, 끝에서 처음으로 돌아간다', () => {

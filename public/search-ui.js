@@ -247,6 +247,16 @@ export function createSearchController({
     describe(needle && answer.query !== needle, found.failed);
   }
 
+  // 알림을 누르는 것처럼 창 밖의 일로 세션이 바뀌면 명령도 그 세션의 것으로 다시 그립니다.
+  // 바로 바꾸는 명령은 앞 세션을 보고 골랐으므로 고른 것을 풀고, 같은 자리를 이어 눌러도 잠깐 받지 않습니다.
+  function roomChanged() {
+    if (!dialog.open) return;
+    const acted = options[chosen]?.dataset.changes !== undefined;
+    render();
+    if (acted) choose(-1);
+    for (const item of options) if (item.dataset.changes !== undefined) rest(item);
+  }
+
   async function ask(needle, mine) {
     let next;
     try {
@@ -313,5 +323,5 @@ export function createSearchController({
   $('open-run-search').onclick = showRunSearch;
   $('open-run-search-mobile').onclick = showRunSearch;
 
-  return { showRunSearch, setRunSearchStatus, isCurrent, closeIfOpen };
+  return { showRunSearch, setRunSearchStatus, isCurrent, closeIfOpen, roomChanged };
 }
