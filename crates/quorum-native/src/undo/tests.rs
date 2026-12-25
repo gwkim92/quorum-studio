@@ -730,6 +730,19 @@ async fn the_shown_diff_is_what_the_restore_takes_back() {
 }
 
 #[tokio::test]
+async fn the_shown_diff_says_when_only_the_mode_changed() {
+    let repo = Repo::committed(&[("run.sh", "echo\n")]);
+    let program = fs::Permissions::from_mode(0o755);
+    let work = |repo: &Repo| fs::set_permissions(repo.root.join("run.sh"), program).unwrap();
+    let record = repo.step(&[], work).await;
+    let plan = plan(&repo.store, &[record], false).await.unwrap();
+    assert_eq!(
+        plan[0].diff_from(&plan[0]).unwrap(),
+        "old mode 100644\nnew mode 100755\n--- a/run.sh\n+++ b/run.sh\n"
+    );
+}
+
+#[tokio::test]
 async fn too_many_changes_keep_the_agent_s_files_and_name_the_rest() {
     let repo = Repo::committed(&[("a.js", "a\n")]);
     let record = repo

@@ -124,11 +124,18 @@ impl Restore {
             let text = std::str::from_utf8(&image.bytes).ok()?;
             (!text.contains('\0')).then_some(Some(text))
         }
-        Some(lines::unified(
-            &self.path,
-            text(&old.before)?,
-            text(&self.after)?,
-        ))
+        let lines = lines::unified(&self.path, text(&old.before)?, text(&self.after)?);
+        // Git knows only whether a file can be run.
+        let modes = [&old.before, &self.after].map(|image| {
+            let run = image.as_ref()?.mode & 0o100 != 0;
+            Some(if run { "100755" } else { "100644" })
+        });
+        Some(match modes {
+            [Some(old), Some(new)] if old != new => {
+                format!("old mode {old}\nnew mode {new}\n{lines}")
+            }
+            _ => lines,
+        })
     }
 
     /// Added and removed lines. None for binary content.

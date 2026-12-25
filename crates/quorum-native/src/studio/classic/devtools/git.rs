@@ -669,11 +669,10 @@ async fn compared(root: &Path, entry: Entry<'_>, base: &str) -> Result<Value> {
             },
         };
         let lines = source.lines().collect::<Vec<_>>();
-        let raw = format!(
-            "--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n+{}",
-            lines.len(),
-            lines.join("\n+")
-        );
+        let mut raw = format!("--- /dev/null\n+++ b/{path}");
+        if !lines.is_empty() {
+            raw += &format!("\n@@ -0,0 +1,{} @@\n+{}", lines.len(), lines.join("\n+"));
+        }
         ("new", raw, false)
     } else {
         let (data, truncated) = bytes(
@@ -867,6 +866,18 @@ mod tests {
         assert_eq!(
             diff(&lab.project, "a.txt", ".env").await.unwrap()["kind"],
             "denied"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_file_without_content_has_no_line_in_its_diff() {
+        let lab = Lab::new(&[("a.txt", "one\n")]).await;
+        lab.write(&[("blank.txt", ""), ("one.txt", "one\n")]);
+        let content = async |path| diff(&lab.project, path, "").await.unwrap()["content"].clone();
+        assert_eq!(content("blank.txt").await, "--- /dev/null\n+++ b/blank.txt");
+        assert_eq!(
+            content("one.txt").await,
+            "--- /dev/null\n+++ b/one.txt\n@@ -0,0 +1,1 @@\n+one"
         );
     }
 
