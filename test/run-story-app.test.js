@@ -1624,7 +1624,16 @@ function permissionCards(t) {
   installDom(t);
   const area = node('div');
   const calls = [];
+  let time = 0;
+  let timers = [];
+  const wait = ms => {
+    time += ms;
+    const due = timers.filter(timer => timer.at <= time);
+    timers = timers.filter(timer => timer.at > time);
+    for (const timer of due) timer.run();
+  };
   const context = {
+    answerRest: () => rules.answerRest(() => time), setTimeout: (run, ms) => { timers.push({ at: time + ms, run }); },
     ...format, ...icons, ...states, node, button, $: () => area, people: { claude: { name: '클로' }, codex: { name: '코덱' } }, running: () => true, render() {},
     taskById: id => ({ t: { id: 't', title: '순서 수정', messages: [] } })[id], route: id => '/api/rooms/' + id, stream: { readyState: 1 }, EventSource: { OPEN: 1 },
     api: async (path, body) => { calls.push([path, body]); return {}; },
@@ -1634,11 +1643,54 @@ function permissionCards(t) {
   const show = request => {
     context.room.run.mcpPermissions = [{ id: 'p-' + JSON.stringify(request).length, agent: 'claude', ...request }];
     context.renderMcpPermissions('room-mcp-permissions');
+    wait(rules.answerRestTime);
     const card = area.querySelector('.mcp-permission');
     return { card, text: card.textContent, title: card.querySelector('strong').textContent, buttons: card.querySelectorAll('.mcp-permission-actions button') };
   };
-  return { area, calls, context, show };
+  return { area, calls, context, show, wait };
 }
+
+// 답하면 곧바로 다음 명령이 같은 자리에 옵니다. 두 번 누른 손이 읽지도 않은 명령을 허용하면 안 됩니다.
+test('승인 카드가 바뀌면 답하는 버튼이 잠깐 쉬어, 두 번 눌러도 다음 명령에는 답하지 않는다', async t => {
+  const { area, calls, context, wait } = permissionCards(t);
+  const ask = (...requests) => {
+    context.room.run.mcpPermissions = requests;
+    context.renderMcpPermissions('room-mcp-permissions');
+  };
+  const first = { id: '1', agent: 'codex', kind: 'shell', tool: 'npm install lodash' };
+  const next = { id: '2', agent: 'codex', kind: 'shell', tool: 'rm -rf dist' };
+  const press = index => area.children[0].querySelectorAll('.mcp-permission-actions button').at(index).click();
+  const answers = () => plain(calls.map(([, body]) => [body.id, body.allow]));
+  ask(first);
+  wait(rules.answerRestTime);
+  await press(-1);
+  assert.deepEqual(answers(), [['1', true]]);
+  ask(next);
+  for (const pause of [50, 150, 150, 150, 150]) {
+    wait(pause);
+    await press(-1);
+    await press(0);
+  }
+  assert.deepEqual(answers(), [['1', true]], '허용도 거절도 보내지 않는다');
+  assert.equal(area.querySelector('button').getAttribute('aria-disabled'), 'true', '쉬는 동안 버튼이 그렇게 보인다');
+  ask({ ...next, checks: ['npm test'] });
+  wait(50);
+  assert.equal(area.querySelector('button').getAttribute('aria-disabled'), null, '같은 요청을 다시 그려도 처음부터 다시 쉬지 않는다');
+  await press(-1);
+  assert.deepEqual(answers(), [['1', true], ['2', true]]);
+
+  // 함께 보이던 카드도 앞의 카드가 사라지면 그 자리로 올라온다.
+  ask({ ...first, id: '3' }, { ...next, id: '4' });
+  wait(rules.answerRestTime);
+  await press(-1);
+  ask({ ...next, id: '4' });
+  await press(-1);
+  assert.deepEqual(answers().slice(2), [['3', true]]);
+  wait(rules.answerRestTime);
+  await press(0);
+  assert.deepEqual(answers().slice(2), [['3', true], ['4', false]]);
+});
+
 test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른 범위만 허용한다', async t => {
   const { area, calls, context, show } = permissionCards(t);
   const labels = view => view.buttons.map(item => item.textContent);
