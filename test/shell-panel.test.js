@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createDrawers, panelRoom, watchPanelPlace } from '../public/sidebar-ui.js';
+import { createDrawers, panelRoom, roomsDrawer, watchPanelPlace } from '../public/sidebar-ui.js';
 import { snapInspectorWidth } from '../public/ui-format.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
 
@@ -27,7 +27,8 @@ test('창이나 사이드바가 바뀌면 놓을 자리를 다시 정하고, 바
   const doc = fakeDocument();
   globalThis.document = doc;
   const listeners = {};
-  globalThis.window = { innerWidth: 1440, addEventListener: (type, listener) => { listeners[type] = listener; } };
+  const drawer = { matches: false };
+  globalThis.window = { innerWidth: 1440, matchMedia: query => (query === roomsDrawer ? drawer : null), addEventListener: (type, listener) => { listeners[type] = listener; } };
   let sidebarChanged;
   globalThis.MutationObserver = class { constructor(callback) { sidebarChanged = callback; } observe() {} };
   const seen = [];
@@ -41,7 +42,16 @@ test('창이나 사이드바가 바뀌면 놓을 자리를 다시 정하고, 바
   doc.body.classList.add('sidebar-collapsed');
   sidebarChanged();
   assert.equal(over(), false, '사이드바를 접으면 다시 옆에 놓인다');
-  assert.deepEqual(seen, [true, false]);
+  // 목록이 서랍인 낮은 창에서는 목록이 자리를 차지하지 않습니다.
+  doc.body.classList.remove('sidebar-collapsed');
+  window.innerWidth = 930;
+  drawer.matches = true;
+  listeners.resize();
+  assert.equal(over(), false);
+  drawer.matches = false;
+  listeners.resize();
+  assert.equal(over(), true);
+  assert.deepEqual(seen, [true, false, true]);
 });
 
 test('패널 너비는 사용자가 정한 하나이고, 창이 좁아져도 저장한 값을 바꾸지 않는다', () => {
@@ -141,6 +151,6 @@ test('패널에는 닫기 단추가 있고, 탭과 내용이 이어져 있다', 
 test('코드 탭의 파일과 검색 결과는 상자 없이 한 줄씩이고 패널보다 넓어지지 않는다', () => {
   assert.match(rule('.code-diag-list, .code-symbol-results, .code-tree-list, .code-daemons-list'), /grid-template-columns: minmax\(0, 1fr\);/);
   const entry = rule('.code-match-btn, .code-entry');
-  assert.match(entry, /min-height: var\(--control-h\);/);
+  assert.match(entry, /min-height: var\(--hit-h\);/);
   assert.match(entry, /border: 0;/);
 });

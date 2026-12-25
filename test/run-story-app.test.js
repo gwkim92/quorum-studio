@@ -1336,7 +1336,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} }, drawers: { current: () => '' },
     ...extra.context,
   };
-  runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('function updateRoomSummary(', '// 620px 이하의 사용자 말풍선은')
+  runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('function updateRoomSummary(', '// 이름을 바꾼 프로젝트의 이름입니다')
     + part('// 연결이 끊긴 동안 바뀐 세션은', 'async function fetchReputation()') + '\nObject.assign(globalThis, { connectRoom, renderAttention, offerNotifications, replaceRooms });', context);
   context.connectRoom(room.id);
   const toast = () => ($('app-toast').hidden ? null : { title: $('app-toast-title').textContent, body: $('app-toast-text').textContent, action: $('app-toast-view').hidden ? '' : $('app-toast-view').textContent });

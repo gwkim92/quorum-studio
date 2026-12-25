@@ -66,7 +66,8 @@ test('카드 안에 나란히 선 버튼은 높이가 같다', () => {
   assert.ok(text + 2 * size(row['padding-block']) + 2 <= size(row['min-height']), '글과 여백이 그 높이를 넘지 않아야 버튼마다 달라지지 않는다');
   // 휴대폰에서는 기본 버튼이 한 줄을 다 쓰고 나머지가 그 아래 줄을 똑같이 나눕니다.
   const each = style(phone, '.run-card > .run-card-actions > button');
-  assert.deepEqual([each.flex, each['min-width'], each['min-height']], ['1 1 0', 'max-content', 'var(--touch-h)']);
+  // 44px은 손가락과 좁은 창의 규칙 하나가 정합니다(test/touch-sizes.test.js).
+  assert.deepEqual([each.flex, each['min-width'], each['min-height']], ['1 1 0', 'max-content', undefined]);
   assert.equal(style(phone, '.run-card > .run-card-actions > .primary')['flex-basis'], '100%');
 });
 
@@ -86,7 +87,7 @@ test('휴대폰의 맨 아래로는 오른쪽의 44px 화살표이고, 이름은
 });
 
 test('찾아간 메시지는 요약 띠와 떠 있는 알림 아래에 놓인다', () => {
-  assert.equal(style(css.slice(0, css.indexOf('@media (max-width: 620px)')), '.conversation-stage > .conversation-scroll')['scroll-padding-top'], 'calc(var(--touch-h-sub) + 16px)');
+  assert.equal(style(css.slice(0, css.indexOf('@media (max-width: 620px)')), '.conversation-stage > .conversation-scroll')['scroll-padding-top'], 'calc(var(--brief-h) + 16px)');
   assert.ok(parseFloat(style(phone, '.conversation-stage > .conversation-scroll')['scroll-padding-top']) >= 80);
   assert.equal(style(css, ':is(.show-inspector, .show-rooms) .app-toast-place').visibility, 'hidden', '덮은 목록 위로 나오지 않는다');
   const top = parseFloat(style(phone, '.conversation-inner').padding) + parseFloat(style(phone, '.messages:not(:empty)')['padding-top']);

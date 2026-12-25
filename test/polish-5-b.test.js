@@ -49,8 +49,8 @@ test('5B: 알림 스위치는 켜고 끌 때 이름을 바꾸지 않고 aria-che
 test('5B: 상단 바의 아이콘과 글자는 한 줄에 맞고 단추 높이는 모두 28px이다', () => {
   assert.match(rule(css, '.quiet-button.has-icon'), /display: inline-flex;[^}]*align-items: center;[^}]*gap: 5px/, '아이콘·글자 정렬은 공통 규칙(D)');
   assert.equal(css.match(/\n\.quiet-button\.has-icon \{/g)?.length, 1, '기본 has-icon 규칙은 한 곳');
-  assert.match(rule(css, '.quiet-button'), /min-height: var\(--control-h\)/, '글자가 있는 단추');
-  assert.match(rule(css, '.workspace-actions .icon-button, .workspace-head > .sidebar-open-btn'), /height: var\(--control-h\)/, '같은 줄의 아이콘 단추');
+  assert.match(rule(css, '.quiet-button'), /min-height: var\(--hit-h\)/, '글자가 있는 단추');
+  assert.match(rule(css, '.workspace-actions .icon-button, .workspace-head > .sidebar-open-btn'), /height: var\(--hit-h\)/, '같은 줄의 아이콘 단추');
 });
 
 test('5B: 폴더 경로가 넘치면 말줄임은 앞쪽 단계에 생기고 마지막 폴더 이름은 남는다', () => {
@@ -81,9 +81,9 @@ test('5B: 계정 관리 버튼은 조용한 버튼과 보조·기본 버튼 두 
   for (const text of ['취소', '그래도 바꾸기']) assert.match(app, new RegExp("button\\('secondary', '" + text + "'"), text + ': 보조 버튼');
   assert.match(app, /button\('secondary stop', '목록에서 빼기'/);
   assert.doesNotMatch(css, /\.account-actions \.secondary, \.account-form-actions button, \.account-add \{ min-height: 30px/, '공용 값에 없는 30px 덮어쓰기 없음');
-  assert.match(rule(css, '.account-box .quiet-button'), /min-height: var\(--control-h\)/);
-  assert.match(block(css, '@media (max-width: 620px) {\n  .account-box'), /\.account-box :is\(\.quiet-button, \.secondary, \.primary\) \{ min-height: var\(--touch-h-sub\)/);
-  assert.match(css, /\n  dialog :is\(\.icon-button, \.quiet-button, \.secondary, summary, \.checkbox-field\) \{ min-height: var\(--touch-h-sub\); \}/, '620px 이하에서는 새로고침도 닫기와 같은 40px');
+  // 손가락과 좁은 창의 높이는 규칙 하나가 정하므로 계정 단추에 따로 적지 않습니다(40px → 44px).
+  assert.match(rule(css, '.account-box .quiet-button'), /min-height: var\(--hit-h\)/);
+  assert.doesNotMatch(block(css, '@media (max-width: 620px) {\n  .account-box'), /min-height/);
   assert.doesNotMatch(rule(css, '.account-confirm'), /line-height/, '확인 상자의 줄 간격이 버튼 높이를 바꾸지 않는다');
 });
 

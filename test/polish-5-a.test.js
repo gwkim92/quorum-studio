@@ -54,19 +54,18 @@ test('5A: 620px 이하 사용자 말풍선은 대화 폭 92%까지 넓고, 시�
   assert.match(css, /\n\.message-body \{[^}]*text-wrap: pretty; \}/, '마지막 줄에 글자 하나만 남는 줄바꿈을 피한다');
 });
 
-test('5A: 620px 이하 사용자 ⋯는 쉬는 상태에서 숨고, 누름·초점 때 보이며 탭 순서에는 남는다', () => {
-  const narrow = narrowCss();
-  const idle = narrow.match(/\.message\.user \.message-menu-trigger \{([^}]*)\}/)?.[1] || '';
+// 손가락으로는 말풍선을 눌러야 ⋯가 나온다는 것을 알 수 없었습니다. 마우스를 올릴 수 없는 화면에서는 늘 보입니다.
+test('5A: 사용자 ⋯는 좁은 창을 마우스로 볼 때만 쉬는 상태에서 숨고, 탭 순서에는 남는다', () => {
+  const [, idle = ''] = css.match(/\n@media \(max-width: 620px\) and \(hover: hover\) \{\n {2}\.message\.user:not\(:hover, :focus-within\) \.message-menu-trigger \{([^}]*)\}\n\}/) || [];
   assert.match(idle, /opacity: 0;/);
   assert.doesNotMatch(idle, /display: none|visibility: hidden/, 'display·visibility로 숨기지 않아 키보드·화면 읽기 프로그램이 닿는다');
-  assert.match(narrow, /\.message\.user:is\(\.is-revealed, :focus-within\) \.message-menu-trigger \{ opacity: 1; pointer-events: auto; \}/);
-  assert.match(narrow, /\.message-menu-trigger \{ display: inline-grid;[^}]*width: var\(--touch-h\); height: var\(--touch-h\);/, '누르는 영역 44px은 그대로');
-  assert.match(app, /if \(enableActions && item\.author === 'user'\) body\.addEventListener\('click', \(\) => \{ if \(!String\(getSelection\?\.\(\) \|\| ''\)\) revealUserActions\(article\); \}\);/);
-  assert.match(app, /if \(!article\.contains\(event\.target\)\) article\.classList\.remove\('is-revealed'\);/, '메시지 밖을 누르면 다시 숨는다');
+  assert.equal(css.match(/\.message-menu-trigger \{[^}]*(?:opacity: 0|display: none)/g).length, 2, '숨기는 곳은 이 규칙과, ⋯가 없는 넓은 마우스 화면뿐이다');
+  assert.match(css, /\.message-menu-trigger \{ [^}]*display: inline-grid;[^}]*width: var\(--touch-h\); height: var\(--touch-h\);/, '누르는 영역 44px은 그대로');
+  assert.doesNotMatch(app + css, /is-revealed/, '눌러서 드러내던 규칙은 필요 없다');
 });
 
 test('5A: 에이전트 ⋯는 쉬는 상태에서 --muted 색, 테두리·배경이 없다', () => {
-  const trigger = narrowCss().match(/\n  \.message-menu-trigger \{([^}]*)\}/)?.[1] || '';
+  const trigger = css.match(/\n  \.message-menu-trigger \{([^}]*)\}/)?.[1] || '';
   assert.match(trigger, /border: 0;/);
   assert.match(trigger, /background: transparent;/);
   assert.match(trigger, /color: var\(--muted\);/);

@@ -31,9 +31,9 @@ function weight(selector) {
 }
 const beats = (a, b) => { const at = a.findIndex((value, index) => value !== b[index]); return at < 0 || a[at] > b[at]; };
 
-test('입력칸은 40px 이상이고 글자가 16px이라 초점이 가도 화면이 확대되지 않는다', () => {
-  assert.match(css, /--touch-h: 44px;[^}]*--touch-h-sub: 40px;/);
-  assert.match(rules.find(rule => rule.selector.startsWith('input:where(:not(') && rule.selector.endsWith('select, textarea')).body, /min-height: var\(--touch-h-sub\)/);
+// 휴대폰의 40px 칸을 태블릿까지 44px로 올렸습니다. 높이는 test/touch-sizes.test.js가 확인합니다.
+test('입력칸은 44px 이상이고 글자가 16px이라 초점이 가도 화면이 확대되지 않는다', () => {
+  assert.match(css, /--touch-h: 44px;[^}]*--touch-h-sub: 44px;/);
   const large = ':root :is(input, select, textarea)';
   assert.match(bodyOf(large), /font-size: 16px/);
   // 클래스나 아이디로 글자를 더 작게 정한 입력칸도 이 규칙이 이겨야 합니다. 파일을 고르는 단추에는 글자를 치지 않습니다.

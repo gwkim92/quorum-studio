@@ -79,6 +79,15 @@ test('새 메시지가 오면 다음 Tab은 그 메시지로 가고, 읽는 중�
   assert.deepEqual(stops(), ['last', 'copy-last', 'link-last']);
 });
 
+test('그려진 뒤에 넘쳐서 초점을 받게 된 표도 서 있는 메시지의 것만 Tab으로 간다', t => {
+  const { messages, focus, add } = conversation(t);
+  const [old, now] = [messages[0], messages[2]].map(message => add(message, 'div', { className: 'markdown-table' }));
+  for (const table of [old, now]) { table.setAttribute('tabindex', '0'); table.dispatch('reachchange'); }
+  assert.deepEqual([old, now].map(table => table.getAttribute('tabindex')), ['-1', '0']);
+  focus(messages[0]);
+  assert.deepEqual([old, now].map(table => table.getAttribute('tabindex')), ['0', '-1']);
+});
+
 test('화면보다 긴 메시지는 끝까지 읽은 뒤에 다음으로 넘어간다', t => {
   const { messages, focus, press, doc } = conversation(t);
   messages[1].box = { top: 100, bottom: 2000, height: 1900 };

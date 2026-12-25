@@ -80,7 +80,8 @@ test('D: 팝오버 목록(입력 도구·메시지 동작·상단 ⋯·변경 �
   assert.match(item, /justify-content: flex-start;/);
   assert.match(item, /text-align: left;/);
   assert.match(item, /min-height: var\(--row-h\);/);
-  assert.match(rule(narrowCss, head.replace('\n', '\n  ')), /min-height: var\(--touch-h\);/);
+  // 목록 한 줄의 높이(--row-h) 자체가 손가락과 좁은 창에서 44px이 되므로 목록에 따로 적지 않습니다.
+  assert.match(css, /@media \(pointer: coarse\), \(max-width: 620px\) \{\n {2}:root \{[^}]*--row-h: var\(--touch-h\);/);
   assert.match(item, /border: 0;/);
   assert.match(item, /background: transparent;/);
   // hidden 속성과 메시지 구역의 task-pair 숨김 규칙을 이기지 않도록 :where()로 우선순위를 낮춘다.
@@ -94,9 +95,11 @@ test('D: 팝오버 목록(입력 도구·메시지 동작·상단 ⋯·변경 �
   assert.doesNotMatch(more, /<svg/, '상단 ⋯ 목록 글자는 모두 같은 자리에서 시작한다');
 });
 
+// 낮은 창도 입력창이 한 줄이라 같은 규칙을 씁니다.
+const hintCss = css.slice(css.indexOf('@media (max-width: 620px), (max-height: 480px) {'));
 test('D: 620px 이하에서 입력 안내 문구는 화면에서 빼고(설명은 유지) 상태 글이 있을 때만 그 줄을 둔다. 폴더 없는 방 안내는 그대로 보인다', () => {
-  assert.match(narrowCss, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\)\)\) \.composer-hint-line \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); white-space: nowrap; \}/);
-  assert.match(narrowCss, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\), #compose-status:not\(:empty\), #show-result:not\(\[hidden\]\)\)\) \{ padding: 0; \}/);
+  assert.match(hintCss, /^[^@]*@[^@]*\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\)\)\) \.composer-hint-line \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); white-space: nowrap; \}/);
+  assert.match(hintCss, /^[^@]*@[^@]*\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\), #compose-status:not\(:empty\), #show-result:not\(\[hidden\]\)\)\) \{ padding: 0; \}/);
   assert.match(html, /<select id="target-task"[^>]*aria-describedby="composer-hint"/, '화면 읽기 프로그램은 계속 입력 안내를 읽는다');
   assert.match(html, /<span id="composer-hint">/);
   assert.match(app, /\$\('set-folder'\)\.hidden = !needsWorkspace;/);
@@ -104,5 +107,6 @@ test('D: 620px 이하에서 입력 안내 문구는 화면에서 빼고(설명�
 
 test('D: 390px에서 전송 버튼 너비와 높이는 44px을 유지한다', () => {
   assert.match(rule(css, ':root'), /--touch-h: 44px;/);
-  assert.match(rule(narrowCss, '.primary.send'), /width: var\(--touch-h\); height: var\(--touch-h\);/);
+  // 높이와 너비를 따로 적지 않고 손가락과 좁은 창의 규칙이 정합니다.
+  assert.match(css, /\.primary:is\(\.send, \.split-send\) \{ min-width: var\(--hit-h\); \}/);
 });

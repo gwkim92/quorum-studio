@@ -95,7 +95,7 @@ test('5C: Diff 줄은 번호·기호·내용 칸이고, 번호와 기호 칸은 
 });
 
 test('5C: 조용한 버튼 기본 규칙은 하나뿐이고 높이는 28px이다', () => {
-  assert.match(rule(css, '.quiet-button'), /min-height: var\(--control-h\);/, '조용한 버튼 기본 높이(D)');
+  assert.match(rule(css, '.quiet-button'), /min-height: var\(--hit-h\);/, '조용한 버튼 기본 높이(D)');
   assert.doesNotMatch(css, /\n\.quiet-button \{[^}]*\}\n[\s\S]*\n\.quiet-button \{/, '조용한 버튼 기본 규칙은 하나뿐이고 C는 고치지 않는다');
 });
 
@@ -187,11 +187,11 @@ test('5C 통합: 달라진 파일 표시 이름은 실행 뒤 Git 상태 코드�
   assert.equal(changeLabel({ before: ' M', after: '' }), '변경 해소');
 });
 
-test('5C 통합: 기본 규칙과 같은 중복·그리지 않는 규칙을 지우고, 작업 세션 창 버튼은 좁은 화면에서 40px이다', () => {
+test('5C 통합: 기본 규칙과 같은 중복·그리지 않는 규칙을 지우고, 작업 세션 창 버튼의 높이를 따로 적지 않는다', () => {
   assert.doesNotMatch(css, /\.split-task-head \.quiet-button\.has-icon/, '아이콘 버튼 배치는 기본 규칙(.quiet-button.has-icon)을 쓴다');
   assert.doesNotMatch(css, /\.split-task-messages \.message:not\(\.user\)::after/);
-  const narrow = css.slice(css.indexOf('@media (max-width: 620px)'));
-  assert.match(narrow, /#task-dialog :is\(\.quiet-button, \.secondary\) \{ min-height: var\(--touch-h-sub\); \}/);
+  // 창마다 적던 40px은 손가락과 좁은 창의 44px 규칙 하나로 바뀌었습니다.
+  assert.doesNotMatch(css, /#task-dialog :is\([^{]*\{ min-height/);
 });
 
 test('5C2: 팀 탭 경고 상태 글자는 연결 창과 같은 섞은 주황이고, 점은 --amber 그대로다', () => {

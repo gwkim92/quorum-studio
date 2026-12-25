@@ -45,9 +45,10 @@ test('입력란은 손잡이 없이 내용만큼 늘어나고 8줄에서 멈춘�
   assert.match(html, /<textarea id="draft"[^>]* rows="1"/);
 });
 
+// 휴대폰의 보조 단추가 40px이고 태블릿은 28px이라 손가락으로 자주 빗나갔습니다. 높이 하나(--hit-h)가 누르는 도구를 따릅니다.
 test('공용 값 토큰이 :root에 있다', () => {
   const root = css.slice(css.indexOf(':root {'), css.indexOf('}', css.indexOf(':root {')));
-  for (const [name, value] of [['--text-min', '12px'], ['--control-h', '28px'], ['--touch-h', '44px'], ['--touch-h-sub', '40px']]) {
+  for (const [name, value] of [['--text-min', '12px'], ['--hit-h', '28px'], ['--hit-gap', '4px'], ['--brief-h', '40px'], ['--touch-h', '44px'], ['--touch-h-sub', '44px']]) {
     assert.match(root, new RegExp(name + ': ' + value + ';'));
   }
 });
@@ -62,9 +63,8 @@ test('중단과 보내기는 한 묶음이고 보내기가 늘 오른쪽 끝이�
   assert.match(html, /<button type="button" id="composer-tools-trigger"[^>]*popovertarget="composer-tools"[^>]*aria-label="[^"]+"/);
   assert.match(rule(css, '.composer-toolbar .composer-tools-trigger'), /display: inline-grid;/, '넓은 화면에서도 + 버튼이 보인다');
   assert.match(css, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/, '목록은 + 버튼으로 열 때만 보인다');
-  // 같은 줄의 중단·보내기와 높이를 맞춰 + 버튼도 44px로 올렸습니다.
-  assert.match(narrowCss, /\.composer-toolbar \.composer-tools-trigger \{ width: var\(--touch-h\); height: var\(--touch-h\);/);
-  assert.match(narrowCss, /\.primary\.send \{ width: var\(--touch-h\); height: var\(--touch-h\); \}/);
+  // 같은 줄의 +·중단·보내기는 모두 44px입니다. 따로 적던 크기를 손가락과 좁은 창의 규칙 하나가 정합니다(test/touch-sizes.test.js).
+  assert.doesNotMatch(narrowCss, /\.composer-tools-trigger \{[^}]*height|\.primary\.send \{/);
 });
 
 // 휴대폰에서 '맨 아래로'가 열린 세션 목록 위에 그려져, 줄을 누르려다 그 단추를 눌렀습니다.
@@ -87,9 +87,9 @@ test('상태 보드는 대화 스크롤 밖에 있고, 펼친 내용은 대화 �
   assert.match(body, /max-height: calc\(40dvh - 42px\);/);
   assert.match(body, /overflow: auto;/);
   assert.match(body, /background: var\(--surface\);/);
-  assert.match(rule(css, '.room-brief-toggle'), /min-height: var\(--touch-h-sub\);/, '접힌 보드 높이는 40px + 선 1px');
-  assert.match(rule(css, 'body:not(.native-ready) .room-brief'), /margin-bottom: calc\(-1px - var\(--touch-h-sub\)\);/, '제 높이만큼 겹쳐 대화를 밀지 않는다');
-  assert.match(rule(css, '.conversation-stage > .conversation-scroll'), /scroll-padding-top: calc\(var\(--touch-h-sub\) \+ 16px\);/, '검색에서 연 메시지는 뒤늦게 나온 띠에도 가리지 않는다');
+  assert.match(rule(css, '.room-brief-toggle'), /min-height: var\(--brief-h\);/, '접힌 보드 높이는 40px(손가락 44px) + 선 1px');
+  assert.match(rule(css, 'body:not(.native-ready) .room-brief'), /margin-bottom: calc\(-1px - var\(--brief-h\)\);/, '제 높이만큼 겹쳐 대화를 밀지 않는다');
+  assert.match(rule(css, '.conversation-stage > .conversation-scroll'), /scroll-padding-top: calc\(var\(--brief-h\) \+ 16px\);/, '검색에서 연 메시지는 뒤늦게 나온 띠에도 가리지 않는다');
   assert.match(rule(css, '.room-brief-action'), /border-right: 1.5px solid[\s\S]*rotate\(-45deg\)/, '펼침 표시는 의견 묶음과 같은 꺾쇠');
   assert.match(app, /\$\('room-brief'\)\.addEventListener\('keydown'[\s\S]{0,80}Escape/, 'Esc로 펼친 보드를 닫는다');
 });
@@ -129,8 +129,10 @@ test('좁은 화면에서 메시지 동작은 메시지당 버튼 하나(44px) �
   assert.match(app, /actions\.popover = 'auto';/);
   assert.match(app, /menu\.setAttribute\('popovertarget', actions\.id\);/, '버튼과 목록을 popovertarget으로 잇는다(키보드·화면 읽기 프로그램에서 펼침 상태가 전달된다)');
   assert.match(app, /menu\.setAttribute\('aria-label', sheetName \+ ' 동작 열기'\);/);
-  assert.match(narrowCss, /\.message-actions:not\(:popover-open\) \{ display: none; \}/);
-  assert.match(narrowCss, /\.message-menu-trigger \{ display: inline-grid;[^}]*width: var\(--touch-h\); height: var\(--touch-h\);/);
+  // 마우스를 올릴 수 없는 태블릿도 같은 버튼을 씁니다. 전에는 동작이 보이지 않아 누를 수 없었습니다.
+  const menuCss = css.slice(css.indexOf('@media (max-width: 620px), (hover: none) {'));
+  assert.match(menuCss, /^[^@]*@[^@]*\.message-actions:not\(:popover-open\) \{ display: none; \}/);
+  assert.match(menuCss, /^[^@]*@[^@]*\.message-menu-trigger \{ [^}]*display: inline-grid;[^}]*width: var\(--touch-h\); height: var\(--touch-h\);/);
   assert.match(rule(css, '.message-actions-title, .message-menu-trigger'), /display: none;/, '넓은 화면에서는 ⋯ 버튼 없이 마우스를 올리면 버튼이 보인다');
   assert.match(narrowCss, /\.message-head > :is\(\.message-product, \.message-model\) \{ position: absolute; width: 1px;/, '도구 이름과 모델이 머리 줄을 두 줄로 만들지 않는다');
 });
@@ -141,15 +143,6 @@ test('더 보기 목록은 사용량·검색·세션 설정을 모으고, 패널
   for (const id of ['open-usage', 'open-run-search-mobile', 'open-settings']) assert.match(more, new RegExp('id="' + id + '"'));
   assert.doesNotMatch(more, /toggle-inspector/);
   assert.match(html, /id="header-more-trigger" popovertarget="header-more" aria-label="[^"]+"/);
-});
-
-test('좁은 화면에서 누를 수 있는 것은 주 동작 44px, 나머지 40px 이상이다', () => {
-  assert.match(narrowCss, /\.workspace :is\([^)]*\.quiet-button[^)]*\.secondary[^)]*\.question-option[^)]*\.code-copy[^)]*\), \.sidebar :is\([^)]*\.project-toggle[^)]*\.sidebar-foot-button\) \{ min-height: var\(--touch-h-sub\); \}/);
-  // 세션 줄은 휴대폰에서 가장 자주 누르는 줄이라 주 동작과 같은 높이로 올렸습니다.
-  assert.match(narrowCss, /\.sidebar \.room-link \{ min-height: var\(--touch-h\); \}/);
-  assert.match(narrowCss, /\.workspace \.primary, \.new-room \{ min-height: var\(--touch-h\); \}/);
-  assert.match(narrowCss, /\.workspace \.icon-button \{ width: var\(--touch-h-sub\); height: var\(--touch-h-sub\); \}/);
-  assert.match(narrowCss, /\.primary\.send \{ width: var\(--touch-h\); height: var\(--touch-h\);/);
 });
 
 test('입력 도구는 화면 폭과 상관없이 + 버튼 뒤에 있고 도구 막대는 늘 한 줄이다(보완 → 4차 D)', () => {
@@ -261,7 +254,7 @@ async function briefStrip(t) {
   const context = {
     ...states, unquoted, node: measured, document, $, live: false, byId: (list, id) => list.find(item => item.id === id), running: () => context.live, syncBriefFade() {},
     localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) },
-    statusText: (item, text) => { item.textContent = text; }, shortDate: { format: () => '' }, room: null,
+    statusText: (item, text) => { item.textContent = text; }, shortDate: { format: () => '' }, room: null, largeTargets: { matches: false },
   };
   runInNewContext([part('const briefGroups =', '// 펼친 보드가 넘쳐'), part('// 접힌 띠의 높이입니다', "$('room-brief-toggle').addEventListener")].join('\n'), context);
   // place는 요청마다 화면 위 끝에서 그 요청의 아래 끝까지의 거리입니다. 음수면 위로 지나간 것입니다.

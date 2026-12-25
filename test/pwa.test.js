@@ -29,10 +29,9 @@ test('매니페스트는 JSON이고 공용 값과 같다', () => {
   assert.equal(manifest.display, 'standalone');
   assert.equal(typeof manifest.description, 'string');
   assert.ok(manifest.description.length > 0);
-  const html = readFileSync(publicFile('index.html'), 'utf8');
-  const themeMeta = html.match(/<meta name="theme-color" content="(#[0-9a-f]{6})">/u)[1];
-  assert.equal(manifest.theme_color, themeMeta);
-  assert.equal(manifest.background_color, themeMeta);
+  // 설치 정보에는 색을 하나만 적을 수 있어 앱을 여는 동안의 어두운 색을 둡니다. 열린 화면의 띠는 테마마다 다른 두 태그가 정합니다.
+  assert.equal(manifest.theme_color, '#0d1117');
+  assert.equal(manifest.background_color, '#0d1117');
   assert.deepEqual(manifest.icons, [
     { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
     { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },

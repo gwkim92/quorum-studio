@@ -18,7 +18,7 @@ const narrowCss = block(css, '@media (max-width: 620px)');
 
 test('5D2: 조용한 버튼은 테두리가 투명하고 쉬는 상태 배경이 --quiet-fill이며, 28px·좌우 9px·공용 모서리·13px·500 글자다', () => {
   const base = rule(css, '.quiet-button');
-  assert.match(base, /min-height: var\(--control-h\);/);
+  assert.match(base, /min-height: var\(--hit-h\);/);
   assert.match(base, /padding: 0 9px;/);
   assert.match(base, /border: 1px solid transparent;/, '테두리 두께는 남겨 높이를 지키고 색만 투명');
   assert.match(base, /background: var\(--quiet-fill\);/, '쉬는 상태 배경으로 라벨과 구분');
@@ -31,7 +31,8 @@ test('5D2: 조용한 버튼은 테두리가 투명하고 쉬는 상태 배경이
   assert.match(hover, /color: var\(--ink\);/);
   assert.doesNotMatch(hover, /border/, '올려도 테두리는 투명 그대로');
   assert.doesNotMatch(css, /\.quiet-button \{[^}]*min-height: 30px/, '옛 30px 높이는 남지 않는다');
-  assert.match(narrowCss, /\.workspace :is\(\.quiet-button,[^)]*\)[^{]*\{ min-height: var\(--touch-h-sub\); \}/, '620px 이하에서는 지금처럼 40px');
+  // 620px 이하의 40px은 손가락과 좁은 창의 44px로 바뀌었고, 높이의 이름(--hit-h)이 스스로 따라갑니다.
+  assert.doesNotMatch(css, /\.workspace :is\(\.quiet-button,[^{]*\{ min-height/);
   assert.match(css, /--quiet-fill: rgba\(15, 15, 20, 0\.05\);/, '토큰은 :root에 있는 값을 쓴다');
 });
 

@@ -1,7 +1,7 @@
 // Sidebar: projects and their sessions, the "needs you" filter, the new-session form helpers and the settings list (strict CSP safe).
 import { collectNeedsYouItems } from './needs-you-ui.js';
 import { isOpen, isSettled, isUnread, mostUrgent, needsLook, needsUser, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
-import { pointerRest, reorderAfter } from './layout-rules.js';
+import { lowHeight, pointerRest, reorderAfter } from './layout-rules.js';
 import { createStatusIcon } from './uistacks-ui.js';
 
 function sidebarSvg(paths, className) {
@@ -156,6 +156,8 @@ export function createMessageKeys({ list, scroll, leave }) {
     event.preventDefault();
     go(next, event.key === 'ArrowDown');
   });
+  // 그려진 뒤에 초점을 받게 된 것(넘치는 표)입니다.
+  list.addEventListener('reachchange', event => mark(event.target));
   new MutationObserver(records => {
     for (const { addedNodes } of records) for (const added of addedNodes) if (added.querySelectorAll && list.contains(added)) mark(added);
     if (!current?.isConnected || !list.contains(document.activeElement)) stand(newest());
@@ -203,11 +205,14 @@ export function createSettingsHub(dialog, openModal) {
 // 대화를 560px 남기고 작업 패널이 쓸 수 있는 폭입니다. 숫자는 styles.css의 .layout과 같습니다.
 export const panelRoom = (windowWidth, sidebarOpen) => windowWidth - (sidebarOpen ? 248 : 0) - 560;
 
+// 세션 목록이 대화 위의 서랍이 되는 창입니다: 휴대폰, 그리고 1000px보다 좁은 낮은 창. styles.css의 서랍 규칙과 같은 조건입니다.
+export const roomsDrawer = `(max-width: 999px) and (max-height: ${lowHeight}px), (max-width: 620px)`;
+
 // 패널을 대화 옆에 놓을 자리(360px)가 없으면 body에 panel-over를 적습니다. 화면 규칙과 스크립트는 모두 이 클래스만 봅니다.
 export function watchPanelPlace(onChange) {
-  const { classList } = document.body;
+  const { classList } = document.body, drawer = window.matchMedia(roomsDrawer);
   const place = () => {
-    const over = panelRoom(window.innerWidth, !classList.contains('sidebar-collapsed')) < 360;
+    const over = panelRoom(window.innerWidth, !drawer.matches && !classList.contains('sidebar-collapsed')) < 360;
     if (over === classList.contains('panel-over')) return;
     classList.toggle('panel-over', over);
     onChange(over);
@@ -215,6 +220,17 @@ export function watchPanelPlace(onChange) {
   window.addEventListener('resize', place);
   new MutationObserver(place).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   place();
+}
+
+// 화면 키보드가 대화를 덮었는지 봅니다. iOS는 창의 높이를 그대로 두고 보이는 높이만 줄입니다. 화면을 확대해 줄어든 높이는 키보드가 아닙니다.
+export const keyboardCovers = (windowHeight, { height, scale = 1 }) => windowHeight - height * scale > 120;
+
+// 덮인 동안 body에 keyboard-open을 적습니다. 자리를 계산해 옮기지 않고, 화면 규칙이 이 클래스로 입력창을 한 줄로 바꿉니다.
+export function watchKeyboard(view = window.visualViewport) {
+  if (!view) return;
+  const look = () => document.body.classList.toggle('keyboard-open', keyboardCovers(document.documentElement.clientHeight, view));
+  view.addEventListener('resize', look);
+  look();
 }
 
 // 좁은 창에서 대화 위로 나오는 서랍(세션 목록, 작업 패널)입니다. 열려 있는 동안 나머지를 inert로 두어 Tab이 가려진 단추로 가지 않습니다.

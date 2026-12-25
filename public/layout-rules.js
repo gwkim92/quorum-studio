@@ -24,6 +24,8 @@ export const offlineAfter = 3000;
 // 칸이 shortBar보다 좁으면 머리 줄의 버튼을 휴대폰처럼 짧게 적습니다.
 // styles.css에 같은 값이 있습니다(test/layout-rules.test.js가 맞춰 봅니다).
 export const panelWidths = { chatMin: 560, panelMax: 860, filesBeside: 820, changesNarrow: 640, shortBar: 440 };
+// 창의 높이가 이만큼(px) 이하이면 낮은 창입니다. 눕힌 휴대폰과 키보드가 올라온 창이고, 대화와 입력란만 남깁니다. styles.css에 같은 값이 있습니다.
+export const lowHeight = 480;
 
 // CSS `field-sizing: content`를 지원하지 않는 브라우저에서 입력란의 rows 값을 정합니다.
 // rows를 1로 둔 상태의 scrollHeight에서 위아래 여백을 빼고 줄 높이로 나눠 1~max 줄 사이로 맞춥니다.
