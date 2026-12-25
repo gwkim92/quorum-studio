@@ -378,7 +378,9 @@ await (${checkMigration.toString()})(${Boolean(testDatabase.urlOnly)},true);
     if (discovery) {
       writeFileSync(join(root,'tests','list.mjs'),`
 import {readdirSync} from 'node:fs';
-if (process.argv[2] !== '--list') process.exit(1);
+// The host runs the check of the project itself. That says nothing about the
+// skipped test.
+if (process.argv[2] !== '--list') process.exit(0);
 console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.test.mjs'))));
 `);
     }

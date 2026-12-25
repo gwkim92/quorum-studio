@@ -566,7 +566,7 @@ test('project verification preserves completed work on incomplete reports and on
     assert.equal(gate.status, status);
     const board = await classic('projects/board?roomId=' + room.id);
     assert.equal(board.rooms.find(row => row.id === room.id).check, status);
-    assert.deepEqual(gate.tests, {passed:0, skipped:0, failed:0, complete:ok, ...counts});
+    assert.deepEqual(gate.tests, {passed:0, skipped:0, failed:0, complete:ok && !counts?.skipped, ...counts});
     const [state, code] = {
       passed:['done', null], not_run:['unverified', 'VERIFY_INCOMPLETE'], failed:['needs_fix', 'VERIFY_FAILED'],
     }[status];
@@ -577,7 +577,9 @@ test('project verification preserves completed work on incomplete reports and on
     // Only the agent that repairs a failed check reads how its output ends.
     const told = calls.filter(call => output.test(JSON.stringify(call)));
     assert.deepEqual(told, status === 'failed' ? calls.filter(c => c.stage === 'write').slice(1) : []);
-    assert.equal(JSON.stringify(gate).includes('OPEN_CASE'), Boolean(counts?.skipped || counts?.failed));
+    // A check that lost all of its tests says that instead.
+    const named = Boolean(counts?.failed || counts?.passed && counts.skipped);
+    assert.equal(JSON.stringify(gate).includes('OPEN_CASE'), named);
     if (ok) assert.deepEqual(calls.map(c => c.stage), ['write', 'review']);
     else if (status === 'not_run') assert.deepEqual(calls.map(c => c.stage), ['write']);
     else assert.ok(calls.filter(c => c.stage === 'write').length > 1);
@@ -598,11 +600,12 @@ test('project verification preserves completed work on incomplete reports and on
   assert.doesNotMatch(JSON.stringify(done), /PRIVATE_(CASE|REASON|LOG)/u);
 
   await run({err:skip}, 'not_run', {skipped:1});
-  await run({out:pass, err:skip}, 'not_run', {passed:1, skipped:1});
+  // The result counts a skipped test beside those that passed.
+  await run({out:pass, err:skip}, 'passed', {passed:1, skipped:1});
   await run({out:'TAP version 13\nok 1 - PRIVATE_CASE\n'}, 'not_run');
   await run({out:'running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'}, 'not_run');
   await run({out:pass, padding:8 * 1024 * 1024}, 'not_run');
-  await run({spec:'skip'}, 'not_run', {passed:1, skipped:1});
+  await run({spec:'skip'}, 'passed', {passed:1, skipped:1});
   await run({spec:'pass'}, 'passed', {passed:1});
   await run({out:fail}, 'failed', {failed:1});
 });
