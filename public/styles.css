@@ -4594,6 +4594,22 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
   .mcp-permission-actions > :last-child:nth-child(3) { grid-column: 1 / -1; }
   .mcp-permission-actions button { min-height: var(--touch-h); }
 }
+/* 기다리는 동안: 누른 세션을 여는 중이거나 열지 못했으면 앞 세션의 것을 모두 가리고 대화 자리 가운데에 말합니다.
+   대화와 단추 자리는 비워 두기만 하므로 돌아가면 보던 곳이 그대로 있습니다. */
+.opening { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; gap: var(--space-1); padding: 24px; color: var(--body); font-size: var(--font-md); line-height: 24px; text-align: center; word-break: keep-all; pointer-events: none; }
+.opening-line, .opening-spinner { display: flex; align-items: center; gap: var(--space-2); }
+/* 둘째 줄의 자리를 늘 두어, 늦게 적혀도 첫 줄이 움직이지 않습니다. */
+.opening-reason { max-width: 44ch; min-height: 20px; color: var(--muted); font-size: var(--font-sm); line-height: 20px; }
+.opening .primary { min-height: 40px; margin-top: var(--space-3); padding-inline: 20px; pointer-events: auto; }
+@media (pointer: coarse), (max-width: 620px) {
+  .opening .primary { min-width: 200px; min-height: 48px; }
+}
+.rooms-failed { padding: 4px 8px; color: var(--sidebar-muted); font-size: var(--font-sm); line-height: 20px; }
+.composer-hint-line.is-away { visibility: hidden; }
+.opening.is-failed .opening-line { color: var(--ink); font-weight: 600; }
+body:not(.is-opening) .opening-spinner, .opening.is-failed .opening-spinner { display: none; }
+.is-opening :is(#scroll, #chat-diff-rail, .workspace-title > :not(h1), .workspace-actions, #show-result, .composer-left-tools > *, #composer-full-access, #composer-gh-account, #composer-target, #inspector > *, #terminal-drawer > *) { visibility: hidden; }
+.is-opening :is(#room-brief, #plan-banner, #project-banner, #room-mcp-permissions, #room-project-mcp, #room-project-cli, #room-progress, #review-progress, #selection-quote-bar, #diff-review-bar, #chat-jump-latest, #continuation-choice, #worktree-picker, #composer-citations, #composer-attachments, #composer-target-line) { display: none; }
 /* 화면 알림: 머리 줄 바로 아래에 떠 있습니다. 자리를 차지하지 않아 나타나고 사라져도 대화가 움직이지 않고, 요약 띠가 쓰는 자리만 덮어
    대화 끝의 버튼을 가리지 않습니다. 폭과 가장자리는 입력창(.composer-area)과 같습니다. */
 .app-toast-place { position: relative; z-index: 2; flex: none; height: 0; }
@@ -4613,6 +4629,29 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
   .conversation-stage > .conversation-scroll { scroll-padding-top: 80px; }
   /* 짧은 대화는 굴릴 곳이 없으므로 날짜와 첫 메시지를 처음부터 알림 아래에 둡니다. 알림이 뜰 때 밀면 누르려던 답이나 버튼이 손가락 밑에서 옮겨집니다. */
   .messages:not(:empty) { padding-top: 48px; }
+}
+/* 연결이 끊긴 동안의 띠: 머리 줄 바로 아래에 겹쳐 놓아 나타나고 사라져도 대화가 움직이지 않습니다.
+   글은 답변의 글과 같은 세로줄에서 시작합니다: 대화 열(.conversation-inner)의 안쪽 여백에 아바타와 틈(43px)을 더합니다. */
+.connection-place { --banner-start: 67px; position: relative; z-index: 2; flex: none; height: 0; }
+:is(.show-inspector, .show-rooms) .connection-place { visibility: hidden; }
+.connection-banner { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: var(--space-3); min-height: 36px; border-bottom: 1px solid var(--amber-border); padding-inline: calc(max(0px, (100% - var(--conversation-max) - 10px) / 2) + var(--banner-start)) var(--space-4); background: linear-gradient(var(--amber-wash), var(--amber-wash)), var(--paper); color: color-mix(in srgb, var(--amber) 78%, var(--ink)); font-size: 14px; line-height: 20px; word-break: keep-all; }
+.connection-banner[hidden] { display: none; }
+.connection-banner .quiet-button { flex: none; min-width: 72px; color: var(--ink); font-weight: 600; }
+.connection-place:has(> .connection-banner:not([hidden])) + .app-toast-place { top: 36px; }
+/* 요약 띠는 연결 띠보다 조금 높아 아래로 비어져 나옵니다. */
+.connection-place:has(> .connection-banner:not([hidden])) ~ .room-brief { visibility: hidden; }
+@media (pointer: coarse) {
+  .connection-banner { min-height: 44px; }
+  .connection-place:has(> .connection-banner:not([hidden])) + .app-toast-place { top: 44px; }
+}
+@media (max-width: 1180px) {
+  .connection-place { --banner-start: 59px; }
+}
+@media (max-width: 620px) {
+  .connection-banner { justify-content: space-between; min-height: 52px; padding-inline: 14px 12px; }
+  .connection-banner p > span { display: block; }
+  .connection-banner p > span[hidden] { display: none; }
+  .connection-place:has(> .connection-banner:not([hidden])) + .app-toast-place { top: 52px; }
 }
 /* 결과 카드: 실행이 끝난 자리에 하나만 둡니다. 테두리는 사용자가 할 일이 남은 카드에만 있습니다. 왼쪽 끝은 답변 본문과 맞춥니다. */
 .run-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); margin-inline-start: 43px; color: var(--body); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }

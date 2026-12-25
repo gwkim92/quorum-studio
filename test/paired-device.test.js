@@ -24,7 +24,7 @@ test('계획이 확인을 기다리면 짝지은 기기의 글도 화면에서 �
   const send = async (studioPage, plan, displayed = 'p1') => {
     const sent = [], fields = { draft: { value: '이 계획에서 무엇이 바뀌나요?' } };
     const scope = {
-      room: { id: 'a', plan }, studioPage, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', inlinePlanId: displayed,
+      room: { id: 'a', plan }, opening: null, studioPage, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', inlinePlanId: displayed,
       inlinePlanDrafts: new Map(tasks.map(task => [task.id, { checked: task.id === 't2', instruction: task.instruction }])), inlinePlanSelection, composerRequest, roomCommands: () => [],
       $: id => (fields[id] ??= { value: '', textContent: '', hidden: true }), running: () => false, awaitingRun: () => false, readOnlyTask: () => false,
       composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [], hideMentionPopover() {}, clearAttachments() {} }, citationsUi: undefined, voiceUi: undefined,

@@ -54,8 +54,10 @@ export function pressGuard(now = () => performance.now()) {
   let dialog = null;
   // 바로 앞의 손짓이 초점을 옮기는 것(Tab, 누름)이면 그 초점은 사용자가 옮긴 것입니다.
   let steered = false;
-  // 바로 앞의 손짓이 Enter나 스페이스였는지입니다.
+  // 바로 앞의 손짓이 Enter나 스페이스, 또는 포인터 없이 온 click(화면 읽기 프로그램, 음성)이었는지입니다.
   let byEnter = false;
+  // Enter나 스페이스를 누른 뒤 화면이 초점을 준 메시지 칸입니다. 사용자가 그 칸을 누르거나 글을 적거나 커서를 옮기면 비웁니다.
+  let given = null;
   // 쉬는 자리(place)마다의 시간입니다. 키를 쉬고, all이면 누름도 쉽니다.
   let resting = [];
   // 늦게 열린 창(place)을 연 누름의 자리와, 거기서 이어진 누름으로 보는 끝 시각입니다.
@@ -72,7 +74,9 @@ export function pressGuard(now = () => performance.now()) {
   }
   // 사용자가 누르거나 글을 적은 칸은 그때부터 쉬지 않습니다.
   function enter(target) {
-    if (isField(target)) resting = resting.filter(span => !span.place.contains(target));
+    if (!isField(target)) return;
+    resting = resting.filter(span => !span.place.contains(target));
+    given = null;
   }
 
   // 창을 연 자리를 이어 누르는 동안에는 그 자리의 것을 받지 않습니다. 마지막 버튼은 커밋하거나 되돌리고, 파일 줄은 말없이 선택이 바뀌기 때문입니다.
@@ -124,6 +128,7 @@ export function pressGuard(now = () => performance.now()) {
     focused = target;
     dialog = box;
     steered = false;
+    given = null;
     if (byUser) return;
     // 쓰던 칸을 다시 그려 돌려준 초점은 옮긴 것이 아닙니다.
     const field = isField(target) && !(isField(before) && !before.isConnected);
@@ -132,7 +137,10 @@ export function pressGuard(now = () => performance.now()) {
     const inside = opened ? [] : restingAt(target, timeStamp);
     for (const span of inside) Object.assign(span, from(timeStamp, span.pace));
     if (opened) start(box, timeStamp, {}, brief);
-    if (field && isArea(target)) start(target, timeStamp, {}, byEnter ? givenField : brief);
+    if (field && isArea(target)) {
+      given = byEnter ? target : null;
+      start(target, timeStamp, {}, byEnter ? givenField : brief);
+    }
     else if (!opened && !inside.length) start(target, timeStamp, {}, brief);
   }
 
@@ -146,6 +154,12 @@ export function pressGuard(now = () => performance.now()) {
   function restWindow(place) {
     rest(place);
     over = last && !place.contains(last.el) ? { place, x: last.x, y: last.y, until: now() + sameSpot, pressed: -Infinity } : null;
+  }
+
+  // 화면이 초점을 준 칸의 대화가 늦게 왔습니다. 그동안 사용자가 그 칸을 쓰지 않았으면 처음부터 다시 쉽니다.
+  // 기다리다 한 번 더 누른 Enter가, 대화가 오자마자 전부터 있던 초안을 보내지 않게 합니다.
+  function again(field) {
+    if (given === field) start(field, now(), {}, givenField);
   }
 
   // 받지 않을 누름이면 true입니다. 스크립트가 만든 누름은 막지 않습니다.
@@ -164,7 +178,7 @@ export function pressGuard(now = () => performance.now()) {
       if (target === dialog) dialog = null;
     } else if (type !== 'scroll') {
       steered = type === 'pointerdown' || key === 'Tab';
-      if (type !== 'click') byEnter = ['Enter', ' '].includes(key);
+      byEnter = type === 'click' ? byEnter || !event.detail : ['Enter', ' '].includes(key);
       return type === 'click' ? ignoreClick(event) : type === 'keydown' && ignoreKey(event);
     }
     return false;
@@ -181,7 +195,7 @@ export function pressGuard(now = () => performance.now()) {
     }
   }
 
-  return { ignore, watch, rest, restWindow };
+  return { ignore, watch, rest, restWindow, again };
 }
 
 // 목록에서 실행을 시작하는 버튼을 만듭니다. 누른 때부터 답이 오고 2초가 지날 때까지 눌린 채로 둡니다.

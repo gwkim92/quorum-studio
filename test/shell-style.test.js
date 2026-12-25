@@ -30,8 +30,8 @@ test('화면에 보이는 글자는 12px보다 작지 않다', () => {
 });
 
 test('글자 크기는 12·13·15·18·22px, 굵기는 400·500·600만 쓴다', () => {
-  // 대화, 실행, 작업과 통계 그림은 그 화면의 규칙에서 따로 정합니다. 여기에 없는 이름은 모두 이 단계를 따라야 합니다.
-  const drawings = /^\.(message|avatar|room-brief|trace|question-option|code-block|markdown|run-|review-head|live-task|inline-plan|plan-agent|execution-progress|task-|split-task|history|studio-run|diff-|mcp-badge|app-toast|workflow|agent-checklist|pb-|us-approval)|^#pb-totals/;
+  // 대화와 그 위에 겹치는 알림·연결 띠, 실행, 작업과 통계 그림은 그 화면의 규칙에서 따로 정합니다. 여기에 없는 이름은 모두 이 단계를 따라야 합니다.
+  const drawings = /^\.(message|avatar|room-brief|trace|question-option|code-block|markdown|run-|review-head|live-task|inline-plan|plan-agent|execution-progress|task-|split-task|history|studio-run|diff-|mcp-badge|app-toast|connection-banner|workflow|agent-checklist|pb-|us-approval)|^#pb-totals/;
   // 휴대폰에서 16px보다 작은 입력란을 누르면 화면이 저절로 커집니다.
   const phoneFields = selector => selector.startsWith(':root :is(input, select, textarea)');
   const sizes = ['12px', '13px', '15px', '18px', '22px', '0', 'inherit', '1em'], weights = ['400', '500', '600', 'normal', 'inherit'];
@@ -166,4 +166,14 @@ test('색을 정한 글자는 밝은 화면과 어두운 화면 모두에서 바
   }));
   assert.ok(measured > 200, '규칙을 읽었는지 확인한다: ' + measured);
   assert.deepEqual(weak, []);
+});
+
+test('연결이 끊겼다는 띠의 글자는 밝은 화면과 어두운 화면 모두에서 5:1 이상이다', () => {
+  const root = tokensIn(':root');
+  const { body } = rules.find(({ selector }) => selector === '.connection-banner');
+  for (const [theme, tokens] of Object.entries({ 밝음: root, 어두움: { ...root, ...tokensIn(':root[data-theme="dark"]') } })) {
+    const wash = colorOf('var(--amber-wash)', tokens), paper = colorOf('var(--paper)', tokens);
+    const seen = contrast(colorOf(body.match(/;\s*color: ([^;]+);/)[1], tokens), [0, 1, 2].map(i => wash[i] * wash[3] + paper[i] * (1 - wash[3])));
+    assert.ok(seen >= 5, `${theme} ${seen.toFixed(2)}`);
+  }
 });

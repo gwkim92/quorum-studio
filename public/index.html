@@ -63,6 +63,7 @@
       <div class="rooms-header"><span data-i18n="sidebar.projects">프로젝트</span>
         <button type="button" id="needs-you-filter" class="filter-chip" aria-pressed="false" hidden></button>
       </div>
+      <p id="rooms-failed" class="rooms-failed" hidden>목록을 불러오지 못했습니다.</p>
       <nav id="rooms" aria-label="프로젝트 및 세션 선택"></nav>
 
       <div class="sidebar-footer">
@@ -161,6 +162,12 @@
         <button class="primary" type="button" id="open-plan">계획으로 이동</button>
       </section>
       <p id="announcer" class="sr-only" role="status"></p>
+      <div class="connection-place">
+        <div id="connection-banner" class="connection-banner" hidden>
+          <p><span id="connection-lost">Quorum과 연결이 끊겼습니다.</span> <span id="connection-kept">보던 내용은 그대로 있습니다.</span></p>
+          <button type="button" id="connection-retry" class="quiet-button">다시 연결</button>
+        </div>
+      </div>
       <div class="app-toast-place">
         <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden>
           <div class="app-toast-body">
@@ -224,6 +231,12 @@
               <ul id="welcome-agents" class="empty-roster" aria-label="에이전트 상태"></ul>
             </section>
           </div>
+        </div>
+        <!-- 세션을 여는 동안과 열지 못했을 때 대화 자리에 놓입니다. 글이 바뀔 때 읽어 주도록 비어 있어도 자리를 지킵니다. -->
+        <div id="opening" class="opening">
+          <div class="opening-line"><span id="opening-spinner" class="opening-spinner"></span><p id="opening-text" role="status"></p></div>
+          <p id="opening-reason" class="opening-reason"></p>
+          <button type="button" id="opening-retry" class="primary" hidden>다시 불러오기</button>
         </div>
       </div>
 
