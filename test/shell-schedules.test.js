@@ -93,6 +93,22 @@ test('삭제, 일시정지, 지금 실행이 실패하면 왜 그대로인지 �
   assert.ok(page.list.querySelectorAll('button').every(item => !item.disabled));
 });
 
+test('지금 실행을 잇따라 눌러도 다시 그린 줄에서 한 번만 실행한다', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await schedules(t, { automations: [morning] });
+  const run = () => page.list.querySelectorAll('button').find(item => item.textContent === '지금 실행');
+  const first = run();
+  await page.press('지금 실행');
+  assert.notEqual(run(), first, '답이 오면 줄을 다시 그린다');
+  assert.equal(run().getAttribute('aria-disabled'), 'true');
+  await page.press('지금 실행');
+  assert.equal(page.calls.length, 1);
+  t.mock.timers.tick(2000);
+  assert.equal(run().getAttribute('aria-disabled'), null);
+  await page.press('지금 실행');
+  assert.equal(page.calls.length, 2);
+});
+
 test('파일을 고치지 않는다고 아는 방식만 그냥 받고, 모르는 방식은 파일을 고치는 것으로 본다', async t => {
   const modes = ['auto', 'discuss', 'work', 'team', 'swarm'];
   const readOnly = await schedules(t, { data: { readOnly: true }, modes });

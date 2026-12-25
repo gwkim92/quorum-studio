@@ -561,6 +561,7 @@ export function createComposerExtras({
         renderAttachmentsStrip();
         renderComposer();
       });
+      removeBtn.dataset.press = 'repeat';
       removeBtn.append(svgIcon('close'));
       removeBtn.setAttribute('aria-label', att.name + ' 첨부 제거');
       chip.append(label, removeBtn);

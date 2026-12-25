@@ -161,14 +161,16 @@
         <button class="primary" type="button" id="open-plan">계획으로 이동</button>
       </section>
       <p id="announcer" class="sr-only" role="status"></p>
-      <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden>
-        <div class="app-toast-body">
-          <strong id="app-toast-title"></strong>
-          <span id="app-toast-text"></span>
-        </div>
-        <div class="app-toast-actions">
-          <button type="button" id="app-toast-view" class="quiet-button" hidden>보기</button>
-          <button type="button" id="app-toast-close" class="quiet-button" aria-label="알림 닫기">닫기</button>
+      <div class="app-toast-place">
+        <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden>
+          <div class="app-toast-body">
+            <strong id="app-toast-title"></strong>
+            <span id="app-toast-text"></span>
+          </div>
+          <div class="app-toast-actions">
+            <button type="button" id="app-toast-view" class="quiet-button" hidden>보기</button>
+            <button type="button" id="app-toast-close" class="quiet-button" aria-label="알림 닫기">닫기</button>
+          </div>
         </div>
       </div>
       <!-- 상태 보드: 위로 지나간 마지막 요청을 대화의 맨 위에 한 줄(약 40px)로 겹쳐 보입니다. 나타나거나 펼쳐도 대화 위치를 바꾸지 않습니다. -->
@@ -207,7 +209,7 @@
               <p class="form-error" id="inline-plan-error" role="alert"></p>
               <div class="inline-plan-actions">
                 <button type="button" class="quiet-button" id="inline-dismiss-plan">계획 취소</button>
-                <button type="button" class="primary" id="inline-approve-plan">선택한 작업 실행</button>
+                <button type="button" class="primary" id="inline-approve-plan" data-press="rest">선택한 작업 실행</button>
               </div>
             </section>
             <div id="empty-state" class="empty-state" hidden>
@@ -1048,7 +1050,7 @@
         </ul>
         <div class="dialog-actions">
           <button type="button" class="secondary" id="settings-attach-back">돌아가기</button>
-          <button type="button" class="primary" id="settings-attach-save" aria-describedby="settings-attach-title settings-attach-list">폴더 연결하고 저장</button>
+          <button type="button" class="primary" id="settings-attach-save" data-press="rest" aria-describedby="settings-attach-title settings-attach-list">폴더 연결하고 저장</button>
         </div>
       </section>
       <div class="dialog-actions settings-actions">

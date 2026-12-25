@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, RUN_STATES, isOpen, isSettled, isUnread, needsLook, needsUser, openStateKey, renamed, runStateKey, sessionSide, sessionStateKey, stageText, stateInfo } from '../public/run-state.js';
+import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, RUN_STATES, isOpen, isSettled, isUnread, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStateKey, sessionSide, sessionStateKey, stageText, stateInfo } from '../public/run-state.js';
 
 test('실행 단계 값은 화면에 영어로 나오지 않는다', () => {
   assert.equal(stageText('work'), '작업 중');
@@ -50,15 +50,18 @@ test('열린 세션의 상태는 결과가 없는 예전 실행에서도 카드�
   assert.equal(sessionStateKey({ ...old({ verification: { ok: false } }), state: 'accepted' }), 'accepted');
 });
 
-test('한도가 풀린 세션은 실패가 아니라 이어서 할 수 있는 일로 적고, 지난 기록은 실패로 남긴다', () => {
+test('한도로 멈춘 세션은 실패가 아니라 한도 도달로, 풀리면 이어서 할 수 있는 일로 적는다', () => {
   const at = minutes => new Date(Date.now() + minutes * 60_000).toISOString();
   const run = (minutes, extra) => ({ id: 'a', status: 'error', outcome: { state: 'failed', cause: 'quota', resetAt: at(minutes), ...extra } });
-  assert.deepEqual([openStateKey(run(-1)), openStateKey(run(1)), runStateKey(run(-1))], ['limit_over', 'failed', 'failed']);
-  for (const other of [{ resetAt: null }, { cause: 'timeout' }]) assert.equal(openStateKey(run(-1, other)), 'failed');
+  assert.deepEqual([openStateKey(run(-1)), openStateKey(run(1)), openStateKey(run(-1, { resetAt: null }))], ['limit_over', 'limited', 'limited']);
+  assert.deepEqual([pastStateKey(run(-1)), pastStateKey(run(1))], ['limited', 'limited'], '지난 기록에서는 풀렸는지가 뜻이 없다');
+  assert.equal(pastStateKey({ id: 'old', status: 'error', error: 'QUOTA_LIMIT' }), 'limited', '결과를 보내지 않는 호스트');
+  for (const key of [openStateKey, pastStateKey]) assert.equal(key(run(-1, { cause: 'timeout' })), 'failed');
+  assert.deepEqual([stateInfo('limited').word, stateInfo('limited').tone, needsUser('limited')], ['한도 도달', 'attention', true]);
   assert.equal(openStateKey(run(-1, { state: 'unverified' })), 'unverified', '일이 끝난 결과의 상태는 그대로');
-  // 목록의 한 줄에는 호스트가 풀리는 때만 함께 보냅니다.
+  // 목록의 한 줄에는 호스트가 한도라는 표시와 풀리는 때만 함께 보냅니다.
   const row = extra => ({ id: 'r', name: '정산 배치', state: 'failed', status: 'error', attention: 'failed', ...extra });
-  assert.deepEqual([sessionStateKey(row({ resetAt: at(-1) })), sessionStateKey(row({ resetAt: at(1) })), sessionStateKey(row())], ['limit_over', 'failed', 'failed']);
+  assert.deepEqual([sessionStateKey(row({ resetAt: at(-1) })), sessionStateKey(row({ resetAt: at(1) })), sessionStateKey(row({ limited: true })), sessionStateKey(row())], ['limit_over', 'limited', 'limited', 'failed']);
   assert.equal(sessionStateKey(row({ state: 'running', status: 'running', resetAt: at(-1) })), 'running');
   const { text, tone } = sessionSide(row({ resetAt: at(-1) }));
   assert.deepEqual([text, tone, isOpen(row({ resetAt: at(-1) }))], ['이어서 가능', 'attention', true]);

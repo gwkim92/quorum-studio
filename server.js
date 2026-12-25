@@ -174,6 +174,7 @@ const staticFiles = new Map([
   ['/voice-ui.js', [join(publicDir, 'voice-ui.js'), 'text/javascript; charset=utf-8']],
   ['/i18n.js', [join(publicDir, 'i18n.js'), 'text/javascript; charset=utf-8']],
   ['/preview-ui.js', [join(publicDir, 'preview-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/press-guard.js', [join(publicDir, 'press-guard.js'), 'text/javascript; charset=utf-8']],
   ['/billing-ui.js', [join(publicDir, 'billing-ui.js'), 'text/javascript; charset=utf-8']],
   ['/ui-format.js', [join(publicDir, 'ui-format.js'), 'text/javascript; charset=utf-8']],
   ['/run-state.js', [join(publicDir, 'run-state.js'), 'text/javascript; charset=utf-8']],

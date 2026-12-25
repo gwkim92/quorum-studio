@@ -24,7 +24,7 @@ async function workspace(t, readOnly, canReactivate = false, canAutoEdit = false
       }
     },
   });
-  const button = (cls, label, click) => ({ cls, label, click });
+  const button = (cls, label, click) => ({ cls, label, click, setAttribute() {}, removeAttribute() {} });
   const submit = node('button', '', '자동화 추가');
   const form = node('form');
   const mode = node('select');

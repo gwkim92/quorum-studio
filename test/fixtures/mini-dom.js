@@ -43,6 +43,7 @@ export class MiniElement {
   set className(value) { this.attributes.set('class', String(value)); }
   get id() { return this.attributes.get('id') || ''; }
   set id(value) { this.attributes.set('id', String(value)); }
+  get isConnected() { return Boolean(globalThis.document?.body?.contains(this)); }
   get children() { return this.childNodes.filter(child => child instanceof MiniElement); }
   get firstElementChild() { return this.children[0] || null; }
   get lastElementChild() { return this.children.at(-1) || null; }
@@ -75,7 +76,7 @@ export class MiniElement {
     this.parentElement = null;
   }
   contains(other) { return other === this || this.children.some(child => child.contains(other)); }
-  closest(selector) { return matches(this, selector) ? this : this.parentElement?.closest(selector) || null; }
+  closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) || null; }
   matches(selector) { return selector.split(',').some(part => matches(this, part.trim())); }
   querySelectorAll(selector) {
     const found = [];

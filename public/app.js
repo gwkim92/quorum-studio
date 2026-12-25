@@ -49,6 +49,7 @@ import {
   keepFocus, moveFocus, panelRoom, sessionName, watchPanelPlace,
 } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
+import { pressGuard } from './press-guard.js';
 import { createGitQuickbarController, readGitInfo } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
@@ -56,13 +57,15 @@ import {
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, openStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
+import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { changedCount, createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress, reviewCount,
 } from './uistacks-ui.js';
 
 const $ = id => document.getElementById(id);
+// 누르는 동안 화면이 바뀌어도 한 손짓은 한 가지 일만 합니다. 다른 처리보다 먼저 보도록 맨 앞에서 겁니다.
+pressGuard().watch();
 // 이 Mac의 화면이 아직 연결되지 않았으면 공용 요청 함수가 401을 받는 순간 연결 창을 엽니다.
 if (!studioPage) createLocalAuthGate();
 // ⌘는 Apple 자판에만 있습니다. 다른 컴퓨터에서는 같은 일을 하는 Ctrl로 적습니다.
@@ -1376,18 +1379,30 @@ async function runCardAct(action, runId, options) {
   return view ? view(run, options) : requestRunAction(action, run, options);
 }
 
-// 결과를 정리했다고 적습니다. 보는 것과 달리 다음 일이 달라지므로 결과 카드의 버튼을 누를 때만 보냅니다.
-async function settleRun(run) {
-  const { autoResume, heldJobs } = unsettled(run);
-  const resumesJobs = heldJobs && !run.worktree;
-  const reply = await api(route() + '/ack-failure', { runId: run.id });
+async function acknowledgeRun(roomId, body) {
+  const reply = await api(route(roomId) + '/ack-failure', body);
   takeRoom(reply.room);
   if (reply.summary) updateRoomSummary(reply.summary);
   render();
-  const button = goingOnLabel(runCardModels().get(run.id));
+  return reply;
+}
+
+// 결과를 정리했다고 적습니다. 보는 것과 달리 다음 일이 달라지므로 결과 카드의 버튼을 누를 때만 보냅니다.
+// 잘못 눌렀으면 알림에서 바로 되돌립니다. 되돌리지 못하는 호스트에서는 계속하는 방법을 대신 적습니다.
+async function settleRun(run) {
+  const { autoResume, heldJobs } = unsettled(run);
+  const resumesJobs = heldJobs && !run.worktree;
+  const roomId = room.id;
+  const { canUndo } = await acknowledgeRun(roomId, { runId: run.id });
+  const button = !canUndo && !resumesJobs && goingOnLabel(runCardModels().get(run.id));
   showAppToast({
     title: autoResume ? '자동으로 이어가지 않습니다' : resumesJobs ? '예약 실행을 계속합니다' : '확인 필요에서 뺐습니다',
-    body: resumesJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : button ? `계속하려면 결과에서 ‘${button}’ 버튼을 누르세요.` : '계속하려면 요청을 다시 보내세요.',
+    body: resumesJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : canUndo ? '' : button ? `계속하려면 결과에서 ‘${button}’ 버튼을 누르세요.` : '계속하려면 요청을 다시 보내세요.',
+    action: canUndo ? {
+      label: autoResume ? '자동으로 이어가기' : resumesJobs ? '다시 미루기' : '다시 넣기',
+      run: () => acknowledgeRun(roomId, { runId: run.id, undo: true })
+        .catch(error => showAppToast({ kind: 'error', title: '되돌리지 못했습니다', body: error.message })),
+    } : null,
   });
 }
 
@@ -1719,7 +1734,8 @@ function renderReplyNote(item, entry, { trouble, covered, retryOpen }) {
   if (note?.dataset.key === key) return;
   const next = node('div', 'reply-note');
   next.dataset.key = key;
-  next.append(createStateMark(trouble.state), node('span', 'reply-note-text', trouble.title));
+  // 한도는 상태와 까닭이 같은 말이라 그림과 까닭만 보입니다.
+  next.append(createStateMark(trouble.state, { quiet: trouble.state === 'limited' }), node('span', 'reply-note-text', trouble.title));
   if (retryOpen) {
     const error = node('p', 'form-error');
     error.setAttribute('role', 'alert');
@@ -2267,9 +2283,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     placeCards(unitIndex);
   });
   for (const card of element.querySelectorAll(':scope > .run-card')) {
-    if (keepCards.has(card)) continue;
-    card.remove();
-    runCards.moved();
+    if (!keepCards.has(card)) card.remove();
   }
   for (const [id, item] of cached) if (!keep.has(id)) item.remove();
   for (const [, group] of cachedGroups) if (!keepGroups.has(group)) group.remove();
@@ -3447,6 +3461,7 @@ function renderMcpAllowed() {
       }
     });
     release.dataset.key = key;
+    release.dataset.press = 'rest';
     release.setAttribute('aria-label', `${agent}의 ${allowedToolLabel(item)} 계속 허용 해제`);
     li.append(info, release);
     return li;
@@ -4940,7 +4955,7 @@ function renderRunMeta(element, run) {
 // 실행 기록 한 줄의 상태입니다. 답이나 계획 확인을 기다리는 것은 마지막 실행뿐입니다.
 function recordStateKey(run) {
   const latest = run.id === room.run?.id;
-  return latest ? openStateKey(run, { plan: Boolean(room.pendingPlan || room.plan?.status === 'pending') }) : runStateKey({ ...run, awaitingReply: false });
+  return latest ? openStateKey(run, { plan: Boolean(room.pendingPlan || room.plan?.status === 'pending') }) : pastStateKey({ ...run, awaitingReply: false });
 }
 
 // run은 보고 있던 실행입니다. 있으면 그 화면으로 돌아갈 범위 버튼을 남깁니다.
@@ -5358,28 +5373,27 @@ function replaceRooms(next) {
 // 알림: 화면 알림 한 줄, 소리 한 번, 데스크톱 알림, 탭 제목과 앱 아이콘의 수
 
 let toastTimer = 0;
+// 알림이 스스로 닫힐 때까지 보여 줄 남은 시간(ms)입니다.
+let toastLeft = 0;
 let toastAction = null;
 // 다른 세션의 알림이면 그 세션의 id입니다. 그 세션을 열면 닫습니다.
 let toastRoom = '';
 // 사용자를 기다리는 다른 세션의 알림이면 그 세션의 id입니다. 열거나 해결될 때까지 닫지 않습니다.
 let toastWaiting = '';
-// 알림은 상태 줄과 대화 사이의 한 줄로 끼어들어 대화를 아래로 밀어냅니다(대화 내용을 덮지 않습니다).
-// 줄이 생기고 없어질 때 대화의 아래쪽(마지막 메시지와 그 버튼)이 제자리에 남도록 스크롤 위치를 같은 만큼 옮깁니다.
-// 높이 차이를 더하지 않고 '맨 아래에서 떨어진 거리'를 지킵니다. 맨 아래에 있을 때는 브라우저가 이미 scrollTop을 줄여 주므로
-// 차이를 더하면 두 번 옮겨집니다.
-function keepChatBottom(change) {
-  const scroll = $('scroll');
-  const fromBottom = scroll ? scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight : 0;
-  change();
-  if (scroll) scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - fromBottom;
-  runCards.moved();
+// 목록이나 패널이 대화를 덮은 동안에는 알림이 보이지 않으므로 시간을 세지 않습니다. 닫으면 남은 시간만큼 보입니다.
+const toastTick = 500;
+function countToast() {
+  toastTimer = setTimeout(() => {
+    if (!drawers.current()) toastLeft -= toastTick;
+    if (toastLeft > 0) countToast();
+    else hideAppToast();
+  }, toastTick);
 }
 function hideAppToast() {
   clearTimeout(toastTimer);
   toastAction = null;
   toastRoom = toastWaiting = '';
-  const el = $('app-toast');
-  if (!el.hidden) keepChatBottom(() => { el.hidden = true; });
+  $('app-toast').hidden = true;
 }
 // state는 세션의 상태(run-state.js)이고, 그 밖의 안내는 kind로 그림을 고릅니다. 기다리는 세션의 알림과 답이 필요한 안내(stay)는 스스로 닫히지 않습니다.
 function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'done', title = '', body = '', action = null, from = '', waiting = '', stay = Boolean(waiting) } = {}) {
@@ -5397,8 +5411,9 @@ function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'do
   const act = $('app-toast-view');
   act.hidden = !action;
   if (action) statusText(act, action.label);
-  if (el.hidden) keepChatBottom(() => { el.hidden = false; });
-  if (!stay) toastTimer = setTimeout(hideAppToast, 7500);
+  el.hidden = false;
+  toastLeft = 7500;
+  if (!stay) countToast();
 }
 $('app-toast-close').addEventListener('click', hideAppToast);
 $('app-toast-view').addEventListener('click', () => {
@@ -7105,7 +7120,6 @@ $('skip-to-draft').onclick = () => {
   drawers.close();
   focusDraft();
 };
-runCards.guard($('messages'));
 createMessageKeys({
   list: $('messages'), scroll: $('scroll'),
   leave() { if (!document.querySelector(':popover-open')) focusDraft(); },
@@ -7982,7 +7996,8 @@ for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-
     if (textareaId === 'draft' && composerExtras.handleDraftKeydown(event)) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      $(formId).requestSubmit();
+      // 누르고 있는 Enter는 한 번 누른 것입니다.
+      if (!event.repeat) $(formId).requestSubmit();
     }
   });
 }
