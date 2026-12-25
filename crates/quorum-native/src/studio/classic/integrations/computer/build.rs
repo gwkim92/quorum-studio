@@ -15,6 +15,7 @@ pub fn build() {
     let status = Command::new("/usr/bin/swiftc")
         .args(["-swift-version", "5", "-O", SOURCE, "-o"])
         .arg(&target)
+        .args(super::swift_target().into_iter().flatten())
         .status();
     if !status.is_ok_and(|s| s.success()) {
         println!("cargo:warning=Optional Mac computer tools unavailable (Swift compiler)");

@@ -2,8 +2,10 @@
 """Update an existing per-user Quorum LaunchAgent. Keep the host app immutable.
 
 An agent that starts an engine outside of the default folders is updated in
-place: its settings and its data folder stay, only the engine file changes.
+place: its settings and its data folder stay, only the engine file changes, and
+the Mac helper beside it when the new engine would refuse the present one.
 """
+import contextlib
 import fcntl
 import hashlib
 import http.client
@@ -13,6 +15,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import stat
 import subprocess as sp
 import sys
 import tempfile
@@ -31,6 +34,7 @@ SERVICE = f"{DOMAIN}/{LABEL}"
 IDENTITY = "studio.quorum.host"
 BIN = Path(__file__).resolve().parents[1] / "target/release"
 ENGINE = "quorum-native"
+HELPER = "quorum-computer"
 # A release backup made by this installer, and how many of them stay.
 BACKUP = re.compile(r"\d{8}-host-[a-z0-9_]{8}")
 KEPT = 2
@@ -158,15 +162,66 @@ def check_own_engine(engine):
     return {"sha256": digest(src)}
 
 
-def place(source, engine):
+def companion():
+    """The helper beside the engine, which the engine prefers to the one inside it.
+
+    The engine looks beside the path that it was started with. That can be a
+    link. A release has a folder of its own, where it unpacks its own helper."""
+    p, _, engine = agent()
+    path = Path(p["ProgramArguments"][0]).with_name(HELPER)
+    return path if engine and path.exists() else None
+
+
+def new_helper():
+    """What has to replace the companion, or None when that can stay.
+
+    macOS ties its permissions to the file, so one that fits is not touched.
+    The new engine itself says which helper it accepts. The build folders keep
+    those of earlier builds too."""
+    path = companion()
+    if not path:
+        return None
+    built = sp.run([str(BIN / ENGINE), "computer-helper"], stdin=sp.DEVNULL,
+                   stdout=sp.PIPE, stderr=sp.PIPE, timeout=60)
+    if built.returncode and built.stderr.strip() == b"COMPUTER_UNAVAILABLE":
+        print("This build has no Mac helper. The computer tools and the review of browser "
+              "scripts will be off. Check the Swift compiler and build again.", flush=True)
+        return None
+    require(built.returncode == 0 and built.stdout,
+            "This build does not hand out its Mac helper. Build quorum-native in target/release again")
+    # The engine also refuses a link, and a file that others can change.
+    info = path.lstat()
+    if (stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022
+            and path.read_bytes() == built.stdout):
+        return None
+    require(path.is_file() and os.access(path.parent, os.W_OK), f"Cannot replace the helper at {path}")
+    return built.stdout
+
+
+@contextlib.contextmanager
+def new_file(path):
     """macOS stops a program whose file was changed in place, so this is a new file."""
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / path.name
+        yield staged
+        os.replace(staged, path)
+
+
+def place(source, engine):
     if source.samefile(engine):
         return
-    with tempfile.TemporaryDirectory(dir=engine.parent) as tmp:
-        staged = Path(tmp) / engine.name
+    with new_file(engine) as staged:
         shutil.copyfile(source, staged)
         staged.chmod(engine.stat().st_mode & 0o777 | 0o700)
-        os.replace(staged, engine)
+
+
+def place_helper(helper):
+    path = companion()
+    with new_file(path) as staged:
+        staged.write_bytes(helper)
+        staged.chmod(path.stat().st_mode & 0o755 | 0o700)
+    print("Replaced the Mac helper", path)
+    print("macOS may ask for screen recording and accessibility permission again.", flush=True)
 
 
 def service_port():
@@ -226,7 +281,7 @@ def discard(backup):
     shutil.rmtree(backup)
 
 
-def snapshot():
+def snapshot(helper=None):
     _, data, engine = agent()
     root = ROOT / "release-backups"
     root.mkdir(mode=0o700, exist_ok=True)
@@ -238,6 +293,8 @@ def snapshot():
             shutil.copyfile(CHANNEL, backup / CHANNEL.name)
         if engine and not engine.samefile(BIN / ENGINE):
             shutil.copyfile(engine, backup / ENGINE)
+        if helper:
+            shutil.copy2(companion(), backup / HELPER, follow_symlinks=False)
         sp.run(["/bin/cp", "-cRp", str(data), str(backup / "data")], check=True)
     except BaseException:
         discard(backup)
@@ -251,7 +308,8 @@ def ours(backup):
     if not BACKUP.fullmatch(backup.name) or backup.is_symlink() or not backup.is_dir():
         return False
     names = {item.name for item in backup.iterdir()}
-    return ({"previous.plist", "data"} <= names <= {"previous.plist", "data", CHANNEL.name, ENGINE}
+    needed = {"previous.plist", "data"}
+    return (needed <= names <= needed | {CHANNEL.name, ENGINE, HELPER}
             and backup.stat().st_uid == os.getuid())
 
 
@@ -307,15 +365,22 @@ def restore(backup):
     own = agent()[2]
     if own and (backup / ENGINE).exists():
         place(backup / ENGINE, own)
+        # Only with its engine. One that stays keeps the helper that it accepts.
+        if os.path.lexists(backup / HELPER):
+            with new_file(companion()) as staged:
+                shutil.copy2(backup / HELPER, staged, follow_symlinks=False)
+            print("Put the earlier Mac helper back", flush=True)
     sp.run(["launchctl", "bootstrap", DOMAIN, str(PLIST)], check=True)
 
 
-def activate(engine, config, backup):
+def activate(engine, config, backup, helper=None):
     require(stopped(), "Old service still loaded")
     try:
         own = agent()[2]
         if own:
             place(BIN / ENGINE, own)
+            if helper:
+                place_helper(helper)
         else:
             write(CHANNEL, json.dumps(engine).encode())
         write(PLIST, config)
@@ -382,16 +447,17 @@ def update():
         else:
             engine = stage_engine()
             print("Quorum Host SHA-256", install_launcher(), flush=True)
+        helper = new_helper()
         before = idle()
-        if current(engine, config, before):
+        if not helper and current(engine, config, before):
             print("Already up to date")
             return
-        backup = snapshot()
+        backup = snapshot(helper)
         pid = int((data / "host.pid").read_text())
         require(idle()["startedAt"] == before["startedAt"], "Host changed during backup")
         sp.run(["launchctl", "bootout", SERVICE], check=True)
         wait_stopped(pid)
-        activate(engine, config, backup)
+        activate(engine, config, backup, helper)
         prune()
 
 
