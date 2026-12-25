@@ -543,6 +543,11 @@ test('휴대폰에서 아래로 읽는 동안에는 탭 줄이 자리를 내주�
   assert.match(rules, /\.changes-view\.is-reading-down:not\(\[hidden\]\)\) > \.studio-head:not\(:has\(:focus-visible\)\) \{ margin-block-start: calc\(-1px - var\(--head-h\)\); \}/u, '키보드로 탭에 가면 보인다');
 });
 
+// 의견 버튼의 누르는 자리가 줄 밖으로 4px 나와 코드 칸이 세로로도 굴렀고, 휴대폰의 첫 스와이프는 그 4px에 쓰였습니다.
+test('코드 칸은 옆으로만 굴러 세로 스와이프를 가로채지 않는다', () => {
+  assert.match(css, /\n\.diff-lines \{[^}]*overflow: auto hidden;/u);
+});
+
 test('줄마다 있는 의견 버튼은 Tab 한 번에 지나가고 화살표로 움직인다', async t => {
   const { ui, show, heads } = mount(t, { addComment() {}, removeComment() {} });
   ui.render(modelOf([row('src/a.js')]));

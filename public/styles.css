@@ -2222,7 +2222,8 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .diff-path { flex: 0 1 auto; color: var(--ink); }
 .diff-stat.is-add { color: var(--diff-add-ink); }
 .diff-stat.is-del { color: var(--diff-del-ink); }
-.diff-lines { --diff-no-w: calc(3ch + 8px); display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; overflow-x: auto; padding-bottom: 6px; font: 13px/21px var(--mono); scrollbar-color: var(--line-strong) transparent; }
+/* 세로로는 구르지 않습니다. 의견 버튼의 누르는 자리가 아래로 4px 나와 있어, auto로 두면 휴대폰에서 첫 스와이프를 이 칸이 가로챕니다. */
+.diff-lines { --diff-no-w: calc(3ch + 8px); display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; overflow: auto hidden; padding-bottom: 6px; font: 13px/21px var(--mono); scrollbar-color: var(--line-strong) transparent; }
 .diff-lines:focus-visible { outline-offset: -2px; }
 .diff-lines.digits-4 { --diff-no-w: calc(4ch + 8px); }
 .diff-lines.digits-5 { --diff-no-w: calc(5ch + 8px); }
