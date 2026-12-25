@@ -7083,7 +7083,7 @@ function frequentCommands() {
     changes && !changes.hasAttribute('aria-expanded') && { label: '변경 보기', keys: keyLabels.changes, keywords: 'diff files 바뀐 파일', run: keyCommands.changes },
     commit && { label: '커밋', keywords: 'git commit', run: commit },
     // 묻지 않고 바로 멈추므로 Enter 한 번으로 고르지 않습니다.
-    !stop.hidden && !stop.disabled && { label: '실행 중단', keywords: 'stop cancel 멈추기', changes: true, run: () => stop.click() },
+    !stop.hidden && !stop.disabled && { label: '실행 중단', keywords: 'stop cancel 멈추기', target: room?.name, changes: true, run: () => stop.click() },
     !$('toggle-terminal').hidden && { label: '터미널', keys: commandKey + 'J', keywords: 'terminal shell cmd 셸 명령', run: () => terminalUi.toggle() },
     { label: '설정', keywords: 'settings preferences', run: () => $('open-app-settings').click() },
   ].filter(Boolean);
@@ -7134,7 +7134,7 @@ const otherCommands = () => [
 
 // 커밋은 이 컴퓨터의 호스트만 찾습니다. 짝지은 기기에는 새 정보를 보내지 않습니다.
 const findsCommits = Boolean(window.quorumNativeClassic) && !studioPage;
-if (!findsCommits) $('run-search-query').placeholder = '세션, 대화, 변경한 파일 찾기';
+if (!findsCommits) $('run-search-query').placeholder = '세션, 대화, 파일, 명령 찾기';
 const searchUi = createSearchController({
   $, node, button, statusText, api, selectRoom, people, runDate, highlightParts, returnFocus, findsCommits, rest: guard.rest,
   getRooms: () => rooms,

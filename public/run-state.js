@@ -211,7 +211,7 @@ export const mostUrgent = keys => attentionOrder.find(key => keys.includes(key))
 // 답해야 이어지는 상태입니다. 끝난 실행의 결과와 달리 보는 것만으로는 해결되지 않습니다.
 export const waitsForAnswer = key => ['approval', 'reply', 'plan'].includes(key);
 
-// 끝난 뒤 할 일이 남지 않은 상태입니다. 읽고 나면 목록의 그림이 조용해집니다.
+// 끝난 뒤 할 일이 남지 않은 상태입니다. 목록과 검색 창의 그림은 회색입니다.
 export const isSettled = key => ['done', 'accepted', 'answered', 'stopped', 'reverted'].includes(key);
 
 // 해결하지 않은 일이 있는 세션입니다. 열어 봐도 남고, 이어서 끝내거나 되돌리거나 정리해야(settled) 빠집니다.
@@ -237,17 +237,30 @@ const listSteps = {
   preparing: '준비 중', connecting: '준비 중', queued: '대기 중', mergeWait: '대기 중', decide: '계획 중', steer: '계획 중', plan: '계획 중',
   verification: '검사 중', verify: '검사 중', review: '검토 중', summary: '정리 중', merging: '정리 중', cleanup: '정리 중',
 };
+const runningStep = room => (room.status === 'stopping' ? '정리 중' : listSteps[room.progress.stage] || '작업 중');
+// 차례에는 '작업'을 붙입니다. 수만 있으면 상단 바의 '팀 2/3'과 같은 뜻으로 읽힙니다. 작업이 열 이상이면 이름의 자리를 지키려고 수만 적습니다. 팀은 셋까지입니다.
+const runningPlace = ({ index, count }) => (count > 1 ? index + '/' + count : '');
 function runningSide(room, { person, elapsed }) {
-  const { stage, index, count, title, agent, startedAt, quietSince } = room.progress;
-  const step = room.status === 'stopping' ? '정리 중' : listSteps[stage] || '작업 중';
-  const place = count > 1 ? index + '/' + count : '';
+  const { count, title, agent, startedAt, quietSince } = room.progress;
+  const step = runningStep(room), place = runningPlace(room.progress);
   const time = quietSince ? elapsed(quietSince) + '째 응답이 없습니다' : elapsed(startedAt);
   return {
-    text: quietSince ? '응답 없음' : place || step,
+    text: quietSince ? '응답 없음' : place ? (count > 9 ? '' : '작업 ') + place : step,
     title: [room.name, place && '작업 ' + place, (!place || !title) && step, title, person(agent), time].filter(Boolean).join(' · '),
     tone: quietSince ? 'attention' : 'quiet',
   };
 }
+
+// 실행 중인 줄을 검색 창에서 찾는 말입니다. 줄에 적힌 것과 도움말에 있는 단계입니다.
+export const runningWords = room => {
+  const place = room.progress && runningPlace(room.progress);
+  return room.progress ? [runningStep(room), place, place && '작업 ' + place].filter(Boolean) : [];
+};
+
+// 줄의 그림입니다. 응답이 끊긴 세션에는 일하는 중으로 보이는 돌아가는 그림을 쓰지 않습니다.
+export const rowIcon = room => (room.progress?.quietSince && !isOpen(room) ? 'review' : stateInfo(sessionStateKey(room)).icon);
+// 볼 일이 없는 줄의 그림은 회색입니다. 주의색과 빨간색의 그림은 '확인 필요'의 수와 응답이 끊긴 세션만큼만 있습니다.
+export const isQuietRow = room => (needsUser(sessionStateKey(room)) ? !isOpen(room) : isSettled(sessionStateKey(room)));
 
 // 목록 한 줄의 오른쪽 글입니다. 기다리는 세션은 언제인지보다 까닭이 먼저이고, 그때 시각(time)은 도움말(title)로 갑니다.
 // filtered면 확인할 세션만 보는 중이라 나머지 줄도 상태를 적습니다. person(id)는 에이전트의 이름, elapsed(at)은 그때부터 걸린 시간입니다.

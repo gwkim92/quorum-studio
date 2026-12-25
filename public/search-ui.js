@@ -2,11 +2,12 @@
 // 세션과 명령은 화면이 이미 알고 있어 치는 대로 보이고, 나머지는 호스트가 답한 뒤 그 아래에 붙습니다.
 import { shortPath } from './layout-rules.js';
 import { foldQuery, plainText, snippetAround } from './markdown-text.js';
-import { needsUser, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
+import { isQuietRow, needsUser, rowIcon, runningWords, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
 import { createStatusIcon } from './uistacks-ui.js';
 
 const recentCount = 6;
 const nothing = { query: '', talks: [], files: [], commits: [] };
+const moreCommands = '이름을 입력하면 명령을 더 찾습니다.';
 
 // 명령의 단축키입니다. Chrome이 이미 쓰는 키는 뺐습니다. Mac에서 ⌥⌘N은 분할 보기를 열고, ⌥⌘↓는 창 안의 영역을 옮깁니다.
 export const commandKeys = apple => (apple ? { changes: { code: 'KeyG', label: '⌥⌘G' } } : {
@@ -20,15 +21,16 @@ export function pressedCommand(event, apple) {
   return Object.entries(commandKeys(apple)).find(([, { code }]) => code === event.code)?.[0];
 }
 
-// 세션을 찾는 상태 말입니다. 목록에 적히는 말과 흔히 부르는 말로 찾습니다. 끝난 상태는 거의 모든 세션에 맞아 빼고, '커밋 전'은 다 적었을 때만 찾습니다.
+// 세션을 찾는 상태 말입니다. 목록에 적히는 말과 흔히 부르는 말, 실행 중이면 그 단계와 차례로 찾습니다. 끝난 상태는 거의 모든 세션에 맞아 빼고, '커밋 전'은 다 적었을 때만 찾습니다.
 const alsoCalled = { reply: '답변 필요', approval: '허락 필요', running: '실행 중' };
 const joined = text => foldQuery(text).replaceAll(' ', '');
 function stateWord(room, needle) {
   const key = sessionStateKey(room), asked = joined(needle);
   if (Number(room.uncommitted) > 0 && asked === '커밋전') return '커밋 전';
-  if (asked.length < 2 || room.settled || !needsUser(key) && !['running', 'stopping'].includes(key)) return '';
+  const live = ['running', 'stopping'].includes(key);
+  if (asked.length < 2 || room.settled || !needsUser(key) && !live) return '';
   const { word, short = word } = stateInfo(key), side = sessionSide(room, { filtered: true }).text;
-  return [side, short, alsoCalled[key]].some(text => text && joined(text).startsWith(asked)) ? side : '';
+  return [side, short, alsoCalled[key], ...(live ? runningWords(room) : [])].some(text => text && joined(text).startsWith(asked)) ? side : '';
 }
 
 function projectName(room, rooms) {
@@ -125,13 +127,17 @@ export function createSearchController({
   }
 
   function sessionRow(room, query) {
-    const { word, icon } = stateInfo(sessionStateKey(room));
-    const row = option('room:' + room.id, '', () => openRoom(room.id));
-    // 상태로 찾은 줄은 찾은 까닭을 글로 보입니다. 나머지는 그림과 화면 읽기 프로그램이 읽는 말로 충분합니다.
-    const found = nameRank(room, foldQuery(query)) === unnamed && stateWord(room, query);
-    row.append(createStatusIcon(icon, 14), marked('span', 'palette-title', room.name, query),
-      ...(word && !found ? [node('span', 'sr-only', word)] : []),
-      marked('span', 'palette-side', [found, projectName(room, getRooms())].filter(Boolean).join(' · '), query));
+    const { word } = stateInfo(sessionStateKey(room)), { text, tone } = sessionSide(room);
+    const row = option('room:' + room.id, isQuietRow(room) ? ' is-quiet' : '', () => openRoom(room.id));
+    // 볼 일이 있거나 응답이 끊긴 줄은 목록과 같은 말과 색으로 상태를 보이고, 상태로 찾은 줄은 찾은 까닭을 보입니다. 나머지는 그림으로 충분합니다.
+    const told = tone !== 'quiet' ? text : nameRank(room, foldQuery(query)) === unnamed && stateWord(room, query);
+    const side = marked('span', 'palette-side', projectName(room, getRooms()), query);
+    if (told) {
+      const state = marked('span', 'palette-state', told, query);
+      state.dataset.tone = tone;
+      side.prepend(state, ' · ');
+    }
+    row.append(createStatusIcon(rowIcon(room), 14), marked('span', 'palette-title', room.name, query), ...(word && !told ? [node('span', 'sr-only', word)] : []), side);
     return row;
   }
 
@@ -141,23 +147,31 @@ export function createSearchController({
       action.run();
     });
     if (action.changes) row.dataset.changes = '';
+    const side = action.hint || action.target;
     row.append(marked('span', 'palette-title', action.label, query),
-      ...(action.keys ? [node('kbd', 'palette-keys', action.keys)] : action.hint ? [node('span', 'palette-side', action.hint)] : []));
+      ...(action.keys ? [node('kbd', 'palette-keys', action.keys)] : side ? [node('span', 'palette-side', side)] : []));
     return row;
+  }
+
+  // 찾은 내용의 둘째 줄입니다. 세션의 줄처럼 프로젝트에서 시작하고, 좁아서 잘려도 어디의 일인지는 남습니다.
+  function origin(id, name, ...more) {
+    const room = (getRooms() || []).find(item => item.id === id);
+    return node('span', 'palette-side', [room && projectName(room, getRooms()), name || room?.name, ...more].filter(Boolean).join(' · '));
   }
 
   function talkRow(item, query) {
     const target = item.messageId === undefined ? { runId: item.runId, atRequest: true } : { messageId: item.messageId };
     const row = option(['talk', item.roomId, item.messageId ?? item.runId].join(':'), ' is-text', () => openRoom(item.roomId, target));
     row.append(marked('span', 'palette-text', snippetAround(readable(item.text), query, 140), query),
-      node('span', 'palette-side', [item.roomName, people[item.author]?.name || '에이전트', runDate(item.at)].filter(Boolean).join(' · ')));
+      origin(item.roomId, item.roomName, people[item.author]?.name || '에이전트', runDate(item.at)));
     return row;
   }
 
   function fileRow(run, query) {
     const row = option('files:' + run.runId, ' is-text', () => openRoom(run.roomId, { runId: run.runId }));
-    row.append(marked('span', 'palette-text palette-path', run.matchedPaths.join('  '), query),
-      node('span', 'palette-side', [run.roomName, runDate(run.startedAt), run.request].filter(Boolean).join(' · ')));
+    const side = origin(run.roomId, run.roomName, runDate(run.startedAt));
+    if (run.request) side.append(node('span', 'palette-request', ' · ' + run.request));
+    row.append(marked('span', 'palette-text palette-path', run.matchedPaths.join('  '), query), side);
     return row;
   }
 
@@ -165,7 +179,7 @@ export function createSearchController({
     const row = option(['commit', roomId, sha].join(':'), ' is-text', () => openRoom(roomId, { runId }));
     const text = node('span', 'palette-text');
     text.append(marked('code', 'palette-path', sha, query), ' · ', marked('span', '', subject, query));
-    row.append(text, node('span', 'palette-side', [getRooms().find(room => room.id === roomId)?.name, runDate(at)].filter(Boolean).join(' · ')));
+    row.append(text, origin(roomId, '', runDate(at)));
     return row;
   }
 
@@ -205,8 +219,9 @@ export function createSearchController({
   }
 
   function describe(pending, failed) {
+    if (options.length || !pending) $('run-search-keys').textContent = options.length ? '↑↓ 이동 · Enter 열기 · Esc 닫기' : 'Esc 닫기';
     if (failed) return setRunSearchStatus('대화와 파일을 찾지 못했습니다. 잠시 뒤 다시 검색하세요.', true);
-    setRunSearchStatus(options.length ? `결과 ${options.length}개` : pending ? '찾는 중입니다…' : '맞는 결과가 없습니다. 다른 낱말로 찾아보세요.');
+    setRunSearchStatus(options.length ? `결과 ${options.length}개` + (input.value.trim() ? '' : '. ' + moreCommands) : pending ? '찾는 중입니다…' : '맞는 결과가 없습니다. 다른 낱말로 찾아보세요.');
   }
 
   // 답이 늦게 와서 다시 그려도 화살표로 고른 줄은 그대로 둡니다.
@@ -214,9 +229,11 @@ export function createSearchController({
     const query = input.value.trim(), needle = foldQuery(query);
     const kept = options[chosen]?.dataset.key;
     const found = answer.query === needle ? answer : nothing;
+    const commands = findActions(needle).map(action => actionRow(action, query));
+    if (!needle && commands.length) commands.push(node('p', 'palette-note', moreCommands));
     results.replaceChildren(
       ...renderGroup(needle ? '세션' : '최근 세션', findSessions(needle).map(room => sessionRow(room, query))),
-      ...renderGroup('명령', findActions(needle).map(action => actionRow(action, query))),
+      ...renderGroup('명령', commands),
       ...renderGroup('변경한 파일', found.files.map(run => fileRow(run, query))),
       ...renderGroup('커밋', found.commits.map(item => commitRow(item, query))),
       ...renderGroup('대화', found.talks.map(item => talkRow(item, query))),

@@ -100,7 +100,7 @@
 - **Task Sub-Sessions, Git Worktrees & Line-Level Diffs**
   - Keep isolated CLI sessions per task while tracking modified files and reviewing line-numbered diffs in the side inspector or split view.
 - **Room Status Board & `⌘K` Command Palette**
-  - Automatically summarizes each room's goal, completed steps, next actions, and blockers, with instant `⌘K` search across rooms, runs, changed files, and messages.
+  - Automatically summarizes each room's goal, completed steps, next actions, and blockers, with instant `⌘K` (`Ctrl+K`) search across sessions, their states, changed files, commits, messages, and commands.
 - **Multi-Account Profiles & Crash-Safe Storage**
   - Register, switch, and monitor separate account profiles for Claude (`CLAUDE_CONFIG_DIR`) and Codex (`CODEX_HOME`).
   - Room state and CLI session IDs are protected by atomic `rooms.json` writes, SHA-256 checksums, and automatic rotating backups.
@@ -314,8 +314,24 @@ configurations. Antigravity uses the default account. Retries keep the original
 selection. Removing a profile preserves its CLI files.
 
 Create a session with a preferred coordinator, or type directly in the composer.
-Use **⌘K / Ctrl+K** to find conversations and attachments. The inspector shows
-task results, Git diffs, tracked source text, session media and the team roster.
+Use **⌘K / Ctrl+K** to find sessions, conversations, changed files, commits made
+with Quorum, and commands. A commit is found by the first four characters of its
+hash or by words of its message, a session also by its state, such as `실패` or
+`작업 중`. Paired devices search without commits.
+
+| Keys | Mac | Windows, Linux |
+| --- | --- | --- |
+| Search | `⌘K` | `Ctrl+K` |
+| Terminal | `⌘J` | `Ctrl+J` |
+| Show the changes of the last result | `⌥⌘G` | `Ctrl+Alt+G` |
+| New session | none | `Ctrl+Alt+N` |
+| Next session that needs you | none | `Ctrl+Alt+↓` |
+| Go to the message box when nothing is open | `Esc` | `Esc` |
+
+Chrome on a Mac already uses `⌥⌘N` and `⌥⌘↓`, so those two have no key there.
+
+The inspector shows task results, Git diffs, tracked source text, session media
+and the team roster.
 Model and token totals depend on what each CLI reports. Run `npm ci` before
 building to include Markdown support. Cargo-only builds use plain text instead.
 Run `npm run test:rust:ui` with Chrome available to exercise the interface.

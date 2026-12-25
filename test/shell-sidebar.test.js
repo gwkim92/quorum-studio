@@ -213,7 +213,7 @@ test('끝난 뒤 열어 보지 않은 세션은 점으로만 알리고, 점의 �
   assert.deepEqual(marked(), ['fresh'], '표시를 시작하기 전에 끝난 것, 실행 중인 것, 본 것을 적지 않는 호스트의 것은 새것이 아니다');
   assert.ok(row('fresh').querySelector('.unread-dot'));
   assert.match(row('fresh').querySelector('.sr-only').textContent, /새 결과/);
-  assert.deepEqual([row('read').classList.contains('is-quiet'), row('fresh').classList.contains('is-quiet')], [true, false]);
+  assert.deepEqual(['read', 'fresh', 'busy'].map(id => row(id).classList.contains('is-quiet')), [true, true, false], '끝난 세션의 그림은 읽기 전에도 검색 창과 같은 회색이다');
   // 다 굵으면 할 일이 있는 줄을 가려낼 수 없습니다. 굵은 이름은 '확인 필요'에 있는 줄뿐입니다.
   assert.match(rule('.room-link.is-open .room-name'), /font-weight: 600;/);
   assert.doesNotMatch(css, /is-unread[^{]*\{[^}]*font-weight/);
@@ -476,15 +476,52 @@ test('두 세션이 함께 실행되면 누르지 않아도 각자의 단계가 
   const { row, shown, controller, filter } = sidebar([
     room('a', step('work', { index: 1, count: 3, title: '초성 추출', agent: 'claude' })), room('b', step('review', { agent: 'codex' })), room('c', { status: 'done', state: 'done', uncommitted: 2 }),
   ]);
-  assert.deepEqual(['a', 'b', 'c'].map(id => sideOf(row(id))), ['1/3', '검토 중', '커밋 전']);
+  assert.deepEqual(['a', 'b', 'c'].map(id => sideOf(row(id))), ['작업 1/3', '검토 중', '커밋 전']);
   assert.match(row('a').title, /작업 1\/3 · 초성 추출 · 클로/);
-  assert.equal(row('a').textContent, '세션 a진행 중1/3');
+  assert.equal(row('a').textContent, '세션 a진행 중작업 1/3');
   assert.equal(row('b').textContent, '세션 b검토 중', '같은 뜻을 두 번 읽지 않는다');
   assert.equal(filter.hidden, true, '확인 필요의 수는 그대로다');
   const order = shown(), link = row('a');
   controller.updateRoomSummary(room('a', { ...step('work', { index: 2, count: 3 }), updatedAt: at(9) }));
-  assert.deepEqual([shown(), row('a'), sideOf(row('a'))], [order, link, '2/3']);
+  assert.deepEqual([shown(), row('a'), sideOf(row('a'))], [order, link, '작업 2/3']);
   for (let item = link; item; item = item.parentElement) assert.equal(item.getAttribute('aria-live'), null);
+});
+
+test('응답이 끊긴 세션은 돌아가는 그림 대신 주의 표시를 달고, 확인 필요에는 세지 않는다', () => {
+  const { row, filter } = sidebar([room('a', step('work', { quietSince: at(1), agent: 'claude' })), room('b', step('work'))]);
+  const icon = id => row(id).querySelector('.us-status-icon').className.split('is-')[1];
+  assert.deepEqual([sideOf(row('a')), icon('a'), icon('b')], ['응답 없음', 'review', 'running']);
+  assert.match(css, /\.us-status-icon:is\([^)]*\.is-review[^)]*\) \{ color: var\(--amber\); \}/);
+  assert.deepEqual([row('a').classList.contains('is-open'), row('a').classList.contains('is-quiet'), filter.hidden], [false, false, true]);
+});
+
+test('한꺼번에 온 소식은 첫 소식만 바로 그리고 나머지는 다음 화면에 한 번에 그린다', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse(at(9)) });
+  let drawn = 0;
+  const frames = [], ids = Array.from({ length: 40 }, (_, index) => 'r' + index);
+  const { row, controller } = sidebar(ids.map(id => room(id)), { renderOtherProjects: () => { drawn += 1; } });
+  globalThis.requestAnimationFrame = run => frames.push(run);
+  const tell = (id, more) => controller.updateRoomSummary(room(id, more)), frame = () => frames.splice(0).forEach(run => run());
+  drawn = 0;
+  for (const id of ids) tell(id, { uncommitted: 2 });
+  assert.deepEqual([drawn, sideOf(row('r0')), sideOf(row('r39'))], [1, '커밋 전', '3시간 전'], '하나뿐인 소식은 기다리지 않는다');
+  frame();
+  assert.deepEqual([drawn, ids.filter(id => sideOf(row(id)) !== '커밋 전')], [2, []]);
+  frame();
+  frame();
+  tell('r0', { status: 'done', state: 'done', attention: null, uncommitted: 0, name: '새 이름' });
+  assert.deepEqual([drawn, row('r0').querySelector('.room-name').textContent], [3, '새 이름'], '쉬었다가 온 소식은 다시 바로 그린다');
+  // 가려진 창에는 다음 화면이 오지 않습니다.
+  tell('r1', { name: '가려진 창의 소식' });
+  t.mock.timers.tick(200);
+  assert.deepEqual([drawn, row('r1').querySelector('.room-name').textContent], [4, '가려진 창의 소식']);
+  // 다른 까닭으로 그렸으면 밀린 소식도 함께 보였으므로 또 그리지 않습니다.
+  t.mock.timers.tick(200);
+  tell('r2', { name: '하나' });
+  tell('r3', { name: '둘' });
+  controller.renderRooms();
+  t.mock.timers.tick(200);
+  assert.equal(drawn, 6);
 });
 
 test('줄의 글은 2초에 한 번까지만 바뀌고, 늦게 온 소식은 그림과 함께 한 번에 보인다', t => {

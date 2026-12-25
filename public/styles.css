@@ -553,15 +553,15 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 /* 읽지 않음은 줄 왼쪽 여백의 작은 점입니다. 까닭의 길이가 달라도 한 세로줄에 서고, 고른 줄에서는 막대가 그 자리를 씁니다. */
 .unread-dot { position: absolute; top: calc(50% - 2px); left: 1px; width: 4px; height: 4px; border-radius: 50%; background: var(--sidebar-muted); }
 .room-link[aria-current="page"] .unread-dot { display: none; }
-/* 색은 새 결과와 해결하지 않은 일에만 씁니다. 읽은 결과와 '확인 필요'에서 뺀 일의 그림은 조용해집니다. */
+/* 색은 진행 중인 일과 볼 일에만 씁니다. 끝난 세션과 '확인 필요'에서 뺀 일의 그림은 검색 창에서도 회색입니다. */
 .room-link[data-tone="attention"] .us-status-icon { color: var(--amber); }
 .room-link.is-quiet .us-status-icon { color: var(--sidebar-muted); }
 .room-link.is-empty { color: var(--sidebar-muted); }
 .room-link.is-empty svg { flex: none; }
 .session-time { flex: none; color: var(--sidebar-muted); font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
 .room-link[aria-current="page"] .session-time { color: var(--body); }
-.room-link .session-time[data-tone="attention"] { color: color-mix(in srgb, var(--amber) 90%, var(--ink)); }
-.room-link .session-time[data-tone="danger"] { color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
+:is(.room-link .session-time, .palette-state)[data-tone="attention"] { color: color-mix(in srgb, var(--amber) 90%, var(--ink)); }
+:is(.room-link .session-time, .palette-state)[data-tone="danger"] { color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
 
 /* 바닥 한 줄: 에이전트 상태, 켜 둔 원격 접속, 설정. 점은 채움이 연결됨, 빈 원이 연결 전이며 문제가 있을 때만 주황이고 말로도 적습니다. */
 .sidebar-footer { flex: none; display: flex; align-items: center; gap: 4px; height: 40px; margin: auto 0 0; padding: 4px 0 0; border-top: 1px solid var(--sidebar-border); }
@@ -2668,12 +2668,18 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .palette-side { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-min); font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
 .palette-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; font-weight: 400; overflow-wrap: anywhere; }
 .palette-path { font-family: var(--mono); }
+.palette-row.is-quiet .us-status-icon { color: var(--muted); }
+.palette-note { margin: 0; padding: 4px 10px 4px 34px; color: var(--muted); font-size: var(--text-min); line-height: 20px; }
 .palette-keys { font: inherit; font-size: var(--text-min); color: var(--muted); }
 .search-hit { background: none; color: inherit; font-weight: 600; text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
 .palette-footer { flex: none; padding: 8px 18px; border-top: 1px solid var(--line); }
 .search-kbd-hint { font-size: var(--text-min); }
 @media (pointer: coarse), (max-width: 620px) {
   .palette-footer, .palette-keys, .terminal-title kbd { display: none; }
+}
+/* 안내의 글자만 줄입니다. 치는 글자는 16px이어야 iOS가 화면을 확대하지 않습니다. */
+@media (max-width: 374px) {
+  .palette-input-row ::placeholder { font-size: var(--font-sm); }
 }
 
 .storage-alerts { display: grid; gap: 7px; }
@@ -2803,6 +2809,8 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   .dialog-header { padding: 8px 8px 8px 16px; }
   .dialog-content, .task-messages { padding: 12px 16px; }
   .dialog-content > .dialog-actions:last-child { bottom: -12px; margin: 12px -16px -12px; padding: 8px 16px; }
+  /* 요청의 글은 세션 이름과 때가 다 보일 때만 덧붙입니다. */
+  .palette-request { display: none; }
 }
 @media (max-width: 365px) {
   .tiny-mark { display: none; }
@@ -4810,7 +4818,7 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
 @media (pointer: coarse), (max-width: 620px) {
   /* 누르는 것은 모두 44px 이상입니다. 높이를 스스로 적은 부품까지 이 한 규칙이 올리므로 부품마다 따로 적지 않습니다.
      뺀 것은 줄을 키우지 않고 누르는 자리만 ::before나 ::after로 넓힌 것과, 세션을 여는 화면의 48px 단추입니다. */
-  :root :is(button, select, summary, input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), .checkbox-field, .computer-option, .create-participant-toggle, .remote-sleep-toggle, .palette-row, .pick-row, .connection-link, .storage-backup-item a, dialog li a):not(.diff-comment-trigger, .workflow-rail, .status-line, .opening *) { min-height: var(--hit-h); }
+  :root :is(button, select, summary, input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), .checkbox-field, .computer-option, .create-participant-toggle, .remote-sleep-toggle, .palette-row, .pick-row, .connection-link, .storage-backup-item a, dialog li a):not(.diff-comment-trigger, .workflow-rail, .status-line, .filter-chip, .opening *) { min-height: var(--hit-h); }
   /* 그림이나 한두 글자뿐인 것은 너비도 44px입니다. */
   :is(.icon-button, .project-action-btn, .studio-tab, .settings-nav-item, .question-edit, .attachment-remove, .code-crumb, .member-toggle-label, .member-more-summary, .run-metrics-range-btn):not(.diff-comment-trigger), .workspace-actions > .quiet-button, .primary:is(.send, .split-send) { min-width: var(--hit-h); }
   .member-toggle-label { justify-content: center; }
@@ -4819,6 +4827,8 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
   .connection-link, .storage-backup-item a, dialog li a { display: inline-flex; align-items: center; }
   #room-title { min-height: var(--hit-h); }
   .sidebar-footer { height: 48px; }
+  .filter-chip { position: relative; min-height: 28px; }
+  .filter-chip::after { content: ""; position: absolute; inset: -8px 0; }
   .workflow-rail::after { inset: -14px calc(-1 * var(--space-2)) -8px; }
   /* 입력란은 위 여백까지 눌리는 자리입니다. */
   .composer { padding-top: 0; }

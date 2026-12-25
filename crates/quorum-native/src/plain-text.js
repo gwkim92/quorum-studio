@@ -8,6 +8,10 @@ export async function copyText(text) {
   catch { return false; }
 }
 
+// The plain view has no wide tables, so only the row of settings tabs would
+// show a faded edge.
+export function watchWide() {}
+
 import { authUrl } from './api-client.js';
 export function videoPlayer(url, name) {
   const video = document.createElement('video');

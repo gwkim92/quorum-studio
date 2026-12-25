@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, RUN_STATES, isOpen, isSettled, isUnread, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStateKey, sessionSide, sessionStateKey, stageText, stateInfo } from '../public/run-state.js';
+import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, RUN_STATES, isOpen, isSettled, isUnread, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStateKey, rowIcon, sessionSide, sessionStateKey, stageText, stateInfo } from '../public/run-state.js';
 
 test('실행 단계 값은 화면에 영어로 나오지 않는다', () => {
   assert.equal(stageText('work'), '작업 중');
@@ -180,10 +180,13 @@ test('실행 중인 줄은 하는 단계를 정해 둔 일곱 가지 말로만 �
 
 test('작업이 여럿이면 몇 번째인지를 적고, 도움말이 나머지를 말한다', () => {
   const row = running({ stage: 'work', index: 1, count: 3, title: '초성 추출', agent: 'claude', startedAt: '2026-01-01T00:00:00Z' });
-  assert.deepEqual(sessionSide(row, told), { text: '1/3', title: '초성 검색 · 작업 1/3 · 초성 추출 · 클로 · 2분 12초', tone: 'quiet' });
+  assert.deepEqual(sessionSide(row, told), { text: '작업 1/3', title: '초성 검색 · 작업 1/3 · 초성 추출 · 클로 · 2분 12초', tone: 'quiet' });
   // 작업이 모두 끝나고 검토하는 동안에는 일의 이름이 없으므로 단계를 말합니다.
   const review = running({ stage: 'review', index: 3, count: 3, agent: 'codex' });
-  assert.deepEqual(sessionSide(review, told), { text: '3/3', title: '초성 검색 · 작업 3/3 · 검토 중 · 코덱', tone: 'quiet' });
+  assert.deepEqual(sessionSide(review, told), { text: '작업 3/3', title: '초성 검색 · 작업 3/3 · 검토 중 · 코덱', tone: 'quiet' });
+  // 열이 넘으면 수만 적어 이름의 자리를 지킵니다. 팀은 셋까지라 두 자리 수는 팀의 수로 읽히지 않습니다.
+  const many = running({ stage: 'work', index: 3, count: 14 });
+  assert.deepEqual(sessionSide(many, told), { text: '3/14', title: '초성 검색 · 작업 3/14 · 작업 중', tone: 'quiet' });
 });
 
 test('답을 기다리는 줄은 하던 말을 지키고, 응답이 끊긴 줄은 주의색으로 알린다', () => {
@@ -191,6 +194,7 @@ test('답을 기다리는 줄은 하던 말을 지키고, 응답이 끊긴 줄�
   assert.deepEqual(sessionSide(quiet, told), { text: '응답 없음', title: '초성 검색 · 작업 2/3 · 결과 순서 · 코덱 · 2분 12초째 응답이 없습니다', tone: 'attention' });
   assert.equal(sessionSide({ ...quiet, attention: 'approval' }, told).text, '승인 필요');
   assert.equal(isOpen(quiet), false, '확인 필요에는 세지 않는다');
+  assert.deepEqual([quiet, { ...quiet, attention: 'approval' }, running({ stage: 'work' })].map(rowIcon), ['review', 'approval', 'running'], '돌아가는 그림은 일하는 중이라는 뜻이다');
   // progress를 보내지 않는 호스트의 줄은 예전처럼 시각을 적습니다.
   assert.deepEqual(sessionSide(running(undefined), { time: '방금' }), { text: '방금', title: '초성 검색 · 진행 중', tone: 'quiet' });
 });
