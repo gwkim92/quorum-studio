@@ -340,7 +340,7 @@ async fn counted(root: &Path, found: &mut [Entry<'_>]) {
     const ALL: u64 = 8 * 1024 * 1024;
     // Git reads both versions of a file for this, whatever their size.
     const TRACKED: u64 = 1024 * 1024;
-    const LEFT_OUT: usize = 200;
+    const AT_ONCE: usize = if cfg!(test) { 20 } else { 200 };
     let mut left = ALL;
     let new = found.iter().filter(|entry| {
         let small = entry.countable() && entry.size() <= TEXT.min(left);
@@ -356,13 +356,12 @@ async fn counted(root: &Path, found: &mut [Entry<'_>]) {
         };
         Ok(new.into_iter().filter_map(count).collect::<HashMap<_, _>>())
     });
-    let large = found.iter();
-    let large = large.filter(|entry| !entry.untracked() && entry.size() > TRACKED);
-    let large: Vec<_> = large
-        .map(|entry| format!(":(exclude,literal){}", entry.path))
-        .collect();
+    // Only what changed is named. Git would open a file without a change too as
+    // long as its index is not sure about it, also a very large one.
+    let named = found.iter();
+    let named = named.filter(|entry| !entry.untracked() && entry.size() <= TRACKED);
+    let named: Vec<_> = named.map(|entry| entry.path).collect();
     let args = [
-        "--no-literal-pathspecs",
         "-c",
         // The same limit for the version in the last commit.
         "core.bigFileThreshold=1m",
@@ -375,18 +374,17 @@ async fn counted(root: &Path, found: &mut [Entry<'_>]) {
         "--ignore-submodules=all",
         "HEAD",
         "--",
-        ".",
     ];
-    let large: Vec<_> = large.iter().map(String::as_str).collect();
-    let args = [&args[..], &large].concat();
     let known = async {
-        match large.len() {
-            0..=LEFT_OUT => git(root, &args).await,
-            _ => Err("TOO_LARGE"),
+        let mut known = String::new();
+        for named in named.chunks(AT_ONCE) {
+            let args = [&args[..], named].concat();
+            known += &git(root, &args).await.unwrap_or_default();
         }
+        known
     };
     let (new, known) = tokio::join!(read, known);
-    let (mut lines, known) = (new.unwrap_or_default(), known.unwrap_or_default());
+    let mut lines = new.unwrap_or_default();
     // Git writes a dash instead of the number of lines in what is no text.
     lines.extend(known.split_terminator('\0').filter_map(|row| {
         let mut cells = row.splitn(3, '\t');
@@ -1130,6 +1128,18 @@ mod tests {
         }
         // The name of the large one is no pattern.
         assert_eq!(added("b.txt"), Some(1));
+    }
+
+    #[tokio::test]
+    async fn every_one_of_many_changed_files_has_its_number_of_lines() {
+        let names: Vec<_> = (0..50).map(|i| format!("many/{i}.txt")).collect();
+        let all = |text| -> Vec<_> { names.iter().map(|name| (name.as_str(), text)).collect() };
+        let lab = Lab::new(&all("one\n")).await;
+        lab.write(&all("one\ntwo\n"));
+        let view = status(&lab.project, true, None).await.unwrap();
+        for name in &names {
+            assert_eq!(row(&view, name)["added"], 1, "{name}");
+        }
     }
 
     #[tokio::test]

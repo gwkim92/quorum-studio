@@ -395,7 +395,7 @@ test('쉬라고 알린 자리에서 쉬지 않고 이어 누르면 1.5초까지 
 });
 
 // 휴대폰에서 커밋을 누른 자리에 창의 마지막 버튼이 왔고, 거기를 0.7~0.9초마다 다시 누르면 고른 파일을 모두 커밋했습니다.
-test('늦게 열린 창의 마지막 버튼은 창을 연 자리를 1.2초마다 다섯 번 눌러도 일하지 않고, 1.3초를 멈추면 받는다', t => {
+test('늦게 열린 창은 창을 연 자리를 1.2초마다 다섯 번 눌러도 아무 일도 하지 않고, 1.3초를 멈추면 받는다', t => {
   const open = () => {
     const s = screen(t);
     const opener = s.add('button', '커밋…');
@@ -410,6 +410,19 @@ test('늦게 열린 창의 마지막 버튼은 창을 연 자리를 1.2초마다
     for (let i = 2; i <= 5; i++) { s.wait(gap); assert.equal(s.press(s.last, [60, 40]), null, `${gap}ms, ${i}번째`); }
     s.wait(1300);
     assert.equal(s.press(s.last), s.last, '손을 멈춘 뒤');
+  }
+  // 그 자리의 파일 줄이 눌리면 선택이 말없이 바뀌고, 그 누름이 창을 본 것으로 보여 다음 누름이 파일 13개를 되돌렸습니다.
+  for (const gap of [600, 700, 1200]) {
+    const s = open();
+    s.wait(gap);
+    assert.equal(s.press(s.row, [54, 46]), null, `${gap}ms, 파일 줄`);
+    s.wait(120);
+    s.send('scroll', s.box);
+    s.wait(gap - 120);
+    assert.equal(s.press(s.last, [52, 56]), null, `${gap}ms, 누름이 굴린 창`);
+    const leave = s.add('button', '취소', { 'data-press': 'leave' }, s.box);
+    s.wait(600);
+    assert.equal(s.press(leave), leave, '취소는 언제나 받는다');
   }
   // 창을 본 사람은 기다리지 않습니다.
   const seen = {

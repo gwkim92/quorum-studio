@@ -18,8 +18,10 @@ const brief = { ...usual, gap: 0 };
 const givenField = { ...usual, time: 1000 };
 // 다른 세션을 열었거나 답을 받아 카드의 버튼이 바뀐 대화입니다. 답이 늦으면 사람은 같은 자리를 더 천천히, 더 여러 번 누릅니다.
 export const redrawn = { time: 700, gap: 500, longest: 2000 };
-// 늦게 열린 창의 마지막 버튼이 창을 연 버튼의 자리에 왔을 때, 그 자리에서 손을 이만큼(ms) 멈춰야 새로 누른 것으로 봅니다.
+// 늦게 열린 창에서 창을 연 버튼의 자리는, 거기서 손을 이만큼(ms) 멈춰야 새로 누른 것으로 봅니다.
 const sameSpot = 1300;
+// 누른 뒤 이만큼(ms) 안에 창이 구른 것은 사용자가 굴린 것이 아니라 그 누름이 일으킨 것입니다.
+const ownScroll = 400;
 // 쉬기 시작한 시각(at), 쉬는 끝 시각(until), 그사이 마지막으로 누른 시각(seen)입니다.
 const from = (at, pace = usual) => ({ at, until: at + pace.time, seen: at, pace });
 function prolong(span, at) {
@@ -73,15 +75,17 @@ export function pressGuard(now = () => performance.now()) {
     if (isField(target)) resting = resting.filter(span => !span.place.contains(target));
   }
 
-  // 창을 연 자리를 이어 누르는 동안에는 마지막 버튼(submit)을 받지 않습니다. 다른 곳을 누르면 창을 본 것이므로 바로 받습니다.
-  function sendsUnread({ target, clientX: x, clientY: y, timeStamp: at, pointerType }, el) {
+  // 창을 연 자리를 이어 누르는 동안에는 그 자리의 것을 받지 않습니다. 마지막 버튼은 커밋하거나 되돌리고, 파일 줄은 말없이 선택이 바뀌기 때문입니다.
+  // 다른 곳을 누르면 창을 본 것이므로 바로 받습니다.
+  function pressesOn({ target, clientX: x, clientY: y, timeStamp: at, pointerType }, el) {
     if (!over) return false;
     if (at >= over.until || !over.place.contains(target) || Math.hypot(x - over.x, y - over.y) > reachOf(pointerType)) {
       over = null;
       return false;
     }
     over.until = at + sameSpot;
-    return el?.type === 'submit';
+    over.pressed = at;
+    return !el?.closest(leaves);
   }
 
   function ignoreClick(event) {
@@ -89,7 +93,7 @@ export function pressGuard(now = () => performance.now()) {
     if (!event.detail) return false;
     const { clientX: x, clientY: y, timeStamp: at } = event;
     const el = controlOf(event.target);
-    const unread = sendsUnread(event, el);
+    const unread = pressesOn(event, el);
     const near = last && at < last.until && Math.hypot(x - last.x, y - last.y) <= reachOf(event.pointerType);
     const other = near && el !== last.el && !el?.closest(repeats);
     if (other) prolong(last, at);
@@ -141,7 +145,7 @@ export function pressGuard(now = () => performance.now()) {
   // 창 안에서 누른 것이 거절당해 다시 부른 것이면 이미 본 창이라 rest만 합니다.
   function restWindow(place) {
     rest(place);
-    over = last && !place.contains(last.el) ? { place, x: last.x, y: last.y, until: now() + sameSpot } : null;
+    over = last && !place.contains(last.el) ? { place, x: last.x, y: last.y, until: now() + sameSpot, pressed: -Infinity } : null;
   }
 
   // 받지 않을 누름이면 true입니다. 스크립트가 만든 누름은 막지 않습니다.
@@ -149,7 +153,7 @@ export function pressGuard(now = () => performance.now()) {
     const { type, target, key, isTrusted } = event;
     if (!isTrusted) return false;
     // 창 안을 굴리거나, 파일을 고르거나, 글을 적은 사람은 창을 본 것입니다.
-    if (['scroll', 'input'].includes(type) && over?.place.contains(target)) over = null;
+    if (over?.place.contains(target) && (type === 'input' || type === 'scroll' && event.timeStamp - over.pressed > ownScroll)) over = null;
     if (type === 'focusin') follow(event);
     else if (type === 'input') {
       // 이어 누른 스페이스와 Enter가 넣은 빈칸과 줄은 글을 적은 것이 아닙니다.
