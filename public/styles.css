@@ -83,6 +83,7 @@
   --control-h: 28px;    /* 넓은 화면의 보조 버튼·칩 최소 높이 */
   --touch-h: 44px;      /* 620px 이하 주 동작 버튼 최소 높이 */
   --touch-h-sub: 40px;  /* 620px 이하 보조 버튼 최소 높이 */
+  --changes-foot-h: calc(54px + max(10px, env(safe-area-inset-bottom, 0px)));  /* 휴대폰에서 변경 보기의 아래 띠(.changes-foot) */
 
   /* 개편 공용 눈금입니다. 새로 쓰거나 고치는 규칙은 숫자를 직접 적지 않고 여기서 읽습니다. */
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -2128,9 +2129,9 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .studio-pane:has(> .changes-view:not([hidden])) { overflow: hidden; }
 .changes-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .changes-bar, .changes-scope-row { flex: none; display: flex; align-items: center; min-width: 0; }
-.changes-bar { gap: var(--space-2); min-height: 44px; padding: 0 12px 0 8px; }
+.changes-bar { flex-wrap: wrap; gap: var(--space-2); min-height: 44px; padding: 3px 12px 3px 8px; }
 /* 첫 줄은 무엇을 한 변경인지, 둘째 줄은 파일과 줄의 수, 검토한 수입니다. 첫 줄이 길면 끝을 줄이고, 둘째 줄은 통째로 들어가지 않는 것부터 다음 줄로 내려가 가려집니다. */
-.changes-heading { flex: 1 1 auto; min-width: 80px; }
+.changes-heading { flex: 1 1 88px; min-width: 0; }
 .changes-bar h2 { overflow: hidden; font-size: var(--font-md); font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .changes-facts { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); height: 18px; margin: 0; overflow: hidden; color: var(--body); font-size: var(--font-sm); line-height: 18px; font-variant-numeric: tabular-nums; }
 .changes-facts > span { flex: none; white-space: nowrap; }
@@ -2147,11 +2148,15 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-jump:hover { text-decoration-color: currentColor; }
 .changes-jump::after { content: ""; position: absolute; inset: -4px 0; }
 .is-check:is(.changes-line > *, .file-label, .pick-label) { color: var(--amber); font-weight: 500; }
-.changes-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); margin-inline-start: auto; }
+.changes-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); margin-inline-start: auto; }
 /* 커밋을 누르려다 되돌리기를 누르지 않게 16px을 띄웁니다. */
 /* 커밋하고 나서 버튼의 말이 짧아져도 되돌리기가 그 자리로 밀려오지 않습니다. .changes-state와 같은 폭입니다. 통과하지 못한 결과의 커밋은 보통 버튼이지만 자리는 같습니다. */
 .changes-actions > :is(.primary, [data-action="commit"], [data-action="all"]) { flex: none; min-width: 116px; min-height: var(--control-h); padding-block: 0; }
 .changes-actions > * + :is(.primary, [data-action="commit"], [data-action="all"]) { margin-inline-start: 8px; }
+/* 제목에 88px이 남지 않으면 버튼들이 한꺼번에 아랫줄로 내려갑니다. 패널 밖으로 나가는 버튼이 없습니다. */
+.changes-tools { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); max-width: 100%; margin-inline-start: auto; }
+/* 끌어서 좁힌 패널(shortBar 440px 미만)에서는 커밋과 그 자리의 말이 짧습니다. */
+.is-tight .changes-tools > .changes-state, .is-tight .changes-actions > :is(.primary, [data-action="commit"], [data-action="all"]) { min-width: 72px; }
 #changes-more { display: none; }
 .changes-error { flex: none; margin: 0; padding: 0 16px 8px; }
 .changes-scope-row { gap: var(--space-1); min-height: 36px; padding: 4px 12px 4px 8px; border-bottom: 1px solid var(--line); }
@@ -4725,6 +4730,8 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
 /* 할 말이 없으면 자리도 여백도 차지하지 않습니다. 알림을 읽어 주는 칸이라 없애지는 않습니다. */
 .pick-progress:empty { position: absolute; }
 @media (max-width: 640px) {
+  /* 창은 변경 보기의 아래 띠보다 위에서 끝납니다. 커밋이나 되돌리기를 누른 자리를 몇 번 더 눌러도 창의 마지막 버튼에 닿지 않습니다. */
+  .file-picker { --dialog-top: 12px; max-height: calc(100dvh - var(--dialog-top) - var(--space-2) - var(--changes-foot-h)); }
   .pick-row { min-height: var(--touch-h); padding-block: 10px; }
   .pick-progress:not(:empty) { flex: 1 1 100%; }
   .pick-chosen { margin-inline-end: auto; }
@@ -4769,7 +4776,7 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
   #changes-expand, #changes-wrap { display: none; }
   #changes-more { display: inline-grid; }
   /* 엄지가 닿는 아래 띠(64px)입니다. 되돌리기가 한 몫, 커밋이나 그 자리의 말이 두 몫을 쓰고, 하나뿐이면 다 씁니다. */
-  .changes-foot:not([hidden]) { flex: none; display: grid; grid-template-columns: minmax(max-content, 1fr) 2fr; align-items: center; gap: 16px; padding: 9px 16px max(10px, env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: var(--surface); }
+  .changes-foot:not([hidden]) { flex: none; display: grid; grid-template-columns: minmax(max-content, 1fr) 2fr; align-items: center; gap: 16px; height: var(--changes-foot-h); padding: 9px 16px max(10px, env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: var(--surface); }
   .changes-foot > .changes-actions { display: contents; }
   .changes-foot > .changes-actions > button { min-width: 0; min-height: var(--touch-h); margin: 0; }
   .changes-foot:has(> .changes-state[hidden]) > .changes-actions > button:only-child, .changes-foot > .changes-actions:empty + .changes-state { grid-column: 1 / -1; }

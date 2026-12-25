@@ -726,16 +726,42 @@ test('긴 이름은 왼쪽 끝에서 시작하고 가운데가 줄며, 휴대폰
 });
 
 test('폭과 접는 기준은 스크립트와 styles.css가 같은 값을 쓴다', () => {
-  const { panelMax, filesBeside, changesNarrow } = panelWidths;
+  const { panelMax, filesBeside, changesNarrow, shortBar } = panelWidths;
+  assert.ok(css.includes(`끌어서 좁힌 패널(shortBar ${shortBar}px 미만)`));
   assert.ok(css.includes(`body.reads-changes:not([data-inspector-w]) .layout { --inspector-width: ${panelMax}px; }`));
   assert.ok(css.includes(`@container changes (min-width: ${filesBeside}px) {`));
   assert.match(css.slice(css.indexOf(`@media (max-width: ${changesNarrow}px) {\n  .changes-bar`)), /#changes-files-toggle:not\(\[hidden\]\) \{ display: flex;/);
 });
 
+// 1440px 창에서 패널을 368px로 좁히면 '크게 보기'가 패널 밖으로 나갔습니다.
+test('좁힌 패널에서는 커밋을 짧게 적고, 그래도 모자라면 버튼들이 한꺼번에 아랫줄로 내려간다', t => {
+  let resized;
+  const before = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { constructor(run) { resized = run; } observe() {} disconnect() {} };
+  t.after(() => { globalThis.ResizeObserver = before; });
+  const { ui, $, view } = mount(t);
+  ui.render(modelOf([row('src/a.js')]));
+  const commit = () => $('changes-actions').querySelector('.primary');
+  const widths = [[panelWidths.shortBar, '커밋할 파일 고르기'], [panelWidths.shortBar - 1, '커밋…'], [368, '커밋…'], [631, '커밋할 파일 고르기']];
+  for (const [width, text] of widths) {
+    $('changes-body').offsetWidth = width;
+    resized();
+    assert.deepEqual([commit().textContent, view.classList.contains('is-tight')], [text, width < panelWidths.shortBar], String(width));
+    assert.equal(commit().getAttribute('aria-label') || commit().textContent, '커밋할 파일 고르기', '읽어 주는 이름은 그대로다');
+  }
+  const tools = $('changes-actions').parentElement;
+  assert.equal(tools.className, 'changes-tools');
+  assert.deepEqual(['changes-actions', 'changes-state', 'changes-expand', 'changes-more'].map(id => $(id).parentElement === tools), [true, true, true, true]);
+  assert.match(css, /\n\.changes-bar \{ flex-wrap: wrap;/u);
+  assert.match(css, /\n\.changes-tools \{ flex: none;[^}]*max-width: 100%;/u);
+  assert.match(css, /\n\.changes-actions \{[^}]*flex-wrap: wrap;/u);
+  assert.match(css, /\n\.is-tight \.changes-tools > \.changes-state, \.is-tight \.changes-actions > :is\(\.primary, \[data-action="commit"\], \[data-action="all"\]\) \{ min-width: 72px; \}/u, '커밋한 말이 버튼과 같은 폭이다');
+});
+
 // 390px에서는 줄 수가 커밋 버튼 밑으로 들어가 '−3007'의 끝이 가려졌습니다.
 test('제목은 한 줄로 줄고, 그 아래의 수는 자리가 모자라면 통째로 비킨다', () => {
   const rule = name => css.match(new RegExp(`\\n\\.${name} \\{([^}]*)\\}`, 'u'))[1];
-  assert.ok(rule('changes-heading').includes('flex: 1 1 auto; min-width: 80px;'), '줄어드는 것은 버튼이 아니라 제목 칸이다');
+  assert.ok(rule('changes-heading').includes('flex: 1 1 88px; min-width: 0;'), '줄어드는 것은 버튼이 아니라 제목 칸이다');
   for (const part of ['font-size: var(--font-md)', 'text-overflow: ellipsis', 'white-space: nowrap', 'overflow: hidden']) assert.ok(rule('changes-bar h2').includes(part), part);
   for (const part of ['flex-wrap: wrap', 'height: 18px', 'line-height: 18px', 'overflow: hidden']) assert.ok(rule('changes-facts').includes(part), part);
   assert.match(css, /\.changes-facts > span \{ flex: none; white-space: nowrap; \}/u);

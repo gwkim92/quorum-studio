@@ -35,8 +35,8 @@ import { formatCapabilitiesSummary, recordFault } from './diagnostics-ui.js';
 import { createChangesView, joinPairs, openFiles, runFiles } from './changes-ui.js';
 import { createCitationsController } from './citations-ui.js';
 import {
-  branchBlock, byName, changeTotal, checkNote, commitChoices, commitCounts, commitLead, commitLine, commitOpener, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
-  finishedTitles, nameKey, needsCheck, orderFiles, otherName, requestLine, undoChoices, wholeRunChoice, withinLimit,
+  branchBlock, byName, changeTotal, checkNote, commitChoices, commitCounts, commitFacts, commitLead, commitLine, commitOpener, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
+  finishedTitles, nameKey, needsCheck, orderFiles, otherName, requestLine, runName, undoChoices, wholeRunChoice, withinLimit,
 } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
@@ -1475,7 +1475,7 @@ function showRunChanges(run, path) {
 // 되돌리기와 커밋
 
 const stampsOf = ({ files = [], leftOut = [] }) => new Map([...files, ...leftOut].map(file => [file.path, file.stamp ?? null]));
-const pickFiles = createFilePicker({ node, button, openModal, pause: guard.rest, commandKey, canType: () => !touchScreen.matches });
+const pickFiles = createFilePicker({ node, button, openModal, pause: guard.restWindow, commandKey, canType: () => !touchScreen.matches });
 const macWait = 'Mac에서 허용을 기다리는 중입니다';
 // 짝지은 기기에서는 이 기록도 Mac이 허용해야 옵니다. 창이 열리기까지 무엇을 기다리는지 말합니다.
 async function undoRecord(run, roomId = room.id) {
@@ -1575,7 +1575,7 @@ function lastRuns(status) {
   for (const run of (room?.history || []).toReversed()) {
     if (!open.size) break;
     if (isElsewhere(run)) continue;
-    const recorded = undoRecords.get(run.id)?.found?.files.filter(file => !file.undone).map(file => file.path) || [];
+    const recorded = run.undo && undoRecords.get(run.id)?.found?.files.filter(file => !file.undone).map(file => file.path) || [];
     const keys = new Set([...runPaths(run), ...recorded].map(nameKey).filter(key => open.delete(key)));
     if (keys.size) found.push({ run, keys });
   }
@@ -1727,15 +1727,16 @@ function staleCommit(error, was, is, roomId, run) {
   const changed = [...before].filter(([path, stamp]) => now.has(path) && now.get(path) !== stamp).map(([path]) => path);
   const gone = [...before.keys()].filter(path => !now.has(path));
   const moved = is.branch !== was.branch;
+  const blocked = branchBlock(is.branch);
   if (!changed.length && !gone.length && !moved) return error;
   if (stillIn(roomId)) fetchGitInfo(roomId);
   const texts = [
-    moved && (branchBlock(is.branch) ? '창을 연 뒤에 브랜치 선택이 풀렸습니다.' : `창을 연 뒤에 브랜치가 바뀌었습니다. 전에는 ${was.branch}, 지금은 ${is.branch}입니다.`),
+    moved && (blocked ? '창을 연 뒤에 브랜치 선택이 풀렸습니다.' : `창을 연 뒤에 브랜치가 바뀌었습니다. 전에는 ${was.branch}, 지금은 ${is.branch}입니다.`),
     changed.length ? `창을 연 뒤에 파일 ${changed.length}개가 다시 바뀌어 선택에서 뺐습니다.` : gone.length > 0 && `창을 연 뒤에 파일 ${gone.length}개는 커밋할 변경이 없어져 선택에서 뺐습니다.`,
-    moved && !branchBlock(is.branch) && '지금 브랜치에 커밋하려면 다시 누르세요.',
+    moved && !blocked && '지금 브랜치에 커밋하려면 다시 누르세요.',
   ];
   return Object.assign(Error(texts.filter(Boolean).join(' ')), {
-    changed, gone, ...(moved && { lead: commitLead(is.branch), blocked: branchBlock(is.branch), verb: count => commitText(count, is.branch) }), ...(changed.length && { look: { label: '바뀐 내용 보기', act(message) {
+    changed, gone, facts: commitFacts(is), ...(moved && { lead: commitLead(is.branch), blocked, verb: count => commitText(count, blocked ? '' : is.branch) }), ...(changed.length && { look: { label: '바뀐 내용 보기', act(message) {
       if (message) commitDrafts.set(roomId, message);
       if (stillIn(roomId)) showUncommitted(changed[0], run || (readingChanges ? shownRun() : null));
     } } }),
@@ -4764,8 +4765,9 @@ const keepRecord = (run, found) => {
 };
 // 이미 읽은 기록입니다. 짝지은 기기에서는 다시 읽지 않으므로 그 뒤에 바뀐 파일이 있을 수 있습니다(old).
 // 그사이 되돌리거나 되돌리기를 취소했으면 어느 파일이 남았는지가 다르므로 지난 기록을 쓰지 않습니다.
+// 호스트가 오래된 실행의 기록을 버렸으면(run.undo가 없음) 전에 읽은 것도 그 뒤에 바뀐 파일을 모릅니다. 화면을 새로 연 것처럼 시각과 상태로 짐작합니다.
 function heldRecord(run) {
-  const found = undoRecords.get(run.id)?.found;
+  const found = run.undo && undoRecords.get(run.id)?.found;
   if (!found || !studioPage || freshRecord(run)) return found || null;
   return found.files.filter(file => file.undone).length === (run.undo?.undone || 0) ? { ...found, old: true } : null;
 }
@@ -4880,7 +4882,7 @@ function markFiles(files, run, { rows, own, known, record }) {
     if (file.undone) return { ...file, group: 'undone' };
     const { why } = row.get(file.path)?.item || row.get(file.from)?.item || {};
     const group = why === undefined ? (settled ? after(file) : '') : needsCheck(why) ? 'check' : why || 'ready';
-    return { ...file, group, check: checkNote(why), stamps: stamps(file.paths) };
+    return { ...file, group, check: checkNote(why, runName(run)), stamps: stamps(file.paths) };
   });
 }
 

@@ -320,13 +320,17 @@ async fn edited<'a>(root: &Path, gone: Vec<Entry<'a>>, mut new: Vec<Entry<'a>>) 
 /// A folder on a disk without modes shows every file as a program, and Git
 /// takes no notice then.
 async fn without_modes(root: &Path, found: &mut [Entry<'_>]) {
-    let args = ["config", "--type=bool", "--get", "core.filemode"];
-    let told = found.iter().any(|entry| entry.another_mode().is_some());
-    if told && git(root, &args).await.is_ok_and(|keeps| keeps == "false") {
+    let told = |entry: &Entry<'_>| entry.another_mode().is_some() || entry.new_program();
+    if found.iter().any(told) && !keeps_modes(root).await {
         for entry in found {
-            entry.was = None;
+            (entry.was, entry.modeless) = (None, true);
         }
     }
+}
+
+pub(super) async fn keeps_modes(root: &Path) -> bool {
+    let args = ["config", "--type=bool", "--get", "core.filemode"];
+    !git(root, &args).await.is_ok_and(|keeps| keeps == "false")
 }
 
 /// How many lines a commit of each file adds and takes away. What takes long
@@ -334,6 +338,9 @@ async fn without_modes(root: &Path, found: &mut [Entry<'_>]) {
 async fn counted(root: &Path, found: &mut [Entry<'_>]) {
     const TEXT: u64 = 512 * 1024;
     const ALL: u64 = 8 * 1024 * 1024;
+    // Git reads both versions of a file for this, whatever their size.
+    const TRACKED: u64 = 1024 * 1024;
+    const LEFT_OUT: usize = 200;
     let mut left = ALL;
     let new = found.iter().filter(|entry| {
         let small = entry.countable() && entry.size() <= TEXT.min(left);
@@ -349,7 +356,16 @@ async fn counted(root: &Path, found: &mut [Entry<'_>]) {
         };
         Ok(new.into_iter().filter_map(count).collect::<HashMap<_, _>>())
     });
+    let large = found.iter();
+    let large = large.filter(|entry| !entry.untracked() && entry.size() > TRACKED);
+    let large: Vec<_> = large
+        .map(|entry| format!(":(exclude,literal){}", entry.path))
+        .collect();
     let args = [
+        "--no-literal-pathspecs",
+        "-c",
+        // The same limit for the version in the last commit.
+        "core.bigFileThreshold=1m",
         "diff",
         "--numstat",
         "-z",
@@ -361,7 +377,15 @@ async fn counted(root: &Path, found: &mut [Entry<'_>]) {
         "--",
         ".",
     ];
-    let (new, known) = tokio::join!(read, git(root, &args));
+    let large: Vec<_> = large.iter().map(String::as_str).collect();
+    let args = [&args[..], &large].concat();
+    let known = async {
+        match large.len() {
+            0..=LEFT_OUT => git(root, &args).await,
+            _ => Err("TOO_LARGE"),
+        }
+    };
+    let (new, known) = tokio::join!(read, known);
     let (mut lines, known) = (new.unwrap_or_default(), known.unwrap_or_default());
     // Git writes a dash instead of the number of lines in what is no text.
     lines.extend(known.split_terminator('\0').filter_map(|row| {
@@ -663,7 +687,17 @@ pub(super) async fn diff(root: &Path, path: &str, from: &str) -> Result<Value> {
     };
     // Read before the text: a file that changes in between looks older.
     out["stamp"] = entry.stamp();
+    if from.is_empty() {
+        tell_program(root, &entry, &mut out).await;
+    }
     Ok(out)
+}
+
+/// The lines of a new file do not show that it can be run.
+async fn tell_program(root: &Path, entry: &Entry<'_>, out: &mut Value) {
+    if entry.new_program() && keeps_modes(root).await {
+        out["program"] = json!(true);
+    }
 }
 
 /// A new file beside the one that it was before it got this name.
@@ -714,7 +748,11 @@ pub(super) async fn diff_since(root: &Path, base: &str, path: &str) -> Result<Va
     };
     let raw = format!("{status} {path}\0");
     match inspected_since(root, base, &raw).await?.as_slice() {
-        [entry] => compared(root, *entry, base).await,
+        [entry] => {
+            let mut out = compared(root, *entry, base).await?;
+            tell_program(root, entry, &mut out).await;
+            Ok(out)
+        }
         _ => Ok(no_diff(path, "unavailable")),
     }
 }
@@ -1033,6 +1071,65 @@ mod tests {
         assert!(look().await.0.is_null());
         mode(0o644);
         assert_eq!(look().await.0, false);
+    }
+
+    #[tokio::test]
+    async fn a_new_file_that_can_be_run_says_so() {
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+        let lab = Lab::new(&[("old.sh", "one\ntwo\nthree\n")]).await;
+        lab.run(json!({"id":"a","batch":"a","classic":true,"mode":"discuss","status":"done","steps":[]}));
+        let new = ["new.sh", "staged.sh", "plain.txt", "data.bin", "moved.sh"];
+        lab.write(&new.map(|name| (name, if name == "data.bin" { "\0" } else { "new\n" })));
+        std::fs::rename(lab.project.join("old.sh"), lab.project.join("moved.sh")).unwrap();
+        for name in ["new.sh", "staged.sh", "data.bin", "moved.sh"] {
+            let path = lab.project.join(name);
+            std::fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+        }
+        git(&lab.project, &["add", "staged.sh"]).await.unwrap();
+        let told = async || {
+            let mut told = Vec::new();
+            let view = status(&lab.project, true, None).await.unwrap();
+            for name in new {
+                let shown = diff(&lab.project, name, "").await.unwrap();
+                let row = row(&view, name);
+                // A file with another name is no new one, only its mode is.
+                let shown = name == "moved.sh" || shown["program"] == row["program"];
+                told.push((row["program"] == true, row["executable"] == true, shown));
+            }
+            told
+        };
+        let (yes, no) = ((true, false, true), (false, false, true));
+        assert_eq!(told().await, [yes, yes, no, yes, (false, true, true)]);
+        // Git takes no notice of a mode here, and neither does a commit.
+        let off = ["config", "core.fileMode", "false"];
+        git(&lab.project, &off).await.unwrap();
+        assert_eq!(told().await, [no; 5]);
+    }
+
+    #[tokio::test]
+    async fn a_large_file_has_no_number_of_lines() {
+        let large = "a line of a large file\n".repeat(50_000);
+        let text = [
+            ("*.txt", large.as_str()),
+            ("gone.txt", &large),
+            ("cut.txt", &large),
+            ("b.txt", "one\n"),
+        ];
+        let lab = Lab::new(&text).await;
+        // As many letters as before, so that Git has to compare the texts.
+        lab.write(&[
+            ("*.txt", &large.replacen("line", "LINE", 1)),
+            ("cut.txt", "one\n"),
+            ("b.txt", "one\ntwo\n"),
+        ]);
+        std::fs::remove_file(lab.project.join("gone.txt")).unwrap();
+        let view = status(&lab.project, true, None).await.unwrap();
+        let added = |path: &str| row(&view, path)["added"].as_u64();
+        for path in ["*.txt", "gone.txt", "cut.txt"] {
+            assert_eq!(added(path), None, "{path}");
+        }
+        // The name of the large one is no pattern.
+        assert_eq!(added("b.txt"), Some(1));
     }
 
     #[tokio::test]

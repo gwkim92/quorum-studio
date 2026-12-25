@@ -347,6 +347,14 @@ test('창의 두 버튼은 32px이고, 휴대폰에서는 까닭과 알림, 버�
   assert.match(css, /\.pick-form > \.dialog-actions > \.primary \{ flex: 1 0 auto; max-width: 100%; \}/u);
 });
 
+// 파일이 많으면 창의 마지막 버튼이 아래 띠의 커밋이나 되돌리기와 겹쳐, 같은 자리를 다시 누르면 보기도 전에 커밋하거나 되돌렸습니다.
+test('휴대폰에서 고르기 창은 그 창을 연 아래 띠보다 위에서 끝난다', () => {
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /--changes-foot-h: calc\(54px \+ max\(10px, env\(safe-area-inset-bottom, 0px\)\)\);/u);
+  assert.match(css, /\n  \.changes-foot:not\(\[hidden\]\) \{[^}]*height: var\(--changes-foot-h\);/u, '띠의 높이와 창이 비키는 높이가 같은 값이다');
+  assert.match(css, /\n  \.file-picker \{ --dialog-top: 12px; max-height: calc\(100dvh - var\(--dialog-top\) - var\(--space-2\) - var\(--changes-foot-h\)\); \}/u);
+});
+
 test('브랜치를 대는 버튼은 긴 이름의 가운데를 줄인다', () => {
   assert.equal(commitText(3, 'feature/room'), 'feature/room에 파일 3개 커밋');
   assert.equal(commitText(0, 'feature/checkout-discount-rounding'), 'feature/chec…nt-rounding에 커밋');
@@ -445,7 +453,7 @@ test('커밋 창과 되돌리기 창은 열렸을 때와 거절당했을 때 지
   const guard = pressGuard(() => now);
   const press = (target, at = [50, 50]) => !guard.ignore({ type: 'click', target, isTrusted: true, detail: 1, clientX: at[0], clientY: at[1], pointerType: 'mouse', timeStamp: now });
   const key = (target, extra) => !guard.ignore({ type: 'keydown', key: 'Enter', target, isTrusted: true, timeStamp: now, ...extra });
-  const show = createFilePicker({ node, button, openModal: dialog => { dialog.open = true; }, pause: guard.rest });
+  const show = createFilePicker({ node, button, openModal: dialog => { dialog.open = true; }, pause: guard.restWindow });
   for (const choice of [commitChoices({ files: [{ path: 'a.js', after: ' M' }, { path: 'b.js', after: ' M' }] }, { tasks: ['할인 고침'] }), undoChoices({ files: [file('a.js'), file('b.js')] })]) {
     const opener = button('primary', '파일 고르기');
     document.body.append(opener);

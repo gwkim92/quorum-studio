@@ -24,6 +24,8 @@ pub(super) struct Entry<'a> {
     /// Whether the last commit has it as a program. None if it does not have
     /// this file, or if the folder keeps no modes.
     pub was: Option<bool>,
+    /// The folder keeps no modes, so whether a file can be run says nothing.
+    pub modeless: bool,
     /// The other name of a file that got a new one.
     pub other: Option<Other<'a>>,
     /// The lines that a commit adds and takes away, once somebody counted.
@@ -94,6 +96,7 @@ pub(super) fn entries<'a>(raw: &'a str, known: &Known) -> impl Iterator<Item = E
             disk: None,
             base: None,
             was: None,
+            modeless: false,
             other: None,
             lines: None,
         }
@@ -119,6 +122,13 @@ impl Entry<'_> {
     pub(super) fn another_mode(&self) -> Option<bool> {
         let now = self.disk?.program?;
         (self.was? != now).then_some(now)
+    }
+
+    /// A new file that can be run, and a commit keeps that. A file that only
+    /// got another name is no new one.
+    pub(super) fn new_program(&self) -> bool {
+        let program = self.disk.and_then(|disk| disk.program);
+        !self.modeless && self.other.is_none() && self.made() && program == Some(true)
     }
 
     /// A new file whose lines are quick to count.
@@ -201,6 +211,9 @@ impl Entry<'_> {
         }
         if let Some(program) = self.another_mode() {
             row["executable"] = json!(program);
+        }
+        if self.new_program() {
+            row["program"] = json!(true);
         }
         if let Some((added, removed)) = self.lines {
             row["added"] = json!(added);

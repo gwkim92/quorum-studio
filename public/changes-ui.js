@@ -77,7 +77,7 @@ export function joinPairs(files, rows) {
 // 커밋하지 않은 파일입니다(commitRows의 줄). 호스트는 줄 수를 알려 주지 않으므로 내용을 불러온 뒤에 셉니다.
 export function openFiles(rows) {
   return orderFiles(rows.map(({ path, paths, from, same, hidden, reason, label, ...file }) => ({
-    path, paths, uncounted: true, ...(hidden && { hidden }), ...(reason && { reason }), ...(modeLabel(file) && { executable: file.executable }), ...(from && { from, same: Boolean(same) }),
+    path, paths, uncounted: true, ...(hidden && { hidden }), ...(reason && { reason }), ...(file.program ? { program: true } : modeLabel(file) && { executable: file.executable }), ...(from && { from, same: Boolean(same) }),
     label: [from && renameLabel(same), label].filter(Boolean).join(' · ') || plainLabel(changeLabel(file)),
   })));
 }
@@ -232,9 +232,10 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     return [icon('warning'), node('p', '', text), look];
   }
 
-  // short는 휴대폰의 좁은 띠에 적는 말입니다. 읽어 주는 이름은 그대로입니다.
+  // short는 휴대폰의 아래 띠와 좁힌 패널에 적는 말입니다. 읽어 주는 이름은 그대로입니다.
+  const isTight = () => view.classList.contains('is-tight');
   function actionButton({ id, label, short, primary }) {
-    const brief = isNarrow() && short;
+    const brief = (isNarrow() || isTight()) && short;
     const item = button(primary ? 'primary' : 'quiet-button', brief || label, () => press(item, () => on.act(id, item)));
     if (brief) item.setAttribute('aria-label', label);
     item.dataset.action = id;
@@ -264,7 +265,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     $('changes-review').textContent = model.review || '';
     $('changes-review').hidden = !model.review;
     const actions = besideTitle();
-    redraw('actions', [model.key, isNarrow(), actions], $('changes-actions'), () => $('changes-actions').replaceChildren(...actions.map(actionButton)));
+    redraw('actions', [model.key, isNarrow(), isTight(), actions], $('changes-actions'), () => $('changes-actions').replaceChildren(...actions.map(actionButton)));
     $('changes-foot').hidden = !isNarrow() || !actions.length && !model.state;
     redraw('scopes', model.scopes, $('changes-scopes'), () => {
       $('changes-scopes').replaceChildren(...model.scopes.map(({ id, label, pressed }) => {
@@ -346,7 +347,13 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     applyWrap();
     keepFocus();
   });
-  if (typeof ResizeObserver === 'function') new ResizeObserver(applyWrap).observe(body);
+  function fitBar() {
+    const width = body.offsetWidth;
+    if (!width || isTight() === width < panelWidths.shortBar) return;
+    view.classList.toggle('is-tight', width < panelWidths.shortBar);
+    drawBar();
+  }
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => { fitBar(); applyWrap(); }).observe(body);
 
   // -------------------------------------------------------------------------------------------
   // 파일 목록: Tab으로는 한 번에 지나가고 안에서는 화살표로 움직입니다.
@@ -378,7 +385,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     const label = result?.undone ? '되돌림' : file.label;
     // 비밀 파일이라는 말에는 내용을 보이지 않는다는 뜻이 이미 있습니다.
     const told = Boolean(label && file.hidden);
-    const mode = !none && (modeLabel(file) || result && modeLabel(result));
+    // 권한만 바뀐 파일은 볼 것이 없는 까닭이 그 말입니다. 실행할 수 있는 새 파일은 빈 파일이거나 글자가 아니어도 그렇다고 적습니다.
+    const mode = (!none || file.program || result?.program) && (modeLabel(file) || result && modeLabel(result));
     return [
       ...(label ? [{ text: label, title: file.from ? renameNote(file.from) : told ? none?.title : '' }] : []),
       ...(none && !told ? [none] : []),

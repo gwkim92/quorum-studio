@@ -227,7 +227,9 @@ const checkNotes = {
 };
 const lockedWhy = ['secret', 'blocked'];
 export const needsCheck = why => Boolean(checkNotes[why]);
-export const checkNote = why => checkNotes[why] || '';
+// 어느 실행인지 정하지 않고 연 창과 화면(브랜치 메뉴, 코드 탭, 커밋 안 한 파일)에서는 '이 실행'이라고 할 수 없습니다.
+export const runName = run => (run ? '이 실행' : '마지막 실행');
+export const checkNote = (why, start = runName(true)) => (checkNotes[why] || '').replace(/^이 실행/u, start);
 // Git이 이름을 바꾼 한 파일로 짝지은 다른 이름입니다.
 export const otherName = file => file?.renamedFrom || file?.renamedTo || '';
 
@@ -324,9 +326,12 @@ const commitLabel = file => [
   file.from ? renameLabel(file.same) : file.reason !== 'unfamiliar' && changeLabel({ ...file, after: file.after ?? file.status }), modeLabel(file), file.label, file.staged && file.reason !== 'staged' && '스테이징됨',
 ].filter(Boolean).join(' · ');
 
+// 거절당한 뒤 다시 읽은 상태(status)로 창의 줄을 고쳐 적을 때 씁니다. 줄마다 무엇이 바뀌었는지(label)와 늘고 준 줄 수입니다.
+export const commitFacts = status => byName(commitRows(status).map(row => ({ path: row.path, label: commitLabel(row), added: row.added, removed: row.removed })));
+
 // 커밋은 파일을 통째로 담습니다. 확인이 필요한 까닭과 실행 전부터 있던 변경은 서로 다른 사실이라 함께 적습니다. start는 그 실행의 이름입니다.
 function commitNote(row, start) {
-  const reason = row.why === 'secret' ? '비밀 정보가 들어 있을 수 있어 여기서는 커밋하지 않습니다.' : row.why === 'blocked' ? blockedNotes[row.reason] : checkNotes[row.why];
+  const reason = row.why === 'secret' ? '비밀 정보가 들어 있을 수 있어 여기서는 커밋하지 않습니다.' : row.why === 'blocked' ? blockedNotes[row.reason] : checkNote(row.why, start);
   const more = lockedWhy.includes(row.why) ? '' : row.earlier ? `${start} 전부터 있던 변경도 함께 커밋됩니다.` : !reason && row.mixed && '직접 고친 내용도 함께 커밋될 수 있습니다.';
   // 고를 수 없는 파일에는 무엇을 보지 못했는지가 상관이 없습니다.
   const { [lockedWhy.includes(row.why) ? '' : row.unseen]: unseen } = { part: '화면에는 앞부분만 보였습니다.', binary: '글자 파일이 아니라 내용은 보이지 못했습니다.' };
@@ -343,7 +348,7 @@ export const commitLead = branch => branchBlock(branch) || (branch ? ['고른 �
 // message가 있으면 초안 대신 씁니다. 이미 커밋한 실행(again)의 남은 파일에는 앞 커밋의 초안이 맞지 않으므로 비워 둡니다.
 export function commitChoices(workflow, { own, claims, shown, tasks, request, earlier = false, message, again = false } = {}) {
   const { branch } = workflow;
-  const start = own ? '이 실행' : '마지막 실행';
+  const start = runName(own);
   const rows = orderFiles(commitRows(workflow, { own, claims, shown }));
   const locked = row => lockedWhy.includes(row.why);
   const row = file => ({
@@ -379,13 +384,13 @@ export function commitChoices(workflow, { own, claims, shown, tasks, request, ea
 const messageLines = [2, 6];
 
 // 고른 파일로 한 가지 일을 하는 창을 여는 함수를 만듭니다. act({ files, message })가 실패하면 창을 닫지 않고 까닭을 보입니다.
-// 그 오류가 창을 연 뒤에 바뀐 파일(changed)이나 바뀐 것이 없어진 파일(gone)을 알려 주면 그 줄에 적고 선택에서 뺍니다. look은 그 내용을 보러 가는 버튼이고, lead는 창의 첫 줄을, verb는 버튼의 말을 바꿉니다.
+// 그 오류가 창을 연 뒤에 바뀐 파일(changed)이나 바뀐 것이 없어진 파일(gone)을 알려 주면 그 줄에 적고 선택에서 뺍니다. facts.get(경로)는 다시 읽은 상태의 말과 줄 수이고(commitFacts), look은 그 내용을 보러 가는 버튼이고, lead는 창의 첫 줄을, verb는 버튼의 말을 바꿉니다.
 // blocked는 지금은 어느 파일도 보낼 수 없는 까닭입니다. 첫 줄(lead)이 그 까닭을 말하고 버튼은 꺼 둡니다. 실패한 뒤의 오류도 blocked를 알려 줄 수 있습니다.
 // 창을 먼저 닫았으면 실패는 lost가 전합니다.
 // 보내는 길은 버튼과 ⌘Enter뿐입니다. 체크 상자에서 누른 Enter는 그 상자를 고르거나 뺄 뿐입니다.
 // closed는 창을 치운 뒤에 부릅니다. 창을 연 버튼이 그사이 사라졌으면 초점을 둘 곳을 여기서 정합니다.
 // canType은 글을 쓸 칸에 초점을 두어도 되는지입니다. 휴대폰에서는 자판이 파일 목록을 가리므로 두지 않습니다.
-// pause(창)는 창이 막 열렸거나 막 거절당했을 때 부릅니다. 두 번 누르기의 둘째 누름이 그 안에서 일하지 않게 합니다(press-guard.js의 rest).
+// pause(창)는 창이 막 열렸거나 막 거절당했을 때 부릅니다. 이어 누른 손이 그 안에서 일하지 않게 합니다(press-guard.js의 restWindow).
 export function createFilePicker({ node, button, openModal, pause = () => {}, canType = () => true, commandKey = '⌘' }) {
   let groupCount = 0;
   const leadNodes = lead => [lead].flat().map(piece => (piece.strong ? node('strong', 'pick-branch', piece.strong) : piece));
@@ -396,7 +401,7 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
     return element;
   }
 
-  // 파일 한 줄입니다. 창을 연 뒤에 알게 된 것은 mark가 이름 옆에 적습니다.
+  // 파일 한 줄입니다. 창을 연 뒤에 알게 된 것은 mark가 이름 옆에 적고, 다시 읽은 말과 줄 수는 tell이 고쳐 적습니다.
   function fileRow(file, whole) {
     const element = node(whole ? 'div' : 'label', 'pick-row');
     const box = whole ? null : node('input', 'pick-box');
@@ -405,11 +410,13 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
       element.append(box);
     }
     const line = node('span', 'pick-line');
+    const name = pathNode(file.path);
     const news = node('span', 'pick-label is-check');
-    line.append(pathNode(file.path), ...(file.label ? [node('span', 'pick-label', file.label)] : []), news, counts(file));
+    const tell = facts => line.replaceChildren(name, ...(facts.label ? [node('span', 'pick-label', facts.label)] : []), news, counts(facts));
+    tell(file);
     element.append(line);
     if (file.note) element.append(node('span', 'pick-note', file.note));
-    return { file, element, box, paths: file.paths || [file.path], locked: Boolean(file.disabled), mark: text => { news.textContent = text; } };
+    return { file, element, box, paths: file.paths || [file.path], locked: Boolean(file.disabled), tell, mark: text => { news.textContent = text; } };
   }
 
   // 파일 묶음 하나입니다. 고를 파일이 여럿이면 제목과 같은 줄에 한꺼번에 고르거나 빼는 버튼을 둡니다. rest는 한 번에 담을 수 없어 적지 않은 파일의 수입니다.
@@ -433,7 +440,7 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
     head.append(name, ...(open().length > 1 ? [toggle] : []));
     element.append(head, ...(hint ? [node('p', 'field-hint', hint)] : []), ...rows.map(row => row.element));
     if (hidden) element.append(node('p', 'field-hint', `목록이 길어 ${hidden}개는 보이지 않습니다.`));
-    return { element, open, sync: () => { toggle.textContent = all() ? '모두 선택 해제' : '모두 선택'; } };
+    return { element, rows, open, sync: () => { toggle.textContent = all() ? '모두 선택 해제' : '모두 선택'; } };
   }
 
   // 첫 줄은 커밋의 이름이고 그 아래가 설명입니다. 쓰는 만큼 늘어나고, 늘릴 줄 모르는 브라우저에서는 초안의 줄 수에 맞춥니다.
@@ -531,10 +538,11 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
         dialog.close();
       } catch (error) {
         if (!document.body.contains(dialog)) return choice.lost?.(error);
+        const has = (row, list) => row.paths.some(path => list?.includes(path));
+        if (error.facts) for (const row of groups.flatMap(group => group.rows)) row.tell(has(row, error.gone) ? {} : error.facts.get(row.file.path) || row.file);
         for (const row of rows()) {
-          const has = list => row.paths.some(path => list?.includes(path));
-          const gone = has(error.gone);
-          if (!gone && !has(error.changed)) continue;
+          const gone = has(row, error.gone);
+          if (!gone && !has(row, error.changed)) continue;
           row.box.checked = false;
           row.locked = row.box.disabled = gone;
           row.mark(gone ? '변경이 없어짐' : '다시 바뀜');

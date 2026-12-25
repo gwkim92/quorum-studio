@@ -394,6 +394,43 @@ test('쉬라고 알린 자리에서 쉬지 않고 이어 누르면 1.5초까지 
   }
 });
 
+// 휴대폰에서 커밋을 누른 자리에 창의 마지막 버튼이 왔고, 거기를 0.7~0.9초마다 다시 누르면 고른 파일을 모두 커밋했습니다.
+test('늦게 열린 창의 마지막 버튼은 창을 연 자리를 1.2초마다 다섯 번 눌러도 일하지 않고, 1.3초를 멈추면 받는다', t => {
+  const open = () => {
+    const s = screen(t);
+    const opener = s.add('button', '커밋…');
+    const box = s.add('dialog'), row = Object.assign(s.add('input', '', { 'data-press': 'repeat' }, box), { type: 'checkbox' }), last = Object.assign(s.add('button', '파일 14개 커밋', {}, box), { type: 'submit' });
+    assert.equal(s.press(opener), opener);
+    s.wait(300);
+    s.guard.restWindow(box);
+    return { ...s, box, row, last };
+  };
+  for (const gap of [80, 400, 650, 700, 900, 1200]) {
+    const s = open();
+    for (let i = 2; i <= 5; i++) { s.wait(gap); assert.equal(s.press(s.last, [60, 40]), null, `${gap}ms, ${i}번째`); }
+    s.wait(1300);
+    assert.equal(s.press(s.last), s.last, '손을 멈춘 뒤');
+  }
+  // 창을 본 사람은 기다리지 않습니다.
+  const seen = {
+    '다른 자리의 버튼': s => s.press(s.last, [300, 300]),
+    '파일을 고르고 다시 그 자리': s => { s.press(s.row, [300, 300]); s.wait(300); return s.press(s.last); },
+    '키로 파일을 고르고': s => { s.send('input', s.row); return s.press(s.last); },
+    '목록을 굴리고': s => { s.send('scroll', s.box); return s.press(s.last); },
+  };
+  for (const [name, look] of Object.entries(seen)) { const s = open(); s.wait(600); assert.equal(look(s), s.last, name); }
+  // 거절을 알린 창은 이미 본 창입니다. 0.5초만 쉽니다.
+  const s = open();
+  s.wait(1300);
+  assert.equal(s.press(s.last), s.last);
+  s.wait(200);
+  s.guard.restWindow(s.box);
+  s.wait(499);
+  assert.equal(s.press(s.last), null);
+  s.wait(501);
+  assert.equal(s.press(s.last), s.last);
+});
+
 test('막 열린 창이 글 칸으로 초점을 옮겨도 창 전체가 쉰다', t => {
   for (const told of [true, false]) {
     const s = screen(t);

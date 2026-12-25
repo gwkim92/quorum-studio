@@ -29,14 +29,14 @@ function part(from, to) {
 // asks는 호스트가 처음 보는 이름이라 확인을 부탁하는 파일입니다.
 // modes는 실행 권한이 마지막 커밋과 다른 파일입니다: { 경로: 지금 실행할 수 있는지 }
 function hostWith({ head, disk, runs = {}, renames = {}, asks = [] }) {
-  const host = { modes: {}, head: { ...head }, disk: { ...disk }, runs, renames, branch: 'main', writes: {}, commits: [], down: new Set(), asked: [], read: [] };
+  const host = { modes: {}, counts: {}, times: {}, programs: new Set(), head: { ...head }, disk: { ...disk }, runs, renames, branch: 'main', writes: {}, commits: [], down: new Set(), asked: [], read: [] };
   const stamp = path => JSON.stringify([host.disk[path] ?? '', host.head[path] ?? '', host.writes[path] ?? 0, host.modes[path] ?? '']);
   const old = path => (renames[path] && host.disk[path] !== undefined && host.disk[renames[path]] === undefined ? renames[path] : undefined);
   const status = () => {
     const paths = [...new Set([...Object.keys(host.head), ...Object.keys(host.disk)])].filter(path => host.head[path] !== host.disk[path]).sort();
     const row = path => {
       const to = Object.keys(renames).find(name => old(name) === path);
-      return { path, after: host.disk[path] === undefined ? ' D' : host.head[path] === undefined ? '??' : ' M', stamp: stamp(path), ...(path in host.modes && { executable: host.modes[path] }), ...(old(path) && { renamedFrom: old(path), same: host.disk[path] === host.head[old(path)] }), ...(to && { renamedTo: to }) };
+      return { path, after: host.disk[path] === undefined ? ' D' : host.head[path] === undefined ? '??' : ' M', stamp: stamp(path), ...(path in host.modes && { executable: host.modes[path] }), ...(host.programs.has(path) && { program: true }), ...(host.counts[path] && { added: host.counts[path][0], removed: host.counts[path][1] }), ...(host.times[path] && { modified: host.times[path] }), ...(old(path) && { renamedFrom: old(path), same: host.disk[path] === host.head[old(path)] }), ...(to && { renamedTo: to }) };
     };
     const secret = path => path.endsWith('.env');
     const files = paths.filter(path => !secret(path) && !asks.includes(path)).map(row);
@@ -437,6 +437,66 @@ test('기록 없이도 실행이 남긴 것과 달라진 파일은 골라 두지
   }
 });
 
+// 호스트가 오래된 실행의 기록을 버린 뒤에도, 전에 읽어 둔 기록으로 '실행의 결과 그대로'라고 하고 골라 두었습니다.
+test('되돌리기 기록이 없어진 실행은 전에 읽은 기록으로 말하지 않고, 시각과 상태로 짐작한다', async t => {
+  const view = open(t, priced());
+  const [run] = view.context.room.history;
+  run.endedAt = '2026-12-20T01:00:00Z';
+  // 기록만 읽고 아직 보지 않은 파일입니다.
+  view.outside.add('src/price.js');
+  await view.show();
+  assert.deepEqual(await view.commit(), { 'src/price.js': true, 'src/price.test.js': true });
+  await view.close();
+  delete run.undo;
+  view.host.disk['src/price.js'] += '실행 뒤에 직접 고친 줄\n';
+  view.host.times['src/price.js'] = Date.parse(run.endedAt) + 60_000;
+  await view.show();
+  assert.equal((await view.commit())['src/price.js'], false);
+  assert.match(view.note('src/price.js'), /이 실행이 끝난 뒤 다시 바뀌었습니다/u);
+  await view.close();
+  // 브랜치 메뉴의 창은 마지막으로 바꾼 실행을 찾아 같은 말을 합니다.
+  view.context.room.history.push({ id: 'z', status: 'done', endedAt: run.endedAt, taskIds: [] });
+  await view.commit('menu');
+  assert.match(view.note('src/price.js'), /마지막 실행이 끝난 뒤 다시 바뀌었습니다/u);
+});
+
+// 브랜치 메뉴에서 연 창이 어느 실행인지 모르는 채 '이 실행이 끝난 뒤'라고 했습니다.
+test('실행에서 열지 않은 창과 커밋 안 한 파일은 이 실행이 아니라 마지막 실행이라고 한다', async t => {
+  const view = open(t, priced());
+  view.host.disk['src/price.js'] += '실행 뒤에 직접 고친 줄\n';
+  await view.show();
+  await view.commit();
+  assert.match(view.note('src/price.js'), /이 실행이 끝난 뒤 다시 바뀌었습니다/u);
+  await view.close();
+  await view.commit('menu');
+  assert.match(view.note('src/price.js'), /마지막 실행이 끝난 뒤 다시 바뀌었습니다/u);
+  assert.doesNotMatch(view.picker().textContent, /이 실행/u);
+  await view.close();
+  view.outside.add('src/price.js');
+  await view.show(true);
+  const told = view.head('src/price.js').querySelectorAll('.file-label').map(label => label.title).join();
+  assert.match(told, /마지막 실행이 끝난 뒤 다시 바뀌었습니다/u);
+  assert.doesNotMatch(told, /이 실행/u);
+});
+
+// 새 파일에 실행 권한이 있어도 '새 파일'이라고만 적혀 있었습니다.
+test('실행할 수 있는 새 파일은 화면과 커밋 창이 그렇다고 적는다', async t => {
+  const host = hostWith({ head: {}, disk: { 'bin/run.sh': 'echo\n', 'src/new.js': '1\n' }, runs: { a: { 'bin/run.sh': { after: 'echo\n' }, 'src/new.js': { after: '1\n' } } } });
+  const { reply } = host;
+  host.programs.add('bin/run.sh');
+  // 실행의 화면은 읽은 내용에서, 커밋 안 한 파일은 상태의 줄에서 압니다.
+  const view = open(t, host, { api: async (url, body) => ({ ...await reply(url, body), ...(url.includes('runId=') && url.includes('run.sh') && { program: true }) }) });
+  const facts = path => view.head(path).querySelector('.file-diff-facts').textContent;
+  for (const all of [false, true]) {
+    await view.show(all);
+    assert.match(facts('bin/run.sh'), /새 파일실행 파일/u, String(all));
+    assert.doesNotMatch(facts('src/new.js'), /실행 파일/u);
+  }
+  await view.commit();
+  assert.match(view.note('bin/run.sh'), /새 파일 · 실행 파일/u);
+  assert.doesNotMatch(view.note('src/new.js'), /실행 파일/u);
+});
+
 // 창을 연 Enter에 이어진 Enter가, 골라 둔 첫 줄을 지우고 빈 줄로 바꿨습니다.
 test('커밋 창은 추천한 첫 줄의 끝에 커서를 두고 아무것도 고르지 않으며, 취소는 창이 쉬는 동안에도 받는다', async t => {
   const view = open(t, priced());
@@ -491,6 +551,25 @@ test('선택한 브랜치가 없으면 창의 첫 줄이 그렇다고 하고 버
   await view.send();
   assert.deepEqual([said(), view.host.commits.length], [[none, true], 0]);
   assert.equal(view.picker().querySelector('.pick-failure').textContent, '커밋하지 못했습니다창을 연 뒤에 브랜치 선택이 풀렸습니다.');
+  assert.equal(view.picker().querySelector('.primary').textContent, '파일 2개 커밋', "'HEAD에 커밋'이라고 하지 않는다");
+});
+
+// '다시 바뀜'이라고 하면서 줄 수는 창을 열 때의 것이었습니다.
+test('커밋이 거절되면 창의 줄마다 줄 수와 바뀐 것을 다시 읽은 상태로 고쳐 적는다', async t => {
+  const view = open(t, priced());
+  view.host.counts = { 'src/price.js': [1, 1], 'src/price.test.js': [3, 0] };
+  await view.show();
+  await view.commit();
+  const told = path => view.picker().querySelectorAll('.pick-row').find(row => row.querySelector('.pick-box').value === path).querySelector('.pick-line').textContent;
+  assert.match(told('src/price.js'), /변경\+1−1$/u);
+  view.host.disk['src/price.js'] += '뒤에 고친 줄\n';
+  view.host.modes['src/price.js'] = true;
+  view.host.counts['src/price.js'] = [2, 2];
+  view.host.disk['src/price.test.js'] = view.host.head['src/price.test.js'];
+  await view.send();
+  assert.equal(view.host.commits.length, 0);
+  assert.match(told('src/price.js'), /변경 · 실행 권한 바뀜다시 바뀜\+2−2$/u);
+  assert.match(told('src/price.test.js'), /price\.test\.js변경이 없어짐$/u, '없어진 변경에는 줄 수도 없다');
 });
 
 test('브랜치를 견주지 않는 예전 호스트에는 브랜치를 보내지 않는다', async t => {
