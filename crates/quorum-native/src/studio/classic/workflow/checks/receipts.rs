@@ -363,7 +363,7 @@ impl ProofView {
                 })
             };
             let outcome = match &judgement.outcome {
-                ReviewOutcome::Pass => Some(true),
+                ReviewOutcome::Pass => (!judgement.untested(id)).then_some(true),
                 _ if judgement.unproven.iter().any(|claimed| claimed == id) => None,
                 ReviewOutcome::Fix(d) | ReviewOutcome::Partial(d) => find(&d["checks"]),
                 _ => find(&judgement.report["checks"]),

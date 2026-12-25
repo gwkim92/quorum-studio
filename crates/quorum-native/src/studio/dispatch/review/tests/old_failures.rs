@@ -204,6 +204,32 @@ async fn blames(r: &Reviewer<'_>, verdict: &str, names: &[&str], evidence: &str)
     report
 }
 
+/// The reviewer calls it failed twice. The host leaves the check open, which is
+/// no missing test, also where no test has to run.
+#[tokio::test]
+async fn an_answer_that_the_host_left_open_ends_no_run() {
+    let Some(scene) = Scene::mixed(false) else {
+        return;
+    };
+    scene.measure().await.unwrap();
+    scene.save("README.md", "two");
+    scene.change(|room| {
+        let writer = &mut room["nativeRun"]["steps"][0];
+        writer["status"] = json!("done");
+        writer["editedFiles"] = json!([{"path":"README.md","status":"M"}]);
+    });
+    let answer = async |r: &Reviewer<'_>| {
+        let mut report = blames(r, "BLOCKED", &[], "npm test 실패").await;
+        report["checks"][0]["recheckCommand"] = json!(CHECK);
+        report
+    };
+    assert!(scene.reported(answer).await.goes_on);
+    let round = scene.reported(answer).await;
+    assert_eq!(round.kept["checks"][0]["status"], "not_run");
+    assert!(!round.passed() && !round.goes_on, "{}", round.step);
+    assert_eq!(scene.proof()["status"], "unverified", "{}", scene.proof());
+}
+
 // The words beside the names can say anything.
 #[tokio::test]
 async fn an_old_failure_is_one_only_by_the_names_of_its_tests() {

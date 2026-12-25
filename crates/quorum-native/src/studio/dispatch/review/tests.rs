@@ -40,6 +40,8 @@ struct Round {
     // The run goes on with another turn.
     goes_on: bool,
     step: Value,
+    // The report as the host keeps it.
+    kept: Value,
 }
 
 impl Scene {
@@ -206,6 +208,7 @@ impl Scene {
             .await
             .unwrap();
         let verdict = evidence.verdict();
+        let kept = evidence.report();
         let mut goes_on = false;
         self.change(|room| {
             let started = Instant::now();
@@ -220,6 +223,7 @@ impl Scene {
             verdict,
             goes_on,
             step: self.run()["steps"][1].clone(),
+            kept: kept.map_or(Value::Null, |text| serde_json::from_str(&text).unwrap()),
         }
     }
 }

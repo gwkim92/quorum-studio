@@ -44,6 +44,11 @@ fn whole(command: &str) -> String {
     shown.unwrap_or_default()
 }
 
+fn shown(command: &str) -> String {
+    let command = whole(command);
+    if command.is_empty() { HIDDEN.into() } else { command }
+}
+
 fn words(list: &[Value]) -> BTreeSet<String> {
     let words = list.iter().filter_map(Value::as_str);
     words.map(str::to_owned).collect()
@@ -477,9 +482,11 @@ impl Review<'_> {
                 .collect::<Vec<_>>()
         };
         let results = || self.proofs.results().map(|(_, tally)| tally);
-        // Somebody who says that it ran a command did not only read.
+        // Somebody who says that it ran a command did not only read, and nobody
+        // has confirmed what waits for a test.
         let claimed = |check: &Value| check["evidence"] == UNRECORDED;
         let ran = results().any(|tally| tally.compared.outcome >= Outcome::Passed)
+            || self.untested().next().is_some()
             || self.checks().1.iter().any(claimed);
         let read = if ran {
             ""
@@ -495,20 +502,6 @@ impl Review<'_> {
                 "{}에서 실행된 테스트가 없습니다.{read}",
                 list(empty, 3)
             ));
-        }
-        if row == Some(Row::NoCheck) {
-            let left = rows(&self.judgement.report["checks"]).iter();
-            let left = left.filter(|check| {
-                let id = check["id"].as_str().unwrap_or_default();
-                check["status"] == "passed"
-                    && check["basis"] == "inspection"
-                    && !self.proofs.proven(id)
-            });
-            let left = left.filter_map(|check| check["recheckCommand"].as_str());
-            let left: BTreeSet<_> = left.map(whole).filter(|text| !text.is_empty()).collect();
-            if !left.is_empty() {
-                notes.push(format!("검토자가 실행하지 못한 테스트: {}", list(&left, 3)));
-            }
         }
         if row.is_some() && !open.is_empty() {
             notes.push(format!(
@@ -532,6 +525,28 @@ impl Review<'_> {
         let missed = missed.filter(|text| !told(text));
         notes.extend(missed.collect::<BTreeSet<_>>());
         notes
+    }
+
+    /// The commands for which the reviewer waited in vain in a run that is done.
+    fn untested(&self) -> impl Iterator<Item = &str> {
+        let checks = rows(&self.judgement.report["checks"]).iter();
+        let left = checks.filter(|check| check["status"] == "not_run");
+        let done = matches!(self.judgement.outcome, ReviewOutcome::Pass);
+        left.filter(move |_| done)
+            .filter_map(|check| check["recheckCommand"].as_str())
+    }
+
+    /// The table needs no test here, so one that did not run holds nothing up.
+    fn not_run(&self, row: Option<Row>) -> Option<String> {
+        let left: BTreeSet<_> = self.untested().map(shown).collect();
+        let why = match row {
+            Some(Row::Documents) => "문서만 바뀐 작업",
+            _ if test_permission(self.room, self.run) == Some(false) => {
+                "테스트·빌드 실행이 허용되지 않음"
+            }
+            _ => "프로젝트에 정해진 테스트 명령이 없음",
+        };
+        (!left.is_empty()).then(|| format!("실행하지 않음: {} ({why})", list(&left, 3)))
     }
 
     fn cause(
@@ -662,6 +677,7 @@ impl Review<'_> {
         let checks = main_result(self.proofs.results()).map(|(cmd, tally)| tests(cmd, tally));
         let checks = checks.filter(|_| row != Some(Row::Documents));
         let mut notes = self.about_checks(row, &own, &due);
+        notes.extend(self.not_run(row));
         notes.extend(self.notes());
         if matches!(self.judgement.outcome, ReviewOutcome::Pass) {
             if checks.is_none() && row != Some(Row::Documents) {

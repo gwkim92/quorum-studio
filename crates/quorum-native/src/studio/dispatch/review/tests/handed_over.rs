@@ -97,8 +97,8 @@ async fn a_run_that_changed_only_documents_needs_no_test() {
     }
 }
 
-/// The settings can name a command, and the reviewer can miss a test. Neither
-/// has anything to say about a text.
+/// A test has nothing to say about a text. The run is done without it, and
+/// everybody reads that it did not run.
 #[tokio::test]
 async fn documents_wait_for_no_test_that_did_not_run() {
     for (path, passed, state) in [
@@ -107,21 +107,21 @@ async fn documents_wait_for_no_test_that_did_not_run() {
     ] {
         let scene = Scene::new();
         declare_tests(&scene);
-        scene.change(|room| {
-            let run = &mut room["nativeRun"];
-            run["verifyCommand"] = json!(TEST);
-            run["steps"][0]["editedFiles"] = json!([{"path":path,"status":"M"}]);
-        });
-        let misses = async |_: &Reviewer<'_>| {
-            let mut report = not_run();
-            report["checks"][0]["recheckCommand"] = json!(TEST);
-            report
-        };
-        let round = scene.reported(misses).await;
+        edited(&scene, path);
+        let mut misses = not_run();
+        misses["checks"][0]["recheckCommand"] = json!(TEST);
+        let round = scene.reported(async |_| misses.clone()).await;
         assert_eq!(round.passed(), passed, "{}", round.step);
+        let row = &round.kept["checks"][0];
+        for key in ["status", "basis", "evidence", "recheckCommand"] {
+            assert_eq!(row[key], misses["checks"][0][key], "{key} {}", round.kept);
+        }
+        assert_eq!(round.step["reviewStats"]["passed"], 0, "{}", round.step);
         let proof = scene.proof();
         assert_eq!(result(&proof), state, "{proof}");
-        assert_eq!(proof.to_string().contains("테스트"), !passed, "{proof}");
+        let told = "실행하지 않음: npm test (문서만 바뀐 작업)";
+        assert_eq!(notes(&proof).contains(told), passed, "{proof}");
+        assert!(!proof.to_string().contains("통과"), "{proof}");
         // A defect is one in a text as well.
         let finds = async |_: &Reviewer<'_>| {
             let mut report = report("FIX", "not_run", "command", "");
@@ -131,6 +131,50 @@ async fn documents_wait_for_no_test_that_did_not_run() {
         assert!(!scene.reported(finds).await.passed());
         assert_eq!(result(&scene.proof()), ("failed", "defect"));
     }
+}
+
+fn edited(scene: &Scene, path: &str) {
+    let files = json!([{"path":path,"status":"M"}]);
+    scene.change(|room| room["nativeRun"]["steps"][0]["editedFiles"] = files);
+}
+
+/// Only a test that has a name and did not run is a missing test. What the
+/// reviewer called failed, or what somebody refused, is something else.
+#[tokio::test]
+async fn what_is_open_for_another_reason_ends_no_run() {
+    for (status, command) in [
+        ("not_run", ""),
+        ("not_run", "npm run lint"),
+        ("failed", TEST),
+    ] {
+        let scene = Scene::new();
+        declare_tests(&scene);
+        edited(&scene, "README.md");
+        let mut report = report("BLOCKED", status, "command", "");
+        report["checks"][0]["recheckCommand"] = json!(command);
+        let mut round = scene.reported(async |_| report.clone()).await;
+        if round.goes_on {
+            round = scene.reported(async |_| report.clone()).await;
+        }
+        assert!(!round.passed(), "{status} {command}: {}", round.step);
+        assert_eq!(round.kept["checks"][0]["status"], "not_run");
+        assert_eq!(scene.proof()["status"], "unverified", "{}", scene.proof());
+    }
+
+    let Some(scene) = Scene::with_tests(PASSES) else {
+        return;
+    };
+    edited(&scene, "README.md");
+    let refused = async |r: &Reviewer<'_>| {
+        let args = json!({"command":CHECK,"checkId":"work"});
+        let target = r.proofs.target(&args, &r.scene.project).unwrap().unwrap();
+        r.proofs.unexecuted(target, "DENIED").unwrap();
+        let mut report = not_run();
+        report["checks"][0]["recheckCommand"] = json!(CHECK);
+        report
+    };
+    let round = scene.reported(refused).await;
+    assert!(!round.passed(), "{}", round.step);
 }
 
 /// It says that a command passed, and the host has seen none. That is neither
@@ -515,14 +559,19 @@ async fn a_project_without_tests_has_neither_a_failure_nor_a_missing_permission(
                         report
                     })
                     .await;
-                // It lacks nothing but a test that is not there.
-                assert!(round.passed(), "{}", round.step);
+                // It lacks nothing but a test that is not there, if it says
+                // which one.
+                let named = !command.is_empty();
+                assert_eq!(round.passed(), named, "{}", round.step);
+                assert_eq!(round.kept["checks"][0]["status"], "not_run");
                 let proof = scene.proof();
-                assert_eq!(result(&proof), ("verified", "none"), "{manifest:?} {proof}");
+                let state = if named { "verified" } else { "unverified" };
+                assert_eq!(proof["status"], state, "{manifest:?} {proof}");
                 assert_eq!(proof["checks"], Value::Null);
-                assert!(notes(&proof).contains("테스트 명령을 찾지 못했습니다"));
-                let left = notes(&proof).contains("검토자가 실행하지 못한 테스트: npm test");
-                assert_eq!(left, !command.is_empty(), "{proof}");
+                let told = notes(&proof);
+                assert!(told.contains("테스트 명령을 찾지 못했습니다"), "{proof}");
+                assert_eq!(told.contains("실행하지 않음: npm test"), named, "{proof}");
+                assert!(!named || !told.contains("코드를 읽고"), "{proof}");
             }
 
             let scene = project().unwrap();

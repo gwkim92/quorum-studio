@@ -600,6 +600,14 @@ pub(crate) struct Judgement {
     pub(crate) overruled: Vec<String>,
 }
 
+impl Judgement {
+    /// The reviewer needed a test for this check, and it did not run.
+    pub(super) fn untested(&self, id: &str) -> bool {
+        let mut checks = rows(&self.report["checks"]).iter();
+        checks.any(|check| check["id"] == id && check["status"] == "not_run")
+    }
+}
+
 pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -> Judgement {
     let step = &run["steps"][index];
     let spec = ReviewSpec::new(run, step);
@@ -645,6 +653,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         withdrawn.extend(report.keep_defects(&prior, confirmed));
         report.keep_claims(rows(&question["unnamed"]));
     }
+    let untested = claims::only_lacks_tests(&report, proofs);
     claims::set_aside(&mut report, proofs);
     let overruled = claims::take_out_old_failures(&mut report, proofs);
     let claims = claims::about_old_failures(&report, proofs);
@@ -666,7 +675,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let claimed = report.checks.iter();
     let claimed = claimed.filter(|check| check.only_claimed(proofs, debt(run, step)));
     let unproven = claimed.map(|check| check.id.clone()).collect();
-    let mut stored = json!(report);
+    let stored = json!(report);
     let conflict = if report.contradicts_itself() {
         Some(CONFLICT)
     } else {
@@ -679,10 +688,10 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let blamed = |check: &Check| claims.iter().any(|claim| claim.blames(&check.id));
     let actionable = report.verdict == "FIX"
         && (!report.findings.is_empty() || failed.any(|check| !blamed(check)));
-    let needless = conflict.is_none()
+    let needless = untested
+        && conflict.is_none()
         && !project_check_open(run, index)
-        && rows(&step["pendingVerification"]).is_empty()
-        && claims::only_lacks_tests(&report, proofs);
+        && rows(&step["pendingVerification"]).is_empty();
     let mut outcome = if project_check_open(run, index) {
         ReviewOutcome::Blocked
     } else if !problems.is_empty() && !actionable && question::possible(run, step) {
@@ -693,9 +702,8 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     } else {
         decide(report, run, index, &spec, proofs)
     };
-    // The table decides that such a run is done, and nobody can test more.
+    // The table decides that such a run is done. The tests stay `not_run`.
     if needless && matches!(outcome, ReviewOutcome::Blocked) && proof::needs_no_test(run, proofs) {
-        claims::passed_by_reading(&mut stored);
         outcome = ReviewOutcome::Pass;
     }
     Judgement {

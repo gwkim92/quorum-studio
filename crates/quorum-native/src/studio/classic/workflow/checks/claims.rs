@@ -7,7 +7,7 @@ use super::declared::quoted;
 use super::receipts::ProofView;
 use super::tally::list;
 use super::verdict::{Basis, Check, Review, UNRECORDED};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 const COUNTED: &str = "호스트가 실행한 결과에는 작업 전에도 실패하던 테스트만 남아 있습니다.";
 
@@ -56,36 +56,26 @@ pub(super) fn take_out_old_failures(report: &mut Review, proofs: &ProofView) -> 
     said
 }
 
-/// Whether nothing but tests that did not run keeps this report from a pass. A
-/// claim without a record is more than that.
+/// Whether nothing but tests that did not run keeps this report from a pass. It
+/// is asked about the report as it came, before the host rewrites a row. A claim
+/// without a record is more than that, and so is a test that somebody refused or
+/// that nobody named.
 pub(super) fn only_lacks_tests(report: &Review, proofs: &ProofView) -> bool {
     let lacks = |check: &Check| {
-        let command = &check.recheck_command;
-        let test = check.basis == Some(Basis::Command) && command.is_empty()
-            || crate::terminal::review_test(command);
         check.status == "not_run"
-            && test
+            && crate::terminal::review_test(&check.recheck_command)
             && check.evidence != UNRECORDED
             && !proofs.saw_failure(&check.id)
     };
     let settled = |check: &Check| {
-        lacks(check) || check.status == "passed" && !check.only_claimed(proofs, &Value::Null)
+        !proofs.missing(&check.id)
+            && (lacks(check)
+                || check.status == "passed" && !check.only_claimed(proofs, &Value::Null))
     };
     report.verdict != "FIX"
         && report.findings.is_empty()
         && report.checks.iter().any(lacks)
         && report.checks.iter().all(settled)
-}
-
-/// The same report as the pass that it is in a run without a test to wait for.
-pub(super) fn passed_by_reading(report: &mut Value) {
-    report["verdict"] = json!("PASS");
-    for check in report["checks"].as_array_mut().into_iter().flatten() {
-        if check["status"] == "not_run" {
-            check["status"] = json!("passed");
-            check["basis"] = json!("inspection");
-        }
-    }
 }
 
 /// Checks that the report leaves open although the host has a result for them
