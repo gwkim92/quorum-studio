@@ -17,9 +17,11 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod briefs;
 mod context;
+mod progress;
 mod projection;
 mod seen;
 mod transcript;
+mod uncommitted;
 pub(crate) use crate::source::contains_credential;
 pub(crate) use context::project_context;
 pub(super) use context::references;
@@ -27,6 +29,7 @@ use projection::current_view;
 pub(in crate::studio) use transcript::Cache as TranscriptCache;
 use transcript::MessageInfo;
 pub(super) use transcript::{Encoded, Frame};
+pub(in crate::studio) use uncommitted::Uncommitted;
 
 const AGENTS: [&str; 3] = ["anti", "claude", "codex"];
 const LOCAL_PERMISSIONS: [&str; 3] = ["allowTestShell", "fullAccess", "computerUse"];
@@ -908,13 +911,19 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     if s.folder_missing() && !path.is_empty() {
         out["projectStatus"] = json!("missing");
     }
+    if let Some(progress) = progress::of(r, &current) {
+        out["progress"] = progress;
+    } else if let Some(count) = s.uncommitted.count(r) {
+        out["uncommitted"] = json!(count);
+    }
     out
 }
 
 pub(super) fn list(p: &Projects) -> Result<Value> {
     let mut summaries = Vec::new();
     for entry in p.entries()? {
-        let s = entry.app.lock().map_err(|_| "STATE")?;
+        let mut s = entry.app.lock().map_err(|_| "STATE")?;
+        uncommitted::watch(&mut s, &entry);
         summaries.extend(rows(&s.data["rooms"]).iter().map(|r| summary(&s, r)));
     }
     summaries.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));

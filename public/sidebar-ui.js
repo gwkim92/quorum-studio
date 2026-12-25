@@ -2,6 +2,7 @@
 import { collectNeedsYouItems } from './needs-you-ui.js';
 import { isOpen, isSettled, isUnread, mostUrgent, needsLook, needsUser, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
 import { lowHeight, pointerRest, reorderAfter } from './layout-rules.js';
+import { agentName, elapsedLabel } from './ui-format.js';
 import { createStatusIcon } from './uistacks-ui.js';
 
 function sidebarSvg(paths, className) {
@@ -367,6 +368,30 @@ export function createSidebarController({
   list.addEventListener('pointerleave', () => { pointed = false; hold(reorderAfter); });
   list.addEventListener('focusout', () => { if (!held) hold(reorderAfter); });
 
+  // 한 줄의 글은 2초에 한 번까지만 바뀝니다. 더 일찍 온 소식은 그림까지 함께 기다렸다가 한 번에 보입니다.
+  // byUser: 사용자가 단추를 눌러 다시 그리는 중이라 기다리지 않습니다.
+  const textRest = 2000, shownRows = new WeakMap();
+  let late = 0, byUser = false;
+  const sideOf = value => sessionSide(value, {
+    filtered: onlyWaiting, time: relativeAge(value.updatedAt), person: agentName, elapsed: at => (at ? elapsedLabel(Date.now() - Date.parse(at)) : ''),
+  });
+  function paced(link, value) {
+    const last = shownRows.get(link), now = Date.now(), { text } = sideOf(value);
+    const changes = Boolean(last) && text !== last.text && !byUser;
+    const wait = changes ? last.at + textRest - now : 0;
+    if (wait > 0) {
+      late ||= setTimeout(() => { late = 0; renderRooms(); }, wait);
+      return last.value;
+    }
+    shownRows.set(link, { value, text, at: changes ? now : last?.at ?? 0 });
+    return value;
+  }
+  // 걸린 시간은 도움말에만 있으므로 가리킬 때 다시 셉니다.
+  list.addEventListener('pointerover', ({ target }) => {
+    const link = target.closest('.room-link'), row = shownRows.get(link);
+    if (row) link.title = sideOf(row.value).title;
+  });
+
   function sessionLink(id) {
     let link = sessionLinks.get(id);
     if (!link) {
@@ -377,14 +402,15 @@ export function createSidebarController({
     return link;
   }
 
-  function renderSession(value) {
-    const link = sessionLink(value.id);
+  function renderSession(item) {
+    const link = sessionLink(item.id), { name } = item, value = { ...paced(link, item), name };
     const key = sessionStateKey(value);
     const { word, short = word, tone, icon } = stateInfo(key);
     const mail = value.mail?.unread || 0;
     const unread = isUnread(value, unreadSince);
-    const side = sessionSide(value, { filtered: onlyWaiting, time: relativeAge(value.updatedAt) });
-    const spoken = [unread && '새 결과', short !== side.text && word].filter(Boolean).join(' · ');
+    const side = sideOf(value);
+    // '작업 중' 같은 단계는 진행 중이라는 말을 품고 있습니다.
+    const spoken = [unread && '새 결과', short !== side.text && !side.text.endsWith(' 중') && word].filter(Boolean).join(' · ');
     link.dataset.tone = tone;
     link.title = side.title;
     const open = isOpen(value);
@@ -394,9 +420,9 @@ export function createSidebarController({
     link.classList.toggle('is-quiet', needsUser(key) ? !open : isSettled(key) && !unread);
     const time = node('span', 'session-time', side.text);
     time.dataset.tone = side.tone;
-    fill(link, [value.name, icon, side, mail, spoken, unread], () => [
+    fill(link, [name, icon, side.text, side.tone, mail, spoken, unread], () => [
       createStatusIcon(icon, 14),
-      node('span', 'room-name', value.name),
+      node('span', 'room-name', name),
       ...(mail ? [node('span', 'count-badge', '새 글 ' + mail)] : []),
       ...(unread ? [node('span', 'unread-dot')] : []),
       ...(spoken ? [node('span', 'sr-only', spoken)] : []),
@@ -666,6 +692,7 @@ export function createSidebarController({
 
   // moveNow: 사용자가 목록을 바꾸는 단추를 직접 눌렀을 때입니다. 그때는 기다리지 않습니다.
   function renderRooms({ moveNow = false } = {}) {
+    byUser = moveNow;
     const rooms = getRooms?.() || [];
     const waiting = new Set(collectNeedsYouItems(rooms).map(item => item.id));
     renderFilter(waiting.size, rooms.filter(needsLook).length);

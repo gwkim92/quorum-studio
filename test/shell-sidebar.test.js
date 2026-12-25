@@ -468,3 +468,56 @@ test('app.js는 화면 모듈이 받는 것을 빠짐없이 건넨다', () => {
   }
   assert.ok(checked.length > 15, checked.join(', '));
 });
+
+const step = (stage, more) => ({ status: 'running', state: 'running', progress: { stage, ...more } });
+const sideOf = row => row.querySelector('.session-time')?.textContent;
+
+test('두 세션이 함께 실행되면 누르지 않아도 각자의 단계가 보이고, 줄은 같은 단추로 제자리에 있다', () => {
+  const { row, shown, controller, filter } = sidebar([
+    room('a', step('work', { index: 1, count: 3, title: '초성 추출', agent: 'claude' })), room('b', step('review', { agent: 'codex' })), room('c', { status: 'done', state: 'done', uncommitted: 2 }),
+  ]);
+  assert.deepEqual(['a', 'b', 'c'].map(id => sideOf(row(id))), ['1/3', '검토 중', '커밋 전']);
+  assert.match(row('a').title, /작업 1\/3 · 초성 추출 · 클로/);
+  assert.equal(row('a').textContent, '세션 a진행 중1/3');
+  assert.equal(row('b').textContent, '세션 b검토 중', '같은 뜻을 두 번 읽지 않는다');
+  assert.equal(filter.hidden, true, '확인 필요의 수는 그대로다');
+  const order = shown(), link = row('a');
+  controller.updateRoomSummary(room('a', { ...step('work', { index: 2, count: 3 }), updatedAt: at(9) }));
+  assert.deepEqual([shown(), row('a'), sideOf(row('a'))], [order, link, '2/3']);
+  for (let item = link; item; item = item.parentElement) assert.equal(item.getAttribute('aria-live'), null);
+});
+
+test('줄의 글은 2초에 한 번까지만 바뀌고, 늦게 온 소식은 그림과 함께 한 번에 보인다', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse(at(9)) });
+  const { row, controller, state } = sidebar([room('a', step('preparing')), room('b')]);
+  const tell = more => controller.updateRoomSummary(room('a', more));
+  const seen = () => [sideOf(row('a')), row('a').querySelector('.us-status-icon').className.split('is-')[1]];
+  tell(step('decide'));
+  assert.deepEqual(seen(), ['계획 중', 'running'], '오래 있던 글은 바로 바뀐다');
+  t.mock.timers.tick(500);
+  tell(step('work'));
+  tell({ ...step('work'), attention: 'approval', name: '새 이름' });
+  assert.deepEqual(seen(), ['계획 중', 'running']);
+  assert.match(row('a').textContent, /^새 이름/, '이름은 기다리지 않는다');
+  t.mock.timers.tick(1499);
+  assert.deepEqual(seen(), ['계획 중', 'running']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(seen(), ['승인 필요', 'approval'], '지나간 글은 건너뛴다');
+  // 사용자가 거르는 단추를 누르면 기다리지 않습니다.
+  state.open = 'b';
+  controller.updateRoomSummary(room('b', { status: 'done', state: 'done' }));
+  t.mock.timers.tick(100);
+  document.getElementById('needs-you-filter').click();
+  assert.equal(sideOf(row('b')), '완료');
+});
+
+test('도움말의 걸린 시간은 줄을 가리킬 때 다시 세고, 단추 안은 다시 만들지 않는다', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse(at(1)) + 60_000 });
+  const { row, list } = sidebar([room('a', step('work', { startedAt: at(1), agent: 'claude' }))]);
+  const name = row('a').querySelector('.room-name');
+  assert.match(row('a').title, /작업 중 · 클로 · 1분 0초/);
+  t.mock.timers.tick(72_000);
+  list.dispatch('pointerover', { target: name });
+  assert.match(row('a').title, /2분 12초/);
+  assert.equal(row('a').querySelector('.room-name'), name);
+});
