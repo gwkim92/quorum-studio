@@ -197,7 +197,7 @@ pub(crate) struct Lost {
     pub(super) unread: Names,
     /// Files that decide how the check starts its tests and that changed.
     pub(super) changed: Names,
-    /// The check depends on files that the host cannot follow.
+    /// More such files can have changed than the host can tell.
     pub(super) opaque: bool,
     /// The tests that the project names now.
     pub(super) tests: Vec<String>,
@@ -211,16 +211,20 @@ pub(crate) struct Expected {
     // The check that the user set for the room.
     chosen: Option<String>,
     changed: Names,
+    // An attempt of the run left no list of its changes.
+    partial: bool,
 }
 
 impl Expected {
     pub(super) fn of(run: &Value) -> Self {
         let declared = Declared::before(run);
-        let edits = Edits::of(run).files.into_keys();
+        let edits = Edits::of(run);
         let known = declared.is_some();
         let declared = declared.unwrap_or_default();
+        let changed = edits.files.into_keys();
         Self {
-            changed: edits.chain(declared.changed.iter().cloned()).collect(),
+            changed: changed.chain(declared.changed.iter().cloned()).collect(),
+            partial: edits.partial,
             chosen: run["verifyCommand"].as_str().map(str::to_owned),
             declared,
             known,
@@ -261,7 +265,7 @@ impl Expected {
     }
 
     /// The files of the closed kind that changed, and those that the check
-    /// names. Whether the host could read all that the check calls.
+    /// names. Whether the host cannot tell all of them.
     fn machinery(&self, root: &Path, check: &str, now: &Declared) -> (Names, bool) {
         let calls = Calls::of(root, check);
         let was = &self.declared.settings;
@@ -274,7 +278,8 @@ impl Expected {
             .filter(|path| path.contains('/') || !machinery(path));
         let named =
             others.filter(|path| machinery(path) || is_shell(&root.join(path)) || calls.name(path));
-        (known.chain(named).cloned().collect(), calls.opaque)
+        let opaque = calls.opaque || self.partial;
+        (known.chain(named).cloned().collect(), opaque)
     }
 
     /// The reviewer asked for a check that was there before the run.
@@ -327,8 +332,7 @@ impl Lost {
             let files = list(&self.changed, 3);
             return Some(format!("검사 방법을 정하는 파일이 바뀌었습니다: {files}"));
         }
-        let told =
-            "검사가 다른 파일의 내용을 불러와 실행하므로 무엇이 바뀌었는지 모두 확인할 수 없습니다";
+        let told = "검사에 쓰이는 파일이 모두 작업 전과 같은지 확인할 수 없습니다";
         self.opaque.then(|| told.into())
     }
 }
@@ -526,6 +530,11 @@ mod tests {
                 None => fs::remove_file(root.join(path)).unwrap(),
             }
         }
+        // Nobody knows what an attempt without a record has changed.
+        let run = json!({"declaredBefore":was,"recordsEdits":true,
+            "steps":[{"role":"work","write":true,"editedFiles":"unknown"}]});
+        let lost = Expected::of(&run).look(&root).await;
+        assert!(lost.opaque && lost.changed.is_empty(), "{lost:?}");
         // Nobody follows what a recipe reads from another file.
         write("Makefile", "include rules.mk\n");
         let lost = before(&Declared::at(&root), None).look(&root).await;

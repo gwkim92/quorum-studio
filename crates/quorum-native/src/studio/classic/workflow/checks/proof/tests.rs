@@ -497,6 +497,7 @@ async fn a_manifest_that_nobody_could_read_keeps_the_result_open() {
     write(&manifest);
     let mut room = room();
     room["nativeRun"]["declaredBefore"] = json!(declared::Declared::read(&root).await);
+    changes::record_edits(&mut room["nativeRun"]);
     let report = report("PASS", [passed("a"), passed("b")]);
     let proofs = with_tool(&room);
     write("half of a manife");
