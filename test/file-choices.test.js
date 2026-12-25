@@ -1,4 +1,5 @@
 // 되돌리거나 커밋할 파일 고르기: 내가 쓴 것을 모르고 지우거나 커밋하지 않게 하는 규칙을 확인한다.
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -331,6 +332,16 @@ test('묶음의 제목과 같은 줄에서 모두 고르거나 빼고, 줄마다
   assert.deepEqual([toggle.textContent, mine.querySelectorAll('.pick-box').map(box => box.checked)], ['모두 선택', [false, false]]);
   assert.deepEqual(document.querySelectorAll('.pick-counts').map(item => item.textContent), ['+12−3', '+1', '']);
   assert.equal(document.querySelector('.pick-branch').textContent, 'main');
+});
+
+test('창의 두 버튼은 32px이고, 휴대폰에서는 까닭과 알림, 버튼이 창의 글과 같은 세로줄에 선다', () => {
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\n\.pick-form > \.dialog-actions > button \{ min-height: var\(--field-h\); \}/u);
+  const [phone] = css.match(/@media \(max-width: 620px\) \{\n  \/\*[^*]*\*\/\n  \.pick-failure[\s\S]*?\n\}/u);
+  assert.match(phone, /\.pick-failure, \.pick-warning \{ margin-inline: 16px; \}\n  \.pick-form > \.dialog-actions \{ padding-inline: 16px; \}/u);
+  assert.match(css, /\.dialog-content, \.task-messages \{ padding: 12px 16px; \}/u);
+  assert.match(css, /\n\.pick-progress:empty \{ position: absolute; \}/u, '빈 칸이 고른 수를 밀지 않는다');
+  assert.match(css, /\.pick-form > \.dialog-actions > \.primary \{ flex: 1 0 auto; max-width: 100%; \}/u);
 });
 
 test('브랜치를 대는 버튼은 긴 이름의 가운데를 줄인다', () => {

@@ -521,6 +521,28 @@ test('접은 목록에는 가장 많이 바뀐 파일이 꼭 보인다', async t
   assert.match(at().textContent, /^b\.js/u, '펼치면 새로 보인 첫 줄로');
 });
 
+test('휴대폰에서 아래로 읽는 동안에는 탭 줄이 자리를 내주고, 위로 올리거나 다른 실행을 열면 돌아온다', async t => {
+  const frame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = run => run();
+  t.after(() => { globalThis.requestAnimationFrame = frame; });
+  const { ui, $, view } = mount(t, { phone: true });
+  ui.render(modelOf([row('src/a.js')]));
+  const body = $('changes-body');
+  Object.assign(body, { scrollHeight: 1600, clientHeight: 600 });
+  const at = async (...tops) => { for (const top of tops) { body.scrollTop = top; await body.dispatch('scroll'); } return view.classList.contains('is-reading-down'); };
+  assert.deepEqual([await at(100), await at(119), await at(120)], [false, false, true], '조금 내린 것으로는 바뀌지 않는다');
+  assert.deepEqual([await at(400), await at(377), await at(376)], [true, true, false], '24px을 올려야 돌아온다');
+  assert.deepEqual([await at(399), await at(400)], [false, true]);
+  assert.equal(await at(1000, 1040, 1000), true, '끝에서 튕겨 돌아온 것은 올린 것이 아니다');
+  assert.equal(await at(0), false);
+  assert.equal(await at(890), false, '아래에 남은 것이 적으면 비키지 않는다');
+  await at(0, 500);
+  ui.render(modelOf([row('src/b.js')], { key: 'r:b' }));
+  assert.deepEqual([view.classList.contains('is-reading-down'), body.scrollTop], [false, 0]);
+  const rules = css.slice(css.indexOf(`@media (max-width: ${panelWidths.changesNarrow}px) {\n  .changes-bar`));
+  assert.match(rules, /\.changes-view\.is-reading-down:not\(\[hidden\]\)\) > \.studio-head:not\(:has\(:focus-visible\)\) \{ margin-block-start: calc\(-1px - var\(--head-h\)\); \}/u, '키보드로 탭에 가면 보인다');
+});
+
 test('줄마다 있는 의견 버튼은 Tab 한 번에 지나가고 화살표로 움직인다', async t => {
   const { ui, show, heads } = mount(t, { addComment() {}, removeComment() {} });
   ui.render(modelOf([row('src/a.js')]));

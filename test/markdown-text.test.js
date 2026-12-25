@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import MarkdownIt from 'markdown-it/browser';
 import { configureMarkdown, fileReference, highlightParts, isCjkCode, plainText, snippetAround } from '../public/markdown-text.js';
@@ -32,6 +33,13 @@ test('꺾쇠 경로·공백·한글·줄 번호가 든 경로도 같은 span이 
   assert.equal(render('<file:///Users/a/x.ts>'), '<p><span class="markdown-file" title="/Users/a/x.ts">file:///Users/a/x.ts</span></p>');
 });
 
+// 휴대폰에서 `npm test`가 'npm'과 'test'로 갈라져 두 줄에 놓였습니다.
+test('짧은 코드는 띄어 쓴 곳에서 갈라지지 않게 표시하고, 긴 코드는 줄이 바뀌게 둔다', () => {
+  assert.equal(render('`npm test`와 `a < b`'), '<p><code class="is-short">npm test</code>와 <code class="is-short">a &lt; b</code></p>');
+  assert.equal(render('`' + 'npm run '.repeat(4) + 'x`'), '<p><code>npm run npm run npm run npm run x</code></p>');
+  assert.match(readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8'), /\.message-body code\.is-short:not\(\.markdown-table code\) \{ white-space: nowrap; \}\n\.message-body code\.is-short:not\(\.markdown-table code\) > wbr \{ display: none; \}/u);
+});
+
 test('javascript·vbscript·data 링크와 file: 뒤에 숨긴 스킴은 계속 막는다', () => {
   for (const source of [
     '[j](javascript:alert(1))', '[J](JAVASCRIPT:alert(1))', '[v](vbscript:msgbox(1))',
@@ -61,7 +69,7 @@ test('닫는 ** 앞이 문장부호이고 뒤가 한글이어도 굵게 처리�
   );
   assert.equal(
     render('**`merchant` 핵심 화면(대시보드·주문 조회)**도'),
-    '<p><strong><code>merchant</code> 핵심 화면(대시보드·주문 조회)</strong>도</p>',
+    '<p><strong><code class="is-short">merchant</code> 핵심 화면(대시보드·주문 조회)</strong>도</p>',
   );
   assert.equal(render('한글**(괄호)**는'), '<p>한글<strong>(괄호)</strong>는</p>');
   assert.equal(render('**「設定」**を開く'), '<p><strong>「設定」</strong>を開く</p>');
@@ -69,7 +77,7 @@ test('닫는 ** 앞이 문장부호이고 뒤가 한글이어도 굵게 처리�
 });
 
 test('코드 안의 **, 2 ** 3, 영문 단어 사이 규칙은 바뀌지 않는다', () => {
-  assert.equal(render('`**"a"**가`'), '<p><code>**&quot;a&quot;**가</code></p>');
+  assert.equal(render('`**"a"**가`'), '<p><code class="is-short">**&quot;a&quot;**가</code></p>');
   assert.equal(render('```\n**"a"**가\n```'), '<pre><code>**&quot;a&quot;**가\n</code></pre>');
   assert.equal(render('2 ** 3 ** 4'), '<p>2 ** 3 ** 4</p>');
   assert.equal(render('a**"b"**c'), '<p>a**&quot;b&quot;**c</p>');

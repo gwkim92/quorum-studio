@@ -451,12 +451,27 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       if (!list.contains(document.activeElement)) row.tabIndex = current ? 0 : -1;
     }
   }
+
+  // 휴대폰에서 아래로 읽는 동안에는 탭 줄이 자리를 내줍니다(styles.css의 is-reading-down). 방향을 바꾸고 turnAt만큼(px) 움직여야 바뀝니다.
+  // 탭 줄이 비켜 화면이 길어져도 굴러간 자리가 밀리지 않게, 아래에 그만큼(rowSpace) 남아 있을 때만 비킵니다. 끝에서 튕겨 돌아오는 것은 위로 올린 것이 아닙니다.
+  const [turnAt, rowSpace] = [24, 120];
+  let farthest = 0;
+  function readOn() {
+    const end = Math.max(0, body.scrollHeight - body.clientHeight);
+    const top = Math.min(Math.max(0, body.scrollTop), end);
+    const down = view.classList.contains('is-reading-down');
+    const turned = down ? top === 0 || farthest - top >= turnAt : top - farthest >= turnAt && top >= rowSpace && end - top >= rowSpace;
+    if (turned) view.classList.toggle('is-reading-down', !down);
+    farthest = turned ? top : Math[down ? 'max' : 'min'](farthest, top);
+  }
+
   let marking = false;
   body.addEventListener('scroll', () => {
     if (marking) return;
     marking = true;
     requestAnimationFrame(() => {
       marking = false;
+      readOn();
       if (dialog.open) lastPlace = readingPlace();
       markCurrent();
     });
@@ -763,7 +778,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       openList(false);
       // 볼 변경이 없으면 남는 것은 실행 정보뿐입니다.
       setInfo(model.info && !model.files.length);
-      body.scrollTop = 0;
+      body.scrollTop = farthest = 0;
+      view.classList.remove('is-reading-down');
     }
     drawBar();
     drawFiles();
