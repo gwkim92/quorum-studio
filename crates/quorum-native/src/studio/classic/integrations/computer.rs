@@ -49,7 +49,7 @@ const BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quorum-computer"));
 pub(crate) fn write_helper(out: &mut impl std::io::Write) -> Result<()> {
     out.write_all(BIN)
         .and_then(|()| out.flush())
-        .map_err(|_| "COMPUTER_HELPER_OUTPUT")
+        .map_err(|_| "IO")
 }
 
 #[cfg(not(quorum_computer_helper))]
