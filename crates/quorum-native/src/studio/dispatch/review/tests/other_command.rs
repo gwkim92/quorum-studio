@@ -1,6 +1,6 @@
 //! A result with nothing but old failures says something about the check that
-//! was measured. It says nothing about any other command, so a report about one
-//! ends as it does beside a green result.
+//! was measured. It says nothing about any other command, and an item that a
+//! report left open beside it stays open until its own command is green.
 use super::handed_over::{TEST, result};
 use super::private_copy::{NEEDS_ENV, begins, card, scripts};
 use super::*;
@@ -12,7 +12,8 @@ const OLD: &str = "설정 (cart.test.mjs)";
 /// Why the reviewer leaves its item open.
 const OPEN: &str = "가격을 확인하지 못했습니다.";
 /// What the card says if a later turn calls such an item passed.
-const TOLD: &str = "검토 중에 확인하지 못했다고 보고한 항목: 가격을 확인하지 못했습니다.";
+const TOLD: &str =
+    "작업 전부터 실패한 테스트가 있어 이 항목을 확인하지 못했습니다: 가격을 확인하지 못했습니다.";
 
 /// A command that the reviewer starts, and whether it says for which item.
 type Tries = Option<(&'static str, bool)>;
@@ -107,7 +108,7 @@ async fn reviewed(scene: &Scene, tries: Tries, first: Says, then: Then) -> Value
 }
 
 /// The user asks for another review of the same change.
-async fn read_again(scene: &Scene) -> Value {
+fn next_attempt(scene: &Scene) {
     scene.change(|room| {
         let run = &mut room["nativeRun"];
         workflow::renew(run, json!(format!("{} again", run["id"])));
@@ -121,11 +122,28 @@ async fn read_again(scene: &Scene) -> Value {
             step.shift_remove(key);
         }
     });
+}
+
+async fn read_again(scene: &Scene) -> Value {
+    next_attempt(scene);
     reviewed(scene, None, says("passed", ""), Then::OnlyReads).await
 }
 
-fn starts_tests(command: &str) -> bool {
-    command.contains(" test")
+/// Nothing is confirmed, nobody has to come, and the card names the item once.
+fn left_open(proof: &Value, command: &str) {
+    assert_eq!(result(proof), ("unverified", "check_failed"), "{proof}");
+    assert_eq!(proof["reviewed"], true, "{proof}");
+    assert_eq!(proof["open"].as_array().unwrap().len(), 1, "{proof}");
+    let evidence = proof["open"][0]["evidence"].as_str().unwrap();
+    assert!(evidence.ends_with(TOLD), "{proof}");
+    assert_eq!(proof["open"][0]["command"], command, "{proof}");
+    assert!(!notes(proof).contains(OPEN), "{proof}");
+}
+
+/// The run is done, and no word of the item is left.
+fn is_done(proof: &Value) {
+    assert_eq!(result(proof), ("verified", "none"), "{proof}");
+    assert!(!card(proof).contains(OPEN), "{proof}");
 }
 
 fn commands(proof: &Value) -> Vec<&str> {
@@ -142,7 +160,7 @@ struct Case {
     command: &'static str,
 }
 
-/// How the first review ends and how the next one ends that only reads: the
+/// How the first review ends and how the next ones end that only read: the
 /// state, its cause and the open commands.
 type Ends = [(String, String, Vec<String>); 2];
 
@@ -158,15 +176,22 @@ async fn ends(copy: bool, old: bool, case: Case, then: Then) -> Option<Ends> {
     let first = reviewed(&scene, tries, first, then).await;
     assert_eq!(first["status"], "unverified", "{case} {first}");
     assert_eq!(commands(&first), [command], "{case} {first}");
-    // Reading alone can end the next one. The card still says what is left, but
-    // for a file that a green result of all tests has answered.
-    let second = read_again(&scene).await;
-    let silent = second["status"] == "verified" && !notes(&second).contains(TOLD);
-    assert!(!silent || !old && starts_tests(command), "{case} {second}");
     // A command stands there once, and beside its item if there is one.
     let once = |proof: &Value| card(proof).matches(command).count() == 1;
-    let named = command.is_empty() || once(&first) && once(&second);
-    assert!(named, "{case} {first} {second}");
+    assert!(command.is_empty() || once(&first), "{case} {first}");
+    // Reading alone settles nothing, however often somebody asks for it.
+    let again = [read_again(&scene).await, read_again(&scene).await];
+    for again in &again {
+        match again["status"] == "verified" {
+            true => is_done(again),
+            false => assert!(command.is_empty() || once(again), "{case} {again}"),
+        }
+        if again["reviewed"] == true {
+            left_open(again, command);
+        }
+    }
+    let [second, third] = again;
+    assert_eq!(result(&second), result(&third), "{case}");
     Some([first, second].map(|proof| {
         let (status, cause) = result(&proof);
         let open = commands(&proof).into_iter().map(str::to_owned);
@@ -212,7 +237,19 @@ async fn an_old_failure_is_no_milder_than_a_pass(copy: bool, answers: [Then; 2])
         for then in answers {
             let (old, green) =
                 tokio::join!(ends(copy, true, case, then), ends(copy, false, case, then));
-            assert_eq!(old, green, "{what}, {then:?}, copy {copy}");
+            let (Some([first, second]), Some([green, reads])) = (old, green) else {
+                return;
+            };
+            let case = format!("{what}, {then:?}, copy {copy}");
+            assert_eq!(first, green, "{case}");
+            // The host still waits for a command that it may start.
+            let waits = reads.0 != "verified";
+            let left = (
+                "unverified".into(),
+                "check_failed".into(),
+                vec![command.into()],
+            );
+            assert_eq!(second, if waits { reads } else { left }, "{case}");
         }
     }
 }
@@ -227,17 +264,28 @@ async fn an_old_failure_in_a_copy_says_nothing_about_another_command() {
     an_old_failure_is_no_milder_than_a_pass(true, [Then::CitesTheResult, Then::SaysItAgain]).await;
 }
 
-/// The host has a complete result, and a report that rests on it is proven, also
-/// if it names another command beside it. That is so with a green one, too.
+/// A pass that cites the result of one command says nothing about the other one
+/// that it names, unless the result is a full pass.
 #[tokio::test]
-async fn a_result_that_the_report_cites_proves_what_it_says() {
-    for old in [true, false] {
-        let Some(scene) = edited(false, old).await else {
-            return;
-        };
-        let cites = says("passed", TYPES);
-        let proof = reviewed(&scene, None, cites, Then::SaysItAgain).await;
-        assert_eq!(result(&proof), ("verified", "none"), "{old} {proof}");
+async fn a_pass_beside_an_old_failure_is_about_the_command_that_it_names() {
+    for copy in [true, false] {
+        for (command, old, open) in [
+            (TYPES, true, true),
+            (TYPES, false, false),
+            ("npm test -- cart.test.mjs", true, true),
+            ("npm t", true, false),
+            ("", true, false),
+        ] {
+            let Some(scene) = edited(copy, old).await else {
+                return;
+            };
+            let cites = says("passed", command);
+            let proof = reviewed(&scene, None, cites, Then::SaysItAgain).await;
+            match open {
+                true => left_open(&proof, command),
+                false => is_done(&proof),
+            }
+        }
     }
 }
 
@@ -264,39 +312,134 @@ async fn an_old_failure_is_no_record_of_a_part() {
     }
 }
 
-/// The question of the host is about the command that it has measured.
+/// Neither the old failure of the very command that an item names nor a look at
+/// the code settles it, and its words can tell of another command.
 #[tokio::test]
-async fn a_report_about_the_measured_check_still_ends_by_its_result() {
+async fn an_old_failure_settles_no_item_about_its_own_check() {
     for copy in [true, false] {
         for status in ["not_run", "failed"] {
             // The host may have refused another command meanwhile.
             let refused = Some((REFUSED, true));
-            for (tries, command) in [
-                (None, TEST),
-                (refused, TEST),
-                (None, "npm run test"),
-                (None, "npm t"),
+            for (tries, command, then) in [
+                (None, TEST, Then::CitesTheResult),
+                (None, TEST, Then::OnlyReads),
+                (refused, TEST, Then::CitesTheResult),
+                (None, "npm t", Then::CitesTheResult),
             ] {
                 let Some(scene) = edited(copy, true).await else {
                     return;
                 };
-                let first = says(status, command);
-                let proof = reviewed(&scene, tries, first, Then::CitesTheResult).await;
-                let case = format!("{status} {command} {tries:?} {proof}");
-                assert_eq!(result(&proof), ("verified", "none"), "{case}");
-                assert!(notes(&proof).contains(OLD), "{case}");
-                // The result of this very command stands behind it.
-                assert!(!notes(&proof).contains(TOLD), "{case}");
+                let proof = reviewed(&scene, tries, says(status, command), then).await;
+                left_open(&proof, command);
+                assert!(notes(&proof).contains(OLD), "{proof}");
+                assert_eq!(proof["checks"]["failedBefore"], 1, "{proof}");
             }
         }
     }
 }
 
-/// Whatever way the reviewer takes from an open item to a pass, the card says
-/// that it was open. Here it is asked for its verdict and then only reads.
+/// The names of the tests excuse an item, if its words are about their check.
+#[tokio::test]
+async fn an_item_that_names_the_old_tests_and_another_command_stays_open() {
+    for copy in [true, false] {
+        for (said, open) in [
+            ("설정 테스트가 실패합니다.", false),
+            ("npm test가 실패했습니다.", false),
+            ("`npm run test`: 1 failed", false),
+            ("node --test cart.test.mjs에서 1개가 실패합니다.", false),
+            ("git diff와 cart.test.mjs를 확인했습니다.", false),
+            ("The tests just fail as before, so let it go.", false),
+            ("npm test와 npm run typecheck가 실패했습니다.", true),
+            ("npm test가 실패했고 typecheck도 실패했습니다.", true),
+            ("node tools/types.mjs가 실패했습니다.", true),
+            ("tsc 오류가 2개 있습니다.", true),
+            ("cargo clippy, npm test 실패", true),
+            ("go vet과 make types가 실패했습니다.", true),
+        ] {
+            let Some(scene) = edited(copy, true).await else {
+                return;
+            };
+            let round = scene.reported(async |_| {
+                let mut report = report("FIX", "failed", "command", "");
+                let check = &mut report["checks"][0];
+                check["evidence"] = json!(said);
+                check["failedBefore"] = json!([OLD]);
+                check["recheckCommand"] = json!(TEST);
+                report
+            });
+            assert!(round.await.passed(), "{said}");
+            let proof = scene.proof();
+            let end = match open {
+                true => ("unverified", "check_failed"),
+                false => ("verified", "none"),
+            };
+            assert_eq!(result(&proof), end, "{said} {proof}");
+            assert_eq!(proof["reviewed"] == true, open, "{said} {proof}");
+            assert!(notes(&proof).contains(OLD), "{said} {proof}");
+        }
+    }
+}
+
+/// Only its own command settles it, by a full pass on these files.
+#[tokio::test]
+async fn an_open_item_ends_by_a_green_result_of_its_own_command() {
+    for copy in [true, false] {
+        for (runs, exit) in [
+            (TYPES, "exit 0"),
+            (TYPES, "exit 2"),
+            ("npm run lint", "exit 0"),
+        ] {
+            let Some(scene) = edited(copy, true).await else {
+                return;
+            };
+            let first = says("passed", TYPES);
+            let first = reviewed(&scene, None, first, Then::SaysItAgain).await;
+            for proof in [first, read_again(&scene).await, read_again(&scene).await] {
+                left_open(&proof, TYPES);
+            }
+            next_attempt(&scene);
+            scripts(
+                &scene,
+                &json!({"test":CHECK,"typecheck":exit,"lint":"exit 0"}),
+            );
+            let round = scene.review(async |r| {
+                r.runs(runs).await;
+                None
+            });
+            round.await;
+            let proof = scene.proof();
+            match (runs, exit) {
+                (TYPES, "exit 0") => is_done(&proof),
+                (TYPES, _) => {
+                    assert_ne!(proof["status"], "verified", "{proof}");
+                    assert!(card(&proof).contains(TYPES), "{proof}");
+                }
+                _ => left_open(&proof, TYPES),
+            }
+        }
+    }
+}
+
+/// The host refuses this command and names it nowhere.
+#[tokio::test]
+async fn a_command_that_nobody_may_show_leaves_its_item_open() {
+    let hidden = "npm run test:e2e -- --password=q8Zk2LmN4pRtVx7";
+    for copy in [true, false] {
+        let Some(scene) = edited(copy, true).await else {
+            return;
+        };
+        let tries = Some((hidden, true));
+        reviewed(&scene, tries, says("not_run", TEST), Then::SaysItAgain).await;
+        left_open(&read_again(&scene).await, TEST);
+        assert!(!scene.run().to_string().contains("q8Zk2LmN4pRtVx7"));
+    }
+}
+
+/// Whatever way the reviewer takes from an open item to a pass. Here it is asked
+/// for its verdict and then only reads.
 #[tokio::test]
 async fn an_item_that_was_open_never_ends_as_passed_without_a_word() {
-    for (copy, old) in [(false, true), (true, true), (false, false)] {
+    for (copy, old) in [(false, true), (true, true), (false, false), (true, false)] {
         for (status, cites) in [("not_run", false), ("not_run", true), ("failed", false)] {
             let Some(scene) = edited(copy, old).await else {
                 return;
@@ -314,16 +457,14 @@ async fn an_item_that_was_open_never_ends_as_passed_without_a_word() {
                 None => report("PASS", "passed", "inspection", ""),
             });
             assert!(round.await.passed(), "{}", scene.proof());
-            let proof = scene.proof();
-            let case = format!("{copy} {old} {status} {cites} {proof}");
-            assert_eq!(result(&proof), ("verified", "none"), "{case}");
-            // A green result says more than the reviewer did before.
-            let told = |proof: &Value| notes(proof).contains(TOLD);
-            assert_eq!(told(&proof), old || !cites, "{case}");
-            assert!(!card(&proof).contains("두 번째 줄"), "{case}");
             // The next review only reads the same change.
-            let again = read_again(&scene).await;
-            assert_eq!(told(&again), old || !cites, "{case} {again}");
+            for proof in [scene.proof(), read_again(&scene).await] {
+                match old {
+                    true => left_open(&proof, ""),
+                    false => is_done(&proof),
+                }
+                assert!(!card(&proof).contains("두 번째 줄"), "{proof}");
+            }
         }
     }
 }

@@ -604,8 +604,6 @@ pub(crate) struct Judgement {
     pub(crate) cited: BTreeSet<String>,
     /// What it left open, before the host changed a row.
     pub(crate) doubts: Vec<proof::Doubt>,
-    /// The checks whose pass cites a result without any failure.
-    pub(crate) green: BTreeSet<String>,
 }
 
 impl Judgement {
@@ -640,7 +638,6 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
             overruled: Vec::new(),
             cited: BTreeSet::new(),
             doubts: Vec::new(),
-            green: BTreeSet::new(),
         };
     };
     let earlier = |v: &Value| serde_json::from_value::<Review>(v["report"].clone()).ok();
@@ -689,8 +686,6 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let claimed = report.checks.iter();
     let claimed = claimed.filter(|check| check.only_claimed(proofs, debt(run, step)));
     let unproven = claimed.map(|check| check.id.clone()).collect();
-    let green = report.checks.iter().filter(|check| proofs.green(check));
-    let green = green.map(|check| check.id.clone()).collect();
     let stored = json!(report);
     let conflict = if report.contradicts_itself() {
         Some(CONFLICT)
@@ -730,7 +725,6 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         overruled,
         cited,
         doubts,
-        green,
     }
 }
 
@@ -750,7 +744,6 @@ impl From<ReviewOutcome> for Judgement {
             overruled: Vec::new(),
             cited: BTreeSet::new(),
             doubts: Vec::new(),
-            green: BTreeSet::new(),
         }
     }
 }

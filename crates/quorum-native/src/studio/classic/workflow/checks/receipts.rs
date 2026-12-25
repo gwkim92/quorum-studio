@@ -830,17 +830,24 @@ impl ProofView {
         place == cwd && speaks_for(self.outcome(receipt), ran, command)
     }
 
-    /// Whether a complete result on the current files answers this command.
-    pub(super) fn answered(&self, command: &str, cwd: &str) -> bool {
-        let mut current = self.receipts.iter().filter(|r| self.current(&r.suite));
-        !self.invalid && current.any(|r| self.answered_by(r, command, cwd))
+    /// Whether this very call has passed on the current files.
+    pub(super) fn green(&self, command: &str, cwd: &str) -> bool {
+        let same = |suite: &Suite| suite.cwd == cwd && same_call(&suite.command, command);
+        let mut own = self.receipts.iter().filter(|r| same(&r.suite));
+        !self.invalid && own.any(|r| self.current(&r.suite) && self.outcome(r) == Outcome::Passed)
     }
 
-    /// Whether this pass cites a complete result without any failure.
-    pub(super) fn green(&self, check: &Check) -> bool {
-        let id = &check.verification_id;
-        let mut cited = self.receipts.iter().filter(|r| r.id == *id);
-        cited.any(|r| self.outcome(r) != Outcome::Old) && self.confirms(&check.id, id, false)
+    /// Whether this check cites a result with old failures although it names
+    /// another command than the one that ran.
+    pub(super) fn cites_another(&self, check: &Check) -> bool {
+        let (named, cwd) = (&check.recheck_command, &check.recheck_cwd);
+        let cwd = self.folder(cwd).unwrap_or(cwd);
+        let mut cited = self
+            .receipts
+            .iter()
+            .filter(|r| r.id == check.verification_id);
+        !named.is_empty()
+            && cited.any(|r| self.outcome(r) == Outcome::Old && !self.answered_by(r, named, cwd))
     }
 
     /// The last of them for the whole command that this check names.
@@ -885,8 +892,9 @@ impl ProofView {
     /// item without a command has no answer, because nobody knows what it needs.
     pub(super) fn answers(&self, check: &Check) -> Option<(&str, &Compared)> {
         let (named, cwd) = (&check.recheck_command, &check.recheck_cwd);
+        let cwd = self.folder(cwd).unwrap_or(cwd);
         self.excused_by(&check.id, |suite| {
-            suite.cwd == *cwd && same_call(&suite.command, named)
+            suite.cwd == cwd && same_call(&suite.command, named)
         })
     }
 

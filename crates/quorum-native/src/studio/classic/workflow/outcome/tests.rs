@@ -374,25 +374,6 @@ fn a_private_copy_that_cannot_be_merged_names_its_reason() {
     }
 }
 
-/// The host has up to five notes of its own to put in front.
-#[test]
-fn a_full_card_keeps_what_the_review_left_open() {
-    let mut room = reviewed_room(not_run());
-    room["nativeRun"]["steps"][1]["agent"] = json!("codex");
-    let items = ["가", "나", "다"].map(|word| word.repeat(160)).join(" · ");
-    let note = format!("검토 중에 확인하지 못했다고 보고한 항목: {items} 외 2개");
-    let mut notes: Vec<_> = (0..NOTES).map(|i| format!("메모 {i}")).collect();
-    notes.push(note.clone());
-    room["nativeRun"]["proof"] =
-        json!({"status":"verified","cause":null,"open":[],"notes":notes,"checks":null});
-    room["nativeRun"]["status"] = json!("done");
-    room["nativeRun"]["error"] = Value::Null;
-    let result = outcome(&room)["outcome"].take();
-    assert_eq!(result["state"], "done", "{result}");
-    assert_eq!(rows(&result["notes"]).len(), NOTES);
-    assert_eq!(result["notes"][0], json!(note));
-}
-
 #[test]
 fn a_stored_proof_wins_over_the_derived_result() {
     let mut room = reviewed_room(not_run());

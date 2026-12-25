@@ -166,8 +166,8 @@ pub(crate) use project::{
     Hindrance, NO_SCRIPT, check_result, current_test, known_check, lacks_script,
 };
 mod proof;
+pub(super) use proof::started_by_itself;
 pub(crate) use proof::{outdate_proof, prove_project_check, prove_review, renew};
-pub(super) use proof::{room_for, started_by_itself};
 mod question;
 pub(crate) use question::{
     answered as question_answered, ask as ask_reviewer, open as open_question,
