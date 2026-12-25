@@ -308,7 +308,7 @@ printf 'checked' > verification.txt
 /bin/cat >/dev/null
 case "$*" in
   *Read,Glob,Grep,Edit,Write*)
-    printf 'edited' > local-fixture.txt
+    printf 'edited' > local-fixture.js
     printf '%s\\n' '{"type":"result","session_id":"private-edit","structured_output":{"message":"변경 완료","status":"done","reason":"none","need":""}}'
     ;;
   *Read,Glob,Grep*)
@@ -336,7 +336,7 @@ esac
   assert.equal(done.run.verification.status, 'passed');
   assert.equal(done.run.verification.tests, undefined);
   assert.equal(readFileSync(join(root, 'verification.txt'), 'utf8'), 'checked');
-  assert.equal(readFileSync(join(root, 'local-fixture.txt'), 'utf8'), 'edited');
+  assert.equal(readFileSync(join(root, 'local-fixture.js'), 'utf8'), 'edited');
   const next = await send({mode: 'discuss', taskId: task.id, text: '작업 대화에서만 확인'});
   const result = await finished(classic, path, next.runId);
   assert.equal(result.tasks[0].messages.length, task.messages.length + 2);
@@ -481,13 +481,13 @@ function autoProvider() {
     return emit({type:'result', structured_output:decision});
   }
   if (stage === 'write') {
-    fs.appendFileSync('result.txt', 'written\n');
+    fs.appendFileSync('result.js', 'written\n');
     return emit({type:'result', structured_output:{message:'문서 수정 완료',status:'done',reason:'none',need:''}});
   }
   if (stage === 'answer') return emit({type:'result', structured_output:{message:'직접 답변'}});
-  if (!fs.readFileSync('result.txt', 'utf8').endsWith('written\n')) process.exit(3);
-  const checks = schema.properties.checks.items.properties.id.enum.map(id => ({id,status:'passed',evidence:'result.txt:1'}));
-  emit({type:'result',structured_output:{message:'result.txt에서 추가한 줄 확인',verdict:'PASS',checks}});
+  if (!fs.readFileSync('result.js', 'utf8').endsWith('written\n')) process.exit(3);
+  const checks = schema.properties.checks.items.properties.id.enum.map(id => ({id,status:'passed',evidence:'result.js:1'}));
+  emit({type:'result',structured_output:{message:'result.js에서 추가한 줄 확인',verdict:'PASS',checks}});
 }
 
 const autoAnswer = {
@@ -496,14 +496,14 @@ const autoAnswer = {
 };
 const autoWork = {
   ...autoAnswer, action:'work', write:true, message:'수정합니다.',
-  tasks:[{agent:'claude',stepId:'edit',title:'문서 변경',instruction:'result.txt에 한 줄을 추가하세요.',
+  tasks:[{agent:'claude',stepId:'edit',title:'문서 변경',instruction:'result.js에 한 줄을 추가하세요.',
     phase:'implement',scope:'workspace',dependsOn:[],computerUse:false}],
 };
 
 async function providerRoom(t, edits) {
   const {home, projects, start} = fixture(t);
   const {root:workspace} = projects.find(project => project.edits === edits);
-  const result = join(workspace, 'result.txt');
+  const result = join(workspace, 'result.js');
   writeFileSync(result, 'original\n');
   writeFileSync(join(home, 'claude'), '#!' + process.execPath + '\n(' + autoProvider.toString() + ')();\n', {mode:0o700});
   const {classic} = await start();
@@ -533,7 +533,7 @@ test('project verification preserves completed work on incomplete reports and on
   const skip = tap('ok 1 - OPEN_CASE # SKIP PRIVATE_REASON', 0, 0, 1);
   const fail = tap('not ok 1 - OPEN_CASE', 0, 1, 0);
   // The host also runs the check before the edit, where every test passes.
-  const edited = "require('node:fs').readFileSync('result.txt', 'utf8').includes('written')";
+  const edited = "require('node:fs').readFileSync('result.js', 'utf8').includes('written')";
   const setReport = ({out = '', err = 'PRIVATE_LOG', padding = 0, spec}) => {
     if (spec) {
       writeFileSync(join(home, 'npm'), '#!' + process.execPath + ' --test-reporter=spec\n' + `
@@ -556,7 +556,7 @@ test('project verification preserves completed work on incomplete reports and on
     writeFileSync(result, `round ${++round}\n`);
     writeFileSync(join(home, 'calls'), '');
     const {runId} = await classic(path + '/message', {
-      body:{mode:'work',text:'@클로 result.txt에 한 줄을 추가하세요.'},status:202,
+      body:{mode:'work',text:'@클로 result.js에 한 줄을 추가하세요.'},status:202,
     });
     const ok = status === 'passed';
     const room = await finished(classic, path, runId, status === 'failed' ? 'blocked' : 'done');
@@ -865,7 +865,7 @@ test('classic revoking full access denies auto delivery and keeps a prepared /wo
 
 test('classic auto sends edits and varied follow-ups through a read-only coordinator before granting the writer', async t => {
   const send = await autoRoom(t);
-  const first = 'result.txt 파일을 수정해줘';
+  const first = 'result.js 파일을 수정해줘';
   const quoted = '‘수정하지 말고 검토만 해줘’';
   const requests = [first, '진행', '계속해', quoted + '라는 문장도 추가해 줄래?', '방금 말한 방식으로 한 줄 더 부탁해', 'One more like that, please.'];
   for (const [i, text] of requests.entries()) {
@@ -1599,9 +1599,9 @@ test('automatic plan approval requires an explicit subset of the current visible
 test('team inspection reconciles only a scope conflict and never runs the post-edit command', async t => {
   const {classic, path, home, workspace, result} = await providerRoom(t, true);
   const plan = {message:'검토만 합니다.',tasks:[{agent:'claude',stepId:'audit',phase:'verify',scope:'workspace',
-    title:'결과 확인',instruction:'result.txt의 내용만 확인합니다.',dependsOn:[]}]};
+    title:'결과 확인',instruction:'result.js의 내용만 확인합니다.',dependsOn:[]}]};
   const report = {message:'결과 확인. 외부 배포는 보류했습니다.',verdict:'BLOCKED',findings:[],
-    checks:[{id:'audit',status:'passed',evidence:'result.txt:1 original'}]};
+    checks:[{id:'audit',status:'passed',evidence:'result.js:1 original'}]};
   const script = join(home, 'claude');
   writeFileSync(script, '#!' + process.execPath + '\n' + `
     const fs = require('node:fs');

@@ -163,6 +163,9 @@ async function studio(t,replies = {},{git = false,npm} = {}) {
 }
 
 const note = (room,text) => room.messages.find(m => m.steering && m.text === text);
+// With this file the project has a test, and a check without its script has not
+// failed. Nobody has allowed the test yet.
+const TESTED = JSON.stringify({scripts:{test:'node --test'}});
 
 test('a note sent during the last edit is carried out and checked before the one review',async t => {
   const s = await studio(t);
@@ -183,6 +186,7 @@ test('a note sent during the last edit is carried out and checked before the one
 
 test('a note sent during a review survives a review that cannot pass',async t => {
   const s = await studio(t,{review:[{verdict:'BLOCKED',status:'not_run',command:'npm test'}]});
+  writeFileSync(join(s.workspace,'package.json'),TESTED);
   s.hold('review');
   const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
   await s.started('review');
@@ -253,13 +257,13 @@ test('an edit that could not be tested is reviewed and offers the missing permis
     write:[{edit:'cart.js',status:'blocked',reason:'permission',need:'testShell'}],
     review:[{verdict:'BLOCKED',status:'not_run',command:'npm test'}],
   });
-  // No permission helps a project that has no tests.
+  // A project that has no tests waits for none, and no permission helps it.
   const none = await s.ended((await s.post('message',{mode:'auto',text:'합계를 고쳐줘'})).runId);
   assert.deepEqual(s.kinds(),['decide','write','review']);
-  assert.deepEqual([none.run.outcome.state,none.run.outcome.cause],['unverified','tests_unavailable']);
+  assert.deepEqual([none.run.outcome.state,none.run.outcome.cause],['done',null]);
   assert.ok(!actions(none.run).includes('allow_tests_retry'));
 
-  writeFileSync(join(s.workspace,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+  writeFileSync(join(s.workspace,'package.json'),TESTED);
   const {run,tasks} = await s.ended((await s.post('message',{mode:'auto',text:'할인도 고쳐줘'})).runId);
   assert.deepEqual([run.outcome.state,run.outcome.cause],['unverified','permission_tests']);
   assert.equal(actions(run)[0],'allow_tests_retry');
@@ -320,6 +324,7 @@ test('an answer without a result is asked once and then decided by the files',as
 
 test('looking at a result takes it out of the count and decides nothing',async t => {
   const s = await studio(t,{review:[{verdict:'BLOCKED',status:'not_run',command:'npm test'}]});
+  writeFileSync(join(s.workspace,'package.json'),TESTED);
   const row = async () => (await s.classic('rooms'))[0];
   s.hold('review');
   const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
@@ -581,9 +586,6 @@ test('words around a decision never start an edit',async t => {
   assert.deepEqual(s.kinds().slice(calls),['decide','decide','answer']);
   assert.equal(second.tasks.length,room.tasks.length);
 });
-
-// Without its script a check has not failed.
-const TESTED = JSON.stringify({scripts:{test:'node --test'}});
 
 test('a retry uses the project check that is configured now',async t => {
   const s = await studio(t,{},{npm:'echo "$@" >> ../npm-calls; [ "$1" != test ] || ! /usr/bin/grep -q edited cart.js'});
