@@ -422,12 +422,12 @@ test('커밋 창과 되돌리기 창은 열렸을 때와 거절당했을 때 지
     now += 499;
     assert.deepEqual([press(send), press(box, [400, 300]), key(send), key(box)], [false, false, false, false], '늦게 열려도 창 전체가 쉰다');
     assert.ok(press(opener, [700, 700]), '창 밖은 막지 않는다');
-    now += 1;
+    now += 1000;
     assert.ok(press(send));
     await dialog.querySelector('form').dispatch('submit');
     now += 200;
     assert.deepEqual([press(send), key(send)], [false, false], '거절을 읽기 전에 다시 보내지 않는다');
-    now += 300;
+    now += 1000;
     assert.ok(press(send), '읽고 나서 누르면 보낸다');
     now += 100;
     assert.ok(press(box, [52, 60]), '파일은 잇따라 고르고 뺄 수 있다');

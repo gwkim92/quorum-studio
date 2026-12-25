@@ -233,8 +233,28 @@ test('쉬라고 알린 자리는 어디를 눌러도 0.5초 동안 받지 않고
   s.guard.rest(box);
   s.wait(200);
   assert.equal(s.press(send), null);
-  s.wait(300);
+  s.wait(500);
   assert.equal(s.press(send), send);
+});
+
+// 커밋을 거절당한 창에서 Enter를 네 번 이어 누르면, 마지막 Enter가 아직 읽지 않은 새 브랜치에 커밋했습니다.
+test('쉬라고 알린 자리에서 쉬지 않고 이어 누르면 1.5초까지 더 쉬고, 잇따라 누르는 것은 쉬는 시간을 늘리지 않는다', t => {
+  for (const by of ['press', 'key']) for (const gap of [150, 250, 340]) {
+    const s = screen(t);
+    const box = s.add('dialog'), send = s.add('button', '파일 3개 커밋', {}, box), row = s.add('input', '', { type: 'checkbox', 'data-press': 'repeat' }, box);
+    s.focus(send);
+    s.wait(2000);
+    s.guard.rest(box);
+    let rested = 0;
+    for (; rested < 3000; rested += gap) { s.wait(gap); if (by === 'press' ? s.press(send) : s.key()) break; }
+    assert.ok(rested + gap >= 1500 && rested < 1500, `${by} ${gap}ms: ${rested + gap}`);
+    s.wait(2000);
+    s.guard.rest(box);
+    s.wait(300);
+    assert.equal(s.press(row, [400, 300]), null);
+    s.wait(200);
+    assert.equal(s.press(row, [400, 300]), row, '고르는 칸은 0.5초 뒤에 받는다');
+  }
 });
 
 test('막 열린 창이 글 칸으로 초점을 옮겨도 창 전체가 쉰다', t => {
@@ -253,7 +273,7 @@ test('막 열린 창이 글 칸으로 초점을 옮겨도 창 전체가 쉰다',
     s.focus(send);
     assert.equal(s.key(), null, '창 안의 다른 버튼');
     assert.equal(s.press(send, [300, 300]), told ? null : send, '알리지 않은 창은 곧바로 고를 수 있다');
-    s.wait(300);
+    s.wait(1000);
     assert.equal(s.key(), send);
     // 창이 읽어 온 뒤에 다시 초점을 옮기면 거기서부터 다시 쉽니다.
     if (told) s.guard.rest(box);
@@ -262,7 +282,7 @@ test('막 열린 창이 글 칸으로 초점을 옮겨도 창 전체가 쉰다',
     s.focus(draft);
     s.wait(200);
     assert.equal(s.key(), null);
-    s.wait(300);
+    s.wait(1000);
     assert.equal(s.key(), draft);
   }
 });

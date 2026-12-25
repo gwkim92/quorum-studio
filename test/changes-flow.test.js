@@ -619,7 +619,7 @@ test('패널이 막 열린 뒤 500ms 동안은 그 안의 누름을 받지 않�
   const press = () => !guard.ignore({ type: 'click', target: item, isTrusted: true, detail: 1, clientX: 50, clientY: 50, timeStamp: now });
   const turn = change => { change(); context.syncChangesPanel(); };
   turn(() => { shown = true; context.studioTab = 'history'; });
-  for (const [wait, taken] of [[180, false], [220, false], [99, false], [1, true]]) {
+  for (const [wait, taken] of [[499, false], [1, true]]) {
     now += wait;
     assert.equal(press(), taken, String(now));
   }

@@ -8,9 +8,15 @@
 
 // 받은 누름 뒤 이만큼(ms)은 그 둘레의 다른 것을 누르지 못합니다. 창이 열리거나 초점이 옮겨 온 뒤 쉬는 시간이기도 합니다.
 const restTime = 500;
-// 이보다 빨리 이어진 누름(ms)은 같은 손짓이라 시간을 늘립니다. 받은 누름부터 longest를 넘기지는 않습니다.
+// 이보다 빨리 이어진 누름(ms)은 같은 손짓이라 시간을 늘립니다. 처음부터 longest를 넘기지는 않습니다.
 const seriesGap = 350;
 const longest = 1500;
+// 쉬기 시작한 시각(at), 쉬는 끝 시각(until), 그사이 마지막으로 누른 시각(seen)입니다.
+const from = at => ({ at, until: at + restTime, seen: at });
+function prolong(span, at) {
+  if (at - span.seen < seriesGap) span.until = Math.min(at + restTime, span.at + longest);
+  span.seen = at;
+}
 // 같은 자리로 보는 거리(px)입니다. 손가락은 마우스보다 넓게 흔들립니다.
 const reachOf = type => (type === 'mouse' ? 24 : 32);
 
@@ -26,7 +32,7 @@ const isArea = el => el?.tagName === 'TEXTAREA' || Boolean(el?.isContentEditable
 const isField = el => isArea(el) || (el?.tagName === 'INPUT' && !plainInputs.has(el.type));
 
 export function pressGuard(now = () => performance.now()) {
-  // 마지막으로 받은 누름과, 그 둘레를 막는 끝 시각(until), 그 뒤 마지막으로 누른 시각(seen)입니다.
+  // 마지막으로 받은 누름과, 그 둘레를 막는 시간입니다.
   let last = null;
   // 지금 누르고 있는 키와 그 키를 누르기 시작한 요소입니다.
   let down = null;
@@ -34,9 +40,13 @@ export function pressGuard(now = () => performance.now()) {
   let dialog = null;
   // 바로 앞의 손짓이 초점을 옮기는 것(Tab, 누름)이면 그 초점은 사용자가 옮긴 것입니다.
   let steered = false;
-  // 쉬는 자리(place)와 쉬기 시작한 시각(at)입니다. 키를 쉬고, all이면 누름도 쉽니다.
+  // 쉬는 자리(place)와 그 시간입니다. 키를 쉬고, all이면 누름도 쉬며 쉬지 않고 이어 누르는 동안 더 쉽니다.
   let resting = null;
-  const rests = (target, at) => Boolean(resting) && at - resting.at < restTime && resting.place.contains(target);
+  function rests(target, at, el = controlOf(target)) {
+    if (!resting || at >= resting.until || !resting.place.contains(target)) return false;
+    if (resting.all && !el?.closest(repeats)) prolong(resting, at);
+    return true;
+  }
 
   function ignoreClick(event) {
     // 키보드와 화면 읽기 프로그램이 만든 누름(detail 0)입니다. 키는 keydown에서 이미 보았습니다.
@@ -45,13 +55,12 @@ export function pressGuard(now = () => performance.now()) {
     const el = controlOf(event.target);
     const near = last && at < last.until && Math.hypot(x - last.x, y - last.y) <= reachOf(event.pointerType);
     if (near && el !== last.el && !el?.closest(repeats)) {
-      if (at - last.seen < seriesGap) last.until = Math.min(at + restTime, last.at + longest);
-      last.seen = at;
+      prolong(last, at);
       return true;
     }
-    if (resting?.all && rests(event.target, at)) return true;
+    if (resting?.all && rests(event.target, at, el)) return true;
     // 빈 곳을 누른 것은 아무 일도 하지 않으므로, 바로 고쳐 누를 수 있게 기억하지 않습니다.
-    if (el) last = { el, x, y, at, until: at + restTime, seen: at };
+    if (el) last = { el, x, y, ...from(at) };
     return false;
   }
 
@@ -77,13 +86,13 @@ export function pressGuard(now = () => performance.now()) {
     const field = isField(target) && !(isField(before) && !before.isConnected);
     if (!opened && !field && !target.matches('[data-press="rest"]')) return;
     // 쉬는 창이 그 안에서 초점을 옮긴 것이면 창 전체가 계속 쉽니다.
-    if (!opened && rests(target, timeStamp)) resting.at = timeStamp;
-    else resting = { place: opened ? box : target, at: timeStamp };
+    if (!opened && rests(target, timeStamp)) Object.assign(resting, from(timeStamp));
+    else resting = { place: opened ? box : target, ...from(timeStamp) };
   }
 
   // 막 열렸거나 막 바뀐 자리(창, 패널)는 어디를 눌러도 잠깐 받지 않습니다. 그것을 열거나 바꾼 손짓의 나머지가 새 버튼에 떨어지기 때문입니다.
   function rest(place) {
-    resting = { place, at: now(), all: true };
+    resting = { place, ...from(now()), all: true };
   }
 
   // 받지 않을 누름이면 true입니다. 스크립트가 만든 누름은 막지 않습니다.
