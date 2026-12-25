@@ -140,12 +140,22 @@ const noDiffTexts = {
   empty: '마지막 커밋과 다른 점이 없습니다. 이미 커밋했거나 되돌린 파일일 수 있습니다.',
   missing: '비교할 원본이 더는 없습니다. 커밋했다면 Git 기록에서 볼 수 있습니다.',
   unavailable: '변경 내용을 불러오지 못했습니다.',
+  mode: '내용은 그대로이고 실행 권한만 바뀌었습니다.',
+  blank: '빈 파일이라 보일 내용이 없습니다.',
 };
-export const hasDiff = result => !noDiffTexts[result.kind];
+// 줄이 하나도 바뀌지 않은 Diff입니다. 호스트는 머리 줄로만 까닭을 알려 줍니다.
+function kindOf({ kind, content = '' }) {
+  if (noDiffTexts[kind] || /^(?:@@| |\+(?!\+\+ )|-(?!-- ))/mu.test(content)) return kind;
+  return /^new mode /mu.test(content) ? 'mode' : /^(?:---|\+\+\+) \/dev\/null$|^(?:new|deleted) file mode /mu.test(content) ? 'blank' : kind;
+}
+export const hasDiff = result => !noDiffTexts[kindOf(result)];
 
 // 내용을 볼 수 없는 파일은 이름 옆에 짧게 적고 긴 까닭은 설명(title)에 둡니다. 다시 읽거나 커밋을 찾아보면 되는 경우는 본문에 적으므로 null입니다.
-const noDiffLabels = { denied: '내용 숨김', binary: '볼 수 없는 파일' };
-export const noDiffLabel = ({ kind, message }) => (noDiffLabels[kind] ? { text: noDiffLabels[kind], title: message || noDiffTexts[kind] } : null);
+const noDiffLabels = { denied: '내용 숨김', binary: '볼 수 없는 파일', mode: '실행 권한만 바뀜', blank: '빈 파일' };
+export function noDiffLabel(result) {
+  const kind = kindOf(result);
+  return noDiffLabels[kind] ? { text: noDiffLabels[kind], title: result.message || noDiffTexts[kind] } : null;
+}
 
 // 화면 줄이 아니라 원문을 그대로 복사합니다.
 export async function copyDiff(result) {
@@ -236,7 +246,7 @@ function lineParts({ kind, text, label }) {
 // 번호와 기호 칸은 선택·복사되지 않습니다(styles.css). 보일 내용이 없는 파일은 까닭을 적습니다.
 // 의견을 남기는 +는 번호와 내용을 가리지 않게 기호 칸에 뜹니다. 손가락으로는 줄을 누르면(is-picked) 나타납니다.
 export function diffBody(result, { comments = [], onAddComment, onRemoveComment, onCancelComment } = {}) {
-  if (!hasDiff(result)) return [el('p', 'diff-empty field-hint', result.message || noDiffTexts[result.kind])];
+  if (!hasDiff(result)) return [el('p', 'diff-empty field-hint', result.message || noDiffTexts[kindOf(result)])];
   const lines = numberDiffLines(diffDisplayLines(result.content).lines);
   const widest = Math.max(0, ...lines.map(line => line.newNo ?? line.oldNo ?? 0));
   const body = el('div', 'diff-lines digits-' + Math.min(6, Math.max(3, String(widest).length)));

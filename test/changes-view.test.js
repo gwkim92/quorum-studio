@@ -239,6 +239,23 @@ test('그린 파일은 화면이 앞에 있고 머리나 줄이 보이는 자리
   assert.deepEqual(ui.paths(), ['src/a.js', 'src/b.js']);
 });
 
+// 실행 권한만 바뀐 파일은 빈 칸이었고, 빈 새 파일은 '+1'과 '@@ -0,0 +1,0 @@'였습니다.
+test('권한만 바뀐 파일과 빈 파일은 머리의 한 마디가 전부이고, 볼 수 없는 파일로 적지 않는다', async t => {
+  const drawn = [];
+  const texts = {
+    'run.sh': 'diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755', 'blank.txt': '--- /dev/null\n+++ b/blank.txt', 'gone.txt': 'diff --git a/gone.txt b/gone.txt\ndeleted file mode 100644\nindex e69de29..0000000',
+    'both.sh': 'diff --git a/both.sh b/both.sh\nold mode 100644\nnew mode 100755\n--- a/both.sh\n+++ b/both.sh\n@@ -1 +1 @@\n-old\n+new',
+  };
+  const { ui, show, heads } = mount(t, { load: async path => patch(path, texts[path]), drawn: (file, stamps, unseen) => drawn.push(unseen) });
+  ui.render(modelOf(Object.keys(texts).map(path => row(path, { added: undefined, removed: undefined, uncounted: true, stamps: ['1', ''] }))));
+  show(...Object.keys(texts));
+  await settled();
+  const told = heads().map(head => [head.querySelector('.file-diff-facts').textContent, head.querySelector('.file-diff-body').children.length > 0]);
+  assert.deepEqual(told, [['실행 권한만 바뀜', false], ['빈 파일', false], ['빈 파일', false], ['+1−1', true]]);
+  assert.equal(heads()[0].querySelector('.file-label').title, '내용은 그대로이고 실행 권한만 바뀌었습니다.');
+  assert.deepEqual(drawn, ['', '', '', '']);
+});
+
 test('다시 읽지 못한 파일은 지난 내용이라고 알리고, 다시 부르면 지금 것을 그린다', async t => {
   let broken = false;
   const drawn = [];
