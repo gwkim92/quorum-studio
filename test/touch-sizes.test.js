@@ -77,7 +77,6 @@ test('낮은 창과 휴대폰에서 세션 목록은 서랍이고, 스크립트�
   assert.match(style(roomsDrawer, '.icon-button.sidebar-open-btn'), /display: inline-flex;/);
   for (const when of media.keys()) assert.ok(!/max-height: (?:4[4-9]\d|50\d)px/.test(when) || when.includes(`max-height: ${lowHeight}px`), when);
   assert.match(app, /const listDrawer = matchMedia\(roomsDrawer\);\n\$\('toggle-rooms'\)\.onclick = \(\) => \(listDrawer\.matches \? togglePanel\('rooms'\) : setSidebarOpen\(true\)\);/);
-  assert.match(app, /listDrawer\.addEventListener\('change', \(\) => drawers\.close\(\)\);/, '돌려 세우면 열린 서랍을 닫는다');
 });
 
 test('낮은 창은 머리 줄 44px, 한 줄 표시줄, 한 줄 입력창만 남기고 요청 띠를 접는다', () => {
@@ -92,6 +91,62 @@ test('낮은 창은 머리 줄 44px, 한 줄 표시줄, 한 줄 입력창만 남
   assert.match(style(low, '.composer > textarea'), /min-height: var\(--touch-h\);/);
   // 눕힌 휴대폰에 키보드까지 올라온 창입니다. 마우스로 줄인 창에서는 요청을 가리지 않습니다.
   assert.equal(style('(max-height: 240px) and (pointer: coarse)', '.room-mcp-permissions'), 'display: none;');
+});
+
+// 같은 선택자가 여러 번 나오면 마지막 것이 이깁니다.
+const last = selector => css.slice(css.lastIndexOf('\n  ' + selector + ' {')).match(/\{([^}]*)\}/)[1];
+
+test('키보드가 올라온 휴대폰에서는 모든 창의 제목과 버튼이 내용과 함께 굴러 쓰는 칸이 보인다', () => {
+  const when = '(max-height: 240px), (max-width: 620px) and (max-height: 480px)', box = 'dialog[open]:has(> .dialog-header)', foot = '.dialog-content > .dialog-actions:last-child';
+  assert.match(style(when, box), /display: block; overflow-y: auto;/);
+  assert.equal(style(when, foot), 'position: static;');
+  assert.deepEqual([last(box).trim(), last(foot).trim()], [style(when, box), style(when, foot)], '앞의 규칙이 이기지 않는다');
+  // 창이 130px이면 dialog 안쪽은 92px입니다. 위아래로 비운 자리 사이에 16px 글자의 한 줄과 칸의 위 여백(34px)이 들어갑니다.
+  const [above, share, below] = style(when, box).match(/scroll-padding-block: (\d+)px min\((\d+)%, (\d+)px\);/).slice(1).map(Number);
+  assert.ok(92 - above - Math.min(92 * share / 100, below) >= 34);
+  assert.ok(below >= 84 - 10 - 24, '첫 줄을 쓸 때 84px인 요청 칸이 다 보인다');
+  // 검색과 변경 보기에는 제목 줄이 없습니다. 검색은 쓰는 칸이 맨 위에 있습니다.
+  assert.deepEqual([...html.matchAll(/<dialog id="([\w-]+)"[^>]*>\s*(?=<)(?!<(?:div|header) class="dialog-header")/g)].map(([, id]) => id), ['run-dialog', 'run-search-dialog']);
+});
+
+test('창이 줄어 굴린 자리가 맨 위로 돌아가도 쓰던 칸은 보이는 곳에 있고, 마우스로 줄인 창은 옮기지 않는다', () => {
+  const calls = [], watched = [];
+  let resize;
+  const field = { matches: selector => selector === 'dialog :is(input, textarea)', scrollIntoView: options => calls.push(options.block) };
+  const context = { touchScreen: { matches: true }, document: { activeElement: field }, ResizeObserver: class { constructor(callback) { resize = callback; } observe(target) { watched.push(target); } } };
+  runInNewContext(part(app, 'const keepField =', '\n// 창을 닫으면'), context);
+  const dialog = { open: false, getAttribute: () => null, showModal() {}, querySelector: () => true, addEventListener() {} };
+  context.openModal(dialog);
+  assert.deepEqual(watched, [dialog]);
+  resize();
+  assert.deepEqual(calls, ['nearest']);
+  context.touchScreen.matches = false;
+  resize();
+  context.touchScreen.matches = true;
+  context.document.activeElement = { matches: () => false, scrollIntoView: () => calls.push('다른 곳') };
+  resize();
+  context.document.activeElement = null;
+  resize();
+  assert.deepEqual(calls, ['nearest']);
+});
+
+test('낮은 창의 @와 / 목록은 창의 위 끝과 입력창 사이에 들어가고, 넘치는 줄은 안에서 굴린다', () => {
+  const list = style(low, '.mention-popover');
+  assert.match(list, /position: fixed; position-anchor: --composer; position-area: top center;/);
+  assert.match(list, /max-height: min\(220px, 100% - 9px\);/, '위로 4px, 입력창과 5px을 남긴다');
+  assert.match(list, /inset: auto 11px 5px;/);
+  assert.match(media.get(low), /@supports \(position-area: top\) \{\s*\.mention-popover/, '자리를 잴 수 없는 브라우저에서는 그대로 둔다');
+  assert.match(style('', '.mention-popover'), /max-height: 220px;\s+overflow: auto;/);
+  assert.match(style('', '.composer'), /anchor-name: --composer;/);
+});
+
+test('400%로 확대한 창에서는 승인 요청의 버튼이 명령 뒤에서 함께 구르고, 거절은 한 줄이다', () => {
+  const actions = '.mcp-permission > .mcp-permission-actions';
+  assert.equal(style('(max-width: 620px) and (max-height: 300px)', actions), 'position: static; display: grid;');
+  assert.equal(last(actions).trim(), 'position: static; display: grid;', '앞의 규칙이 이기지 않는다');
+  assert.match(style('', actions), /position: sticky; bottom: 0;/, '다른 창에서는 버튼이 늘 보인다');
+  assert.match(style('(max-width: 620px)', '.mcp-permission-actions'), /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
+  assert.match(app, /card\.append\(info, actions\);/);
 });
 
 test('키보드가 가린 휴대폰의 입력창은 낮은 창의 입력창과 같은 규칙이다', () => {

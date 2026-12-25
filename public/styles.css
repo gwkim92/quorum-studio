@@ -4870,6 +4870,20 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
   .composer .composer-tools-trigger.is-on { background: var(--amber-wash); color: var(--amber); }
   .composer-tools-trigger:is(.is-on, .needs-check)::after { content: ""; position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--amber); }
   .composer-tools:popover-open .mention-chip.permission-row:not([hidden]) { display: flex; }
+  /* @와 / 목록은 창의 위 끝과 입력창 사이에 들어갑니다. 입력창이 세 줄이 되어도 넘치는 줄은 목록 안에서 굴립니다. */
+  @supports (position-area: top) {
+    .mention-popover { position: fixed; position-anchor: --composer; position-area: top center; justify-self: stretch; inset: auto 11px 5px; max-height: min(220px, 100% - 9px); }
+  }
+}
+/* 키보드가 올라온 휴대폰의 창(dialog)입니다. 제목과 단추 줄이 자리를 지키면 쓰는 칸이 가려집니다. 모두 함께 굴려 쓰는 칸에 자리를 줍니다.
+   쓰는 줄 아래로 56px을 남겨 요청 칸(84px)이 다 보입니다. 더 낮은 창에서는 40%만 남깁니다. */
+@media (max-height: 240px), (max-width: 620px) and (max-height: 480px) {
+  dialog[open]:has(> .dialog-header) { display: block; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 8px min(40%, 56px); }
+  .dialog-content > .dialog-actions:last-child { position: static; }
+}
+/* 400%로 확대한 작은 창: 승인 요청의 단추도 카드와 함께 굴러, 명령을 지나야 답할 수 있습니다. */
+@media (max-width: 620px) and (max-height: 300px) {
+  .mcp-permission > .mcp-permission-actions { position: static; display: grid; }
 }
 /* 눕힌 휴대폰에 키보드까지 올라오면 입력란과 대화의 마지막 줄만 들어갑니다. 요청은 표시줄의 "승인 필요"가 알리고, 키보드를 내리면 다시 나옵니다. */
 @media (max-height: 240px) and (pointer: coarse) {

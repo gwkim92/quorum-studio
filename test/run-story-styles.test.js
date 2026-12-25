@@ -127,9 +127,12 @@ test('표시줄의 안내는 낱말 사이에서 줄이 바뀐다', () => {
 });
 
 // 검사 명령이 여럿이거나 길면 카드가 높이 제한(휴대폰 340px)을 넘어, 허용 버튼이 화면 밖으로 밀렸습니다.
-test('승인 요청 카드가 길어도 거절과 허용 버튼은 늘 보인다', () => {
-  const actions = style(story, '.mcp-permission > .mcp-permission-actions');
+// 400%로 확대한 작은 창만 다릅니다. 거기서 버튼이 자리를 지키면 명령이 가려져, 읽지 못한 명령에 답하게 됩니다.
+test('승인 요청 카드가 길어도 거절과 허용 버튼은 늘 보이고, 명령을 가릴 만큼 작은 창에서만 카드와 함께 구른다', () => {
+  const buttons = '.mcp-permission > .mcp-permission-actions', media = /@media ([^{]+?) \{\n([\s\S]*?)\n\}/gu;
+  const actions = style(story.replace(media, ''), buttons);
   assert.deepEqual([actions.position, actions.bottom, actions.background], ['sticky', '0', 'var(--surface)']);
+  assert.deepEqual([...css.matchAll(media)].filter(([, , body]) => style(body, buttons).position).map(([, when, body]) => [when, style(body, buttons).position]), [['(max-width: 620px) and (max-height: 300px)', 'static']]);
 });
 
 // 요청 카드의 규칙이 파일 뒤쪽으로 오면서, 이름을 하나씩만 쓴 프로젝트 MCP 카드의 규칙을 덮었습니다. 서버 목록과 버튼이 카드 밖으로 밀려 승인도 거절도 할 수 없었습니다.

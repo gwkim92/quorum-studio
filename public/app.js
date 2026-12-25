@@ -364,6 +364,12 @@ function svgIcon(kind) {
   return svg;
 }
 
+// 키보드가 창을 줄이면 dialog는 제목부터 단추까지 함께 구르고(styles.css), 굴린 자리는 맨 위로 돌아갑니다. 쓰던 칸을 다시 보이는 곳에 둡니다.
+const keepField = new ResizeObserver(() => {
+  const field = document.activeElement;
+  if (touchScreen.matches && field?.matches('dialog :is(input, textarea)')) field.scrollIntoView({ block: 'nearest' });
+});
+
 function openModal(dialog) {
   if (!dialog || dialog.open) return;
   if (dialog.getAttribute('role') === 'tabpanel') {
@@ -372,6 +378,7 @@ function openModal(dialog) {
   }
   const opener = document.activeElement;
   dialog.showModal();
+  keepField.observe(dialog);
   if (!dialog.querySelector('[autofocus]')) dialog.focus({ preventScroll: true });
   dialog.addEventListener('close', () => returnFocus(opener), { once: true });
 }
@@ -7404,8 +7411,10 @@ function setSidebarOpen(open) {
 $('collapse-sidebar').onclick = () => (drawers.current() ? drawers.close() : setSidebarOpen(false));
 const listDrawer = matchMedia(roomsDrawer);
 $('toggle-rooms').onclick = () => (listDrawer.matches ? togglePanel('rooms') : setSidebarOpen(true));
-// 눕히거나 세워 목록이 제자리로 돌아가면 열린 서랍을 닫습니다.
-listDrawer.addEventListener('change', () => drawers.close());
+// 눕히거나 세워 목록이 제자리로 돌아가면 그 서랍을 닫습니다. 돌린 뒤에도 서랍이면 연 채로 둡니다. 작업 패널은 아래 watchPanelPlace가 맡습니다.
+listDrawer.addEventListener('change', () => {
+  if (drawers.current() === 'rooms') drawers.close();
+});
 watchKeyboard();
 watchWide(document.querySelector('.settings-nav'));
 $('toggle-terminal').onclick = () => terminalUi.toggle();
@@ -7420,9 +7429,10 @@ $('close-inspector').onclick = closeInspector;
 $('close-panels').onclick = () => drawers.close();
 watchPanelPlace(over => {
   // 열어 둔 패널은 창을 넓혀 옆에 놓일 때에도 열어 둡니다. 좁아져서 숨을 때는 안에 있던 초점을 여는 단추로 옮깁니다.
-  if (!over && drawers.current() === 'inspector') setInspectorOpen(true);
+  const drawn = drawers.current() === 'inspector';
+  if (!over && drawn) setInspectorOpen(true);
   if (over && $('inspector').contains(document.activeElement)) $('toggle-inspector').focus();
-  drawers.close();
+  if (drawn) drawers.close();
   syncInspectorToggle();
 });
 syncInspectorToggle();
@@ -8029,6 +8039,8 @@ async function askTests(created) {
   $('create-test-command').textContent = command;
   $('create-form').hidden = true;
   $('create-tests').hidden = false;
+  // 낮은 창에서는 창 전체가 구르므로, 눌렀던 단추의 자리가 아니라 질문부터 보입니다.
+  $('create-dialog').scrollTop = 0;
   // 방금 누른 Enter가 이어져도 허용되지 않도록 초점은 단추가 아니라 질문에 둡니다.
   $('create-tests').focus({ preventScroll: true });
   const answer = await new Promise(resolve => {
@@ -8411,9 +8423,9 @@ $('split-task-draft').addEventListener('input', () => {
 });
 
 // 화면 폭이 620px 경계를 넘으면 입력란 안내 문구를 다시 고르고, 좁은 화면용 목록(입력 도구·메시지 동작·더 보기)이 열려 있으면 닫습니다.
+// 서랍은 닫지 않습니다. 휴대폰을 돌려도 보던 세션 목록과 변경 보기가 그대로 있습니다.
 narrowScreen.addEventListener('change', () => {
   for (const open of document.querySelectorAll(':popover-open')) open.hidePopover();
-  drawers.close();
   renderComposer();
 });
 // 목록은 고르면 닫히므로, 설명은 목록을 연 ⋯ 단추에 붙여 열고 초점도 그 단추로 돌려줍니다.
