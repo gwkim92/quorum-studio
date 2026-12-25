@@ -201,12 +201,10 @@ pub(in super::super) fn started_by_itself(run: &Value) -> bool {
     run["followupId"].is_string() || run["automationId"].is_string()
 }
 
-/// The command of the settings and the tests that the project names. Those have
-/// nothing to say about documents.
+/// The command of the settings and the tests that the project names.
 fn own_checks(run: &Value, proofs: &ProofView) -> Vec<OwnCheck> {
     let chosen = run["verifyCommand"].as_str().into_iter();
     let named = proofs.lost().tests.iter().map(String::as_str);
-    let named = named.filter(|_| !only_documents(run));
     let mut checks: Vec<OwnCheck> = Vec::new();
     for command in chosen.chain(named) {
         if !checks
@@ -255,12 +253,9 @@ fn row(run: &Value, proofs: &ProofView, checks: &[OwnCheck]) -> Option<Row> {
     let lost = proofs.lost();
     let edits = Edits::of(run);
     let edited = run["requiresEdit"] == true || edits.partial || !edits.files.is_empty();
-    // The user wants the command from the settings after every edit.
-    let good = [Outcome::Empty, Outcome::Passed, Outcome::Old];
-    let good = checks.iter().all(|check| good.contains(&check.outcome));
     (lost.looked && edited).then(|| {
         decide(&Facts {
-            documents: only_documents(run) && good,
+            documents: only_documents(run),
             missing: !lost.missing.is_empty(),
             changed: !lost.changed.is_empty(),
             unread: !lost.unread.is_empty(),
@@ -901,6 +896,7 @@ fn combine(run: &mut Value) {
             part["open"] = json!(left);
         }
     }
+    // The command that the user chose decides about documents, too.
     parts.extend(project_check(run));
     let Some(worst) = parts.iter().max_by_key(|part| rank(part)) else {
         return;
