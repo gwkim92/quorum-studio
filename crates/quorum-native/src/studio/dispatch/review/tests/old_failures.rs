@@ -201,6 +201,7 @@ async fn blames(r: &Reviewer<'_>, verdict: &str, names: &[&str], evidence: &str)
     let mut report = report(verdict, "failed", "command", "");
     report["checks"][0]["evidence"] = json!(evidence);
     report["checks"][0]["failedBefore"] = json!(names);
+    report["checks"][0]["recheckCommand"] = json!(CHECK);
     report
 }
 
@@ -218,11 +219,7 @@ async fn an_answer_that_the_host_left_open_ends_no_run() {
         writer["status"] = json!("done");
         writer["editedFiles"] = json!([{"path":"README.md","status":"M"}]);
     });
-    let answer = async |r: &Reviewer<'_>| {
-        let mut report = blames(r, "BLOCKED", &[], "npm test 실패").await;
-        report["checks"][0]["recheckCommand"] = json!(CHECK);
-        report
-    };
+    let answer = async |r: &Reviewer<'_>| blames(r, "BLOCKED", &[], "npm test 실패").await;
     assert!(scene.reported(answer).await.goes_on);
     let round = scene.reported(answer).await;
     assert_eq!(round.kept["checks"][0]["status"], "not_run");

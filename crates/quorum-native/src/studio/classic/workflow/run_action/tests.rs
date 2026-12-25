@@ -36,7 +36,8 @@ async fn a_red_command_stays_open_as_long_as_the_change_is_there() {
     // Beside the names of the commands that did not even start.
     let red = |id: &Value| {
         json!({"runId":id,"checks":{"npm run typecheck":"통과하지 못했습니다."},
-            "unstarted":["npm run test:e2e"]})
+            "unstarted":["npm run test:e2e"],
+            "reported":[{"id":"a","said":"확인하지 못했습니다.","command":"","cwd":"","edits":1}]})
     };
     let marked = |lab: Lab| {
         lab.edit(|room, _| room["nativeRun"]["redChecks"] = red(&json!("first")));

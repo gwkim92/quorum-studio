@@ -7,7 +7,7 @@ mod coverage;
 mod handover;
 mod progress;
 use super::before::{Before, Compared};
-use super::declared::{Expected, Lost, runs};
+use super::declared::{Expected, Lost, runs, same_call};
 use super::table::Outcome;
 use super::tally::Tally;
 use super::verdict::Check;
@@ -293,8 +293,6 @@ pub(crate) struct ProofView {
     // every check that needs the same command.
     targeted: bool,
     unrun: Option<Unrun>,
-    // Commands that the host may not start, each with the item that needs it.
-    refused: BTreeSet<[String; 2]>,
     // Checks that the project had before the run and does not have any more.
     lost: Lost,
     // The command that the reviewer may run in its own shell, and the ID that
@@ -331,6 +329,15 @@ impl Workspace {
             }
         }
         Ok(true)
+    }
+}
+
+/// Whether the end of one command says something about another one. What failed
+/// before the run excuses only the very same call.
+fn speaks_for(outcome: Outcome, ran: &str, command: &str) -> bool {
+    match outcome {
+        Outcome::Old => same_call(ran, command),
+        _ => runs(ran, command),
     }
 }
 
@@ -464,17 +471,14 @@ impl ProofView {
     pub(super) fn ran(&self, command: &str) -> bool {
         let plain = |command: &str| command.replacen("python3", "python", 1);
         let mut ended = self.results_here().filter(|(_, tally)| tally.executed);
-        ended.any(|(ran, _)| runs(&plain(ran), &plain(command)))
+        ended.any(|(ran, tally)| speaks_for(tally.compared.outcome, &plain(ran), &plain(command)))
     }
 
     /// A command in the project itself that this item still waits for.
     pub(super) fn open_command(&self, check: &str) -> Option<&str> {
-        let pending = self.pending.iter().filter(|suite| suite.cwd.is_empty());
-        let pending = pending.map(|suite| (&suite.check, &suite.command));
-        let refused = self.refused.iter().map(|[id, command]| (id, command));
-        let refused = refused.filter(|(_, command)| !self.ran(command));
-        let mut open = pending.chain(refused).filter(|(id, _)| *id == check);
-        open.next().map(|(_, command)| command.as_str())
+        let mut pending = self.pending.iter().filter(|suite| suite.cwd.is_empty());
+        let open = pending.find(|suite| suite.check == check)?;
+        Some(&open.command)
     }
 
     /// The commands that these checks of a report rest on, by their results or by
@@ -526,7 +530,6 @@ impl ProofView {
             .collect();
         self.noise = earlier.noise;
         self.unrun = earlier.unrun;
-        self.refused = earlier.refused;
         self.lost = earlier.lost;
     }
 
@@ -812,11 +815,37 @@ impl ProofView {
             .collect()
     }
 
+    /// What the last execution behind this complete result has shown.
+    fn outcome(&self, receipt: &Receipt) -> Outcome {
+        let last = self.executions.get(&self.slot(&receipt.suite));
+        last.map_or(Outcome::Passed, |last| last.tally.compared.outcome)
+    }
+
+    fn answered_by(&self, receipt: &Receipt, command: &str, cwd: &str) -> bool {
+        let Suite {
+            command: ran,
+            cwd: place,
+            ..
+        } = &receipt.suite;
+        place == cwd && speaks_for(self.outcome(receipt), ran, command)
+    }
+
+    /// Whether a complete result on the current files answers this command.
+    pub(super) fn answered(&self, command: &str, cwd: &str) -> bool {
+        let mut current = self.receipts.iter().filter(|r| self.current(&r.suite));
+        !self.invalid && current.any(|r| self.answered_by(r, command, cwd))
+    }
+
+    /// Whether this pass cites a complete result without any failure.
+    pub(super) fn green(&self, check: &Check) -> bool {
+        let id = &check.verification_id;
+        let mut cited = self.receipts.iter().filter(|r| r.id == *id);
+        cited.any(|r| self.outcome(r) != Outcome::Old) && self.confirms(&check.id, id, false)
+    }
+
     /// The last of them for the whole command that this check names.
     pub(super) fn record(&self, check: &Check) -> Option<&str> {
-        let same = |r: &&Receipt| {
-            runs(&r.suite.command, &check.recheck_command) && r.suite.cwd == check.recheck_cwd
-        };
+        let same = |r: &&Receipt| self.answered_by(r, &check.recheck_command, &check.recheck_cwd);
         let mut known = self.receipts.iter().rev().filter(same);
         let known = known.find(|r| self.confirms(&check.id, &r.id, false));
         known.map(|r| r.id.as_str())
@@ -852,13 +881,12 @@ impl ProofView {
         self.excused_by(check, |_| true)
     }
 
-    /// The one that answers this item of a report. It says nothing about another
-    /// command that the report names or that the host still waits for.
+    /// The one that answers this item of a report: it names this very call. An
+    /// item without a command has no answer, because nobody knows what it needs.
     pub(super) fn answers(&self, check: &Check) -> Option<(&str, &Compared)> {
         let (named, cwd) = (&check.recheck_command, &check.recheck_cwd);
-        let free = named.is_empty() && self.open_command(&check.id).is_none();
         self.excused_by(&check.id, |suite| {
-            free || suite.cwd == *cwd && runs(&suite.command, named)
+            suite.cwd == *cwd && same_call(&suite.command, named)
         })
     }
 
@@ -1216,14 +1244,6 @@ impl ReviewProofs {
         }
         if let Some(moved) = moved {
             self.note_noise(&moved.incidental);
-        }
-    }
-
-    /// Only its ID says which item needs a command that the host may not start.
-    pub(crate) fn note_refused(&self, args: &Value) {
-        let text = |key: &str| args[key].as_str().unwrap_or_default().trim().to_owned();
-        if let Ok(mut view) = self.state.lock() {
-            view.refused.insert(["checkId", "command"].map(text));
         }
     }
 

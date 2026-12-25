@@ -357,7 +357,7 @@ pub(crate) fn review_prompt(run: &Value, step: &Value) -> String {
 검토 결과는 message, verdict, checks, findings 네 필드만 포함한 JSON 객체 한 개로 반환하세요. 다음은 호스트가 정한 필수 검사 ID와 현재 검토 범위입니다.
 {required}
 이번 단계에 요구된 결과와 필수 검증을 기준으로 판정하세요. 조사·보고 단계라면 조사와 보고의 완료 여부를 확인하세요. 이번 단계에 포함되지 않은 배포·외부 변경 등 후속 작업은 실행하지 마세요. 후속 작업만 남았다면 이를 이유로 BLOCKED로 판정하지 마세요.
-message에는 요약을 적고 checks 배열에는 requiredCheckIds의 각 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, basis, evidence, failedBefore, verificationId, recheckCommand, recheckCwd가 필요합니다. not_run이면 recheckCommand에는 테스트 목록을 조회하는 명령을 제외하고 실제로 실행할 검증 명령만 넣으세요. 연결 저장소의 검사라면 recheckCwd에 해당 루트의 절대 경로를 넣고 주 프로젝트라면 빈 문자열을 넣으세요. 명령 안에 경로나 설명을 덧붙이지 마세요. 명령으로 확인할 수 없거나 이미 통과했으면 빈 문자열입니다. 이 필드만으로 명령이 실행되지 않습니다. 빌드·정적 검사·파일 해시도 재검증할 때는 quorum_run_command에 checkId를 지정하세요. quorum_run_command로 테스트를 실행했다면 해당 ID의 마지막 완전한 통과 결과(verification.complete=true 또는 verification.coverage.complete=true)에 있는 verification.id를 verificationId에 그대로 넣으세요. 그 외에는 빈 문자열입니다. 이전 호출의 ID를 재사용하지 마세요. 건너뛴 항목은 실제 통과를 확인할 때까지 not_run입니다. 별도로 통과한 검사는 passed로 기록하고 이전 시도의 경과는 message에 적으세요.
+message에는 요약을 적고 checks 배열에는 requiredCheckIds의 각 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, basis, evidence, failedBefore, verificationId, recheckCommand, recheckCwd가 필요합니다. status가 not_run이거나 basis가 command인 failed이면 recheckCommand에 그 항목을 확인할 검증 명령을 넣으세요. 테스트 목록을 조회하는 명령은 넣지 마세요. 연결 저장소의 검사라면 recheckCwd에 해당 루트의 절대 경로를 넣고 주 프로젝트라면 빈 문자열을 넣으세요. 명령 안에 경로나 설명을 덧붙이지 마세요. 명령으로 확인할 수 없거나 이미 통과했으면 빈 문자열입니다. 이 필드만으로 명령이 실행되지 않습니다. 빌드·정적 검사·파일 해시도 재검증할 때는 quorum_run_command에 checkId를 지정하세요. quorum_run_command로 테스트를 실행했다면 해당 ID의 마지막 완전한 통과 결과(verification.complete=true 또는 verification.coverage.complete=true)에 있는 verification.id를 verificationId에 그대로 넣으세요. 그 외에는 빈 문자열입니다. 이전 호출의 ID를 재사용하지 마세요. 건너뛴 항목은 실제 통과를 확인할 때까지 not_run입니다. 별도로 통과한 검사는 passed로 기록하고 이전 시도의 경과는 message에 적으세요.
 각 항목에 basis도 넣으세요. 직접 파일·설계·산출물을 검토했다면 inspection입니다. 필수 명령이나 테스트를 검증한다면 command이고, 통과에는 이번 checkId로 발급된 verification.complete=true 또는 verification.coverage.complete=true인 결과의 verificationId가 필요합니다. 실행할 수 없는 검사를 inspection으로 대신하지 마세요. 이번에 실행한 필수 검사 중 하나라도 미완료이면 그 상태를 그대로 보고하세요.
 checks[].failedBefore는 빈 배열입니다. 명령으로 확인한 검사가 호스트의 작업 전 검사 기록에 있는 기존 실패 때문에만 통과하지 못했다면 그 테스트 이름을 넣으세요. checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요. 조건 설명, 범위 밖 후속 작업과 필요한 승인, 이번 변경과 무관한 기존 실패는 message 본문에 분리해 적으세요.
 필수 검사가 통과하지 못했다면 status를 failed 또는 not_run으로 표시하세요. 직접 확인한 실패에는 failed와 실패 위치·관찰 결과를, 실행하지 못한 검사에는 not_run과 그 이유를 적으세요. 미실행 자체를 결함으로 기록하지 마세요.
@@ -602,6 +602,10 @@ pub(crate) struct Judgement {
     pub(crate) overruled: Vec<String>,
     /// The commands that it rests on.
     pub(crate) cited: BTreeSet<String>,
+    /// What it left open, before the host changed a row.
+    pub(crate) doubts: Vec<proof::Doubt>,
+    /// The checks whose pass cites a result without any failure.
+    pub(crate) green: BTreeSet<String>,
 }
 
 impl Judgement {
@@ -618,6 +622,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let Some(Reading {
         mut report,
         mut problems,
+        doubts,
     }) = spec.read(text, proofs)
     else {
         let outcome = if project_check_open(run, index) {
@@ -634,6 +639,8 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
             withdrawn: Vec::new(),
             overruled: Vec::new(),
             cited: BTreeSet::new(),
+            doubts: Vec::new(),
+            green: BTreeSet::new(),
         };
     };
     let earlier = |v: &Value| serde_json::from_value::<Review>(v["report"].clone()).ok();
@@ -682,6 +689,8 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let claimed = report.checks.iter();
     let claimed = claimed.filter(|check| check.only_claimed(proofs, debt(run, step)));
     let unproven = claimed.map(|check| check.id.clone()).collect();
+    let green = report.checks.iter().filter(|check| proofs.green(check));
+    let green = green.map(|check| check.id.clone()).collect();
     let stored = json!(report);
     let conflict = if report.contradicts_itself() {
         Some(CONFLICT)
@@ -720,6 +729,8 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         withdrawn,
         overruled,
         cited,
+        doubts,
+        green,
     }
 }
 
@@ -738,6 +749,8 @@ impl From<ReviewOutcome> for Judgement {
             withdrawn: Vec::new(),
             overruled: Vec::new(),
             cited: BTreeSet::new(),
+            doubts: Vec::new(),
+            green: BTreeSet::new(),
         }
     }
 }

@@ -16,6 +16,8 @@ mod tests;
 const NAMED: usize = 200;
 const SHOWN: usize = 12;
 const EMPTY: &str = "실행된 테스트가 없습니다.";
+pub(super) const UNMEASURED: &str =
+    "작업 전에 실행한 결과가 없어 새로 생긴 실패인지 구분할 수 없습니다.";
 // Where a test failed before the run.
 const IN_COPY: &str = "작업 사본에서 ";
 // For the agents, wherever they read about a failure from before the run.
@@ -93,6 +95,11 @@ pub(crate) struct Before {
     // missing. A failure there says nothing about the project.
     #[serde(skip)]
     isolated: bool,
+}
+
+/// Whether the host ran this check before the first edit of the run.
+pub(super) fn measured(run: &Value, command: &str) -> bool {
+    Before::of(run).is_some_and(|before| declared::same_call(&before.command, command))
 }
 
 /// A result beside the one from before the first edit.
@@ -310,10 +317,7 @@ impl Compared {
         }
         let (outcome, doubt) = match origin {
             Origin::Reviewer => return seen.with(Outcome::New, None),
-            Origin::Host => (
-                Outcome::New,
-                "작업 전에 실행한 결과가 없어 새로 생긴 실패인지 구분할 수 없습니다.",
-            ),
+            Origin::Host => (Outcome::New, UNMEASURED),
             Origin::Agent => (
                 Outcome::Unusable,
                 "코덱이 실행한 검사가 통과하지 못했습니다.",

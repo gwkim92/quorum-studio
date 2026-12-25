@@ -5,12 +5,13 @@ use super::before;
 use super::changes::{Edits, only_documents};
 use super::table::{Facts, Outcome, Row, decide};
 use super::tally::{HIDDEN, Tally, list};
-use super::verdict::UNRECORDED;
+use super::verdict::{Check, UNRECORDED};
 use super::*;
 use crate::source;
 use crate::terminal::{misses_unnamed, names_program};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
@@ -23,6 +24,8 @@ const PROJECT_CHECK: &str = "project-check";
 const NO_TESTS_ALONE: &str = "자동으로 시작한 작업이라 테스트를 실행하지 않았습니다. 이 세션에서 직접 요청하면 테스트를 실행할 수 있습니다.";
 const CHANGED: &str = "이번 작업에서 검사에 쓰이는 파일이 바뀌었습니다";
 const RED: &str = "redChecks";
+const DOUBTED: &str = "검토 중에 확인하지 못했다고 보고한 항목";
+const DOUBTS: usize = 64;
 const OPEN: usize = 8;
 const NOTES: usize = 5;
 const LABEL: usize = 160;
@@ -43,6 +46,13 @@ fn line(text: &str, max: usize) -> Option<String> {
     }
     let cut: String = flat.chars().take(max - 1).collect();
     Some(cut + "…")
+}
+
+/// The length of this note. The one about open items names up to three of them,
+/// and a card with too many notes leaves out another one.
+pub(in super::super) fn room_for(note: &str) -> usize {
+    let most = if note.starts_with(DOUBTED) { 4 } else { 1 };
+    most * LABEL
 }
 
 /// Without one of its words a command is another one.
@@ -141,6 +151,13 @@ fn distinct(mut open: Vec<Value>) -> Vec<Value> {
     kept
 }
 
+/// Whether an open item says the same. The sentence about a check that nobody
+/// measured can stand in front of the names of its tests.
+fn repeats(note: &str, open: &[Value]) -> bool {
+    let mut said = open.iter().filter_map(|item| item["evidence"].as_str());
+    said.any(|said| said == note || note == before::UNMEASURED && said.contains(note))
+}
+
 fn tests(command: &str, tally: &Tally) -> Value {
     let source = if tally.by_agent { "agent" } else { "host" };
     let mut tests = json!({"command":whole(command),"passed":tally.passed.unwrap_or(0),
@@ -227,6 +244,16 @@ fn own_checks(run: &Value, proofs: &ProofView) -> Vec<OwnCheck> {
     for check in &mut checks {
         check.reason = once(proofs, &check.reason).to_owned();
     }
+    // It ran as a step of another check that passed.
+    let good = |command: &String| {
+        let mut passed = checks
+            .iter()
+            .filter(|check| check.outcome == Outcome::Passed);
+        passed.any(|check| check.command == *command)
+    };
+    let inside = proofs.lost().inside.iter().filter(|[outer, _]| good(outer));
+    let ran: Vec<_> = inside.map(|[_, inner]| inner).collect();
+    checks.retain(|check| check.outcome != Outcome::Unusable || !ran.contains(&&check.command));
     // Nobody knows what a good result means if the project was not read.
     checks.retain(|check| !proofs.lost().blind() || check.outcome == Outcome::New);
     checks
@@ -285,6 +312,72 @@ fn kept<T: DeserializeOwned + Default>(run: &Value, key: &str) -> T {
     let kept = Some(&run[RED]).filter(|kept| kept["runId"] == run["id"]);
     let kept = kept.and_then(|kept| serde_json::from_value(kept[key].clone()).ok());
     kept.unwrap_or_default()
+}
+
+/// An item that a report of this run called failed or not run.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Doubt {
+    id: String,
+    /// The first line of its evidence.
+    said: String,
+    command: String,
+    cwd: String,
+    /// How many steps had changed files. After another one it is another change.
+    #[serde(default)]
+    edits: usize,
+}
+
+impl Doubt {
+    pub(super) fn of(check: &Check, said: &str, proofs: &ProofView) -> Self {
+        let cwd = &check.recheck_cwd;
+        let said = said.trim_start().lines().next();
+        Self {
+            id: check.id.clone(),
+            said: said.and_then(|said| line(said, LABEL)).unwrap_or_default(),
+            command: whole(&check.recheck_command),
+            cwd: proofs.folder(cwd).unwrap_or(cwd).to_owned(),
+            edits: 0,
+        }
+    }
+}
+
+/// What the reports about this change left open, until a result settles it: one
+/// of the command that the item named, or else the one that its pass cites, if
+/// nothing failed in that.
+fn doubts(run: &Value, proofs: &ProofView, judgement: &Judgement) -> Vec<Doubt> {
+    let steps = rows(&run["steps"]).iter().filter(|step| {
+        let nothing = step["editedFiles"].as_array().is_some_and(Vec::is_empty);
+        step["write"] == true && step["status"] != "waiting" && !nothing
+    });
+    let edits = steps.count();
+    let mut doubts: Vec<Doubt> = kept(run, "reported");
+    doubts.retain(|doubt| doubt.edits == edits);
+    for new in &judgement.doubts {
+        let same =
+            |old: &Doubt| (&old.id, &old.command, &old.cwd) == (&new.id, &new.command, &new.cwd);
+        if doubts.len() < DOUBTS && !doubts.iter().any(same) {
+            doubts.push(Doubt {
+                edits,
+                ..new.clone()
+            });
+        }
+    }
+    let passed = |id: &str| {
+        let mut checks = rows(&judgement.report["checks"]).iter();
+        checks.any(|check| check["id"] == id && check["status"] == "passed")
+    };
+    doubts.retain(
+        |Doubt {
+             id, command, cwd, ..
+         }| {
+            let settled = match command.as_str() {
+                "" => judgement.green.contains(id),
+                command => proofs.answered(command, cwd),
+            };
+            !settled || !passed(id)
+        },
+    );
+    doubts
 }
 
 /// The commands without any result. The card only names them.
@@ -349,6 +442,7 @@ struct Review<'a> {
     proofs: &'a ProofView,
     red: BTreeMap<String, String>,
     unstarted: BTreeSet<String>,
+    doubts: Vec<Doubt>,
 }
 
 impl Review<'_> {
@@ -775,6 +869,33 @@ impl Review<'_> {
         notes
     }
 
+    /// The items that pass now although nothing settled what a report said about
+    /// them. Another note can have the same words.
+    fn doubted(&self, notes: &[String]) -> Option<String> {
+        let (failed, missing) = self.checks();
+        let open: Vec<_> = failed.iter().chain(&missing).map(|c| &c["id"]).collect();
+        let checks = rows(&self.judgement.report["checks"]).iter();
+        let passed = checks.filter(|c| c["status"] == "passed" && !open.contains(&&c["id"]));
+        let mut left: Vec<String> = Vec::new();
+        for doubt in passed.filter_map(|c| self.doubts.iter().find(|doubt| doubt.id == c["id"])) {
+            let label = &named(self.run, &doubt.id, "", "")["label"];
+            let words = match doubt.said.as_str() {
+                "" => label.as_str().unwrap_or_default(),
+                said => said,
+            };
+            let told = |note: &String| note.contains(words.trim_end_matches('…'));
+            if !notes.iter().chain(&left).any(told) {
+                left.push(words.to_owned());
+            }
+        }
+        let more = match left.len() {
+            0..=3 => String::new(),
+            all => format!(" 외 {}개", all - 3),
+        };
+        let shown = left[..left.len().min(3)].join(" · ");
+        (!left.is_empty()).then(|| format!("{DOUBTED}: {shown}{more}"))
+    }
+
     fn prove(&self) -> Value {
         let own = own_checks(self.run, self.proofs);
         let row = row(self.run, self.proofs, &own, !self.red.is_empty());
@@ -784,6 +905,12 @@ impl Review<'_> {
         let mut notes = self.about_checks(row, &own, &due);
         notes.extend(self.not_run(row));
         notes.extend(self.notes());
+        let fails = |check: &OwnCheck| {
+            check.outcome == Outcome::New && !before::measured(self.run, &check.command)
+        };
+        let unknown = !matches!(row, None | Some(Row::Documents)) && own.iter().any(fails);
+        notes.splice(0..0, unknown.then(|| before::UNMEASURED.into()));
+        notes.splice(0..0, self.doubted(&notes));
         if matches!(self.judgement.outcome, ReviewOutcome::Pass) {
             if checks.is_none() && row != Some(Row::Documents) {
                 let silent = self.proofs.silent_passes();
@@ -793,6 +920,7 @@ impl Review<'_> {
             let first = due.first();
             let detail = first.and_then(|due| line(&due.told, DETAIL));
             let open: Vec<_> = due.iter().map(Due::item).collect();
+            notes.retain(|note| !repeats(note, &open));
             return json!({"status":row.map_or("verified", Row::status),
                 "cause":first.map(|due| due.cause),"detail":detail,"open":open,
                 "notes":notes,"checks":checks,
@@ -850,8 +978,7 @@ impl Review<'_> {
             open.extend(due.iter().map(Due::item));
         }
         let open = distinct(open);
-        let said = |note: &str| open.iter().any(|item| item["evidence"] == note);
-        notes.retain(|note| !said(note));
+        notes.retain(|note| !repeats(note, &open));
         // It calls the work right, and only a result of the tests is open.
         let passed = self.judgement.report["verdict"] == "PASS"
             && status == "unverified"
@@ -882,6 +1009,7 @@ pub(crate) fn prove_review(
         proofs,
         red: red(run, proofs, &judgement.cited),
         unstarted: unstarted(run, proofs),
+        doubts: doubts(run, proofs, judgement),
     };
     let proof = review.prove();
     // The next review may only read. Then nobody else names what is open here.
@@ -891,8 +1019,9 @@ pub(crate) fn prove_review(
     let mut left = review.unstarted;
     let done = matches!(judgement.outcome, ReviewOutcome::Pass);
     left.extend(open.filter(|command| !done && !command.is_empty() && !proofs.ran(command)));
-    let empty = review.red.is_empty() && left.is_empty();
-    let red = json!({"runId":run["id"],"checks":review.red,"unstarted":left});
+    let empty = review.red.is_empty() && left.is_empty() && review.doubts.is_empty();
+    let red = json!({"runId":run["id"],"checks":review.red,"unstarted":left,
+        "reported":review.doubts});
     let red = Some(red).filter(|_| !empty || run[RED].is_object());
     let run = &mut room["nativeRun"];
     if let Some(red) = red {
@@ -1023,14 +1152,15 @@ fn combine(run: &mut Value) {
     let mut left = parts.iter().filter(|part| part["status"] != "verified");
     proof["reviewed"] =
         json!(worst["status"] == "unverified" && left.all(|part| part["reviewed"] == true));
-    let mut notes: Vec<Value> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     for note in parts.iter().flat_map(|p| rows(&p["notes"])) {
-        if let Some(text) = note.as_str().and_then(|s| line(s, LABEL)) {
-            if !notes.contains(&json!(text)) {
-                notes.push(json!(text));
+        if let Some(text) = note.as_str().and_then(|s| line(s, room_for(s))) {
+            if !notes.contains(&text) {
+                notes.push(text);
             }
         }
     }
+    notes.sort_by_key(|note| Reverse(room_for(note)));
     notes.truncate(NOTES);
     proof["notes"] = json!(notes);
     // A result from before somebody changed a file would mislead.

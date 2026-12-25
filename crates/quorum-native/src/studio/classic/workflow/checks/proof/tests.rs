@@ -44,7 +44,7 @@ fn ran(proofs: &ReviewProofs, tests: Value) -> Value {
 fn ran_for(proofs: &ReviewProofs, args: Value, tests: Value) -> Value {
     let target = proofs.target(&args, Path::new("/project"));
     let failed = !rows(&tests["failed"]).is_empty();
-    let mut result = json!({"command":TEST,"ok":!failed,"exitCode":i32::from(failed),
+    let mut result = json!({"command":args["command"],"ok":!failed,"exitCode":i32::from(failed),
         "truncated":false,"timedOut":tests["timedOut"]});
     let stamp = || Some(Stamp::exact("rev".into()));
     proofs
@@ -615,20 +615,236 @@ fn another_review_takes_back_only_what_it_has_proven() {
 fn the_next_review_names_only_open_commands_of_the_project_itself() {
     let types = "npm run typecheck";
     for (command, cwd, kept) in [
-        (
-            types,
-            "",
-            json!({"runId":"run","checks":{},"unstarted":[types]}),
-        ),
-        (types, "/api", Value::Null),
-        ("npm run e2e -- --token=q8Zk2LmN4pRtVx7", "", Value::Null),
-        ("", "", Value::Null),
+        (types, "", json!([types])),
+        (types, "/api", json!([])),
+        ("npm run e2e -- --token=q8Zk2LmN4pRtVx7", "", json!([])),
+        ("", "", json!([])),
     ] {
         let mut room = room();
         let mut open = command_named("b", command);
         open["recheckCwd"] = json!(cwd);
         let report = report("BLOCKED", [passed("a"), open]);
         prove(&mut room, &report, &ProofView::default());
-        assert_eq!(room["nativeRun"]["redChecks"], kept, "{command} {cwd}");
+        let red = &room["nativeRun"]["redChecks"];
+        assert_eq!(red["unstarted"], kept, "{command} {cwd}");
+        assert!(!red.to_string().contains("q8Zk2LmN4pRtVx7"), "{red}");
+    }
+}
+
+fn opened(evidence: &str) -> Value {
+    json!({"id":"a","status":"failed","basis":"inspection","evidence":evidence})
+}
+
+/// The next attempt of the same run, whose review only reads.
+fn reads(room: &mut Value) -> Value {
+    let run = &mut room["nativeRun"];
+    renew(run, json!(format!("{} again", run["id"].as_str().unwrap())));
+    let good = report("PASS", [passed("a"), passed("b")]);
+    prove(room, &good, &ProofView::default())
+}
+
+#[test]
+fn a_card_tells_what_an_earlier_review_left_open() {
+    let first = |evidence: &str| {
+        let mut room = room();
+        let open = report("FIX", [opened(evidence), passed("b")]);
+        prove(&mut room, &open, &ProofView::default());
+        room
+    };
+    let long = "가".repeat(400);
+    let cut = format!("{}…", "가".repeat(159));
+    let secret = "password: q8Zk2LmN4pRtVx7";
+    for (evidence, said) in [
+        (
+            "cart.js:7 합계가 다릅니다.\n두 번째 줄",
+            "cart.js:7 합계가 다릅니다.",
+        ),
+        (&long, cut.as_str()),
+        // Without words of its own it goes by the name of the item.
+        ("", "장바구니 합계 수정"),
+    ] {
+        let mut room = first(evidence);
+        for _ in 0..2 {
+            let proof = reads(&mut room);
+            assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+            assert_eq!(proof["notes"], json!([format!("{DOUBTED}: {said}")]));
+        }
+    }
+    let mut room = first(secret);
+    assert!(!room.to_string().contains("q8Zk2LmN4pRtVx7"), "{room}");
+    let proof = reads(&mut room);
+    assert!(proof["notes"][0].as_str().unwrap().starts_with(DOUBTED));
+    assert!(!room.to_string().contains("q8Zk2LmN4pRtVx7"), "{room}");
+    // It is another change after a repair, but not after one that did nothing.
+    for (files, stays) in [
+        (json!([]), true),
+        (json!([{"path":"src/cart.js","status":"M"}]), false),
+        (json!("unknown"), false),
+    ] {
+        let mut room = first("cart.js:7 합계가 다릅니다.");
+        let steps = room["nativeRun"]["steps"].as_array_mut().unwrap();
+        steps.push(
+            json!({"stepId":"repair1","role":"work","write":true,"status":"done",
+            "editedFiles":files}),
+        );
+        let proof = reads(&mut room);
+        assert_eq!(!rows(&proof["notes"]).is_empty(), stays, "{proof}");
+    }
+    // Nor is anything left if the files went back.
+    let mut room = first("cart.js:7 합계가 다릅니다.");
+    room["nativeRun"]["error"] = json!("RESTORED");
+    assert_eq!(reads(&mut room)["notes"], json!([]));
+}
+
+#[test]
+fn one_note_names_three_open_items_and_never_gives_way() {
+    let mut room = room();
+    let run = &mut room["nativeRun"];
+    let ids = ["a", "b", "c", "d", "e"];
+    run["steps"][2]["dependsOn"] = json!(ids);
+    for id in &ids[2..] {
+        let step = json!({"stepId":id,"role":"work","write":true,"status":"done"});
+        run["steps"].as_array_mut().unwrap().push(step);
+    }
+    let all = |verdict: &str, status: &str| {
+        let row = |id: &&str| {
+            json!({"id":id,"status":status,"basis":"inspection",
+                "evidence":format!("{id} {}", "가".repeat(200))})
+        };
+        json!({"message":"검토했습니다.","verdict":verdict,"findings":[],
+            "checks":ids.iter().map(row).collect::<Vec<_>>()})
+    };
+    prove(&mut room, &all("BLOCKED", "not_run"), &ProofView::default());
+    let good = all("PASS", "passed");
+    let proof = prove(&mut room, &good, &ProofView::default());
+    let note = proof["notes"][0].as_str().unwrap();
+    assert!(
+        note.starts_with(DOUBTED) && note.ends_with(" 외 2개"),
+        "{note}"
+    );
+    assert_eq!(note.matches('…').count(), 3, "{note}");
+    // A card that has too much to say leaves out something else.
+    let run = &mut room["nativeRun"];
+    let mut many: Vec<_> = (0..NOTES).map(|i| json!(format!("메모 {i}"))).collect();
+    many.push(json!(note));
+    run["steps"][2]["proof"]["notes"] = json!(many);
+    let note = json!(note);
+    combine(run);
+    assert_eq!(rows(&run["proof"]["notes"]).len(), NOTES);
+    assert_eq!(run["proof"]["notes"][0], note);
+}
+
+/// Only a result of the same command settles what a report left open.
+#[test]
+fn a_result_settles_what_its_command_was_named_for() {
+    let types = "npm run typecheck";
+    for (named, green, told) in [
+        (TEST, true, false),
+        ("npm t", true, false),
+        ("npm test -- test/cart.test.js", true, false),
+        ("", true, false),
+        (types, true, true),
+        (TEST, false, true),
+    ] {
+        let mut room = room();
+        let open = report("BLOCKED", [passed("a"), command_named("b", named)]);
+        prove(&mut room, &open, &ProofView::default());
+        let proofs = with_tool(&room);
+        let mut row = passed("b");
+        if green {
+            let id = ran(&proofs, tap(&["합계"], &[], &[]));
+            row = command("b", "passed", "npm test 통과");
+            row["verificationId"] = id;
+        }
+        let good = report("PASS", [passed("a"), row]);
+        let proof = prove(&mut room, &good, &proofs.view_at("rev"));
+        assert_eq!(result(&proof), ("verified", "none"), "{named} {proof}");
+        let notes = proof["notes"].to_string();
+        assert_eq!(notes.contains(DOUBTED), told, "{named} {green} {proof}");
+    }
+}
+
+/// A row that the reviewer forgot or wrote in a wrong form is no open item.
+#[test]
+fn a_slip_in_the_form_is_nothing_that_a_review_left_open() {
+    let mut unknown = passed("a");
+    unknown["status"] = json!("ok");
+    let mut empty = passed("a");
+    empty["evidence"] = json!("");
+    for slip in [unknown, empty, passed("other")] {
+        let mut room = room();
+        let said = report("PASS", [slip, passed("b")]);
+        prove(&mut room, &said, &ProofView::default());
+        assert_eq!(reads(&mut room)["notes"], json!([]), "{said}");
+    }
+}
+
+/// The recipe of the check that passed has the other one as its step.
+#[tokio::test]
+async fn a_check_inside_another_one_needs_no_word() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::write(root.join("test_cart.py"), "import unittest\n").unwrap();
+    for (recipe, failed, told) in [
+        ("python3 -m unittest", &[][..], false),
+        ("python3 -m unittest || true", &[], true),
+        ("python3 -m unittest", &["할인"], true),
+    ] {
+        std::fs::write(root.join("Makefile"), format!("test:\n\t{recipe}\n")).unwrap();
+        let mut room = room();
+        let declared = declared::Declared::record(&root, &Value::Null).await;
+        room["nativeRun"]["declaredBefore"] = json!(declared);
+        changes::record_edits(&mut room["nativeRun"]);
+        let proofs = with_tool(&room);
+        ran_for(
+            &proofs,
+            json!({"command":"make test"}),
+            tap(&["합계"], &[], failed),
+        );
+        proofs.miss(&root).await;
+        let good = report("PASS", [passed("a"), passed("b")]);
+        let proof = prove(&mut room, &good, &proofs.view_at("rev"));
+        let state = if failed.is_empty() {
+            "verified"
+        } else {
+            "failed"
+        };
+        assert_eq!(proof["status"], state, "{proof}");
+        let notes = proof["notes"].to_string();
+        assert_eq!(notes.contains("python3 -m unittest"), told, "{proof}");
+    }
+}
+
+/// Nobody can say that a failure is new without a result from before the edit,
+/// whoever ran the check.
+#[tokio::test]
+async fn a_failure_without_an_earlier_result_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let manifest = json!({"scripts":{"test":"node --test"}}).to_string();
+    std::fs::write(root.join("package.json"), manifest).unwrap();
+    let green = json!(before::Before::measured(
+        TEST,
+        Some(0),
+        &tap(&["할인"], &[], &[])
+    ));
+    for (measured, says) in [(Value::Null, true), (green, false)] {
+        for verdict in ["FIX", "PASS"] {
+            let mut room = room();
+            let run = &mut room["nativeRun"];
+            run["testsBefore"] = measured.clone();
+            run["declaredBefore"] = json!(declared::Declared::read(&root).await);
+            changes::record_edits(run);
+            let proofs = with_tool(&room);
+            ran(&proofs, tap(&["합계"], &[], &["할인"]));
+            proofs.miss(&root).await;
+            let status = if verdict == "FIX" { "failed" } else { "passed" };
+            let row = command("b", status, "할인 테스트가 실패했습니다.");
+            let said = report(verdict, [passed("a"), row]);
+            let proof = prove(&mut room, &said, &proofs.view_at("rev"));
+            assert_eq!(result(&proof), ("failed", "check_failed"), "{proof}");
+            let told = proof.to_string().matches(before::UNMEASURED).count();
+            assert_eq!(told, usize::from(says), "{verdict} {proof}");
+        }
     }
 }
