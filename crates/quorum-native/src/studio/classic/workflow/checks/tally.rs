@@ -3,7 +3,7 @@
 use super::before::Compared;
 use super::table::Outcome;
 use super::*;
-use crate::source;
+use crate::{source, terminal::names_program};
 use std::collections::BTreeSet;
 
 /// Stands for a text that must not be shown.
@@ -165,7 +165,16 @@ impl Tally {
                 .find_map(|(text, _, count)| Some((text, count.filter(|count| *count > 0)?)))?;
             Some(format!("{text}가 {count}개 있습니다."))
         };
-        self.compared.reason().or(named).or_else(counted)
+        self.told().or(named).or_else(counted)
+    }
+
+    /// Why the host does not count this result. What is missing says more than a
+    /// result without a name. In a copy only a program does.
+    pub(super) fn told(&self) -> Option<String> {
+        let unusable = self.compared.outcome == Outcome::Unusable;
+        let says = |text: &&String| names_program(text) || !self.compared.lacking;
+        let missed = self.missed.as_ref().filter(|_| unusable).filter(says);
+        missed.cloned().or_else(|| self.compared.reason())
     }
 
     pub(crate) fn total(&self) -> u64 {

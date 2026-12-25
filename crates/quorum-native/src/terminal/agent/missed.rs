@@ -26,6 +26,14 @@ const TOOLS: &[&str] = &[
     "go", "gradle", "java", "just", "make", "mvn", "node", "npm", "npx", "php", "pip", "pip3",
     "pnpm", "python", "python3", "ruby", "rustc", "swift", "uv", "yarn",
 ];
+const NOT_FOUND: &str = " 프로그램을 찾을 수 없습니다. ";
+const UNNAMED: &str = "필요한";
+const INSTALLED: &str = "설치되어 있는지 확인해 주세요.";
+const EITHER: &str = "컴퓨터나 프로젝트에";
+const BOTH: &str = "컴퓨터와 프로젝트에";
+const PROJECT: &str = "프로젝트에";
+/// Why something can be missing in a private copy of the project.
+pub(crate) const NOT_COPIED: &str = "Git에 올리지 않는 파일이 작업 사본에 없어서일 수 있습니다.";
 const SHOWN: usize = 3;
 const NAME_CHARS: usize = 60;
 
@@ -34,16 +42,38 @@ const NAME_CHARS: usize = 60;
 pub(crate) fn no_program(names: &[String]) -> String {
     let tool = |name: &String| TOOLS.contains(&name.as_str());
     let place = match names {
-        [] => "컴퓨터나 프로젝트에",
+        [] => EITHER,
         names if names.iter().all(tool) => "컴퓨터에",
-        names if names.iter().any(tool) => "컴퓨터와 프로젝트에",
-        _ => "프로젝트에",
+        names if names.iter().any(tool) => BOTH,
+        _ => PROJECT,
     };
     let which = match names {
-        [] => "필요한".to_owned(),
+        [] => UNNAMED.to_owned(),
         names => listed(names.to_vec()),
     };
-    format!("{which} 프로그램을 찾을 수 없습니다. {place} 설치되어 있는지 확인해 주세요.")
+    format!("{which}{NOT_FOUND}{place} {INSTALLED}")
+}
+
+/// The same text about a private copy. Nobody finds out there whether the
+/// project has the program.
+pub(crate) fn in_copy(text: &str) -> String {
+    let asks = |place| format!("{NOT_FOUND}{place} {INSTALLED}");
+    let told = format!("{NOT_FOUND}{NOT_COPIED}");
+    let places = [EITHER, BOTH, PROJECT].into_iter();
+    places.fold(text.to_owned(), |text, place| {
+        text.replace(&asks(place), &told)
+    })
+}
+
+/// Whether this text names a program that is missing.
+pub(crate) fn names_program(text: &str) -> bool {
+    text.contains(NOT_FOUND) && !misses_unnamed(text)
+}
+
+/// Whether this text only says that some program is missing.
+pub(crate) fn misses_unnamed(text: &str) -> bool {
+    let named = text.split_once(NOT_FOUND);
+    named.is_some_and(|(names, _)| names == UNNAMED)
 }
 
 /// What a failed check looked for in vain, or None. A file or a program is
@@ -60,11 +90,13 @@ pub(super) fn missed(home: &Path, printed: [&str; 2]) -> Option<String> {
     for path in files(home, &printed) {
         add(&mut missing, format!("홈 폴더의 {}", short(path)));
     }
+    // It names a missing make file in the same way.
+    let made = !printed.contains("No rule to make target");
     for line in printed.lines() {
         for name in variables(line) {
             add(&mut missing, format!("환경 변수 {}", short(name)));
         }
-        if let Some(name) = program(line) {
+        if let Some(name) = program(line, made) {
             add(&mut programs, short(name));
         }
     }
@@ -135,9 +167,13 @@ fn variables(line: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The program that this line calls missing.
-fn program(line: &str) -> Option<&str> {
+fn program(line: &str, made: bool) -> Option<&str> {
     let after = |sign: &str| line.split_once(sign).map(|(_, rest)| rest);
-    let name = if let Some(rest) = after("spawn ").or_else(|| after("spawnSync ")) {
+    let make = line.strip_prefix("make: ").filter(|_| made);
+    let make = make.and_then(|rest| rest.strip_suffix(": No such file or directory"));
+    let name = if let Some(name) = make {
+        name
+    } else if let Some(rest) = after("spawn ").or_else(|| after("spawnSync ")) {
         rest.split_once(" ENOENT")?.0
     } else if let Some(rest) = after("exec: \"") {
         rest.split_once("\": executable file not found")?.0
@@ -232,6 +268,8 @@ mod tests {
             "error: 'spawn shop-tool-x ENOENT'",
             "Error: spawnSync shop-tool-x ENOENT",
             "exec: \"shop-tool-x\": executable file not found in $PATH",
+            // make starts a plain command itself.
+            "make: shop-tool-x: No such file or directory\nmake: *** [test] Error 1",
         ] {
             assert_eq!(whole(printed).as_deref(), Some(text), "{printed}");
         }
@@ -276,6 +314,40 @@ mod tests {
         );
     }
 
+    // Only a tool of the computer has nothing to do with the files of a copy.
+    #[test]
+    fn a_private_copy_is_a_reason_for_a_missing_program_of_the_project() {
+        let text =
+            |names: &[&str]| no_program(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        for (names, which) in [
+            (&["jest"][..], "jest"),
+            (&["go", "jest"], "go, jest"),
+            (&[], "필요한"),
+        ] {
+            let told = format!(
+                "{which} 프로그램을 찾을 수 없습니다. Git에 올리지 않는 파일이 작업 사본에 없어서일 수 있습니다."
+            );
+            assert_eq!(in_copy(&text(names)), told);
+            assert_eq!(in_copy(&told), told);
+            assert_eq!(names_program(&told), !names.is_empty());
+            assert_eq!(misses_unnamed(&told), names.is_empty());
+        }
+        assert_eq!(in_copy(&text(&["cargo"])), text(&["cargo"]));
+        let both = whole("sh: shop-tool-x: command not found\nDATABASE_URL is not set").unwrap();
+        let told = in_copy(&both);
+        assert!(
+            told.starts_with("shop-tool-x 프로그램을") && told.contains(NOT_COPIED),
+            "{told}"
+        );
+        assert!(
+            told.ends_with("환경 변수 DATABASE_URL") && !told.contains(INSTALLED),
+            "{told}"
+        );
+        let variable = whole("DATABASE_URL is not set").unwrap();
+        assert_eq!(in_copy(&variable), variable);
+        assert!(!names_program(&variable) && !misses_unnamed(&variable));
+    }
+
     #[test]
     fn an_ordinary_failure_has_nothing_to_do_with_the_environment() {
         for printed in [
@@ -287,6 +359,8 @@ mod tests {
             "ENOENT: no such file or directory, open '/work/shop/data.txt'",
             "error: 'spawn sh ENOENT'",
             "GET /cart: not found",
+            "make: shop.mk: No such file or directory\nmake: *** No rule to make target `shop.mk'.  Stop.",
+            "make: ./shop-tool-x: No such file or directory",
             "~/",
         ] {
             assert_eq!(whole(printed), None, "{printed}");

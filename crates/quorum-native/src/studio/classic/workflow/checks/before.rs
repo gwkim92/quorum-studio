@@ -5,6 +5,7 @@ use super::receipts::Origin;
 use super::table::Outcome;
 use super::tally::{count, groups, list, names};
 use super::*;
+use crate::terminal::{NOT_COPIED, in_copy, names_program, no_program};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -15,6 +16,8 @@ mod tests;
 const NAMED: usize = 200;
 const SHOWN: usize = 12;
 const EMPTY: &str = "실행된 테스트가 없습니다.";
+// For the agents, wherever they read about a failure from before the run.
+const COPY: &str = " 이 검사는 작업 사본에서 실행했습니다. 작업 사본에는 Git이 무시하는 파일이 없을 수 있습니다. 그 파일이 없어서 생긴 실패는 이번 변경의 결함이 아닙니다.";
 // A file that did not load is reported like a failed test. Nobody knows which
 // tests are in it.
 const CODE: &[&str] = &[
@@ -59,6 +62,10 @@ impl Results {
     fn ran(&self) -> u64 {
         self.passed + self.failed
     }
+
+    fn silent(&self) -> bool {
+        self.ran() + self.skipped == 0
+    }
 }
 
 fn is_file(name: &str) -> bool {
@@ -74,9 +81,16 @@ pub(crate) struct Before {
     // The names of the tests contain their files.
     located: bool,
     results: Results,
+    // It did not find a program.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_program: bool,
     // A repair of the CI has to get every test to pass.
     #[serde(skip)]
     all_due: bool,
+    // The run works in a private copy, where files that Git ignores can be
+    // missing. A failure there says nothing about the project.
+    #[serde(skip)]
+    isolated: bool,
 }
 
 /// A result beside the one from before the first edit.
@@ -88,6 +102,11 @@ pub(crate) struct Compared {
     elsewhere: bool,
     /// Skipped tests are no reason against this result.
     pub(super) spares_skips: bool,
+    /// It comes from a private copy of the project.
+    pub(super) in_copy: bool,
+    /// The check failed in this copy before the run, too, so nobody can use a
+    /// failure there without names.
+    pub(super) lacking: bool,
     pub(crate) old_failures: Names,
     new_failures: Names,
     still_failing: Names,
@@ -103,8 +122,21 @@ impl Before {
             command: command.to_owned(),
             located: located && results.failed > 0,
             results,
+            no_program: false,
             all_due: false,
+            isolated: false,
         }
+    }
+
+    pub(crate) fn missed(self, missed: Option<&str>) -> Self {
+        Self {
+            no_program: missed.is_some_and(names_program),
+            ..self
+        }
+    }
+
+    fn lacks(&self) -> bool {
+        self.isolated && !self.results.green() && !self.all_due
     }
 
     /// Later results need the file of every test, too.
@@ -120,14 +152,16 @@ impl Before {
     pub(crate) fn of(run: &Value) -> Option<Self> {
         let mut before: Self = serde_json::from_value(run["testsBefore"].clone()).ok()?;
         before.all_due = run["mode"] == "heal-ci";
+        before.isolated = run["isolated"] == true;
         Some(before)
     }
 
     fn compare(&self, command: &str, exit: Option<i64>, report: &Value) -> Compared {
         let was = &self.results;
         let same = self.command == command;
-        // It has seen no test, so it knows nothing about those of others.
-        if !same && was.ran() + was.skipped == 0 {
+        // It has seen no test, so it knows nothing about those of others. What
+        // is missing in a copy can be missing for them, too.
+        if !same && was.silent() && !self.lacks() {
             return Compared::alone(Origin::Reviewer, exit, report);
         }
         let now = Results::read(exit, report, self.located);
@@ -163,6 +197,14 @@ impl Before {
             }
             let outcome = if new { Outcome::New } else { Outcome::Old };
             return seen.with(outcome, None);
+        }
+        if self.lacks() {
+            let command = &self.command;
+            let reason = format!(
+                "{command}는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. {NOT_COPIED}"
+            );
+            seen.lacking = true;
+            return seen.with(Outcome::Unusable, Some(reason));
         }
         if !same || was.green() || self.all_due {
             return seen.with(Outcome::New, None);
@@ -207,9 +249,13 @@ impl Compared {
             let (outcome, reason) = match exit {
                 // pytest found no test.
                 Some(5) => (Outcome::Empty, EMPTY.into()),
-                _ => (Outcome::Unusable, crate::terminal::no_program(&[])),
+                _ => (Outcome::Unusable, no_program(&[])),
             };
-            return Self::default().with(outcome, Some(reason));
+            let seen = Self {
+                lacking: outcome == Outcome::Unusable && before.is_some_and(Before::lacks),
+                ..Self::default()
+            };
+            return seen.with(outcome, Some(reason));
         }
         let before = before.filter(|before| match origin {
             Origin::Reviewer => true,
@@ -254,6 +300,48 @@ impl Compared {
         seen.with(outcome, Some(reason))
     }
 
+    /// Nobody can compare or use this result.
+    pub(super) fn says_nothing(&self) -> bool {
+        !matches!(self.outcome, Outcome::New | Outcome::Old | Outcome::Passed)
+    }
+
+    /// Where its tests failed before the run, in front of the words about them.
+    pub(super) fn place(&self) -> &'static str {
+        if self.in_copy {
+            "작업 사본에서 "
+        } else {
+            ""
+        }
+    }
+
+    /// Neither the check before the run nor this one found a program, whatever
+    /// had to start it. That is no result.
+    pub(crate) fn without_program(
+        self,
+        before: Option<&Before>,
+        report: &Value,
+        missed: Option<&str>,
+    ) -> Self {
+        let missing = |before: &Before| before.no_program && before.results.silent();
+        let both = self.outcome == Outcome::Unclear
+            && before.is_some_and(missing)
+            && Results::read(None, report, false).silent();
+        match missed.filter(|text| both && names_program(text)) {
+            Some(text) => self.with(Outcome::Unusable, Some(text.to_owned())),
+            None => self,
+        }
+    }
+
+    /// The same result, and where it comes from.
+    pub(crate) fn within(self, copy: bool) -> Self {
+        let reason = self.reason.as_deref().filter(|_| copy).map(in_copy);
+        Self {
+            in_copy: copy,
+            reason: reason.or(self.reason),
+            ..self
+        }
+    }
+
     /// What the user should know about this result.
     pub(crate) fn notes(&self) -> Vec<String> {
         notes([self])
@@ -295,6 +383,9 @@ impl Compared {
             _ => reason?,
         };
         let mut told = json!({"meaning":meaning});
+        if self.in_copy && matches!(self.outcome, Outcome::Old | Outcome::Unusable) {
+            told["meaning"] = json!(meaning + COPY);
+        }
         for (key, names) in [
             ("newFailures", &self.new_failures),
             ("stillFailing", &self.still_failing),
@@ -312,13 +403,16 @@ impl Compared {
 pub(super) fn notes<'a>(results: impl IntoIterator<Item = &'a Compared>) -> Vec<String> {
     let mut old = Names::new();
     let mut fewer = 0;
+    let mut place = "";
     for result in results {
         old.extend(result.old_failures.iter().cloned());
+        place = result.place().max(place);
         if matches!(result.outcome, Outcome::Passed | Outcome::Old) {
             fewer = fewer.max(result.fewer);
         }
     }
-    let old = (!old.is_empty()).then(|| format!("작업 전부터 실패한 테스트: {}", list(&old, 3)));
+    let old =
+        (!old.is_empty()).then(|| format!("{place}작업 전부터 실패한 테스트: {}", list(&old, 3)));
     let fewer = (fewer > 0).then(|| format!("작업 전보다 실행된 테스트가 {fewer}개 줄었습니다"));
     old.into_iter().chain(fewer).collect()
 }
@@ -343,4 +437,7 @@ pub(super) fn prompt(run: &Value, prompt: &mut String) {
     prompt.push_str(&format!(
         "\n[작업 전 검사 · 호스트 기록]\n{known}\n참고 자료입니다. exitCode가 0이 아니면 작업 전에도 통과하지 못한 검사입니다. 검사 결과의 verification.beforeTheRun은 이 기록과 비교한 설명입니다. verification.complete가 true이면 실패하거나 건너뛴 테스트가 남아 있어도 그 id로 통과를 보고할 수 있습니다. 작업 전에도 실패하던 테스트는 이번 요청이 고쳐야 할 때만 findings에 결함으로 적으세요. 명령으로 확인한 검사를 이번 작업과 무관한 기존 실패 때문에 failed로 적을 때는 그 검사의 failedBefore에 위 failedBefore의 테스트 이름을 그대로 넣으세요. 호스트는 설명을 읽지 않고 이 필드로만 구분합니다.",
     ));
+    if before.lacks() {
+        prompt.push_str(COPY);
+    }
 }

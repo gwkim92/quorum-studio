@@ -126,7 +126,9 @@ export function checksText(checks) {
   const old = checks.failedBefore || 0;
   const passed = checks.passed > 0 && (old ? '테스트 ' : '') + checks.passed + '개 통과';
   const others = [[checks.failed - old, '실패'], [checks.skipped, '건너뜀']].filter(([n]) => n > 0).map(([n, word]) => n + '개 ' + word);
-  return ([passed, old && `작업 전부터 실패 ${old}개`, ...others].filter(Boolean).join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
+  // 작업 사본에는 Git이 무시하는 파일이 없을 수 있어, 거기서 실패한 테스트가 프로젝트에서도 실패한다고 말할 수 없습니다.
+  const place = checks.inCopy ? '작업 사본에서 ' : '';
+  return ([passed, old && `${place}작업 전부터 실패 ${old}개`, ...others].filter(Boolean).join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
 }
 
 // 남은 항목이 이미 부른 명령은 되풀이하지 않습니다.

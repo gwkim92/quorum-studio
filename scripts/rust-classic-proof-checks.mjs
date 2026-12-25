@@ -51,7 +51,9 @@ async function provider() {
     const reply = replies[Math.min(nth,replies.length - 1)] ?? {};
     const ids = JSON.parse(/"requiredCheckIds":(\[[^\]]*\])/u.exec(prompt)?.[1] ?? '[]');
     const seen = reply.ask ? await asked(reply.ask,ids[0]) : [];
-    fs.appendFileSync(at('calls'),JSON.stringify({kind,prompt,seen}) + '\n');
+    fs.appendFileSync(at('calls'),JSON.stringify({kind,prompt,seen,cwd:process.cwd()}) + '\n');
+    // Edits until the writer of another session has started, too.
+    for (let i = 0; reply.beside && i < 600 && fs.readFileSync(at('calls'),'utf8').split('"kind":"write"').length < 3; i++) await wait(50);
     if (kind === 'decide') return {action:'work',write:true,computerUse:false,message:'고치겠습니다.',questions:[],
       questionOptions:[],consultations:[],planTaskIds:[],taskId:'',preset:'',participants:[],temporaryRoles:[],
       tasks:[{agent:reply.agent ?? 'claude',stepId:'edit',title:'수정',instruction:'요청한 부분을 수정하세요.',
@@ -70,7 +72,8 @@ async function provider() {
       for (const command of reply.run ?? []) await shell(command);
       return {message:'수정했습니다.',status:'done',reason:'none',need:''};
     }
-    const given = /"verification":\{[^}]*?"id":"([^"]+)"/u.exec(prompt)?.[1] ?? '';
+    // The last result that it has seen.
+    const given = [prompt,...seen].flatMap(text => /"verification":\s*\{[^}]*?"id":\s*"([^"]+)"/u.exec(text)?.[1] ?? []).at(-1) ?? '';
     // The names that the host has shown, if the reviewer blames an old failure.
     const known = JSON.parse(/"failedBefore":(\[[^\]]*\])/u.exec(prompt)?.[1] ?? '[]');
     const failedBefore = reply.old ? known : [];
@@ -79,7 +82,7 @@ async function provider() {
     return {message:reply.message ?? '검토했습니다.',verdict:reply.verdict ?? 'PASS',
       findings:(reply.findings ?? []).map(evidence => ({scope,evidence,...blames})),
       checks:ids.map(id => ({id,status:reply.status ?? 'passed',basis:reply.basis ?? (given || reply.status ? 'command' : 'inspection'),
-        evidence:reply.evidence ?? 'src/cart.js를 확인했습니다.',failedBefore,verificationId:given,
+        evidence:reply.evidence ?? 'src/cart.js를 확인했습니다.',failedBefore,verificationId:reply.uncited ? '' : given,
         recheckCommand:reply.status ? 'npm test' : '',recheckCwd:''}))};
   }
 
@@ -143,7 +146,7 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
   writeFileSync(join(home,'turns.json'),JSON.stringify(turns));
   const put = (name,text) => {
     mkdirSync(dirname(join(workspace,name)),{recursive:true});
-    writeFileSync(join(workspace,name),text);
+    writeFileSync(join(workspace,name),text,{mode:String(text).startsWith('#!') ? 0o755 : 0o644});
   };
   const first = {'src/cart.js':'export const total = 1;\n','test/cart.test.js':tests,
     'package.json':manifest(TESTS),'.npmrc':'offline=true\nupdate-notifier=false\n',...files};
@@ -156,41 +159,47 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
 
   const {classic} = await start();
   const agents = {coordinator:'claude',enabledAgents:['claude','codex']};
-  const {id} = await classic('rooms',{body:{name:'장바구니',workspace,...agents},status:201});
-  const path = 'rooms/' + id;
-  const set = extra => classic(path + '/settings',{body:{name:'장바구니',workspace,...agents,
-    nativeConfirmAccess:id,...(verify && {verifyCommand:verify}),...extra}});
-  if (allowed || verify) await set({allowTestShell:allowed});
-  const settled = async (runId,room = path) => {
-    for (let i = 0; i < 1500; i++) {
-      const {run} = await classic(room);
-      if (run && [run.id,undefined].includes(runId) && !['running','stopping'].includes(run.status)) {
-        await delay(50);
-        return (await classic(room)).run;
+  const calls = () => existsSync(join(home,'calls'))
+    ? readFileSync(join(home,'calls'),'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  const session = async name => {
+    const {id} = await classic('rooms',{body:{name,workspace,...agents},status:201});
+    const path = 'rooms/' + id;
+    const set = extra => classic(path + '/settings',{body:{name,workspace,...agents,
+      nativeConfirmAccess:id,...(verify && {verifyCommand:verify}),...extra}});
+    if (allowed || verify) await set({allowTestShell:allowed});
+    const settled = async (runId,room = path) => {
+      for (let i = 0; i < 1500; i++) {
+        const {run} = await classic(room);
+        if (run && [run.id,undefined].includes(runId) && !['running','stopping'].includes(run.status)) {
+          await delay(50);
+          return (await classic(room)).run;
+        }
+        await delay(40);
       }
-      await delay(40);
-    }
-    assert.fail('Timed out waiting for the run');
+      assert.fail('Timed out waiting for the run');
+    };
+    return {
+      workspace, set, put, calls, session,
+      say: async (text,extra) =>
+        settled((await classic(path + '/message',{body:{mode:'auto',text,...extra},status:202})).runId),
+      act: async (run,action) => settled((await classic(path + '/run-action',{body:{runId:run.id,action},status:202})).runId),
+      room: () => classic(path),
+      list: () => classic('rooms'),
+      row: async () => (await classic('rooms')).find(row => row.id === id),
+      // Another session with the same permissions that starts by itself after this one.
+      follow: async text => {
+        const next = (await classic('rooms',{body:{name:'다음',workspace,...agents},status:201})).id;
+        await classic(`rooms/${next}/settings`,{body:{name:'다음',workspace,...agents,nativeConfirmAccess:next,allowTestShell:allowed}});
+        const {coordination:{version}} = await classic('projects/board?roomId=' + next);
+        await classic('projects/coordination',{body:{workspace,roomId:next,prerequisites:[id],protectOutputs:false,version}});
+        const {key} = await classic('projects/followup-preview',{body:{roomId:next}});
+        await classic('projects/followup-schedule',{body:{roomId:next,key,trigger:'ready',text},status:201});
+        return Object.assign(() => settled(undefined,'rooms/' + next),
+          {started: async () => Boolean((await classic('rooms/' + next)).run)});
+      },
+    };
   };
-  return {
-    workspace, set, put,
-    say: async (text,extra) =>
-      settled((await classic(path + '/message',{body:{mode:'auto',text,...extra},status:202})).runId),
-    act: async (run,action) => settled((await classic(path + '/run-action',{body:{runId:run.id,action},status:202})).runId),
-    calls: () => readFileSync(join(home,'calls'),'utf8').trim().split('\n').map(line => JSON.parse(line)),
-    room: () => classic(path),
-    list: () => classic('rooms'),
-    // Another session with the same permissions that starts by itself after this one.
-    follow: async text => {
-      const next = (await classic('rooms',{body:{name:'다음',workspace,...agents},status:201})).id;
-      await classic(`rooms/${next}/settings`,{body:{name:'다음',workspace,...agents,nativeConfirmAccess:next,allowTestShell:allowed}});
-      const {coordination:{version}} = await classic('projects/board?roomId=' + next);
-      await classic('projects/coordination',{body:{workspace,roomId:next,prerequisites:[id],protectOutputs:false,version}});
-      const {key} = await classic('projects/followup-preview',{body:{roomId:next}});
-      await classic('projects/followup-schedule',{body:{roomId:next,key,trigger:'ready',text},status:201});
-      return () => settled(undefined,'rooms/' + next);
-    },
-  };
+  return session('장바구니');
 }
 
 const FIX = '할인이 상품 금액에만 적용되게 고쳐 줘';
@@ -704,3 +713,72 @@ test('the second look remembers the checks from before the edit',async t => {
     assert.ok(run.outcome.open.some(item => item.command === 'npm test'),told(run));
   }
 });
+
+// Two sessions edit one project at once, so the second one works in a private
+// copy. Files that Git ignores are not there. A third session follows it.
+async function beside(t,{files,edit,review}) {
+  const file = name => ({[`src/${name}.js`]:`export const ${name} = 1;\n`});
+  const s = await shop(t,{decide:[{agent:'codex'}],review:[review],write:[
+    {only:true,files:file('first'),beside:true},{only:true,files:{...file('second'),...edit}},{}]},{allowed:true,files});
+  const writes = () => s.calls().filter(call => call.kind === 'write');
+  const first = s.say(FIX);
+  for (let i = 0; i < 400 && !writes().length; i++) await delay(50);
+  const other = await s.session('배송비');
+  const next = await other.follow('이어서 고쳐 줘');
+  const run = await other.say('배송비를 고쳐 줘');
+  assert.notEqual(writes()[1].cwd,writes()[0].cwd,'a private copy');
+  await first;
+  const {state,quiet,attention} = await other.row();
+  return {run,row:{state,quiet:Boolean(quiet),attention:Boolean(attention)},next,
+    prompt:s.calls().find(call => call.kind === 'review' && call.cwd === writes()[1].cwd)?.prompt,
+    brought:existsSync(join(s.workspace,'src/second.js'))};
+}
+
+const COPY = 'Git에 올리지 않는 파일이 작업 사본에 없어서일 수 있습니다.';
+const reads = {basis:'inspection',uncited:true};
+const readsEnv = "import test from 'node:test';\nimport {readFileSync} from 'node:fs';\n"
+  + "test('설정',() => { readFileSync('.env'); });\n";
+const env = {'package.json':manifest({test:'node --test'}),'test/env.test.js':readsEnv,'.env':'PORT=1\n','.gitignore':'.env\n'};
+const tools = {'package.json':null,Makefile:recipe('test','sh .tools/check.sh'),'.tools/check.sh':'true\n','.gitignore':'.tools\n'};
+const jest = {'package.json':manifest({test:'jest'}),'.gitignore':'node_modules\n',
+  'node_modules/.bin/jest':'#!/bin/sh\necho "Tests:       2 passed, 2 total"\n'};
+
+// What the copy lacks says nothing about the project, whoever ran the check.
+for (const [what,files,review,command,said] of [
+  ['a check without names',tools,reads,'make test','make test는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. ' + COPY],
+  ['a check without names that the reviewer starts',tools,{ask:['make test']},'make test',
+    'make test는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. ' + COPY],
+  ['a missing program',jest,reads,'npm test','jest 프로그램을 찾을 수 없습니다. ' + COPY],
+  ['a missing program that the reviewer cites',jest,{basis:'inspection'},'npm test','jest 프로그램을 찾을 수 없습니다. ' + COPY],
+  ['a missing program that the reviewer starts',jest,{ask:['npm test']},'npm test','jest 프로그램을 찾을 수 없습니다. ' + COPY],
+]) test('a private copy that lacks an ignored file holds nothing up: ' + what,async t => {
+  const {run,row,next,brought} = await beside(t,{files,review});
+  assert.deepEqual([run.outcome.state,run.outcome.cause],['unverified','tests_unavailable'],told(run));
+  assert.deepEqual(run.outcome.open.map(item => [item.evidence,item.command]),[[said,command]],told(run));
+  assert.doesNotMatch(told(run),/작업 전에도 실패했습니다|실행 기록이 없습니다|필요한 프로그램/u);
+  assert.deepEqual(row,{state:'unverified',quiet:true,attention:false});
+  assert.ok(brought,'the edit is in the project');
+  assert.equal((await next()).outcome.state,'unverified','the follow-up ran');
+});
+
+test('a private copy says where a test failed before the work',async t => {
+  const {run,row,next,brought,prompt} = await beside(t,{files:env,review:reads});
+  assert.equal(run.outcome.state,'done',told(run));
+  assert.deepEqual(run.outcome.notes,['작업 사본에서 작업 전부터 실패한 테스트: 설정 (test/env.test.js)'],told(run));
+  assert.deepEqual([run.outcome.checks.passed,run.outcome.checks.failedBefore,run.outcome.checks.inCopy],[2,1,true]);
+  assert.deepEqual(row,{state:'done',quiet:false,attention:false});
+  assert.ok(brought,'the edit is in the project');
+  assert.ok(await next(),'the follow-up ran');
+  assert.match(prompt,/작업 사본에는 Git이 무시하는 파일이 없을 수 있습니다\. 그 파일이 없어서 생긴 실패는 이번 변경의 결함이 아닙니다/u);
+});
+
+for (const [what,files] of [['a test that was green',{'package.json':manifest({test:'node --test'})}],['one more test',env]]) {
+  test('a private copy excuses no new failure: ' + what,async t => {
+    const {run,row,next} = await beside(t,{files,review:reads,edit:{'test/cart.test.js':BROKEN}});
+    assert.deepEqual([run.outcome.state,run.outcome.cause],['needs_fix','check_failed'],told(run));
+    assert.match(open(run),/새로 실패한 테스트: 할인/u);
+    assert.deepEqual(row,{state:'needs_fix',quiet:false,attention:true});
+    await delay(2000);
+    assert.equal(await next.started(),false,'the follow-up waits');
+  });
+}

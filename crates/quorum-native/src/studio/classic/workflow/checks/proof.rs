@@ -8,6 +8,7 @@ use super::tally::{HIDDEN, Tally, list};
 use super::verdict::UNRECORDED;
 use super::*;
 use crate::source;
+use crate::terminal::{misses_unnamed, names_program};
 use std::{collections::BTreeSet, path::Path};
 
 #[cfg(test)]
@@ -141,6 +142,10 @@ fn tests(command: &str, tally: &Tally) -> Value {
         "failed":tally.failed.unwrap_or(0),"skipped":tally.skipped.unwrap_or(0),"source":source});
     if tally.compared.outcome == Outcome::Old {
         tests["failedBefore"] = tests["failed"].clone();
+        // The card says so beside the count.
+        if tally.compared.in_copy {
+            tests["inCopy"] = json!(true);
+        }
     }
     tests
 }
@@ -214,9 +219,24 @@ fn own_checks(run: &Value, proofs: &ProofView) -> Vec<OwnCheck> {
             checks.push(own_check(run, proofs, command));
         }
     }
+    for check in &mut checks {
+        check.reason = once(proofs, &check.reason).to_owned();
+    }
     // Nobody knows what a good result means if the project was not read.
     checks.retain(|check| !proofs.lost().blind() || check.outcome == Outcome::New);
     checks
+}
+
+/// A card says once that a program is missing, with its name if any result has
+/// one.
+fn once<'a>(proofs: &ProofView, text: &'a str) -> &'a str {
+    let mut missed = proofs
+        .results()
+        .filter_map(|(_, tally)| tally.missed.as_deref());
+    match misses_unnamed(text) && missed.any(names_program) {
+        true => "",
+        false => text,
+    }
 }
 
 fn own_check(run: &Value, proofs: &ProofView, command: &str) -> OwnCheck {
@@ -231,11 +251,7 @@ fn own_check(run: &Value, proofs: &ProofView, command: &str) -> OwnCheck {
     let said = stored["detail"].as_str().filter(|_| gate.is_some());
     let results = results.iter();
     let mut results = results.filter(|tally| tally.compared.outcome == outcome);
-    // A missing program with its name says more than one without.
-    let reason = results.find_map(|tally| match &tally.missed {
-        Some(missed) if outcome == Outcome::Unusable => Some(missed.clone()),
-        _ => tally.compared.reason(),
-    });
+    let reason = results.find_map(|tally| tally.told());
     let alone = outcome == Outcome::Unusable && started_by_itself(run);
     let reason = reason.or(known).or(said.map(str::to_owned));
     OwnCheck {
@@ -435,12 +451,15 @@ impl Review<'_> {
                 let count = |n: Option<u64>| n.filter(|n| *n > 0);
                 let passed = tally.and_then(|tally| count(tally.passed));
                 let old = tally.and_then(|tally| count(tally.failed));
+                let place = tally.map_or("", |tally| tally.compared.place());
                 let good = match (passed, old) {
                     (Some(passed), Some(old)) => format!(
-                        "테스트 {passed}개가 통과했고, 작업 전부터 실패한 테스트 {old}개만 남았습니다."
+                        "테스트 {passed}개가 통과했고, {place}작업 전부터 실패한 테스트 {old}개만 남았습니다."
                     ),
                     (Some(passed), None) => format!("테스트 {passed}개가 통과했습니다."),
-                    (None, Some(old)) => format!("작업 전부터 실패한 테스트 {old}개만 남았습니다."),
+                    (None, Some(old)) => {
+                        format!("{place}작업 전부터 실패한 테스트 {old}개만 남았습니다.")
+                    }
                     (None, None) => format!("{}가 통과했습니다.", check.command),
                 };
                 let files = list(&self.proofs.lost().changed, 3);
@@ -499,8 +518,9 @@ impl Review<'_> {
         // Somebody who says that it ran a command did not only read, and nobody
         // has confirmed what waits for a test.
         let claimed = |check: &Value| check["evidence"] == UNRECORDED;
+        let mut reported = rows(&self.judgement.report["checks"]).iter();
         let ran = results().any(|tally| tally.compared.outcome >= Outcome::Passed)
-            || self.untested().next().is_some()
+            || reported.any(|check| check["status"] == "not_run")
             || self.checks().1.iter().any(claimed);
         let read = if ran {
             ""
@@ -747,7 +767,8 @@ impl Review<'_> {
                 command => Some(command),
             };
             let command = command.unwrap_or_default();
-            named(self.run, text("id"), text("evidence"), command)
+            let evidence = once(self.proofs, text("evidence"));
+            named(self.run, text("id"), evidence, command)
         }));
         if self.judgement.report.is_null() {
             let ids = review_ids(self.run, self.step);
@@ -758,6 +779,8 @@ impl Review<'_> {
             open.extend(due.iter().map(Due::item));
         }
         let open = distinct(open);
+        let said = |note: &str| open.iter().any(|item| item["evidence"] == note);
+        notes.retain(|note| !said(note));
         // It calls the work right, and only a result of the tests is open.
         let passed = self.judgement.report["verdict"] == "PASS"
             && status == "unverified"
@@ -833,6 +856,7 @@ fn project_check(run: &Value) -> Option<Value> {
     let outcome = serde_json::from_value(check["outcome"].clone()).ok();
     let mut tally = Tally::stored(&check["tests"]);
     tally.compared.outcome = outcome.unwrap_or_default();
+    tally.compared.in_copy = run["isolated"] == true;
     let (state, cause) = match status {
         "passed" => ("verified", None),
         "failed" => ("failed", Some("check_failed")),

@@ -1,0 +1,333 @@
+//! A run that edits while another one edits works in a private copy. Files that
+//! Git ignores are missing there.
+use super::handed_over::{TEST, declare_tests, not_run, result};
+use super::*;
+
+const COPY: &str = "Git에 올리지 않는 파일이 작업 사본에 없어서일 수 있습니다.";
+
+// The setting stands in a file that Git ignores.
+const NEEDS_ENV: &str = "import test from 'node:test'; import fs from 'node:fs';
+test('합계', () => {});
+test('설정', () => { fs.readFileSync(new URL('.env', import.meta.url)); });
+";
+
+impl Scene {
+    /// The run goes on in a folder of its own.
+    fn works_in_a_copy(&mut self) {
+        let data = self.app.lock().unwrap().file.parent().unwrap().to_owned();
+        let copy = data.join("worktrees/copy");
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::rename(&self.project, &copy).unwrap();
+        fs::create_dir(&self.project).unwrap();
+        self.change(|room| {
+            let run = &mut room["nativeRun"];
+            run["isolated"] = json!(true);
+            run["worktree"] = json!({"path":copy});
+            if run["nativeAccess"].is_object() {
+                run["nativeAccess"]["isolated"] = json!(true);
+            }
+        });
+        self.project = copy;
+    }
+}
+
+fn scripts(scene: &Scene, scripts: &Value) {
+    scene.save("package.json", &json!({"scripts":scripts}).to_string());
+}
+
+/// A run in a private copy, or in the project itself, that is about to edit.
+async fn begins(copy: bool, tests: &str, script: &str) -> Option<Scene> {
+    let mut scene = Scene::with_tests(tests)?;
+    if copy {
+        scene.works_in_a_copy();
+    }
+    declare_tests(&scene);
+    scripts(&scene, &json!({"test":script}));
+    scene.wait_for_the_writer();
+    scene.measure().await.unwrap();
+    assert!(scene.run()["testsBefore"].is_object());
+    Some(scene)
+}
+
+/// Everything that the card says.
+fn card(proof: &Value) -> String {
+    format!("{} {} {}", proof["detail"], proof["open"], proof["notes"])
+}
+
+/// Also another command of the reviewer, and one that does not even start.
+#[tokio::test]
+async fn a_red_check_in_a_copy_that_was_never_green_holds_nothing_up() {
+    for command in [None, Some(TEST), Some(CHECK), Some("npm run test:unit")] {
+        for (cites, exit) in [(false, 1), (true, 1), (true, 127)] {
+            let script = format!("exit {exit}");
+            let Some(scene) = begins(true, FAILS, &script).await else {
+                return;
+            };
+            scripts(&scene, &json!({"test":script,"test:unit":script}));
+            scene.write("two");
+            let round = scene
+                .review(async |r| {
+                    let id = match command {
+                        None => r.receipt(),
+                        Some(command) => {
+                            let ran = r.runs(command).await;
+                            let told = ran["verification"]["beforeTheRun"].to_string();
+                            assert!(told.contains("결함이 아닙니다"), "{command} {ran}");
+                            ran["verification"]["id"].as_str().map(str::to_owned)
+                        }
+                    };
+                    id.filter(|_| cites)
+                })
+                .await;
+            let case = format!("{command:?} {cites} {exit}");
+            assert!(round.passed(), "{case} {}", round.step);
+            let proof = scene.proof();
+            assert_eq!(result(&proof).1, "tests_unavailable", "{case} {proof}");
+            assert_eq!(proof["reviewed"], true, "{case} {proof}");
+            assert_eq!(
+                proof["open"].as_array().map(Vec::len),
+                Some(1),
+                "{case} {proof}"
+            );
+            assert!(card(&proof).contains(COPY), "{case} {proof}");
+            assert!(!card(&proof).contains("설치되어"), "{case} {proof}");
+        }
+    }
+}
+
+/// Also in the project itself, a check that did not start is no result, whoever
+/// started it and whoever cites it.
+#[tokio::test]
+async fn a_cited_check_that_did_not_start_is_like_none() {
+    let mut ends = Vec::new();
+    for (runs, cites) in [(false, false), (false, true), (true, false), (true, true)] {
+        let Some(scene) = begins(false, PASSES, "exit 127").await else {
+            return;
+        };
+        scene.write("two");
+        let round = scene
+            .review(async |r| {
+                let id = match runs {
+                    true => r.runs(TEST).await["verification"]["id"]
+                        .as_str()
+                        .map(str::to_owned),
+                    false => r.receipt(),
+                };
+                assert!(id.is_some());
+                id.filter(|_| cites)
+            })
+            .await;
+        assert!(round.passed(), "{runs} {cites} {}", round.step);
+        ends.push(scene.proof());
+    }
+    assert_eq!(result(&ends[0]), ("unverified", "tests_unavailable"));
+    assert_eq!(ends[0]["reviewed"], true, "{}", ends[0]);
+    assert!(ends.iter().all(|end| *end == ends[0]), "{ends:?}");
+}
+
+/// The same results in the project itself.
+#[tokio::test]
+async fn a_red_check_in_the_project_is_still_for_the_user_to_look_at() {
+    let Some(scene) = begins(false, FAILS, "exit 1").await else {
+        return;
+    };
+    scene.write("two");
+    assert!(scene.review(async |r| r.receipt()).await.passed());
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "check_failed"));
+    assert_eq!(proof["reviewed"], false, "{proof}");
+    assert!(!card(&proof).contains("작업 사본"), "{proof}");
+}
+
+#[tokio::test]
+async fn the_card_says_that_an_old_failure_comes_from_the_copy() {
+    for copy in [true, false] {
+        let Some(scene) = begins(copy, NEEDS_ENV, CHECK).await else {
+            return;
+        };
+        scene.write("two");
+        let round = scene
+            .review(async |r| {
+                assert_eq!(r.prompt.contains("작업 사본에서"), copy, "{}", r.prompt);
+                r.receipt()
+            })
+            .await;
+        assert!(round.passed(), "{}", round.step);
+        let proof = scene.proof();
+        assert_eq!(result(&proof), ("verified", "none"));
+        let note = "작업 전부터 실패한 테스트: 설정 (cart.test.mjs)";
+        let place = if copy { "작업 사본에서 " } else { "" };
+        assert_eq!(proof["notes"], json!([format!("{place}{note}")]));
+        assert_eq!(proof["checks"]["failedBefore"], 1, "{proof}");
+        let said = if copy { json!(true) } else { Value::Null };
+        assert_eq!(proof["checks"]["inCopy"], said, "{proof}");
+
+        // Beside a change of the check itself.
+        scripts(
+            &scene,
+            &json!({"test":format!("{CHECK} --test-concurrency=1")}),
+        );
+        assert!(scene.review(async |r| r.receipt()).await.passed());
+        let good =
+            format!("테스트 1개가 통과했고, {place}작업 전부터 실패한 테스트 1개만 남았습니다.");
+        assert_eq!(result(&scene.proof()), ("unverified", "check_changed"));
+        assert!(scene.told().starts_with(&good), "{}", scene.told());
+    }
+}
+
+/// The command from the settings has a card of its own before any review.
+#[tokio::test]
+async fn the_check_of_the_settings_says_that_it_ran_in_a_copy() {
+    let chosen = async |script: &str| {
+        let scene = begins(true, NEEDS_ENV, script).await?;
+        scene.write("two");
+        scene.change(|room| room["nativeRun"]["verifyCommand"] = json!(TEST));
+        let stored = scene.check().await.unwrap().unwrap();
+        scene.change(|room| workflow::prove_project_check(&mut room["nativeRun"]));
+        Some((stored, scene.proof()))
+    };
+    let Some((_, proof)) = chosen(CHECK).await else {
+        return;
+    };
+    assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+    assert_eq!(proof["checks"]["inCopy"], true, "{proof}");
+    assert!(notes(&proof).contains("작업 사본에서 작업 전부터 실패한 테스트"));
+    for script in ["shop-tool-x", "exit 127", "exit 1"] {
+        let (stored, proof) = chosen(script).await.unwrap();
+        assert_eq!(stored["status"], "not_run", "{stored}");
+        assert!(
+            stored["detail"].as_str().unwrap().ends_with(COPY),
+            "{stored}"
+        );
+        assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+        assert!(card(&proof).contains(COPY), "{proof}");
+    }
+}
+
+/// A program that no shell looks for has the same reason.
+#[tokio::test]
+async fn a_program_from_an_ignored_folder_is_missing_in_the_copy() {
+    if crate::tools::locate("pytest").is_ok() {
+        return;
+    }
+    for (copy, end) in [(true, COPY), (false, "설치되어 있는지 확인해 주세요.")] {
+        let Some(mut scene) = Scene::with_project_check(PASSES) else {
+            return;
+        };
+        if copy {
+            scene.works_in_a_copy();
+        }
+        scene.change(|room| {
+            for field in ["nativeClassicVerify", "verifyCommand"] {
+                room[field] = json!("pytest");
+            }
+            room["nativeRun"]["verifyCommand"] = json!("pytest");
+        });
+        let stored = scene.check().await.unwrap().unwrap();
+        let told = stored["detail"].as_str().unwrap();
+        assert!(told.starts_with("pytest 프로그램을"), "{stored}");
+        assert!(told.ends_with(end), "{stored}");
+    }
+}
+
+/// make and a script end with their own exit code if a program is missing.
+#[tokio::test]
+async fn a_program_that_a_script_misses_before_and_after_is_no_failure() {
+    let script = "shop-tool-x || exit 2";
+    let Some(scene) = begins(false, PASSES, script).await else {
+        return;
+    };
+    scene.write("two");
+    assert!(scene.review(async |r| r.receipt()).await.passed());
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert_eq!(proof["reviewed"], true, "{proof}");
+    let told = "shop-tool-x 프로그램을 찾을 수 없습니다. 프로젝트에 설치되어 있는지 확인해 주세요.";
+    assert_eq!(card(&proof).matches(told).count(), 2, "{proof}");
+    assert_eq!(notes(&proof), "[]");
+
+    // It was there before, so this run took it away.
+    let scene = begins(false, PASSES, CHECK).await.unwrap();
+    scene.write("two");
+    scripts(&scene, &json!({"test":script}));
+    scene.review(async |_| None).await;
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("failed", "check_failed"), "{proof}");
+}
+
+/// A variable that is not set says why the check failed in the project. In a
+/// copy it stands beside the reason that is there.
+#[tokio::test]
+async fn a_missing_variable_does_not_hide_that_the_check_ran_in_a_copy() {
+    for copy in [false, true] {
+        let script = "echo SHOP_API_URL is not set && exit 127";
+        let Some(scene) = begins(copy, PASSES, script).await else {
+            return;
+        };
+        scene.write("two");
+        assert!(scene.review(async |r| r.receipt()).await.passed());
+        let proof = scene.proof();
+        assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+        let shown = format!("{}{}", proof["open"], proof["notes"]);
+        assert_eq!(shown.matches("환경 변수 SHOP_API_URL").count(), 1);
+        assert_eq!(shown.contains(COPY), copy, "{proof}");
+        let evidence = proof["open"][0]["evidence"].as_str().unwrap();
+        assert_eq!(evidence.contains("환경 변수"), !copy, "{proof}");
+    }
+}
+
+/// The host saw no name, and another command of the reviewer has one.
+#[tokio::test]
+async fn a_card_says_once_that_a_program_is_missing() {
+    let Some(scene) = Scene::with_tests(PASSES) else {
+        return;
+    };
+    declare_tests(&scene);
+    scripts(
+        &scene,
+        &json!({"test":"exit 127","test:unit":"shop-tool-x"}),
+    );
+    for named in [false, true] {
+        let round = scene
+            .review(async |r| {
+                if named {
+                    r.runs("npm run test:unit").await;
+                }
+                None
+            })
+            .await;
+        // Another command than the one of the project stays open.
+        assert_eq!(round.passed(), !named, "{}", round.step);
+        let proof = scene.proof();
+        let shown = format!("{}{}", proof["open"], proof["notes"]);
+        assert_eq!(shown.matches("찾을 수 없습니다").count(), 1, "{proof}");
+        let name = if named { "shop-tool-x" } else { "필요한" };
+        assert!(
+            card(&proof).contains(&format!("{name} 프로그램을")),
+            "{proof}"
+        );
+        assert_eq!(scene.told().contains("프로그램"), !named, "{proof}");
+    }
+}
+
+/// A reviewer that asks for a test did not only read, whatever comes out.
+#[tokio::test]
+async fn a_review_that_waits_for_a_test_did_not_only_read() {
+    let Some(scene) = Scene::with_tests(PASSES) else {
+        return;
+    };
+    scene.save("package.json", r#"{"name":"shop"}"#);
+    let asks = async |_: &Reviewer<'_>| {
+        let mut report = not_run();
+        report["checks"][0]["recheckCommand"] = json!("");
+        report
+    };
+    while scene.reported(asks).await.goes_on {}
+    let proof = scene.proof();
+    assert_eq!(result(&proof).0, "unverified");
+    assert!(notes(&proof).contains("찾지 못했습니다"), "{proof}");
+    assert!(!notes(&proof).contains("코드를 읽고"), "{proof}");
+    // One that reads and says so did.
+    assert!(scene.review(async |_| None).await.passed());
+    assert!(notes(&scene.proof()).contains("코드를 읽고"));
+}

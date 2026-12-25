@@ -37,6 +37,7 @@ pub(crate) struct ReviewProofs {
     ground: Ground,
     before: Option<Before>,
     expected: Expected,
+    isolated: bool,
 }
 
 /// What a result is bound to. All files that count decide whether it still
@@ -791,21 +792,19 @@ impl ProofView {
         })
     }
 
-    /// Whether this is a result of the project's own check that nobody can
-    /// compare or use. The state of the run already says so.
+    /// Whether nobody can compare or use this result of the project's own check.
+    /// The state of the run already says so. A copy that lacks something does
+    /// the same to every other check.
     pub(super) fn useless(&self, id: &str) -> bool {
-        let says_nothing = |tally: &Tally| {
-            let outcome = tally.compared.outcome;
-            let known = matches!(outcome, Outcome::New | Outcome::Old | Outcome::Passed);
-            tally.executed && !known
-        };
-        let own = |command: &str| {
-            let mut tests = self.lost.tests.iter();
-            tests.any(|test| super::declared::runs(command, test))
-        };
         self.executions.iter().any(|([_, cwd, command], last)| {
-            last.id == id && cwd.is_empty() && own(command) && says_nothing(&last.tally)
+            let seen = &last.tally.compared;
+            last.id == id && (seen.lacking || self.own(cwd, command) && seen.says_nothing())
         })
+    }
+
+    fn own(&self, cwd: &str, command: &str) -> bool {
+        let mut tests = self.lost.tests.iter();
+        cwd.is_empty() && tests.any(|test| super::declared::runs(command, test))
     }
 
     /// The last result of every command that ran.
@@ -1000,15 +999,20 @@ impl ReviewProofs {
             ground: Ground::of(run),
             before,
             expected: Expected::of(run),
+            isolated: run["isolated"] == true,
         }
     }
 
     /// The result beside the one from before the first edit. Another folder
     /// makes it a different check.
-    fn compare(&self, suite: &Suite, origin: Origin, exit: &Value, report: &Value) -> Compared {
+    fn compare(&self, suite: &Suite, origin: Origin, result: &Value, report: &Value) -> Compared {
         let here = suite.cwd.is_empty();
         let before = self.before.as_ref().filter(|_| here);
-        let mut compared = Compared::of(before, origin, &suite.command, exit.as_i64(), report);
+        let exit = result["exitCode"].as_i64();
+        let missed = result["environment"].as_str();
+        let mut compared = Compared::of(before, origin, &suite.command, exit, report)
+            .without_program(before, report, missed)
+            .within(here && self.isolated);
         compared.spares_skips |= here && self.expected.is_check(&suite.command);
         compared
     }
@@ -1414,6 +1418,10 @@ impl ReviewProofs {
         {
             view.unreadable = None;
         }
+        let copy = self.isolated && suite.cwd.is_empty();
+        if let Some(missed) = result["environment"].as_str().filter(|_| copy) {
+            result["environment"] = json!(crate::terminal::in_copy(missed));
+        }
         let id = target.receipt.unwrap_or_else(uuid);
         let stable = before
             .as_ref()
@@ -1478,7 +1486,7 @@ impl ReviewProofs {
             return Ok(());
         }
         let compared = if ended {
-            self.compare(&suite, target.origin, &result["exitCode"], &report)
+            self.compare(&suite, target.origin, result, &report)
         } else {
             Compared::default()
         };
@@ -1545,6 +1553,7 @@ impl ReviewProofs {
         // A failure that is gone after somebody saved a file says nothing about
         // this run. Whoever changed that file may have changed the test.
         let slot = view.slot(&suite);
+        let own = view.own(&suite.cwd, &suite.command);
         let tally = Tally {
             compared: compared.clone(),
             missed: result["environment"].as_str().map(str::to_owned),
@@ -1621,6 +1630,8 @@ impl ReviewProofs {
             existing.revision = suite.revision;
         } else if matches!(outcome, Outcome::Unclear | Outcome::Old)
             || target.origin != Origin::Reviewer && outcome != Outcome::New
+            || compared.lacking
+            || own && ended && compared.says_nothing()
         {
             // No other run of this command could say more.
         } else if view.receipts.len() + view.pending.len() >= 64 {

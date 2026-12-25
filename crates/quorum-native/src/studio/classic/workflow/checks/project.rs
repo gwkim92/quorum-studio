@@ -17,6 +17,7 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
     let green = checked.exit == Some(0);
     let tally = Tally {
         compared: compared.cloned().unwrap_or_default(),
+        missed: checked.missed.clone(),
         ..Tally::of(report, true, false)
     };
     if !report.is_null() && report["format"] != "opaque" {
@@ -40,14 +41,12 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
     };
     result["ok"] = json!(status == "passed");
     result["status"] = json!(status);
-    let mut missed = checked.missed.clone();
-    // The name of a missing program says more than a result without one.
-    let named = missed.take_if(|_| tally.compared.outcome == Outcome::Unusable);
-    if let Some(reason) = named.or_else(|| tally.reason()) {
+    let reason = tally.reason();
+    let mut notes = compared.map(Compared::notes).unwrap_or_default();
+    notes.extend(tally.missed.filter(|text| reason.as_ref() != Some(text)));
+    if let Some(reason) = reason {
         result["detail"] = json!(reason);
     }
-    let mut notes = compared.map(Compared::notes).unwrap_or_default();
-    notes.extend(missed);
     if !notes.is_empty() {
         result["notes"] = json!(notes);
     }

@@ -61,6 +61,8 @@ test('작업 전부터 실패한 테스트는 이번 실패와 다른 말로 적
   assert.equal(checks({ failedBefore: 1 }), '테스트 11개 통과 · 작업 전부터 실패 1개');
   assert.equal(checks({ failedBefore: 1, skipped: 2 }), '테스트 11개 통과 · 작업 전부터 실패 1개 · 2개 건너뜀');
   assert.equal(checks({ passed: 0, failedBefore: 1 }), '작업 전부터 실패 1개');
+  // 작업 사본에서 실패한 테스트가 프로젝트에서도 실패하는지는 알 수 없습니다.
+  assert.equal(checks({ failedBefore: 1, inCopy: true }), '테스트 11개 통과 · 작업 사본에서 작업 전부터 실패 1개');
   assert.equal(checks(), '11개 통과 · 1개 실패');
   assert.equal(checks({ passed: 0, failed: 0 }), '결과 없음');
 });

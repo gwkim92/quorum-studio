@@ -266,3 +266,172 @@ fn only_the_same_check_is_compared() {
     database["environment"] = json!("postgres");
     assert_eq!(seen(Origin::Reviewer, "npm test", &database), New);
 }
+
+fn copied(before: &Before, mode: &str) -> Before {
+    Before::of(&json!({"isolated":true,"mode":mode,"testsBefore":before})).unwrap()
+}
+
+// Files that Git ignores can be missing in a private copy, so its red results
+// say nothing about the project.
+#[test]
+fn a_check_that_never_passed_in_a_private_copy_needs_names() {
+    let text = "make test는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. Git에 올리지 않는 파일이 작업 사본에 없어서일 수 있습니다.";
+    let red = |exit, report: &Value| Before::measured("make test", Some(exit), report);
+    let named = tap(&["adds"], &["works"], &[]);
+    for before in [
+        red(2, &silent()),
+        red(127, &silent()),
+        red(1, &totals(9, 3, 0)),
+    ] {
+        let here = copied(&before, "work");
+        for command in ["make test", "make unit"] {
+            for report in [silent(), totals(8, 4, 0), named.clone()] {
+                let seen = here.compare(command, Some(1), &report);
+                assert_eq!(seen.outcome, Unusable, "{command} {report}");
+                assert!(seen.lacking);
+                assert_eq!(seen.reason().unwrap(), text);
+                // In the project itself it stays open or is new.
+                let there = before.compare(command, Some(1), &report);
+                assert!(there.outcome >= Unclear, "{command} {report}");
+                // A repair of the CI has to get everything to pass.
+                let repair = copied(&before, "heal-ci").compare(command, Some(1), &report);
+                assert_eq!(repair.outcome, New, "{command} {report}");
+            }
+            let green = here.compare(command, Some(0), &totals(12, 0, 0));
+            assert_eq!((green.outcome, green.lacking), (Passed, false));
+        }
+    }
+}
+
+#[test]
+fn names_and_a_green_check_count_in_a_private_copy_as_everywhere() {
+    let before = measured(&tap(&["adds", "works"], &["old"], &[]));
+    let here = copied(&before, "work");
+    let same = compare(&here, &tap(&["adds", "works"], &["old"], &[]));
+    assert_eq!((same.outcome, same.lacking), (Old, false));
+    let seen = compare(&here, &tap(&["adds"], &["old", "works"], &[]));
+    assert_eq!(seen.outcome, New);
+    assert_eq!(seen.reason().unwrap(), "새로 실패한 테스트: works");
+    // It was green there, so nothing is missing.
+    let green = copied(&measured(&totals(9, 0, 0)), "work");
+    assert_eq!(compare(&green, &totals(8, 1, 0)).outcome, New);
+    let build = copied(&Before::measured("make", Some(0), &silent()), "work");
+    assert_eq!(build.compare("make", Some(2), &silent()).outcome, New);
+}
+
+#[test]
+fn a_missing_program_counts_for_a_private_copy_only_if_the_check_was_red_there() {
+    let seen = |before: &Before, command: &str, exit| {
+        let seen = Compared::of(
+            Some(before),
+            Origin::Reviewer,
+            command,
+            Some(exit),
+            &silent(),
+        );
+        (seen.outcome, seen.lacking)
+    };
+    let red = Before::measured("npm test", Some(127), &silent());
+    assert_eq!(
+        seen(&copied(&red, "work"), "npx jest", 127),
+        (Unusable, true)
+    );
+    assert_eq!(seen(&red, "npx jest", 127), (Unusable, false));
+    let green = copied(&measured(&totals(9, 0, 0)), "work");
+    assert_eq!(seen(&green, "npx jest", 127), (Unusable, false));
+    // It started, and it found no test.
+    assert_eq!(seen(&copied(&red, "work"), "pytest", 5), (Empty, false));
+}
+
+#[test]
+fn a_result_from_a_private_copy_says_where_it_comes_from() {
+    let red = tap(&["adds"], &["old"], &[]);
+    let seen = compare(&copied(&measured(&red), "work"), &red);
+    let missing = Compared::of(None, Origin::Host, "npm test", Some(127), &silent());
+    assert_eq!(seen.notes(), ["작업 전부터 실패한 테스트: old"]);
+    let (seen, missing) = (seen.within(true), missing.within(true));
+    assert_eq!(
+        seen.notes(),
+        ["작업 사본에서 작업 전부터 실패한 테스트: old"]
+    );
+    let text = "필요한 프로그램을 찾을 수 없습니다. Git에 올리지 않는 파일이 작업 사본에 없어서일 수 있습니다.";
+    assert_eq!(missing.reason().unwrap(), text);
+    let meaning = |seen: &Compared| seen.explained().unwrap()["meaning"].to_string();
+    for seen in [seen, missing] {
+        let told = meaning(&seen);
+        assert!(
+            told.contains("작업 사본에는 Git이 무시하는 파일이"),
+            "{told}"
+        );
+        assert!(told.contains("이번 변경의 결함이 아닙니다"), "{told}");
+        assert!(!meaning(&seen.within(false)).contains("이번 변경의 결함"));
+    }
+    // A new failure is one there, too.
+    let new = compare(&measured(&tap(&["adds"], &[], &[])), &red).within(true);
+    assert!(!new.explained().unwrap().to_string().contains("작업 사본"));
+}
+
+#[test]
+fn a_reviewer_learns_that_the_check_was_red_in_a_private_copy() {
+    let told = |isolated: bool, mode: &str, report: &Value| {
+        let mut text = String::new();
+        let run = json!({"isolated":isolated,"mode":mode,"testsBefore":measured(report)});
+        prompt(&run, &mut text);
+        text.contains("이 검사는 작업 사본에서 실행했습니다")
+            && text.contains("이번 변경의 결함이 아닙니다")
+    };
+    let (red, green) = (totals(9, 1, 0), totals(9, 0, 0));
+    assert!(told(true, "work", &red));
+    assert!(!told(false, "work", &red) && !told(true, "work", &green));
+    assert!(!told(true, "heal-ci", &red));
+}
+
+// A recipe or a script ends with an exit code of its own.
+#[test]
+fn a_program_that_was_missing_before_and_after_gives_no_result() {
+    let jest = crate::terminal::no_program(&["jest".into()]);
+    let variable =
+        "빈 홈 폴더와 기본 환경 변수로 실행해 실패했을 수 있습니다. 없는 항목: 환경 변수 SHOP_URL";
+    let seen = |was: (i64, Value, Option<&str>), now: (i64, Value, Option<&str>)| {
+        let before = Before::measured("make test", Some(was.0), &was.1).missed(was.2);
+        // It is stored between the two.
+        let before = Before::of(&json!({"testsBefore":before})).unwrap();
+        let (exit, report, missed) = now;
+        Compared::of(
+            Some(&before),
+            Origin::Host,
+            "make test",
+            Some(exit),
+            &report,
+        )
+        .without_program(Some(&before), &report, missed)
+    };
+    let missing = |exit| (exit, silent(), Some(jest.as_str()));
+    let both = seen(missing(2), missing(2));
+    assert_eq!(both.outcome, Unusable);
+    assert_eq!(both.reason().unwrap(), jest);
+    for (was, now, outcome) in [
+        // One side says something else.
+        ((2, silent(), None), missing(2), Unclear),
+        (missing(2), (2, silent(), None), Unclear),
+        (missing(2), (2, silent(), Some(variable)), Unclear),
+        ((2, silent(), Some(variable)), missing(2), Unclear),
+        // Tests ran on one side.
+        (
+            missing(2),
+            (1, totals(3, 1, 0), Some(jest.as_str())),
+            Unclear,
+        ),
+        (
+            (1, totals(3, 1, 0), Some(jest.as_str())),
+            missing(2),
+            Unclear,
+        ),
+        // It is this run that took the program away.
+        ((0, silent(), None), missing(2), New),
+        (missing(2), (0, silent(), None), Passed),
+    ] {
+        let told = format!("{was:?} {now:?}");
+        assert_eq!(seen(was, now).outcome, outcome, "{told}");
+    }
+}

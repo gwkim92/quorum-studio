@@ -1,6 +1,6 @@
 //! One result of the project's own check, for the files that it ran on.
 use super::*;
-use crate::terminal::{Checked, Terminal};
+use crate::terminal::{Checked, Terminal, in_copy};
 use std::time::Duration;
 use workflow::{Before, Compared, Ground, Handover, Hindrance, Moved, Offer, Origin, Ran, Unrun};
 
@@ -121,7 +121,15 @@ impl<'a> OwnCheck<'a> {
     }
 
     pub(super) fn hindrance(&self, code: &str) -> Option<Hindrance> {
-        Hindrance::of(&self.command, code, self.seconds)
+        let mut hindrance = Hindrance::of(&self.command, code, self.seconds)?;
+        if self.in_copy() {
+            hindrance.reason = in_copy(&hindrance.reason);
+        }
+        Some(hindrance)
+    }
+
+    fn in_copy(&self) -> bool {
+        self.run["isolated"] == true
     }
 
     pub(super) fn remember_slow(&self) -> Result<()> {
@@ -136,7 +144,7 @@ impl<'a> OwnCheck<'a> {
     pub(super) async fn execute(&self) -> Result<Checked> {
         let stop = self.rx.clone();
         let check = Terminal::project_check(self.project, &self.command, true, self.seconds, stop);
-        let checked = with_clock(check, Duration::from_secs(60), |minutes| {
+        let mut checked = with_clock(check, Duration::from_secs(60), |minutes| {
             let limit = self.seconds.div_ceil(60);
             if minutes >= limit {
                 return;
@@ -148,6 +156,9 @@ impl<'a> OwnCheck<'a> {
             let _ = stage(self.shared, self.id, &text);
         })
         .await?;
+        if self.in_copy() {
+            checked.missed = checked.missed.as_deref().map(in_copy);
+        }
         // A script that is not there has not failed.
         if checked.exit != Some(0) && workflow::lacks_script(self.project, &self.command).await {
             return Err(workflow::NO_SCRIPT);
@@ -194,7 +205,9 @@ impl<'a> OwnCheck<'a> {
         let state = ran.as_ref().map(|ran| ran.state.as_ref());
         let before = Before::of(run);
         let (exit, report) = (checked.exit, &checked.report);
-        let compared = Compared::of(before.as_ref(), Origin::Host, command, exit, report);
+        let compared = Compared::of(before.as_ref(), Origin::Host, command, exit, report)
+            .without_program(before.as_ref(), report, checked.missed.as_deref())
+            .within(self.in_copy());
         let mut result = workflow::check_result(command, &checked, Some(&compared));
         result["revision"] = json!(state.map(SourceState::revision));
         Ok(Measured {

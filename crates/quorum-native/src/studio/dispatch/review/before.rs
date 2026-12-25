@@ -78,7 +78,8 @@ pub(in super::super) async fn measure(
     {
         return Ok(());
     }
-    let before = Before::measured(&own.command, checked.exit, &checked.report);
+    let before = Before::measured(&own.command, checked.exit, &checked.report)
+        .missed(checked.missed.as_deref());
     update(shared, id, |room| {
         room["nativeRun"]["testsBefore"] = json!(before);
         Ok(())
