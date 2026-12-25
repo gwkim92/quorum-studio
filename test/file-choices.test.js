@@ -125,6 +125,9 @@ test('작업의 제목은 그 실행에서 끝낸 것만 쓰고, 기록이 없�
   assert.deepEqual(finishedTitles(room, run), ['계산 수정', '지운 작업'], '그 뒤에 다시 시킨 작업도 그 실행에서는 끝났다');
   assert.deepEqual(finishedTitles(room, { id: 'last' }), ['요약에 적힌 일']);
   assert.deepEqual([finishedTitles(room, { id: 'old' }), finishedTitles(room, undefined)], [[], []], '다른 실행의 요약은 쓰지 않는다');
+  // 되돌린 뒤에 첫 실행의 제목이 나왔습니다. 요약에는 세션이 한 일이 모두 있습니다.
+  const back = undone => ({ id: 'last', taskIds: ['x'], taskResults: [{ id: 'x', status: 'blocked', blockedReason: 'dependency', title: '되돌린 작업' }], undo: { files: 0, undone } });
+  assert.deepEqual([finishedTitles(room, back(1)), finishedTitles(room, back(0))], [['되돌린 작업'], []]);
 });
 
 const own = (...paths) => paths.map(path => (typeof path === 'string' ? { path } : path));

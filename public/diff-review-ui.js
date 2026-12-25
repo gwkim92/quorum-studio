@@ -183,14 +183,16 @@ const messageMax = 500;
 const subjectMax = 72;
 const oneLine = text => String(text || '').trim().split('\n')[0].trim();
 
-// 이 실행이 끝낸 작업의 제목입니다. 확인만 한 작업은 바꾼 것이 없으므로 뺍니다.
+// 이 실행이 끝낸 작업의 제목입니다. 확인만 한 작업은 바꾼 것이 없으므로 뺍니다. 되돌리면 호스트가 그 작업을 다시 할 일(dependency)로 두지만, 이 실행이 한 일은 그대로입니다.
+// 요약(brief)은 세션 전체의 것이라 이 실행의 작업을 모를 때만 씁니다.
 export function finishedTitles(room, run) {
   const tasks = new Map((room?.tasks || []).map(task => [task.id, task]));
   const results = new Map((run?.taskResults || []).map(result => [result.id, result]));
-  const titles = (run?.taskIds || []).map(id => ({ ...tasks.get(id), ...results.get(id) }))
-    .filter(({ status, phase }) => status === 'done' && phase !== 'verify').map(({ title }) => title);
+  const own = (run?.taskIds || []).map(id => ({ ...tasks.get(id), ...results.get(id) })).filter(({ title, phase }) => title && phase !== 'verify');
+  const done = own.filter(({ status }) => status === 'done');
+  const undone = run?.undo?.undone > 0 ? own.filter(({ blockedReason }) => blockedReason === 'dependency') : [];
   const { brief } = room || {};
-  return !titles.length && brief && brief.runId === run?.id ? brief.done || [] : titles;
+  return !own.length && brief && brief.runId === run?.id ? brief.done || [] : (done.length ? done : undone).map(({ title }) => title);
 }
 
 // 시킨 말을 한 줄로 적습니다. 앞에 붙인 @이름과 /명령은 뺍니다.
