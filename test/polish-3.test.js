@@ -139,6 +139,7 @@ test('D1: Diff 화면은 파일 머리 줄(diff --git, index, ---, +++)을 빼�
   assert.equal(added, 2);
   assert.equal(removed, 2, '@@ 뒤의 --- 로 시작하는 줄은 지운 줄로 센다');
   assert.deepEqual(diffDisplayLines('--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b').lines.map(line => line.text), ['@@ -1 +1 @@', '-a', '+b'], 'diff --git 없는 형식도 머리를 뺀다');
+  assert.deepEqual(diffDisplayLines('old mode 100644\nnew mode 100755\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b'), { lines: [{ kind: 'is-hunk', text: '@@ -1 +1 @@' }, { kind: 'is-del', text: '-a' }, { kind: 'is-add', text: '+b' }], added: 1, removed: 1 }, '실행 권한도 바뀐 파일의 머리도 뺀다');
   assert.deepEqual(diffDisplayLines('').lines, []);
 });
 

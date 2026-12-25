@@ -17,7 +17,8 @@ export function diffDisplayLines(content) {
   for (const line of String(content || '').split('\n')) {
     if (line.startsWith('diff --git ')) { inHeader = true; continue; }
     if (line.startsWith('@@')) inHeader = false;
-    else if (inHeader || ((line.startsWith('--- ') || line.startsWith('+++ ')) && !lines.length)) continue;
+    // 되돌리기 기록에서 만든 내용에는 diff --git 줄이 없습니다.
+    else if (inHeader || !lines.length && /^(?:---|\+\+\+|(?:old|new) mode) /u.test(line)) continue;
     let kind = 'is-ctx';
     if (line.startsWith('@@')) kind = 'is-hunk';
     else if (line.startsWith('+')) { kind = 'is-add'; added++; }

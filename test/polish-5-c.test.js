@@ -83,7 +83,8 @@ test('5C: 새 파일·지운 파일·여러 파일 Diff에서도 번호가 맞�
 // 번호 칸이 둘이면 좁은 패널에서 코드가 40자밖에 보이지 않았습니다. 뺀 줄만 바꾸기 전의 번호를 적습니다.
 test('5C: Diff 줄은 번호·기호·내용 칸이고, 번호와 기호 칸은 선택·복사되지 않는다', () => {
   assert.match(diff, /const lineNo = newNo \?\? oldNo;/);
-  assert.match(diff, /row\.append\(number, el\('span', 'diff-sign', sign\), el\('span', 'diff-text', /);
+  assert.match(diff, /row\.append\(number, el\('span', 'diff-sign', sign\), textNode\(content, marks\.get\(line\)\)\);/);
+  assert.match(diff, /const text = el\('span', 'diff-text' \+ indentClass\(content\), /);
   assert.match(rule(css, '.diff-line'), /display: grid; grid-template-columns: var\(--diff-no-w\) calc\(1ch \+ 4px\) auto; padding-right: 12px;/, '오른쪽에는 12px을 비운다');
   assert.match(rule(css, '.diff-no, .diff-sign'), /user-select: none;/);
   assert.match(rule(css, '.diff-no'), /color: var\(--muted\);[^}]*text-align: right;/);
