@@ -257,22 +257,26 @@ function saidOf(text) {
   return { files, words: new Set(String(text || '').replace(filePath, ' ').split(/[^\p{L}\p{N}]+/u).filter(Boolean)) };
 }
 const within = (some, all) => some.size > 0 && [...some].every(item => all.has(item));
-function sameCause(requirement, defect) {
-  if (requirement.command && requirement.command === defect.command) return true;
+function sameCause(requirement, defect, alone) {
+  if (alone && requirement.command && requirement.command === defect.command) return true;
   const [mine, other] = [saidOf(requirement.evidence), saidOf([defect.label, defect.evidence].join(' '))];
   return within(mine.files, other.files) && within(mine.words, other.words);
 }
 
 // 확인하지 못한 항목입니다. 이름이 말하는 것이 없으면 까닭이나 명령으로 부르고, 그것도 없으면 뺍니다.
 // 고칠 것이 있는 결과의 요구사항은 '키보드로 닫을 수 있다'처럼 바라던 모습이라, 그대로 두면 된 것으로 읽힙니다. 그때는 충족하지 않았다고(unmet) 표시합니다.
+// 그런 결과를 사용자가 이대로 완료했으면 누가 무엇을 확인했는지 알 수 없으므로, 확인하지 않았다고만 적습니다.
+const unmetWords = { needs_fix: '충족 안 됨', accepted: '확인 안 됨' };
 export function openList({ outcome, request } = {}) {
   const listed = (outcome?.open || []).filter(item => item.label);
   const defects = listed.filter(({ kind }) => kind === 'defect');
-  const items = listed.filter(item => item.kind !== 'requirement' || !defects.some(defect => sameCause(item, defect)));
+  // 명령이 같은 요구사항이 여럿이면 지적 하나가 그 모두를 말하는지 알 수 없습니다.
+  const alone = ({ command }) => listed.filter(item => item.kind === 'requirement' && item.command === command).length === 1;
+  const items = listed.filter(item => item.kind !== 'requirement' || !defects.some(defect => sameCause(item, defect, alone(item))));
   const asked = items.filter(({ label }) => label.startsWith(askedLabel));
   const nameless = new Set([...items.filter(({ label }) => namelessItems.has(label)), ...(repeatsRequest(asked, request) ? asked : [])]);
   const seen = new Set();
-  const unmet = ({ kind }) => outcome.state === 'needs_fix' && kind === 'requirement' && { unmet: true };
+  const unmet = ({ kind }) => kind === 'requirement' && unmetWords[outcome.state] && { unmet: unmetWords[outcome.state] };
   return items.map(item => (nameless.has(item) ? { label: item.evidence || '', evidence: '', command: item.command } : { ...openText(item), ...unmet(item) })).filter(item => {
     const key = JSON.stringify([item.label, item.evidence, item.command || '']);
     return (item.label || item.command) && !seen.has(key) && seen.add(key);
@@ -431,7 +435,7 @@ export function createRunCards({ node, button, act }) {
     const li = node('li', 'run-card-item');
     if (item.label) {
       const label = node('span', 'run-card-item-label');
-      if (item.unmet) label.append(node('strong', 'run-card-unmet', '충족 안 됨'), ' ');
+      if (item.unmet) label.append(node('strong', 'run-card-unmet', item.unmet), ' ');
       label.append(item.label);
       li.append(label);
     }

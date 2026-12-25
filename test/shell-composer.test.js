@@ -524,3 +524,24 @@ test('전용 브라우저는 아는 방식과 아는 값만 든 요청에 쓴다
   assert.equal(allowed('/deploy 배포', { commands: [{ name: 'deploy' }] }), true, '프로젝트에 있는 명령');
   assert.equal(allowed('/audit 점검', { commands: [{ name: 'audit', builtIn: true }] }), false, '이 화면이 모르는 내장 명령');
 });
+
+// 바쁜 컴퓨터에서 중단을 빠르게 두 번 누르면 답이 오기 전에 요청이 또 나갔습니다.
+test('중단은 답이 올 때까지 세션마다 한 번만 보내고, 거절당하면 다시 보낼 수 있다', async () => {
+  const sent = [], answers = [];
+  const scope = { id: 'r1', error: '' };
+  const api = path => new Promise((resolve, reject) => { sent.push(path); answers.push({ resolve, reject }); });
+  const stop = new Function('api', 'route', 'running', 'scope', `let composerError = ''; const renderComposer = () => { scope.error = composerError; };
+    ${part('const stopsSent =', '\n}\n')} return stopMessage;`)(api, () => '/api/rooms/' + scope.id, () => true, scope);
+  const first = stop();
+  stop();
+  assert.deepEqual(sent, ['/api/rooms/r1/stop']);
+  scope.id = 'r2';
+  stop();
+  assert.deepEqual(sent.slice(1), ['/api/rooms/r2/stop'], '다른 세션은 따로 멈춘다');
+  scope.id = 'r1';
+  answers[0].reject(new Error('멈추지 못했습니다.'));
+  await first;
+  assert.equal(scope.error, '멈추지 못했습니다.');
+  stop();
+  assert.equal(sent.length, 3);
+});

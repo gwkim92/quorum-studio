@@ -572,6 +572,7 @@ test('고칠 것이 있는 결과의 요구사항은 충족 안 됨이라고 먼
   const names = (state, cause) => mount(runCard(run({ status: 'blocked', outcome: outcome({ state, cause, open }) }), { current: true })).card().querySelectorAll('.run-card-item-label').map(item => item.textContent);
   assert.deepEqual(names('needs_fix', 'defect'), ['Escape 키로 결제창을 닫을 수 없습니다.', '충족 안 됨 키보드만으로 결제창을 열고 닫을 수 있다']);
   assert.deepEqual(names('unverified', 'report_incomplete').at(-1), '키보드만으로 결제창을 열고 닫을 수 있다');
+  assert.equal(names('accepted').at(-1), '확인 안 됨 키보드만으로 결제창을 열고 닫을 수 있다', '이대로 완료해도 된 것으로 읽히지 않는다');
 });
 
 test('지적과 같은 명령이나 같은 파일을 같은 낱말로 대는 요구사항은 한 번만 적고, 뜻이 비슷한지는 짐작하지 않는다', () => {
@@ -584,6 +585,8 @@ test('지적과 같은 명령이나 같은 파일을 같은 낱말로 대는 요
   assert.equal(left({ evidence: '할인이 두 번 적용됩니다' }), 2, '파일을 대지 않았다');
   assert.equal(left({}), 2);
   assert.equal(left({ command: 'npm test' }), 2);
+  const [one, two] = ['할인은 한 번만 적용된다', '합계는 원 단위로 맞는다'].map((label, i) => ({ id: 'R' + i, kind: 'requirement', label, evidence: '', command: 'npm test' }));
+  assert.equal(openList({ outcome: { state: 'needs_fix', open: [{ ...defect, command: 'npm test' }, one, two] } }).length, 3, '같은 명령을 대는 요구사항이 둘이면 둘 다 남긴다');
 });
 
 test('기본 버튼은 줄의 맨 앞에, 되돌리거나 버리는 버튼은 맨 끝에 둔다', () => {

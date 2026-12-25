@@ -13,7 +13,8 @@ const restTime = 500;
 const usual = { time: restTime, gap: 350, longest: 1500 };
 // 화면이 연 창과 초점을 준 버튼입니다. 거기서 Enter는 곧바로 고르려는 누름일 때가 많아 더 늘리지 않습니다.
 const brief = { ...usual, gap: 0 };
-// 화면이 초점을 준 메시지 칸은 Enter 하나로 쓰던 글을 보냅니다. 사용자가 그 칸을 누르거나 글을 적기 전에는 더 오래 쉽니다.
+// Enter나 스페이스를 누른 뒤 화면이 초점을 준 메시지 칸은, 이어 누른 Enter 하나로 쓰던 글을 보냅니다. 사용자가 그 칸을 누르거나 글을 적기 전에는 더 오래 쉽니다.
+// 마우스로 고르거나 Escape로 닫은 뒤의 Enter는 이어 누른 것이 아니라 보내려는 것이므로 brief만큼만 쉽니다.
 const givenField = { ...usual, time: 1000 };
 // 다른 세션을 열었거나 답을 받아 카드의 버튼이 바뀐 대화입니다. 답이 늦으면 사람은 같은 자리를 더 천천히, 더 여러 번 누릅니다.
 export const redrawn = { time: 700, gap: 500, longest: 2000 };
@@ -49,6 +50,8 @@ export function pressGuard(now = () => performance.now()) {
   let dialog = null;
   // 바로 앞의 손짓이 초점을 옮기는 것(Tab, 누름)이면 그 초점은 사용자가 옮긴 것입니다.
   let steered = false;
+  // 바로 앞의 손짓이 Enter나 스페이스였는지입니다.
+  let byEnter = false;
   // 쉬는 자리(place)마다의 시간입니다. 키를 쉬고, all이면 누름도 쉽니다.
   let resting = [];
   const start = (place, at, options, pace) => {
@@ -109,7 +112,7 @@ export function pressGuard(now = () => performance.now()) {
     const inside = opened ? [] : restingAt(target, timeStamp);
     for (const span of inside) Object.assign(span, from(timeStamp, span.pace));
     if (opened) start(box, timeStamp, {}, brief);
-    if (field && isArea(target)) start(target, timeStamp, {}, givenField);
+    if (field && isArea(target)) start(target, timeStamp, {}, byEnter ? givenField : brief);
     else if (!opened && !inside.length) start(target, timeStamp, {}, brief);
   }
 
@@ -132,6 +135,7 @@ export function pressGuard(now = () => performance.now()) {
       if (target === dialog) dialog = null;
     } else {
       steered = type === 'pointerdown' || key === 'Tab';
+      if (type !== 'click') byEnter = ['Enter', ' '].includes(key);
       return type === 'click' ? ignoreClick(event) : type === 'keydown' && ignoreKey(event);
     }
     return false;

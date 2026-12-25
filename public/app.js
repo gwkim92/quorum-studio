@@ -6069,13 +6069,19 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   }
 }
 
+// 중단을 알리고 답을 기다리는 세션입니다. 그사이 다시 눌러도 또 보내지 않습니다.
+const stopsSent = new Set();
 async function stopMessage() {
-  if (!running()) return;
+  const path = route() + '/stop';
+  if (!running() || stopsSent.has(path)) return;
+  stopsSent.add(path);
   try {
-    await api(route() + '/stop', {});
+    await api(path, {});
   } catch (error) {
     composerError = error.message;
     renderComposer();
+  } finally {
+    stopsSent.delete(path);
   }
 }
 

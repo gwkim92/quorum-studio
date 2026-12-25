@@ -19,6 +19,8 @@ function screen(t) {
     into.append(item);
     return item;
   };
+  // 버튼에서 누른 Enter가 화면을 바꾸고 초점을 그리로 옮깁니다.
+  const given = target => { const opener = add('button', '이어서 진행'); send('keydown', opener, { key: 'Tab' }); focus(opener); send('keydown', opener, { key: 'Enter' }); focus(target); };
   const send = (type, target, extra) => !guard.ignore({ type, target, isTrusted: true, detail: 1, timeStamp: time, ...extra });
   const focus = target => { globalThis.document.activeElement = target; send('focusin', target); };
   const press = (target, [x, y] = [50, 50], by = 'touch') => {
@@ -27,7 +29,7 @@ function screen(t) {
     return send('click', target, { clientX: x, clientY: y, pointerType: by }) ? target : null;
   };
   const key = (name = 'Enter', extra) => { const target = globalThis.document.activeElement; return send('keydown', target, { key: name, ...extra }) ? target : null; };
-  return { body, guard, add, press, focus, key, send, wait: ms => { time += ms; }, blank: () => body.replaceChildren() };
+  return { body, guard, add, press, focus, given, key, send, wait: ms => { time += ms; }, blank: () => body.replaceChildren() };
 }
 
 // 목록에서 세션을 두 번 두드리면 닫힌 목록 아래에 있던 결과 카드의 버튼이 눌려 실행이 시작됐고,
@@ -179,7 +181,7 @@ test('화면이 초점을 준 입력창은 Enter가 0.35초 안에 이어지는 
   for (const gap of [100, 200, 340]) {
     const s = screen(t);
     const draft = s.add('textarea');
-    s.focus(draft);
+    s.given(draft);
     let sent = 0;
     while (!s.key() && sent < 3000) { s.wait(gap); sent += gap; }
     assert.ok(sent >= 1500 && sent < 1500 + gap, `${gap}ms: ${sent}`);
@@ -187,7 +189,7 @@ test('화면이 초점을 준 입력창은 Enter가 0.35초 안에 이어지는 
   // 한 번 멈춘 손은 1초만 기다립니다.
   const s = screen(t);
   const draft = s.add('textarea');
-  s.focus(draft);
+  s.given(draft);
   s.wait(600);
   assert.equal(s.key(), null);
   s.wait(400);
@@ -198,7 +200,7 @@ test('화면이 초점을 준 입력창은 Enter가 0.35초 안에 이어지는 
 test('화면이 초점을 준 입력창에서도 Shift+Enter는 줄을 바꾸고, 이어진 Enter는 여전히 보내지 않는다', t => {
   const s = screen(t);
   const draft = s.add('textarea');
-  s.focus(draft);
+  s.given(draft);
   s.wait(700);
   assert.equal(s.key('Enter', { shiftKey: true }), draft);
   s.wait(100);
@@ -305,6 +307,25 @@ test('사용자가 Tab이나 누름으로 옮긴 초점, 창을 바꿨다 돌아
   const again = s.add('textarea');
   s.focus(again);
   assert.equal(s.key(), again);
+});
+
+// 언급을 마우스로 고르거나 첨부를 빼고 0.6초 뒤에 누른 Enter가 아무 일도 하지 않았습니다.
+test('마우스로 고르거나 Escape로 닫아 돌아온 입력창은 0.5초만 쉬고, 다시 누른 Enter가 더 기다리게 하지 않는다', t => {
+  const ways = {
+    마우스: (s, item) => s.press(item, [50, 50], 'mouse'),
+    Escape: (s, item) => { s.key('Tab'); s.focus(item); s.key('k', { metaKey: true }); s.key('Escape'); },
+  };
+  for (const [name, leave] of Object.entries(ways)) {
+    const s = screen(t);
+    const draft = s.add('textarea'), item = s.add('button', '@클로드');
+    s.press(draft, [400, 400]);
+    leave(s, item);
+    s.focus(draft);
+    s.wait(300);
+    assert.equal(s.key(), null, name);
+    s.wait(201);
+    assert.equal(s.key(), draft, name);
+  }
 });
 
 test('창이 열리면 그 안의 모든 버튼이 0.5초를 쉬고, 열린 창 안에서 옮긴 초점은 쉬지 않는다', t => {
