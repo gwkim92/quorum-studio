@@ -34,7 +34,7 @@ impl Scene {
                 "changes":{"files":run["steps"][0]["editedFiles"]}}]);
             let run = room["nativeRun"].as_object_mut().unwrap();
             run.insert("id".into(), json!(uuid()));
-            for field in ["testsBefore", "declaredBefore", "proof"] {
+            for field in ["testsBefore", "declaredBefore", "measuredFrom", "proof"] {
                 run.shift_remove(field);
             }
             let review = run["steps"][1].as_object_mut().unwrap();

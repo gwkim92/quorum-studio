@@ -73,6 +73,8 @@ test('수정 전후에 프로젝트 검사를 돌리는 동안에는 에이전�
   assert.deepEqual([strip().state, strip().title, strip().doings], ['running', '작업 전 검사 중', []]);
   const after = strip({ stage: 'verification' });
   assert.deepEqual([after.title, after.doings], ['검사 중', []], '수정한 뒤의 검사도 Quorum이 돌린다');
+  const long = strip({ stage: 'verification', check: { command: 'npm test', minutes: 1, limit: 5 } });
+  assert.deepEqual([long.title, long.doings], ['검사 중 · npm test · 1분 경과 (최대 5분)', []], '1분이 지나도 기다리는 에이전트는 없다');
   const working = strip({ stage: 'work' });
   assert.deepEqual([working.title, working.doings.length], ['할인 순서 수정', 1], '검사가 끝나면 작업을 말한다');
   assert.equal(strip({ status: 'stopping' }).state, 'stopping');

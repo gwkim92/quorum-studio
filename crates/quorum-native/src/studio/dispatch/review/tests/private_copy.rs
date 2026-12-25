@@ -35,6 +35,28 @@ pub(super) fn scripts(scene: &Scene, scripts: &Value) {
     scene.save("package.json", &json!({"scripts":scripts}).to_string());
 }
 
+/// An attempt in a private copy leaves no list of what it edited. Only the files
+/// from before it can tell.
+#[tokio::test]
+async fn a_copy_is_measured_again_only_if_nobody_edited_it() {
+    for (stopped, saved, runs) in [(true, false, 2), (true, true, 1), (false, false, 0)] {
+        let Some(mut scene) = Scene::mixed(false) else {
+            return;
+        };
+        scene.works_in_a_copy();
+        match stopped {
+            true => scene.is_stopped_while_it_is_measured().await,
+            false => scene.change(|room| room["nativeRun"]["retry"] = json!(true)),
+        }
+        if saved {
+            scene.save("cart.js", "two");
+        }
+        scene.measure().await.unwrap();
+        assert_eq!(scene.runs(), runs);
+        assert_eq!(scene.run()["testsBefore"].is_object(), runs == 2);
+    }
+}
+
 /// A run in a private copy, or in the project itself, that is about to edit.
 pub(super) async fn begins(copy: bool, tests: &str, script: &str) -> Option<Scene> {
     let mut scene = Scene::with_tests(tests)?;

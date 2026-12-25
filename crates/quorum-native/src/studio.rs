@@ -84,6 +84,9 @@ pub struct Studio {
     active: HashMap<String, Live>,
     review_caches: HashMap<String, classic::workflow::ReviewCache>,
     project_watches: HashMap<String, classic::preflight::Watch>,
+    /// Checks of this project that did not end before the first edit, each with
+    /// the files that decided about it. A new host tries them again.
+    slow_checks: Vec<(String, Value)>,
     shared_rooms: Vec<String>,
     revision: u64,
     pub(crate) updates: Arc<crate::projects::Updates>,
@@ -375,6 +378,7 @@ impl Studio {
             active: HashMap::new(),
             review_caches: HashMap::new(),
             project_watches: HashMap::new(),
+            slow_checks: Vec::new(),
             shared_rooms: Vec::new(),
             revision: 1,
             updates: Default::default(),

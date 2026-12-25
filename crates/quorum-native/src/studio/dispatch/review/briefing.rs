@@ -67,7 +67,7 @@ pub(in super::super) async fn offer(
     let measured = if slow {
         Err("TIMEOUT")
     } else {
-        stage(shared, id, "verification")?;
+        own.begins("verification")?;
         let measured = own.measure(&Files::new()).await;
         stage(shared, id, "review")?;
         measured

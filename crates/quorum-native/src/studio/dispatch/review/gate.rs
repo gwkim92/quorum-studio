@@ -47,9 +47,9 @@ pub(in super::super) async fn check(
         }
     }
     clear_review_cache(shared, id)?;
-    stage(shared, id, "verification")?;
     let cache = review_cache(shared, id)?;
     let own = OwnCheck::new(shared, id, run, project, rx, command)?;
+    own.begins("verification")?;
     let mut ending = None;
     let mut result = match own.measure(&Files::new()).await {
         Err(code) => {
@@ -177,8 +177,8 @@ impl Attempt<'_> {
             return Ok(false);
         }
         proofs.note_repeat(files);
-        stage(shared, id, "verification")?;
         let own = OwnCheck::new(shared, id, run, self.project, self.rx, command)?;
+        own.begins("verification")?;
         let measured = own.measure(files).await;
         stage(shared, id, "review")?;
         let measured = match measured {

@@ -268,6 +268,7 @@ test('상태 말로 세션을 찾고, 그 줄은 왜 찾았는지 상태를 글�
     session('allow', '배송 조회', '08', { status: 'running', attention: 'approval' }), session('fix', '결제창', '07', { status: 'done', state: 'needs_fix', attention: 'review' }),
     session('run', '초성 검색', '06', { status: 'running' }), session('limit', '정산 배치', '05', { status: 'error', limited: true }),
     session('done', '회원 정렬', '04', { status: 'done' }), session('left', '업로드', '03', { status: 'done', uncommitted: 2 }),
+    session('calm', '포인트 적립', '02', { status: 'done', state: 'unverified', settled: true, quiet: true }), session('dropped', '적립 취소', '01', { status: 'done', state: 'unverified', settled: true }),
   ] });
   const found = async text => { await type(text); return options().map(item => item.dataset.key.replace('room:', '')); };
   assert.deepEqual(await found('실패'), ['fail'], '한도로 멈춘 세션은 실패가 아니다');
@@ -280,6 +281,8 @@ test('상태 말로 세션을 찾고, 그 줄은 왜 찾았는지 상태를 글�
   assert.deepEqual(await found('실행 중'), ['run']);
   assert.deepEqual(await found('커밋 전'), ['left']);
   assert.match(options()[0].textContent, /커밋 전 · shop-web$/);
+  assert.deepEqual(await found('검증 안 됨'), ['calm'], '볼 일이 아니어도 줄에 적힌 말로 찾고, 뺀 세션은 찾지 않는다');
+  assert.match(options()[0].textContent, /검증 안 됨 · shop-web$/);
   assert.deepEqual(await found('커밋'), [], '커밋을 찾는 말에 커밋 전인 세션을 모두 늘어놓지 않는다');
   assert.deepEqual(await found('완료'), [], '끝난 세션은 거의 전부라 찾아도 가려내지 못한다');
   assert.deepEqual(await found('실'), [], '한 글자로는 상태를 찾지 않는다');

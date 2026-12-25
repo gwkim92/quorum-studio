@@ -313,6 +313,10 @@ fn projected(room: &Value, n: &Value, back: &outcome::Undone) -> Value {
         // The decision read the project, the work itself had its own turn.
         out.as_object_mut().and_then(|m| m.shift_remove("beside"));
     }
+    // The host checks right now, and no agent works.
+    if matches!(n["stage"].as_str(), Some("baseline" | "verification")) && n["check"].is_object() {
+        out["check"] = n["check"].clone();
+    }
     if n["verification"].is_object() {
         out["verification"] = rooms::fields(&n["verification"], shown_run::CHECK);
     }
