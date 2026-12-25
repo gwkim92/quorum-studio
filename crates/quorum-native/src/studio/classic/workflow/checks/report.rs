@@ -1,6 +1,7 @@
 //! Read the report of a reviewer. The host knows the scope and the required
 //! checks, so a slip in the form never costs the review: the host fills in what
 //! it knows, keeps every defect that has a text and says exactly what is left.
+use super::claims;
 use super::proof::Doubt;
 use super::receipts::ProofView;
 use super::verdict::{Basis, Check, Finding, Review, ReviewSpec, has_marker};
@@ -250,7 +251,7 @@ impl ReviewSpec {
                 ));
             }
             let row = raw.read(id, status.unwrap_or("not_run"));
-            if status.is_some_and(|status| status != "passed") {
+            if status.is_some() && claims::leaves_open(&row, proofs) {
                 let said = described(&row.evidence).unwrap_or_default();
                 doubts.push(Doubt::of(&row, &said, proofs));
             }

@@ -39,6 +39,8 @@ pub(super) struct Facts {
     /// A command ran to its end in a private copy and was red, and nobody can
     /// compare that. It does not have to be a check of the project.
     pub(super) red: bool,
+    /// An item that a report of this run left open, and nothing settled it.
+    pub(super) open: bool,
     pub(super) checks: Vec<Outcome>,
 }
 
@@ -50,6 +52,7 @@ pub(super) enum Row {
     Broken,
     Unclear,
     Changed,
+    LeftOpen,
     OldFailures,
     Passed,
     NoCheck,
@@ -73,6 +76,8 @@ pub(super) fn decide(facts: &Facts) -> Row {
         Row::NoResult
     } else if good && facts.changed {
         Row::Changed
+    } else if any(Outcome::Old) && facts.open {
+        Row::LeftOpen
     } else if any(Outcome::Old) {
         Row::OldFailures
     } else if good {
@@ -86,7 +91,8 @@ impl Row {
     pub(super) fn status(self) -> &'static str {
         match self {
             Self::Broken => "failed",
-            Self::Missing | Self::NoResult | Self::Unclear | Self::Changed => "unverified",
+            Self::Missing | Self::NoResult | Self::Unclear => "unverified",
+            Self::Changed | Self::LeftOpen => "unverified",
             Self::Documents | Self::OldFailures | Self::Passed | Self::NoCheck => "verified",
         }
     }
@@ -117,6 +123,7 @@ mod tests {
             changed: true,
             unread: true,
             red: true,
+            open: true,
             checks: vec![New, Unusable],
         };
         assert_eq!(row(facts), (Row::Documents, "verified"));
@@ -223,6 +230,40 @@ mod tests {
     fn failures_from_before_the_run_are_told_and_nothing_more() {
         for checks in [&[Old][..], &[Old, Passed], &[Unusable, Old]] {
             assert_eq!(row(facts(checks)), (Row::OldFailures, "verified"));
+        }
+    }
+
+    #[test]
+    fn an_open_item_beside_an_old_failure_is_never_done() {
+        let open = |checks: &[Outcome], changed, red| {
+            row(Facts {
+                open: true,
+                changed,
+                red,
+                ..facts(checks)
+            })
+        };
+        for checks in [&[Old][..], &[Old, Passed], &[Unusable, Old], &[Empty, Old]] {
+            let left = (Row::LeftOpen, "unverified");
+            assert_eq!(open(checks, false, false), left);
+            // What says more about the work comes first.
+            let changed = (Row::Changed, "unverified");
+            assert_eq!(open(checks, true, false), changed);
+            let red = (Row::NoResult, "unverified");
+            assert_eq!(open(checks, false, true), red);
+        }
+        let broken = (Row::Broken, "failed");
+        assert_eq!(open(&[Old, New], false, false), broken);
+        let unclear = (Row::Unclear, "unverified");
+        assert_eq!(open(&[Old, Unclear], false, false), unclear);
+        // Beside green tests it changes nothing.
+        for (checks, row) in [
+            (&[Passed][..], (Row::Passed, "verified")),
+            (&[Passed, Unusable], (Row::Passed, "verified")),
+            (&[Empty], (Row::NoCheck, "verified")),
+            (&[], (Row::NoCheck, "verified")),
+        ] {
+            assert_eq!(open(checks, false, false), row);
         }
     }
 

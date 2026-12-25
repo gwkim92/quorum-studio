@@ -322,9 +322,11 @@ async fn a_command_that_did_not_start_keeps_its_name_in_the_next_attempt() {
         scene.proof()
     };
     // It holds nothing up, in this attempt and in the one after it.
+    let left = ("unverified", "check_failed");
     for _ in 0..2 {
         let proof = reads().await;
-        assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+        assert_eq!(result(&proof), left, "{proof}");
+        assert_eq!(proof["reviewed"], true, "{proof}");
         assert!(notes(&proof).contains(UNCHECKED), "{proof}");
     }
     let kept = scene.run();
@@ -350,7 +352,7 @@ async fn a_command_that_did_not_start_keeps_its_name_in_the_next_attempt() {
     scripts(&scene, &json!({"test":CHECK,"test:unit":"exit 0"}));
     assert!(scene.review(runs_unit).await.passed());
     for proof in [scene.proof(), reads().await] {
-        assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+        assert_eq!(result(&proof), left, "{proof}");
         assert!(!notes(&proof).contains(UNIT), "{proof}");
     }
 }

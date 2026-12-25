@@ -3,13 +3,17 @@
 //! run broke. It is asked once. What it calls an old failure counts as one only
 //! by the names of the tests at a check that ran as a command. Nobody reads its
 //! sentences for that.
-use super::declared::quoted;
+use super::declared::{quoted, same};
+use super::project::script_of;
 use super::receipts::ProofView;
 use super::tally::list;
 use super::verdict::{Basis, Check, Review, UNRECORDED};
-use crate::terminal::review_test;
+use crate::terminal::{review_check, review_test};
 use serde_json::Value;
 
+/// Programs that check something, or that start a file or a target that does.
+const PROGRAMS: &str = "bash biome cargo cypress eslint jest make mocha mypy node npx \
+    playwright prettier pytest python python3 ruff sh tsc vitest";
 const COUNTED: &str = "호스트가 실행한 결과에는 작업 전에도 실패하던 테스트만 남아 있습니다.";
 
 pub(super) struct Claim {
@@ -30,26 +34,72 @@ pub(super) fn set_aside(report: &mut Review, proofs: &ProofView) {
     }
 }
 
-/// Take out the failed commands that the reviewer itself puts down to tests from
-/// before the run. The host knows each of these tests by its name and has seen
-/// no other failure. A FIX with nothing else in it is none. Returns the words
-/// beside the names, for the user.
-pub(super) fn take_out_old_failures(report: &mut Review, proofs: &ProofView) -> Vec<String> {
+/// The result behind a failed command that the reviewer itself puts down to
+/// tests from before the run. The host knows each of these tests by its name and
+/// has seen no other failure. A type check runs no tests that could be old.
+fn old_failure<'a>(check: &Check, proofs: &'a ProofView) -> Option<&'a str> {
+    let (names, named) = (&check.failed_before, &check.recheck_command);
     let known = proofs.old_failures();
-    let old = |names: &[String]| {
-        !names.is_empty() && names.iter().all(|name| known.contains(name.trim()))
+    let old = check.status == "failed"
+        && check.basis == Some(Basis::Command)
+        && !names.is_empty()
+        && names.iter().all(|name| known.contains(name.trim()))
+        && (named.is_empty() || review_test(named) || proofs.answers(check).is_some());
+    let (receipt, _) = proofs.excused(&check.id).filter(|_| old)?;
+    Some(receipt)
+}
+
+/// Whether this item of a report stays open beside an old failure until its own
+/// command passes: nobody has confirmed it, or its result is about another one.
+pub(super) fn leaves_open(check: &Check, proofs: &ProofView) -> bool {
+    match check.status.as_str() {
+        "passed" => proofs.cites_another(check),
+        _ => old_failure(check, proofs).is_none() || tells_of_another(check, proofs),
+    }
+}
+
+/// Whether this item names a command that is not the check of its old tests, or
+/// a step of it. A script of the project counts without its program, too.
+fn tells_of_another(check: &Check, proofs: &ProofView) -> bool {
+    let lost = proofs.lost();
+    let old = |name: &String| check.failed_before.iter().any(|old| old.trim() == name);
+    let own = proofs.results();
+    let own = own.filter(|(_, tally)| tally.compared.old_failures.iter().any(old));
+    let mut own: Vec<_> = own.map(|(command, _)| command).collect();
+    let steps = lost.inside.iter();
+    let steps = steps.filter(|[outer, _]| own.iter().any(|own| same(own, outer)));
+    own.extend(steps.map(|[_, step]| step.as_str()).collect::<Vec<_>>());
+    let other = |command: String| {
+        let begins = |own: &&str| format!("{own} ").starts_with(&format!("{command} "));
+        !own.iter().any(|own| same(own, &command) || begins(own))
     };
+    let ends = |c: char| !c.is_ascii() || c.is_control() || "\"'`,;()[]{}<>|&".contains(c);
+    let mut texts = check.evidence.split(ends).chain([&*check.recheck_command]);
+    texts.any(|text| {
+        let words = text
+            .split(' ')
+            .map(|word| word.trim_end_matches(['.', ':']));
+        let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+        (0..words.len()).any(|at| {
+            let line = |count: usize| words[at..words.len().min(at + count)].join(" ");
+            if script_of(&line(3)).is_some() {
+                other(line(3))
+            } else if lost.scripts.contains(words[at]) {
+                other(format!("npm run {}", words[at]))
+            } else {
+                let known = PROGRAMS.split(' ').any(|program| program == words[at]);
+                (known || review_check(&line(2))) && other(line(2))
+            }
+        })
+    })
+}
+
+/// Take out the failed commands that are only old failures. A FIX with nothing
+/// else in it is none. Returns the words beside the names, for the user.
+pub(super) fn take_out_old_failures(report: &mut Review, proofs: &ProofView) -> Vec<String> {
     let mut said = Vec::new();
-    let failed = |check: &&mut Check| {
-        check.status == "failed" && check.basis == Some(Basis::Command) && old(&check.failed_before)
-    };
-    // A type check runs no tests that could be old.
-    let tests = |check: &Check| {
-        let named = &check.recheck_command;
-        named.is_empty() || review_test(named) || proofs.answers(check).is_some()
-    };
-    for check in report.checks.iter_mut().filter(failed) {
-        if let Some((receipt, _)) = proofs.excused(&check.id).filter(|_| tests(check)) {
+    for check in &mut report.checks {
+        if let Some(receipt) = old_failure(check, proofs) {
             check.verification_id = receipt.to_owned();
             check.status = "passed".into();
             said.push(std::mem::replace(&mut check.evidence, COUNTED.into()));

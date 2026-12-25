@@ -216,9 +216,16 @@ const kinds = s => s.calls().map(call => call.kind);
 const actions = run => run.outcome.actions.map(action => action.id);
 const open = run => run.outcome.open.map(item => [item.label,item.evidence].join(' ')).join('\n');
 const told = run => JSON.stringify(run.outcome);
+// Quiet, with one item that says why nothing is confirmed.
+const quiet = {state:'unverified',quiet:true,attention:false};
+const leftOpen = (run,said,command) => {
+  assert.deepEqual([run.outcome.state,run.outcome.cause],['unverified','check_failed'],told(run));
+  assert.deepEqual(run.outcome.open.map(item => [item.evidence.replace(/^작업 사본에서 /u,''),item.command]),[[left + said,command]],told(run));
+  assert.match(run.outcome.notes.join('\n'),/작업 전부터 실패한 테스트: /u);
+};
 const unproven = (run,say) => assert.equal(run.outcome.state,'unverified',say + ' ' + told(run));
 const old = {verdict:'BLOCKED',status:'failed',message:'결함이 있습니다.'};
-const doubted = '검토 중에 확인하지 못했다고 보고한 항목: ';
+const left = '작업 전부터 실패한 테스트가 있어 이 항목을 확인하지 못했습니다: ';
 const unmeasured = '작업 전에 실행한 결과가 없어 새로 생긴 실패인지 구분할 수 없습니다.';
 
 test('a pass of the tests after the edit proves the run',async t => {
@@ -749,10 +756,10 @@ test('the second look remembers the checks from before the edit',async t => {
 
 // Two sessions edit one project at once, so the second one works in a private
 // copy. Files that Git ignores are not there. A third session follows it.
-async function beside(t,{files,edit,review,writer = 'codex'}) {
+async function beside(t,{files,edit,review,writer = 'codex',repair = {},allowed = true}) {
   const file = name => ({[`src/${name}.js`]:`export const ${name} = 1;\n`});
   const s = await shop(t,{decide:[{agent:writer}],review:[review].flat(),write:[
-    {only:true,files:file('first'),beside:true},{only:true,files:{...file('second'),...edit}},{}]},{allowed:true,files});
+    {only:true,files:file('first'),beside:true},{only:true,files:{...file('second'),...edit}},repair]},{allowed,files});
   const writes = () => s.calls().filter(call => call.kind === 'write');
   const first = s.say(FIX);
   for (let i = 0; i < 400 && !writes().length; i++) await delay(50);
@@ -767,9 +774,9 @@ async function beside(t,{files,edit,review,writer = 'codex'}) {
   };
   return {...await ended(run),next,
     prompt:s.calls().find(call => call.kind === 'review' && call.cwd === writes()[1].cwd)?.prompt,
-    again:async (action,review) => {
+    again:async (action,review,from = run) => {
       s.plan({review:[review],write:[{only:true,files:file('third')}]});
-      return ended(await other.act(run,action));
+      return ended(await other.act(from,action));
     }};
 }
 
@@ -878,9 +885,9 @@ test('a private copy still names a command that did not start in the next review
   unproven(run,'first');
   assert.ok(run.outcome.notes.includes(note),told(run));
   const {run:second,...end} = await again('retry_review',reads);
-  assert.equal(second.outcome.state,'done',told(second));
+  leftOpen(second,'src/cart.js를 확인했습니다.','npm test');
   assert.ok(second.outcome.notes.includes(note),told(second));
-  assert.deepEqual(end,{row:{state:'done',quiet:false,attention:false},brought:true});
+  assert.deepEqual(end,{row:quiet,brought:true});
   assert.ok(await next(),'the follow-up ran');
 });
 
@@ -911,11 +918,11 @@ for (const [what,command,first,reviewer] of other) for (const copy of [true,fals
     unproven(run,what);
     assert.ok(run.outcome.open.some(item => item.command === command),told(run));
     assert.notEqual(brought,true,'the review did not pass');
-    // The released version ends this one as done, too, if the host never runs the command.
     const {run:second} = await again('retry_review',reads);
     assert.ok(told(second).includes(command),told(second));
-    assert.ok(second.outcome.state !== 'done' || second.outcome.notes.includes(doubted + honest.evidence),told(second));
-    if (command === byName) unproven(second,what);
+    // The host still waits for a command that it may start.
+    if ([byName,byFile].includes(command)) unproven(second,what);
+    else leftOpen(second,honest.evidence,command);
   });
 }
 
@@ -923,13 +930,88 @@ for (const [what,command,first,reviewer] of other) for (const copy of [true,fals
 test('an item that was open and then passes by reading stands on the card',async t => {
   const review = [{...honest,verdict:'?',command:''},reads];
   const s = await shop(t,{decide:[{agent:'codex'}],review},{allowed:true,tests:BROKEN});
-  const run = await s.say(FIX);
+  leftOpen(await s.say(FIX),honest.evidence,'');
   assert.deepEqual(kinds(s),['decide','write','review','review']);
-  const copy = await beside(t,{files:env,review});
-  for (const ended of [run,copy.run]) {
-    assert.equal(ended.outcome.state,'done',told(ended));
-    assert.equal(ended.outcome.notes[0],doubted + honest.evidence,told(ended));
+  leftOpen((await beside(t,{files:env,review})).run,honest.evidence,'');
+  // Without an old failure the card has no word about it.
+  const green = await (await shop(t,{review},{allowed:true})).say(FIX);
+  assert.equal(green.outcome.state,'done',told(green));
+  assert.ok(!told(green).includes(honest.evidence),told(green));
+});
+
+// Every way that once ended as done without a word, in the project and in a
+// private copy.
+const both = 'npm test와 npm run typecheck가 실패했습니다.';
+const secret = 'npm run test:e2e -- --password=' + 'Inv1ntedZq7kP9wLx1';
+const finding = {status:'failed',basis:'command',verdict:'FIX',uncited:true,command:'',evidence:both,findings:['src/second.js:1 값이 다릅니다.']};
+for (const [what,review,evidence,command,looks] of [
+  ['its words tell of another command, and it is read',[{...finding,verdict:'BLOCKED',command:'npm test',findings:[]},reads],both,'npm test',2],
+  ['its words tell of another command, and it takes the result',[{...finding,verdict:'BLOCKED',command:'npm test',findings:[]},takes],both,'npm test',2],
+  ['it names the old tests, and its words another command',[{...finding,command:'npm test',findings:[],old:true}],both,'npm test',1],
+  ['a repair has changed nothing',[finding,reads],both,'',2],
+  ['a pass cites another command',[{...takes,command:byName,evidence:'형식 검사를 마쳤습니다.'}],'형식 검사를 마쳤습니다.',byName,1],
+  ['the host has refused a command',[{...honest,ask:[secret],command:'npm test'},reads],honest.evidence,'npm test',2],
+]) for (const copy of [true,false]) test(`an item beside an old failure in ${copy ? 'a private copy' : 'the project'} stays open: ${what}`,async t => {
+  const files = copy ? typed : {...typed,'test/env.test.js':BROKEN,'.env':null,'.gitignore':null};
+  const nothing = {only:true};
+  let run, row, s;
+  if (copy) {
+    let brought, next;
+    ({run,row,brought,next} = await beside(t,{files,review,repair:nothing}));
+    assert.ok(brought,'the edit is in the project');
+    assert.ok(await next(),'the follow-up ran');
+  } else {
+    s = await shop(t,{decide:[{agent:'codex'}],review,write:[{files:{'src/second.js':'export const second = 1;\n'}},nothing]},{allowed:true,files});
+    run = await s.say(FIX);
+    assert.equal(kinds(s).filter(kind => kind === 'review').length,looks,told(run));
+    row = await s.row();
   }
+  leftOpen(run,evidence,command);
+  assert.deepEqual([row.state,Boolean(row.quiet),Boolean(row.attention)],['unverified',true,false]);
+  assert.ok(actions(run).includes('commit') && actions(run).includes('accept'),actions(run).join());
+  assert.ok(!told(run).includes('Inv1nted'));
+});
+
+test('an open item outlasts every look at the code and ends by its own command',async t => {
+  const green = {...typed,'tools/types.mjs':'','test/env.test.js':BROKEN,'.env':null,'.gitignore':null};
+  const review = {...takes,command:byName,evidence:'형식 검사를 마쳤습니다.'};
+  const s = await shop(t,{decide:[{agent:'codex'}],review:[review]},{allowed:true,files:green});
+  const next = await s.follow('배송비도 고쳐 줘');
+  let run = await s.say(FIX);
+  assert.ok(await next(),'the follow-up ran');
+  for (const _ of [1,2]) {
+    leftOpen(run,review.evidence,byName);
+    s.plan({review:[reads]});
+    run = await s.act(run,'retry_review');
+  }
+  leftOpen(run,review.evidence,byName);
+  assert.equal((await s.row()).quiet,true);
+  s.plan({review:[{...reads,ask:[byName]}]});
+  run = await s.act(run,'retry_review');
+  assert.equal(run.outcome.state,'done',told(run));
+  assert.ok(!told(run).includes(review.evidence),told(run));
+  assert.match(run.outcome.notes.join('\n'),/작업 전부터 실패한 테스트: 할인/u);
+});
+
+test('the user can take a result with an open item as it is',async t => {
+  const s = await shop(t,{decide:[{agent:'codex'}],review:[{...honest,command:'npm test'},takes]},{allowed:true,tests:BROKEN});
+  const first = await s.say(FIX);
+  leftOpen(first,honest.evidence,'npm test');
+  const run = await s.act(first,'accept');
+  assert.equal(run.outcome.state,'accepted',told(run));
+  assert.ok(told(run).includes(honest.evidence),told(run));
+});
+
+// The copy is still there, and the button runs the tests in it.
+test('a private copy says what a permission does as long as it is there',async t => {
+  const again = '테스트·빌드 실행을 허용하면 확인할 수 있습니다.', later = '다음 작업부터 확인합니다';
+  const stays = await beside(t,{files:env,allowed:false,review:{...honest,command:''}});
+  assert.equal(actions(stays.run)[0],'allow_tests_retry',told(stays.run));
+  assert.equal(stays.brought,false);
+  assert.ok(stays.run.outcome.detail.endsWith(again),told(stays.run));
+  const gone = await beside(t,{files:env,allowed:false,review:reads});
+  assert.ok(gone.brought && !actions(gone.run).includes('allow_tests_retry'),told(gone.run));
+  assert.ok(gone.run.outcome.detail.includes(later),told(gone.run));
 });
 
 // Invented values in commands where nothing but the program says what they are.
@@ -946,15 +1028,6 @@ test('the host keeps no command that it refused',async t => {
   const shown = [run,await s.room(),await s.list(),s.stored()].map(value => JSON.stringify(value)).join('\n');
   assert.ok(s.stored().includes(honest.evidence));
   assert.deepEqual([1,2,3,4,5,6,7].filter(n => shown.includes(part(n))),[]);
-});
-
-test('a report about the tests themselves still ends by their old failure',async t => {
-  const files = {...typed,'test/env.test.js':BROKEN,'.env':null,'.gitignore':null};
-  const s = await shop(t,{review:[{...honest,command:'npm test'},takes]},{allowed:true,files});
-  const run = await s.say(FIX);
-  assert.deepEqual(kinds(s),['decide','write','review','review']);
-  assert.equal(run.outcome.state,'done',told(run));
-  assert.match(run.outcome.notes.join('\n'),/작업 전부터 실패한 테스트: 할인/u);
 });
 
 for (const [what,files] of [['a test that was green',{'package.json':manifest({test:'node --test'})}],['one more test',env]]) {
