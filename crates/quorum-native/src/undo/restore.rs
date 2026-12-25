@@ -78,6 +78,11 @@ impl Restore {
         self.state(project).is_err()
     }
 
+    /// The file is still what the run made of it, down to the last byte.
+    pub(crate) fn left(&self, project: &Path) -> bool {
+        !self.unchanged() && self.now(project).as_ref() == Ok(&self.after)
+    }
+
     /// There is nothing left to write: an undo that was cut off, a checkout in
     /// the terminal or an editor did it already.
     pub(crate) fn done(&self, project: &Path) -> bool {

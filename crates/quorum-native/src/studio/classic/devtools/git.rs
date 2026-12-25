@@ -179,6 +179,15 @@ pub(super) async fn listed(root: &Path) -> Result<String> {
     .await
 }
 
+/// The files whose content is not in the last commit.
+pub(crate) async fn unsaved_paths(root: &Path) -> Result<BTreeSet<String>> {
+    check(root).await?;
+    let raw = listed(root).await?;
+    Ok(changes::rows(&raw)
+        .map(|(_, path)| path.to_owned())
+        .collect())
+}
+
 /// The changed files, each looked at on the disk once.
 pub(super) async fn inspected<'a>(root: &Path, raw: &'a str) -> Result<Vec<Entry<'a>>> {
     inspected_since(root, "HEAD", raw).await

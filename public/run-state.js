@@ -232,13 +232,33 @@ export const needsLook = room => isOpen(room) && (waitsForAnswer(sessionStateKey
 export const isUnread = (room, since) => room.seen === false && !room.demo
   && !['running', 'stopping'].includes((room.run || room).status) && Date.parse(room.updatedAt) > Date.parse(since);
 
+// 실행 중인 줄에 적는 단계입니다. 입력창 위 표시줄의 말(STAGES)보다 짧고, 목록에는 이 일곱 가지만 씁니다. 여기에 없는 단계는 일하는 중입니다.
+const listSteps = {
+  preparing: '준비 중', connecting: '준비 중', queued: '대기 중', mergeWait: '대기 중', decide: '계획 중', steer: '계획 중', plan: '계획 중',
+  verification: '검사 중', verify: '검사 중', review: '검토 중', summary: '정리 중', merging: '정리 중', cleanup: '정리 중',
+};
+function runningSide(room, { person, elapsed }) {
+  const { stage, index, count, title, agent, startedAt, quietSince } = room.progress;
+  const step = room.status === 'stopping' ? '정리 중' : listSteps[stage] || '작업 중';
+  const place = count > 1 ? index + '/' + count : '';
+  const time = quietSince ? elapsed(quietSince) + '째 응답이 없습니다' : elapsed(startedAt);
+  return {
+    text: quietSince ? '응답 없음' : place || step,
+    title: [room.name, place && '작업 ' + place, (!place || !title) && step, title, person(agent), time].filter(Boolean).join(' · '),
+    tone: quietSince ? 'attention' : 'quiet',
+  };
+}
+
 // 목록 한 줄의 오른쪽 글입니다. 기다리는 세션은 언제인지보다 까닭이 먼저이고, 그때 시각(time)은 도움말(title)로 갑니다.
-// filtered면 확인할 세션만 보는 중이라 나머지 줄도 상태를 적습니다.
-export function sessionSide(room, { filtered = false, time = '' } = {}) {
+// filtered면 확인할 세션만 보는 중이라 나머지 줄도 상태를 적습니다. person(id)는 에이전트의 이름, elapsed(at)은 그때부터 걸린 시간입니다.
+export function sessionSide(room, { filtered = false, time = '', person = () => '', elapsed = () => '' } = {}) {
   const { word, short = word, tone } = stateInfo(sessionStateKey(room));
   const open = isOpen(room);
-  const text = room.demo ? '데모' : (open || filtered) && word ? short : time;
-  return { text, title: [room.name, word, text === short ? time : ''].filter(Boolean).join(' · '), tone: open ? tone : 'quiet' };
+  if (room.progress && !open && !room.demo) return runningSide(room, { person, elapsed });
+  const told = (open || filtered) && word;
+  const left = room.uncommitted > 0 && !open && `커밋하지 않은 파일 ${room.uncommitted}개`;
+  const text = room.demo ? '데모' : told ? short : left ? '커밋 전' : time;
+  return { text, title: [room.name, word, left, (told || left) && time].filter(Boolean).join(' · '), tone: open ? tone : 'quiet' };
 }
 
 // '미확인'은 읽지 않았다는 말로도 읽혀 바꿨습니다. 호스트가 글로 적어 둔 예전 기록도 지금 말로 보입니다.

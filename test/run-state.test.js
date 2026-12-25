@@ -160,3 +160,45 @@ test('기다리는 세션의 줄은 시각 대신 까닭을 말하고 시각은 
   assert.equal(sessionSide({ ...openRows[3], settled: true, name: '정산' }, { time: '3시간' }).text, '3시간');
   assert.equal(sessionSide({ demo: true, state: 'answered', name: '예시' }, { time: '방금' }).text, '데모');
 });
+
+const running = (progress, more = {}) => ({ id: 'r', name: '초성 검색', state: 'running', status: 'running', progress, ...more });
+const told = { person: id => ({ claude: '클로', codex: '코덱' })[id] || '', elapsed: at => (at ? '2분 12초' : '') };
+
+test('실행 중인 줄은 하는 단계를 정해 둔 일곱 가지 말로만 적는다', () => {
+  const root = new URL('../crates/quorum-native/src/studio', import.meta.url).pathname;
+  const sources = readdirSync(decodeURIComponent(root), { recursive: true }).filter(file => file.endsWith('.rs')).map(file => readFileSync(join(decodeURIComponent(root), file), 'utf8'));
+  const sent = new Set(['plan', 'discuss', 'consensus', 'something-new']);
+  for (const source of sources) for (const [, a, b] of source.matchAll(/\["stage"\] = json!\("([^"]+)"\)|\bstage\(shared, \w+, "([^"]+)"\)/gu)) sent.add(a || b);
+  const allowed = ['준비 중', '계획 중', '작업 중', '검토 중', '검사 중', '정리 중', '대기 중'];
+  for (const stage of sent) assert.ok(allowed.includes(sessionSide(running({ stage })).text), stage);
+  const words = Object.fromEntries(['preparing', 'decide', 'work', 'review', 'verification', 'cleanup', 'queued'].map(stage => [stage, sessionSide(running({ stage })).text]));
+  assert.deepEqual(words, { preparing: '준비 중', decide: '계획 중', work: '작업 중', review: '검토 중', verification: '검사 중', cleanup: '정리 중', queued: '대기 중' });
+  assert.equal(sessionSide(running({ stage: 'work' }, { status: 'stopping', state: 'stopping' })).text, '정리 중');
+  const one = running({ stage: 'work', title: '할인 계산 수정', agent: 'claude', startedAt: '2026-01-01T00:00:00Z' });
+  assert.deepEqual(sessionSide(one, { ...told, time: '방금' }), { text: '작업 중', title: '초성 검색 · 작업 중 · 할인 계산 수정 · 클로 · 2분 12초', tone: 'quiet' });
+});
+
+test('작업이 여럿이면 몇 번째인지를 적고, 도움말이 나머지를 말한다', () => {
+  const row = running({ stage: 'work', index: 1, count: 3, title: '초성 추출', agent: 'claude', startedAt: '2026-01-01T00:00:00Z' });
+  assert.deepEqual(sessionSide(row, told), { text: '1/3', title: '초성 검색 · 작업 1/3 · 초성 추출 · 클로 · 2분 12초', tone: 'quiet' });
+  // 작업이 모두 끝나고 검토하는 동안에는 일의 이름이 없으므로 단계를 말합니다.
+  const review = running({ stage: 'review', index: 3, count: 3, agent: 'codex' });
+  assert.deepEqual(sessionSide(review, told), { text: '3/3', title: '초성 검색 · 작업 3/3 · 검토 중 · 코덱', tone: 'quiet' });
+});
+
+test('답을 기다리는 줄은 하던 말을 지키고, 응답이 끊긴 줄은 주의색으로 알린다', () => {
+  const quiet = running({ stage: 'work', index: 2, count: 3, title: '결과 순서', agent: 'codex', quietSince: '2026-01-01T00:00:00Z' });
+  assert.deepEqual(sessionSide(quiet, told), { text: '응답 없음', title: '초성 검색 · 작업 2/3 · 결과 순서 · 코덱 · 2분 12초째 응답이 없습니다', tone: 'attention' });
+  assert.equal(sessionSide({ ...quiet, attention: 'approval' }, told).text, '승인 필요');
+  assert.equal(isOpen(quiet), false, '확인 필요에는 세지 않는다');
+  // progress를 보내지 않는 호스트의 줄은 예전처럼 시각을 적습니다.
+  assert.deepEqual(sessionSide(running(undefined), { time: '방금' }), { text: '방금', title: '초성 검색 · 진행 중', tone: 'quiet' });
+});
+
+test("커밋하지 않은 파일은 볼 일이 없는 세션에만 '커밋 전'으로 적는다", () => {
+  const row = { id: 'r', name: '정산', state: 'done', status: 'done', uncommitted: 4 };
+  assert.deepEqual(sessionSide(row, { time: '10시간 전' }), { text: '커밋 전', title: '정산 · 완료 · 커밋하지 않은 파일 4개 · 10시간 전', tone: 'quiet' });
+  assert.equal(sessionSide(row, { filtered: true, time: '10시간 전' }).text, '완료');
+  assert.equal(sessionSide({ ...row, state: 'needs_fix', attention: 'review' }, { time: '10시간 전' }).text, '고칠 것 있음');
+  for (const uncommitted of [0, undefined]) assert.equal(sessionSide({ ...row, uncommitted }, { time: '10시간 전' }).text, '10시간 전');
+});

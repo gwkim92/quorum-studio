@@ -53,7 +53,7 @@ use crate::{
     },
 };
 pub(crate) use ci::{GhRead, ci};
-pub(crate) use git::fingerprint;
+pub(crate) use git::{fingerprint, unsaved_paths};
 pub(crate) use rollback::{filter_checkpoints, mark_unclaimed, notable, settle, undo_state};
 use serde_json::{Value, json};
 
