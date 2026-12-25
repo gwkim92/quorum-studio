@@ -2120,8 +2120,9 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .changes-bar, .changes-scope-row { flex: none; display: flex; align-items: center; min-width: 0; }
 .changes-bar { gap: var(--space-2); min-height: 44px; padding: 0 12px 0 8px; }
-.changes-heading { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-.changes-bar h2 { flex: none; font-size: var(--font-md); font-weight: 600; white-space: nowrap; }
+/* 줄 수와 검토한 수는 통째로 들어갈 자리가 있을 때만 보입니다. 모자라면 다음 줄로 내려가 가려지고, 버튼 밑으로 들어가지 않습니다. 제목(80px)은 줄지 않습니다. */
+.changes-heading { flex: 0 99 auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 80px; height: 32px; margin-inline: -4px; padding: 4px; overflow: hidden; }
+.changes-bar h2 { flex: none; font-size: var(--font-md); font-weight: 600; line-height: 24px; white-space: nowrap; }
 .changes-bar h2:focus-visible { outline-offset: 2px; border-radius: var(--radius-sm); }
 .changes-counts { flex: none; display: inline-flex; gap: 6px; }
 .changes-review { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--font-sm); text-overflow: ellipsis; white-space: nowrap; }

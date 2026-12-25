@@ -586,6 +586,13 @@ test('폭과 접는 기준은 스크립트와 styles.css가 같은 값을 쓴다
   assert.match(css.slice(css.indexOf(`@media (max-width: ${changesNarrow}px) {\n  .changes-bar`)), /#changes-files-toggle:not\(\[hidden\]\) \{ display: flex;/);
 });
 
+// 390px에서는 줄 수가 커밋 버튼 밑으로 들어가 '−3007'의 끝이 가려졌습니다.
+test('제목 옆의 줄 수는 자리가 모자라면 통째로 비키고, 줄어드는 것은 버튼이 아니라 제목 칸이다', () => {
+  const rule = css.match(/\n\.changes-heading \{([^}]*)\}/u)[1];
+  for (const part of ['flex: 0 99 auto', 'flex-wrap: wrap', 'overflow: hidden', 'height: 32px', 'padding: 4px', 'gap: var(--space-2)']) assert.ok(rule.includes(part), part);
+  assert.match(css, /\.changes-bar h2 \{ flex: none;[^}]*line-height: 24px;/u, '첫 줄이 칸을 채워 다음 줄은 보이지 않는다');
+});
+
 test('패널이 대화를 덮으면 대화의 변경 표시가 그 위로 비치지 않는다', () => {
   assert.ok(css.includes(':is(.show-inspector, .show-rooms) .chat-diff-rail { z-index: auto; }'));
 });
