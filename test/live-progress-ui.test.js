@@ -86,8 +86,8 @@ test('응답이 늦거나 멈춘 에이전트는 활동 대신 그 사실을 알
     anti: { kind: 'working', label: '진행 중', updatedAt: at },
   } });
   const strip = runStrip({ run, agents: ['anti', 'claude', 'codex'] });
-  assert.deepEqual(strip.doings.map(item => [item.agent, item.tone, item.text]), [
-    ['anti', '', '응답을 기다리는 중'], ['claude', 'attention', ''], ['codex', 'danger', ''],
+  assert.deepEqual(strip.doings.map(item => [item.agent, item.tone, item.health, item.text]), [
+    ['anti', '', undefined, '응답을 기다리는 중'], ['claude', 'attention', 'delayed', ''], ['codex', 'attention', 'stalled', ''],
   ]);
 });
 
@@ -150,7 +150,7 @@ test('도구 하나가 실패하거나 승인을 받아도 일하는 에이전�
   const reply = { trace: [command, { ...failed, at }], writing: false, at: '' };
   assert.deepEqual(strip(failed, reply), [{ agent: 'codex', text: '명령 실행', file: '', at, tone: '' }]);
   assert.equal(strip({ kind: 'approval', label: '실행 허용' }, { ...reply, trace: [command, { kind: 'approval', label: '실행 허용' }] })[0].text, '명령 실행');
-  assert.equal(strip({ ...failed, health: 'stalled' }, reply)[0].tone, 'danger', '실패한 도구 뒤에 응답이 끊긴 것도 알린다');
+  assert.equal(strip({ ...failed, health: 'stalled' }, reply)[0].health, 'stalled', '실패한 도구 뒤에 응답이 끊긴 것도 알린다');
   assert.equal(strip({ kind: 'blocked', label: '보류' }, { trace: [], writing: false, at: '' })[0].text, '응답을 기다리는 중', '앞 작업이 보류됐어도 다음 작업을 하고 있다');
   assert.equal(strip({ kind: 'failed', label: '도구 실행 실패' }, { ...reply, writing: true, at: '2026-12-23T01:00:05Z' })[0].text, '답을 쓰는 중');
   assert.deepEqual(strip(failed), [], '쓰고 있는 답이 없으면 끝난 에이전트다');

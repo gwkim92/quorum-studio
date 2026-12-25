@@ -1118,7 +1118,13 @@ function messageNode(item, enableActions = false, shownTask) {
       draft.focus();
       draft.setSelectionRange(draft.value.length, draft.value.length);
     });
-    actions.append(node('p', 'message-actions-title', sheetName), copyBtn, quoteBtn);
+    // 작업의 답에는 어느 화면에서나 ⋯ 하나를 두고, 그 작업으로 가는 두 동작을 목록의 맨 앞에 둡니다.
+    const taskActions = fromTask ? [
+      button('msg-action-btn', '작업 대화 열기', () => { closeActions(); openTaskSplit(item.taskId); }),
+      button('msg-action-btn task-continue', '이어서 지시', () => { closeActions(); selectTarget(item.taskId, true); }),
+    ] : [];
+    article.classList.toggle('is-task', Boolean(fromTask));
+    actions.append(node('p', 'message-actions-title', sheetName), ...taskActions, copyBtn, quoteBtn);
     if (agentIds.includes(item.author)) {
       actions.append(button('msg-action-btn', '@' + person.name, () => {
         closeActions();
@@ -1146,14 +1152,6 @@ function messageNode(item, enableActions = false, shownTask) {
         }
       }));
     }
-    // 작업의 답에 붙는 '작업 대화 열기'·'이어서 지시'는 가장 최근 답에만 늘 보이고(.is-latest-task),
-    // 이전 답에서는 이 동작 묶음(넓은 화면은 마우스 올림·초점, 좁은 화면은 ⋯ 목록)에서 누릅니다.
-    if (fromTask) {
-      actions.append(
-        button('msg-action-btn task-pair', '작업 대화 열기', () => { closeActions(); openTaskSplit(item.taskId); }),
-        button('msg-action-btn task-pair task-continue', '이어서 지시', () => { closeActions(); selectTarget(item.taskId, true); }),
-      );
-    }
     const menu = node('button', 'message-menu-trigger');
     menu.type = 'button';
     menu.setAttribute('popovertarget', actions.id);
@@ -1167,16 +1165,12 @@ function messageNode(item, enableActions = false, shownTask) {
   article.append(avatar(item.author), content);
   if (fromTask) {
     const task = taskById(item.taskId);
-    // 메시지 안 글자 버튼은 공용 조용한 버튼(.quiet-button)입니다(5차 공용 값). .message-task는 자리만 정합니다.
-    const link = button('message-task task-pair quiet-button', '작업 대화 열기', () => openTaskSplit(item.taskId));
     if (task) {
       // 작업 라벨은 모든 폭에서 머리 줄 바로 아래 왼쪽 한 자리입니다(4차 A).
       const label = node('p', 'message-task-label', task.title);
       label.title = task.title;
       head.after(label);
-      link.setAttribute('aria-label', task.title + ' 작업 대화 열기');
     }
-    content.append(link, button('message-task task-pair task-continue quiet-button', '이어서 지시', () => selectTarget(item.taskId, true)));
   }
   return article;
 }
@@ -1288,15 +1282,17 @@ const runPaths = run => [...new Set([...(run.changes?.files || []), ...(run.outc
 const isElsewhere = run => Boolean(run.worktree) && run.worktree !== room.workspace;
 const listsAll = info => (info.files?.length || 0) >= (info.changedCount || 0) && (info.leftOut?.length || 0) >= (info.skippedSensitive || 0);
 
-// 이 실행이 바꾼 파일 가운데 프로젝트 폴더에서 아직 커밋하지 않은 것이 있는지 봅니다. 상태를 모르거나 목록이 잘렸으면 있는 것으로 봅니다.
-function hasUncommitted(run) {
-  if (isElsewhere(run)) return false;
-  if (!gitInfo?.isGit) return !gitInfo;
+// 이 실행이 바꾼 파일 가운데 프로젝트 폴더에서 아직 커밋하지 않은 것이 있는지 봅니다. 상태를 모르거나 목록이 잘렸거나 Git이 없으면 undefined입니다.
+function uncommitted(run) {
+  if (isElsewhere(run) || !gitInfo?.isGit) return undefined;
   const { files = [], leftOut = [] } = gitInfo;
   const dirty = new Set([...files, ...leftOut.filter(file => !file.hidden)].map(file => nameKey(file.path)));
   const paths = runPaths(run);
-  return files.length < gitInfo.changedCount || (paths.length ? paths.some(path => dirty.has(nameKey(path))) : files.length > 0);
+  if (paths.some(path => dirty.has(nameKey(path)))) return true;
+  return files.length < gitInfo.changedCount || (!paths.length && files.length) ? undefined : false;
 }
+// 커밋할 수 있는지입니다. 모르면 할 수 있는 것으로 봅니다.
+const hasUncommitted = run => !isElsewhere(run) && (!gitInfo || Boolean(gitInfo.isGit) && uncommitted(run) !== false);
 
 // 따로 보관한 결과의 기록입니다. 보관하거나 버린 실행은 마지막 실행이어도 지금 하는 일이 아닙니다.
 const savedCopy = run => room.savedTrees?.find(row => row.runId === run.id);
@@ -1327,7 +1323,7 @@ function runCardOptions(run) {
   const current = !run.copy && (run.id === latestRunId() || run.id === room.openRun?.id);
   const shared = {
     limited: room.messages.findLast(entry => entry.runId === run.id && entry.failure?.kind === 'quota')?.author,
-    busy: running() || sending || awaitingRun() || Boolean(enablingTaskId), committable: hasUncommitted(run), saved: savedCopy(run), remote: studioPage,
+    busy: running() || sending || awaitingRun() || Boolean(enablingTaskId), committable: hasUncommitted(run), uncommitted: uncommitted(run), saved: savedCopy(run), remote: studioPage,
     reported: (!run.outcome && reportedCause(room.messages, run)) || toldReason(run),
     reading: !readingChanges ? '' : readingChanges === run.id ? 'this' : 'other',
   };
@@ -2143,8 +2139,6 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   // 도구 이름·모델 칩은 그 에이전트의 바로 앞 메시지와 달라졌을 때만 보입니다. 접는 묶음에 든 메시지는 묶음 밖의 앞 메시지로 세지 않습니다.
   const grouped = new Set([...(layout.groupOf?.keys() || []), ...(retry?.groupOf.keys() || [])]);
   const metaShown = headMeta(entries, { grouped });
-  // 작업 대화 열기·이어서 지시는 가장 최근 작업의 답에만 늘 보입니다.
-  const latestTaskIndex = feedTaskId ? -1 : entries.findLastIndex(entry => entry.taskId && entry.author !== 'system');
   // 실행마다 마지막 실패의 자리입니다. 그 까닭은 실행 카드가 말합니다.
   const lastTrouble = new Map();
   entries.forEach((entry, index) => { if (entry.failure || heldReply(entry)) lastTrouble.set(entry.runId, index); });
@@ -2181,7 +2175,6 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       item.querySelector('.message-head').append(label);
     } else if (!latest) label?.remove();
     item.classList.toggle('latest-message', latest);
-    item.classList.toggle('is-latest-task', entryIndex === latestTaskIndex);
     const product = item.querySelector('.message-product');
     if (product) product.classList.toggle('sr-only', !showMeta);
     const model = item.querySelector('.message-model');
@@ -3640,7 +3633,7 @@ function renderRunStrip() {
   const tasks = run ? runTasks(run, room.tasks) : [];
   const model = runStrip({ run, tasks, agents: agentIds, workspace: room.workspace, accepted, reply: liveReply });
   // 하는 일을 적은 글이 이미 말하는 상태는 그림만 보입니다.
-  showState($('run-live-state'), model.state, { size: 16, quiet: ['running', 'queued'].includes(model.state) });
+  showState($('run-live-state'), model.state, { size: 16, quiet: ['running', 'queued', 'silent'].includes(model.state) });
   const count = $('run-live-count');
   statusText(count, model.count);
   count.hidden = !model.count;
@@ -3674,7 +3667,7 @@ function noteRow(name, text) {
 }
 
 // 여럿이 일하면 자리가 모자라므로, 마지막 활동이 언제였는지(aged)는 하나가 일하거나 응답이 끊겼을 때만 적습니다.
-function doingRow({ agent, text, file, tone }, aged) {
+function doingRow({ agent, text, file, tone, health }, aged) {
   const row = node('li', 'run-doing');
   if (tone) row.dataset.tone = tone;
   row.append(node('span', 'run-doing-agent', people[agent]?.name || agent));
@@ -3682,7 +3675,7 @@ function doingRow({ agent, text, file, tone }, aged) {
   if (file) row.append(pathNode(file, 'run-doing-file'));
   if (aged) {
     const age = node('span', 'run-doing-age');
-    age.dataset.age = { attention: 'delayed', danger: 'stalled' }[tone] || 'ago';
+    age.dataset.age = health || 'ago';
     row.append(age);
   }
   return row;
@@ -3733,12 +3726,15 @@ function limitJustOver() {
     return at > since && at <= limitsSeenAt;
   });
 }
-setInterval(() => {
-  renderProgressTimes();
-  offerNotifications();
+function redrawLimits() {
   if (!limitJustOver()) return;
   renderRooms();
   if (room) render();
+}
+setInterval(() => {
+  renderProgressTimes();
+  offerNotifications();
+  redrawLimits();
 }, 1000);
 
 // 작업 대화 아래의 이어가기 줄입니다. 권한이 없어 멈춘 작업은 그대로 다시 실행해도 또 막히므로 권한을 허용하는 버튼으로 바꿉니다.
@@ -8541,6 +8537,7 @@ if (!staticPreview && !studioPage) {
 $('apply-app-update')?.addEventListener('click', () => location.reload());
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
+  redrawLimits();
   hostLink.wake();
   recoverLiveConnection();
 });

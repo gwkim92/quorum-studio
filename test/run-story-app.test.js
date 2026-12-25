@@ -206,16 +206,16 @@ test('까닭을 알 수 없는 실패는 답변이 말한 까닭을 카드에 �
   const messages = [{ id: 'u', author: 'user', runId: 'a', text: '고쳐줘' }, lost];
   const { context } = appWith(t, roomOf({ messages, run: { id: 'a', status: 'error', error: 'SESSION_LOST' } }), { context: { window: {} } });
   const card = () => context.runCardModels().get('a');
-  assert.deepEqual([card().title, card().detail, card().next], ['작업을 마치지 못했습니다', '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요.', '']);
+  assert.deepEqual([card().title, card().detail, card().next], ['대화를 이어갈 수 없습니다', '새 대화로 다시 시도하세요.', '']);
   assert.deepEqual(ids(card()), ['resume*']);
   lost.failure.retryable = false;
   assert.equal(card().next, '요청을 다시 보내세요.', '이어갈 버튼이 없으면 이어서 진행하라고 하지 않는다');
   const past = { id: 'a', lineageId: 'a', status: 'error', error: 'SESSION_LOST' };
   context.room = roomOf({ messages, history: [past], run: { id: 'b', lineageId: 'b', status: 'done' } });
-  assert.equal(card().detail, '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요.', '지난 실행');
+  assert.deepEqual([card().title, card().detail], ['대화를 이어갈 수 없습니다', '새 대화로 다시 시도하세요.'], '지난 실행');
   // 결과를 보내는 호스트가 까닭을 '작업을 마치지 못했습니다.'로만 보내도 답변의 까닭은 남는다.
   context.room = roomOf({ messages, run: { ...past, outcome: heldOutcome({ state: 'failed', cause: 'unknown', detail: '작업을 마치지 못했습니다.' }) } });
-  assert.equal(card().detail, '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요.');
+  assert.deepEqual([card().title, card().detail], ['대화를 이어갈 수 없습니다', '새 대화로 다시 시도하세요.']);
   // 아는 까닭은 카드 첫 줄이 이미 말한다.
   context.room = roomOf({ messages, run: { ...past, error: 'QUOTA_LIMIT' } });
   assert.doesNotMatch(card().detail, /대화를 이어갈/u);
@@ -1178,7 +1178,13 @@ test('작업 대화 안에서는 그 대화를 여는 버튼과 작업 제목을
   };
   runInNewContext(part('function messageNode(', 'function dayKey(') + "function dayKey() { return '2026-12-23'; }", context);
   const reply = { id: 'm', author: 'codex', taskId: 't1', pending: true, at: '2026-12-23T01:00:00Z' };
-  assert.match(context.messageNode(reply).textContent, /원인 조사.*작업 대화 열기/u, '공용 대화에서는 어느 작업의 답인지 보이고 열 수 있다');
+  const shared = context.messageNode(reply, true);
+  assert.match(shared.textContent, /원인 조사/u, '공용 대화에서는 어느 작업의 답인지 보인다');
+  // 답 아래에 버튼 둘이 늘 서 있으면 결과 카드의 다음 버튼과 다툽니다. 두 동작은 어느 폭에서나 ⋯ 하나 안의 맨 앞에 있습니다.
+  assert.ok(shared.classList.contains('is-task'));
+  assert.deepEqual(shared.querySelectorAll('.message-actions button').slice(0, 3).map(item => item.textContent), ['작업 대화 열기', '이어서 지시', '복사']);
+  assert.equal(shared.querySelectorAll('.message-content > button').length, 0);
+  assert.ok(!context.messageNode({ ...reply, taskId: undefined }, true).classList.contains('is-task'));
   for (const actions of [false, true]) assert.doesNotMatch(context.messageNode(reply, actions, 't1').textContent, /원인 조사|작업 대화 열기|이어서 지시/u);
 });
 

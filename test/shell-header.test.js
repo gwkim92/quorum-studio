@@ -117,6 +117,8 @@ test('Git 메뉴는 변경 보기와 같은 규칙으로 변경 수를 말하고
   other.git.sync();
   await other.git.refreshWorkflow();
   assert.match(other.pill.textContent, /±3$/u);
+  // 기호만으로는 무엇을 세는지 알 수 없어, 도움말과 읽는 이름이 말합니다.
+  assert.deepEqual([other.pill.title, other.pill.getAttribute('aria-label')], ['main · 커밋 전 파일 3개', 'Git 메뉴: main · 커밋 전 파일 3개']);
   assert.match(other.pop.textContent, /3개 중 2개 커밋 가능 · 1개 비밀 파일/u);
 });
 

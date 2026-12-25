@@ -84,7 +84,7 @@ test('D: 팝오버 목록(입력 도구·메시지 동작·상단 ⋯·변경 �
   assert.match(css, /@media \(pointer: coarse\), \(max-width: 620px\) \{\n {2}:root \{[^}]*--row-h: var\(--touch-h\);/);
   assert.match(item, /border: 0;/);
   assert.match(item, /background: transparent;/);
-  // hidden 속성과 메시지 구역의 task-pair 숨김 규칙을 이기지 않도록 :where()로 우선순위를 낮춘다.
+  // hidden 속성과 진행 중인 답의 이어서 지시 숨김 규칙을 이기지 않도록 :where()로 우선순위를 낮춘다.
   assert.doesNotMatch(head.replaceAll(':where(:not([hidden]))', ''), /:not\(\[hidden\]\)/);
   const list = rule(css, ':is(.composer-tools, .message-actions, .header-more, .action-menu):popover-open');
   assert.match(list, /display: grid;/);

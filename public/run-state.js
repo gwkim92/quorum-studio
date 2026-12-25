@@ -6,6 +6,8 @@
 export const RUN_STATES = {
   running: { word: '진행 중', tone: 'live', icon: 'running' },
   stopping: { word: '멈추는 중', tone: 'live', icon: 'running' },
+  // 일하던 에이전트가 소식을 보내지 않는 실행입니다. 목록의 줄과 입력창 위 표시줄이 같은 말과 색을 씁니다.
+  silent: { word: '응답 없음', tone: 'attention', icon: 'review' },
   queued: { word: '차례 대기', tone: 'quiet', icon: 'queued' },
   approval: { word: '승인 필요', tone: 'attention', icon: 'approval' },
   reply: { word: '답변 대기', tone: 'attention', icon: 'reply' },
@@ -252,9 +254,9 @@ function runningSide(room, { person, elapsed }) {
   const step = runningStep(room), place = runningPlace(room.progress);
   const time = quietSince ? elapsed(quietSince) + '째 응답이 없습니다' : elapsed(startedAt);
   return {
-    text: quietSince ? '응답 없음' : place && !isCheck(stage) ? (count > 9 ? '' : '작업 ') + place : step,
+    text: quietSince ? RUN_STATES.silent.word : place && !isCheck(stage) ? (count > 9 ? '' : '작업 ') + place : step,
     title: [room.name, place && '작업 ' + place, (!place || !title) && step, title, person(agent), command, time].filter(Boolean).join(' · '),
-    tone: quietSince ? 'attention' : 'quiet',
+    tone: quietSince ? RUN_STATES.silent.tone : 'quiet',
   };
 }
 
@@ -265,7 +267,7 @@ export const runningWords = room => {
 };
 
 // 줄의 그림입니다. 응답이 끊긴 세션에는 일하는 중으로 보이는 돌아가는 그림을 쓰지 않습니다.
-export const rowIcon = room => (room.progress?.quietSince && !isOpen(room) ? 'review' : stateInfo(sessionStateKey(room)).icon);
+export const rowIcon = room => (room.progress?.quietSince && !isOpen(room) ? RUN_STATES.silent.icon : stateInfo(sessionStateKey(room)).icon);
 // 볼 일이 없는 줄의 그림은 회색입니다. 주의색과 빨간색의 그림은 '확인 필요'의 수와 응답이 끊긴 세션만큼만 있습니다.
 export const isQuietRow = room => (needsUser(sessionStateKey(room)) ? !isOpen(room) : isSettled(sessionStateKey(room)));
 

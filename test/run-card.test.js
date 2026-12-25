@@ -40,20 +40,22 @@ test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파
   assert.equal(card().querySelectorAll('.run-card-actions .primary').length, 1, '기본 버튼은 하나');
   // 일은 끝났고 확인만 남았습니다. 커밋은 확인하지 않은 채로도 바로 할 수 있습니다.
   assert.equal(card().querySelector('.primary').textContent, '테스트를 허용하고 확인');
-  assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['테스트를 허용하고 확인', '커밋', '이대로 완료', '변경 보기']);
+  assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['테스트를 허용하고 확인', '변경 보기', '더 보기']);
+  assert.deepEqual(card().querySelectorAll('.run-card-menu button').map(item => item.textContent), ['커밋', '이대로 완료']);
   assert.ok(text.includes(RUN_ACTIONS.allow_tests_retry.effect), '눌러서 켠 권한은 계속 켜져 있다');
 });
 
 test('바뀐 파일을 모르는 완료도 검사 결과가 있으면 카드로 남긴다', () => {
   const checks = { command: 'npm test', passed: 2, failed: 0, skipped: 0, source: 'host' };
-  assert.deepEqual(runCard(run({ outcome: outcome({ checks }) }), { current: true }).checks, { command: 'npm test', text: '2개 통과' });
+  assert.deepEqual(runCard(run({ outcome: outcome({ checks }) }), { current: true }).checks, { command: 'npm test', text: '테스트 2개 통과' });
   assert.equal(runCard(run({ outcome: outcome() }), { current: true }), null, '보일 것이 없으면 카드도 없다');
 });
 
-test('남은 항목에 적은 명령은 검사 결과에서 되풀이하지 않는다', () => {
-  const line = open => runCard(run({ outcome: { ...unverified, open } }), { current: true }).checks;
-  assert.deepEqual(line(unverified.open), { command: '', text: '검사 결과: 12개 통과 · 1개 건너뜀' });
-  assert.deepEqual(line([{ ...unverified.open[0], command: 'npm run lint' }]), { command: 'npm test', text: '12개 통과 · 1개 건너뜀' });
+test('검사 결과에 적은 명령은 남은 항목에서 되풀이하지 않는다', () => {
+  const said = open => { const model = runCard(run({ outcome: { ...unverified, open } }), { current: true }); return [model.checks, model.open.map(({ command }) => command)]; };
+  const checks = { command: 'npm test', text: '테스트 12개 통과 · 1개 건너뜀' };
+  assert.deepEqual(said(unverified.open), [checks, ['']]);
+  assert.deepEqual(said([{ ...unverified.open[0], command: 'npm run lint' }]), [checks, ['npm run lint']]);
 });
 
 test('작업 전부터 실패한 테스트는 이번 실패와 다른 말로 적는다', () => {
@@ -63,7 +65,7 @@ test('작업 전부터 실패한 테스트는 이번 실패와 다른 말로 적
   assert.equal(checks({ passed: 0, failedBefore: 1 }), '작업 전부터 실패 1개');
   // 작업 사본에서 실패한 테스트가 프로젝트에서도 실패하는지는 알 수 없습니다.
   assert.equal(checks({ failedBefore: 1, inCopy: true }), '테스트 11개 통과 · 작업 사본에서 작업 전부터 실패 1개');
-  assert.equal(checks(), '11개 통과 · 1개 실패');
+  assert.equal(checks(), '테스트 11개 통과 · 1개 실패');
   assert.equal(checks({ passed: 0, failed: 0 }), '결과 없음');
 });
 
@@ -76,18 +78,21 @@ test('작업이 멈춘 결과에서는 테스트를 허용하고 남은 작업�
 
 test('검증 안 됨 카드는 테스트를 하지 못했다는 말을 되풀이하지 않는다', () => {
   const card = (open, extra, options = { current: true }) => runCard(run({ outcome: { ...unverified, ...extra, open: open.map(item => ({ kind: 'requirement', command: '', ...item })) } }), options);
-  const items = (open, extra) => card(open, extra).open.map(item => [item.label, item.evidence, item.command]);
+  // 요구사항은 '확인 못 한 조건'으로, 명령은 머리 아래의 검사 줄에 적습니다.
+  const items = (open, extra) => card(open, extra).open.map(item => [item.label, item.evidence, item.unmet]);
   const label = '10MB보다 큰 이미지는 올릴 수 없다';
   for (const evidence of ['테스트를 실행하지 못했습니다.', '테스트 실행 권한이 없어 확인하지 못했습니다.', '`npm test` 실행이 허용되지 않아 확인하지 못했습니다.', '테스트·빌드 실행이 허용되지 않았습니다.']) {
-    assert.deepEqual(items([{ label, evidence, command: 'npm test' }]), [[label, '', 'npm test']], evidence);
+    assert.deepEqual(items([{ label, evidence, command: 'npm test' }]), [['', '', [label]]], evidence);
   }
   const told = '테스트를 실행하지 못했고, 코드에서는 20MB로 계산합니다.';
-  assert.deepEqual(items([{ label, evidence: told }]), [[label, told, '']], '다른 말이 있으면 그대로 둔다');
-  assert.deepEqual(items([{ label: '빌드 확인', evidence: '' }]), [['빌드 확인', '', '']], '확인할 일의 이름은 빼지 않는다');
-  assert.deepEqual(items([{ label: '요청한 작업', evidence: '테스트를 실행하지 못했습니다.', command: 'npm test' }]), [['', '', 'npm test']], '이름이 없으면 명령만 남긴다');
+  assert.deepEqual(items([{ label, evidence: told }]), [[told, '', [label]]], '다른 말이 있으면 그대로 둔다');
+  assert.deepEqual(items([{ label: '빌드 확인', evidence: '' }]), [['', '', ['빌드 확인']]], '확인할 일의 이름은 빼지 않는다');
+  const nameless = card([{ label: '요청한 작업', evidence: '테스트를 실행하지 못했습니다.', command: 'npm test' }]);
+  assert.deepEqual([nameless.open, nameless.checks.command], [[], 'npm test'], '이름이 없으면 명령만 남긴다');
+  assert.deepEqual(card([{ label, evidence: '', command: 'npm test' }], { checks: null }).checks, { command: 'npm test', text: '결과 없음' }, '하지 못한 검사도 같은 자리에 적는다');
   const bare = card([{ label: '요청한 작업', evidence: '테스트를 실행하지 못했습니다.' }]);
   assert.deepEqual([bare.open, bare.detail], [[], ''], '남은 말이 없으면 항목도 두지 않는다');
-  assert.deepEqual(items([{ label, evidence: '테스트를 실행하지 못했습니다.' }], { cause: 'report_incomplete' }), [[label, '테스트를 실행하지 못했습니다.', '']], '첫 줄이 말하지 않은 까닭은 남긴다');
+  assert.deepEqual(items([{ label, evidence: '테스트를 실행하지 못했습니다.' }], { cause: 'report_incomplete' }), [['테스트를 실행하지 못했습니다.', '', [label]]], '첫 줄이 말하지 않은 까닭은 남긴다');
   // 허용하는 버튼이 없으면 왜 확인하지 못했는지 말합니다.
   for (const none of [card([], { actions: [{ id: 'accept' }] }), card([], {}, {}), card([], {}, { current: true, remote: true })]) assert.equal(none.title, RUN_CAUSES.permission_tests.title);
 });
@@ -107,10 +112,16 @@ test('고칠 점의 첫 문장을 근거에서 되풀이하지 않는다', () =>
 
 // F9: 호스트의 까닭은 문장이라 마침표가 있고, 카드의 제목에는 없습니다.
 test('제목과 같은 까닭은 마침표만 달라도 되풀이하지 않는다', () => {
-  const detail = text => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'unknown', detail: text }) }), { current: true }).detail;
-  assert.equal(detail('작업을 마치지 못했습니다.'), '');
-  assert.equal(detail('작업을 마치지 못했습니다'), '');
-  assert.equal(detail('작업 폴더를 찾지 못했습니다.'), '작업 폴더를 찾지 못했습니다.');
+  const said = (detail, cause = 'unknown') => { const model = runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause, detail }) }), { current: true }); return [model.title, model.detail]; };
+  const { title } = RUN_CAUSES.timeout;
+  for (const text of [title, title + '.']) assert.deepEqual(said(text, 'timeout'), [title, '']);
+  // 까닭을 모르는 실패에서 '실패' 옆에 '작업을 마치지 못했습니다'라고 적으면 같은 말을 두 번 합니다.
+  assert.deepEqual(said('작업을 마치지 못했습니다.'), ['까닭을 알 수 없습니다', '']);
+  assert.deepEqual(said('작업 폴더를 찾지 못했습니다.'), ['작업 폴더를 찾지 못했습니다', '']);
+  const long = '작업 폴더를 찾지 못했습니다. 폴더를 옮겼거나 이름을 바꿨으면 프로젝트 설정에서 새 폴더를 고른 뒤 요청을 다시 보내세요.';
+  assert.deepEqual(said(long), ['작업 폴더를 찾지 못했습니다', long.slice(17)], '첫 문장만 제목이 된다');
+  const one = long.replace('. ', ', ');
+  assert.deepEqual(said(one), ['', one], '첫 문장이 길면 제목으로 삼지 않는다');
 });
 
 // F8: '완료 · 검증 안 됨' 옆에 '작업을 마치지 못했습니다'라고 적으면 서로 다른 말이 됩니다.
@@ -122,7 +133,7 @@ test('일은 끝났고 확인만 남은 결과에는 마치지 못했다고 하�
   const changes = { kind: 'git', files: [{ path: 'src/cart.js', after: ' M' }] };
   assert.equal(card({ outcome: undefined, verification: { status: 'not_run' }, changes }).title, '결과를 확인하지 못했습니다', '예전 기록');
   assert.equal(card({ outcome: undefined, verification: { ok: false }, changes }).title, RUN_CAUSES.check_failed.title, '끝났지만 검사가 실패한 예전 기록');
-  assert.equal(card({ status: 'error', outcome: outcome({ state: 'failed', cause: 'unknown' }) }).title, RUN_CAUSES.unknown.title);
+  assert.equal(card({ status: 'error', outcome: outcome({ state: 'failed', cause: 'unknown' }) }).title, '까닭을 알 수 없습니다');
 });
 
 test('오류 코드는 자세히 안에서만 보인다', t => {
@@ -358,17 +369,17 @@ test('작업을 어떻게 나눴는지는 자세히 안에 적고, 그것만으�
 test('완료한 실행도 변경 보기, 커밋, 되돌리기를 같은 카드에서 고른다', t => {
   installDom(t);
   const model = runCard(run({ outcome: outcome({ files, actions: [{ id: 'view_changes' }, { id: 'commit' }, { id: 'undo' }] }) }), { current: true });
-  assert.equal(model.boxed, false, '테두리는 사용자가 할 일이 있을 때만');
+  assert.equal(model.boxed, true, '파일을 바꾼 결과는 모두 같은 틀에 담는다');
   const { card } = mount(model);
   assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['변경 보기', '커밋', '되돌리기']);
 });
 
-test('지난 실행의 카드는 테두리와 이어가기 버튼 없이 변경 보기만 남긴다', () => {
+test('지난 실행의 카드에는 이어가기 버튼 없이 변경 보기만 남긴다', () => {
   // 호스트는 지난 실행의 커밋을 권하지 않습니다.
   const actions = unverified.actions.filter(({ id }) => id !== 'commit');
   const model = runCard(run({ outcome: { ...unverified, actions } }), { current: false });
-  assert.equal(model.boxed, false);
-  assert.deepEqual(model.actions.map(action => action.id), ['view_changes']);
+  assert.equal(model.boxed, true, '다음 요청을 보냈다고 틀이 사라져 글이 옮겨지지 않는다');
+  assert.deepEqual(model.actions.map(action => [action.id, action.primary]), [['view_changes', false]]);
 });
 
 const labels = model => model.actions.map(action => action.label);
@@ -390,10 +401,10 @@ test('따로 보관한 결과는 지난 실행의 카드에서 다시 반영하�
   const kept = run({ status: 'error', copy: 'kept', worktree: '/data/worktrees/a', outcome: waiting });
   const ready = { runId: 'run-1', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy', primary: false }] };
   const model = runCard(kept, { saved: ready });
-  assert.deepEqual(labels(model), ['지금 프로젝트에 다시 반영', '변경 보기', '작업 결과 버리기']);
-  assert.ok(!model.boxed && model.actions.every(action => !action.primary), '이미 정한 일을 다시 재촉하지 않는다');
+  assert.deepEqual(labels(model), ['변경 보기', '지금 프로젝트에 다시 반영', '작업 결과 버리기']);
+  assert.ok(model.actions.every(action => !action.primary), '이미 정한 일을 다시 재촉하지 않는다');
   const unfinished = { ...ready, actions: [{ id: 'resume', primary: true }, { id: 'discard_copy', primary: false }] };
-  assert.deepEqual(labels(runCard(kept, { saved: unfinished })), ['작업 다시 불러오기', '변경 보기', '작업 결과 버리기'], '남은 작업이 있으면 먼저 불러오고, 버리는 것은 끝에 둔다');
+  assert.deepEqual(labels(runCard(kept, { saved: unfinished })), ['변경 보기', '작업 다시 불러오기', '작업 결과 버리기'], '남은 작업이 있으면 다시 불러오고, 버리는 것은 끝에 둔다');
   assert.equal(RUN_ACTIONS.restore_copy.path, RUN_ACTIONS.merge_retry.path);
   assert.deepEqual(labels(runCard(kept, {})), ['변경 보기'], '목록에서 빠지면 동작도 거둔다');
   const discarded = run({ status: 'error', copy: 'discarded', outcome: waiting });
@@ -407,7 +418,7 @@ test('원격 접속에서는 Mac에서만 되는 동작을 빼고, 무엇을 Mac
   const waiting = outcome({ state: 'merge_pending', cause: 'merge_conflict', files, actions: [{ id: 'merge_retry', primary: true }, { id: 'view_changes' }, { id: 'keep_copy' }, { id: 'discard_copy' }] });
   assert.deepEqual(says({ status: 'blocked', worktree: '/data/a', outcome: waiting }), [['변경 보기'], '작업 결과는 따로 보관되어 있습니다. 반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
   const unsure = outcome({ state: 'unverified', cause: 'report_incomplete', files, actions: [{ id: 'retry_review', primary: true }, { id: 'accept' }, { id: 'view_changes' }, { id: 'keep_copy' }, { id: 'discard_copy' }] });
-  assert.deepEqual(says({ worktree: '/data/a', outcome: unsure }), [['검토만 다시', '이대로 완료', '변경 보기'], '작업 결과를 따로 보관하거나 버리는 일은 Mac에서 할 수 있습니다.'], '기본 동작이 있어도 빠진 것은 알린다');
+  assert.deepEqual(says({ worktree: '/data/a', outcome: unsure }), [['검토만 다시', '변경 보기', '이대로 완료'], '작업 결과를 따로 보관하거나 버리는 일은 Mac에서 할 수 있습니다.'], '기본 동작이 있어도 빠진 것은 알린다');
   // 따로 보관한 결과는 지난 실행의 카드에 남는다.
   const kept = { status: 'error', copy: 'kept', worktree: '/data/a', outcome: waiting };
   const saved = ids => ({ runId: 'run-1', actions: ids.map(id => ({ id })) });
@@ -433,7 +444,7 @@ test('원격 접속에는 정리 버튼을 두지 않고, 권한 안내가 있�
   assert.ok(failed.notes.includes('끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.'));
   const locked = outcome({ state: 'unverified', cause: 'permission_tests', files, actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }, { id: 'view_changes' }, { id: 'keep_copy' }, { id: 'discard_copy' }] });
   const model = runCard(run({ worktree: '/data/a', outcome: locked }), { current: true, remote: true });
-  assert.deepEqual(labels(model), ['이대로 완료', '변경 보기']);
+  assert.deepEqual(labels(model), ['변경 보기', '이대로 완료']);
   assert.equal(model.next.match(/Mac/gu).length, 1, model.next);
 });
 
@@ -481,7 +492,8 @@ test('이어갈 버튼이 없으면 어떤 까닭에서도 없는 버튼을 누�
   }
   assert.equal(advice('interrupted'), '요청을 다시 보내세요.');
   assert.equal(advice('login'), '다시 로그인한 뒤 요청을 다시 보내세요.', '먼저 갖출 것은 남긴다');
-  assert.equal(advice('report_incomplete', { state: 'unverified' }), '바뀐 내용을 직접 확인하세요.', '끝난 일을 처음부터 다시 시키지 않는다');
+  assert.equal(advice('report_incomplete', { state: 'unverified' }), '', '채운 변경 보기가 할 일을 말한다');
+  assert.equal(advice('report_incomplete', { state: 'unverified' }, [{ id: 'accept' }]), '바뀐 내용을 직접 확인하세요.', '끝난 일을 처음부터 다시 시키지 않는다');
   assert.equal(advice('report_incomplete', { state: 'unverified', files: null }, []), '요청을 다시 보내세요.');
   assert.equal(advice('report_incomplete', { state: 'unverified' }, [{ id: 'retry_review' }]), RUN_CAUSES.report_incomplete.next, '버튼이 있으면 그 버튼을 가리킨다');
   assert.equal(advice('model_missing'), RUN_CAUSES.model_missing.next, '버튼 없이 할 수 있는 일은 그대로 적는다');
@@ -500,7 +512,7 @@ test('바뀐 파일이 없으면 바뀐 내용을 확인하라고 하지 않는�
 test('한도가 이미 풀렸으면 풀릴 때까지 기다리라고 하지 않고, 맡길 에이전트가 없으면 바꾸라고 하지 않는다', () => {
   const advice = (resetAt, actions) => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt, actions }) }), { current: true }).next;
   const past = new Date(Date.now() - 60_000).toISOString();
-  assert.equal(advice(soon, [{ id: 'switch_agent', primary: true }, { id: 'resume' }]), '한도가 풀리면 이어서 진행하세요.');
+  assert.equal(advice(soon, [{ id: 'switch_agent', primary: true }, { id: 'resume' }]), '한도가 풀린 뒤 ‘이어서 진행’을 눌러야 이어집니다.');
   assert.equal(advice(past, [{ id: 'resume' }]), '', '이어서 진행이 기본 버튼이 된다');
   assert.equal(advice(null, []), '한도가 풀리면 요청을 다시 보내세요.');
   assert.equal(advice(past, []), '요청을 다시 보내세요.');
@@ -516,14 +528,14 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   const texts = selector => card().querySelectorAll(selector).map(item => item.textContent);
   assert.deepEqual(texts('.run-card-title'), ['클로의 사용 한도가 풀렸습니다']);
   assert.deepEqual([texts('.state-word'), card().querySelector('.state-mark').dataset.tone, card().dataset.state], [['이어서 가능'], 'attention', 'limit_over'], '이어갈 수 있는 일을 실패라고 하지 않는다');
-  assert.deepEqual(texts('.run-card-actions button'), ['이어서 진행', '확인 필요에서 빼기']);
+  assert.deepEqual(texts('.run-card-actions button'), ['이어서 진행', '다른 에이전트에게 넘겨 이어서', '확인 필요에서 빼기']);
   assert.deepEqual(texts('.run-card-actions .primary'), ['이어서 진행']);
-  assert.deepEqual(texts('.run-card-actions .quiet-button'), ['확인 필요에서 빼기'], '빼는 것도 버튼으로 보이지만 이어가는 버튼보다 조용하다');
+  assert.deepEqual(texts('.run-card-actions .quiet-button'), ['다른 에이전트에게 넘겨 이어서', '확인 필요에서 빼기'], '넘기거나 빼는 것도 버튼으로 보이지만 이어가는 버튼보다 조용하다');
   assert.equal(card().querySelector('.run-card-facts'), null, '풀렸다는 말을 되풀이하지 않는다');
-  // 제공사의 글과 다른 에이전트로 바꾸는 버튼은 자세히에 있습니다.
+  // 제공사의 글은 자세히에 있습니다.
   assert.deepEqual(texts('.run-card-detail'), ['클로가 요청을 처리하다 멈췄습니다.']);
   assert.match(card().querySelector('.run-card-meta').textContent, /^제공사 메시지You've hit your session limit/u);
-  assert.deepEqual(texts('.run-card-links button').slice(0, 2), ['다른 에이전트에게 넘겨 이어서', '실행 기록 보기']);
+  assert.equal(texts('.run-card-links button')[0], '실행 기록 보기', '동작은 버튼 줄에만 있다');
   await press(card(), 'switch_agent');
   assert.match(card().querySelector('.run-card-actions').textContent, /이어서 맡을 에이전트를 고르세요/u);
   card().querySelector('.run-card-actions').querySelector('button').click();
@@ -534,14 +546,14 @@ test('한도가 풀린 카드는 첫 줄에서 풀렸다고 말하고, 하던 �
   assert.deepEqual([before.state, before.provider], ['limited', raw], '한도는 실패가 아니다');
   assert.match(before.title, /^클로의 한도가 .*에 풀립니다$/u);
   assert.match(runCard(limited(soon), { ...options, limited: undefined }).title, /^한도가/u, '누구의 한도인지 모르면 짐작하지 않는다');
-  assert.deepEqual(before.actions.map(({ id, primary, aside }) => [id, primary, aside]), [['switch_agent', true, undefined], ['resume', false, true], ['settle', false, undefined]], '풀리기 전에 이어가면 다시 멈추므로 자세히에 둔다');
+  assert.deepEqual(before.actions.map(({ id, primary, early }) => [id, primary, early]), [['switch_agent', true, undefined], ['settle', false, undefined], ['resume', false, true]], '풀리기 전에 이어가면 다시 멈추므로 뒤에 둔다');
   const unknown = runCard(limited(null), options);
-  assert.deepEqual([unknown.state, unknown.title, unknown.detail], ['limited', '클로의 ' + RUN_CAUSES.quota.title, raw], '언제 풀리는지 모르면 제공사의 글이 유일한 단서다');
-  assert.deepEqual(unknown.actions.filter(({ aside }) => aside), [], '풀렸을 수도 있으므로 이어가는 버튼을 숨기지 않는다');
+  assert.deepEqual([unknown.state, unknown.title, unknown.detail, unknown.provider], ['limited', '클로의 한도가 언제 풀리는지 알 수 없습니다', '', raw], '제공사의 영어 글은 늘 자세히에 있다');
+  assert.deepEqual(unknown.actions.filter(({ early }) => early), [], '풀렸을 수도 있으므로 이어가는 버튼을 미루지 않는다');
   const alone = runCard(limited(past, { actions: [] }), options);
   assert.deepEqual([alone.title, alone.next], ['클로의 사용 한도가 풀렸습니다', '요청을 다시 보내세요.']);
   const old = runCard(limited(past), { limited: 'claude' });
-  assert.deepEqual([old.state, old.title], ['limited', '클로의 ' + RUN_CAUSES.quota.title], '지난 실행에서는 풀렸는지가 뜻이 없다');
+  assert.deepEqual([old.state, old.title, old.halted], ['limited', '클로가 요청을 처리하다 멈췄습니다', ''], '지난 실행에서는 풀렸는지가 뜻이 없다');
   // 결과를 보내지 않는 호스트의 까닭은 카드의 첫 줄과 같은 말입니다.
   assert.equal(runCard({ id: 'old', status: 'error', error: 'QUOTA_LIMIT' }, { current: true, actions: [], reported: '사용 한도에 도달했습니다.', limited: 'claude' }).detail, '');
 });
@@ -562,7 +574,7 @@ test('한도 카드는 누가 무엇을 하다 멈췄는지와 바뀐 파일이 
   // 검토하다 걸린 한도는 결과의 상태가 다른 말을 하므로 까닭과 풀리는 때를 따로 적습니다.
   const review = runCard(run({ outcome: quota({ state: 'unverified', files }) }), { current: true, limited: 'codex' });
   assert.deepEqual([review.state, review.title], ['unverified', '코덱의 ' + RUN_CAUSES.quota.title]);
-  assert.match(review.next, /에 한도가 풀립니다\.$/u);
+  assert.match(review.next, /에 한도가 풀립니다\. 한도가 풀린 뒤 ‘이어서 진행’을 눌러야 이어집니다\.$/u);
 });
 
 // 끝난 카드의 버튼 셋이 똑같아 무엇부터 볼지 알 수 없었고, 되돌리기가 커밋 바로 옆에 있었습니다.
@@ -573,17 +585,19 @@ test('끝난 결과는 변경 보기를 채우고 커밋은 보통 버튼으로,
   const wanted = [['변경 보기', 'primary'], ['커밋', 'quiet-button'], ['되돌리기', 'text-button']];
   for (const state of ['done', 'accepted']) assert.deepEqual(drawn(state), wanted, state);
   assert.deepEqual(drawn('done', [{ id: 'commit', primary: true }, { id: 'view_changes' }, { id: 'undo' }]), wanted, '호스트가 커밋을 앞세워도 같다');
-  assert.deepEqual(drawn('done', actions, { current: false }).map(([, look]) => look), ['quiet-button', 'quiet-button', 'quiet-button'], '지난 실행은 할 일을 권하지 않는다');
+  assert.deepEqual(drawn('done', actions, { current: false }).map(([, look]) => look), ['quiet-button', 'quiet-button', 'text-button'], '지난 실행은 할 일을 권하지 않는다');
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
   assert.match(css, /\.run-card-actions \{[^}]*gap: var\(--space-2\);/u);
   assert.match(css, /\.run-card-actions > \* \+ \.text-button \{ margin-inline-start: var\(--space-2\); \}/u, '8px에 8px을 더해 16px 떨어진다');
   assert.match(css, /\.run-card > \.run-card-actions > \.primary \{ flex-basis: 100%; \}/u, '좁은 화면에서는 채운 버튼이 한 줄을 다 쓴다');
 });
 
-test('이어서 진행뿐인 카드는 그 버튼을 채우고, 견줄 버튼이 있으면 호스트가 고른 대로 둔다', () => {
+test('이어가는 동작이 하나뿐인 카드는 그 버튼을 채우고, 둘 이상이면 호스트가 고른 대로 둔다', () => {
   const strong = (actions, options) => runCard(run({ status: 'stopped', outcome: outcome({ state: 'stopped', cause: 'stopped_user', actions }) }), { current: true, ...options }).actions.filter(({ primary }) => primary).map(({ id }) => id);
   assert.deepEqual(strong([{ id: 'resume' }]), ['resume']);
-  assert.deepEqual(strong([{ id: 'resume' }, { id: 'undo' }]), []);
+  assert.deepEqual(strong([{ id: 'resume' }, { id: 'view_changes' }, { id: 'undo' }]), ['resume']);
+  assert.deepEqual(strong([{ id: 'resume' }, { id: 'retry_review' }]), []);
+  assert.deepEqual(strong([{ id: 'retry_review' }, { id: 'resume', primary: true }]), ['resume']);
   assert.deepEqual(strong([{ id: 'resume' }], { dropped: true }), [], '뺀 카드는 재촉하지 않는다');
 });
 
@@ -596,20 +610,20 @@ test('통과하지 못한 결과는 패널을 열어도 카드의 버튼만 채�
   for (const state of ['needs_fix', 'unverified', 'blocked', 'failed']) assert.equal(next(state, { status: 'blocked' }), false, state);
   for (const state of ['done', 'accepted', 'answered', 'stopped']) assert.equal(next(state), true, state);
   assert.equal(commitsNext(run({ status: 'done', outcome: outcome({ state: 'blocked', cause: 'user_action' }) })), true, '커밋만 남은 실행');
+  assert.equal(next('unverified', { outcome: outcome({ state: 'unverified', quiet: true }) }), true, '테스트 결과만 없는 결과');
   assert.equal(commitsNext(null), true, '실행이 없는 세션');
 });
 
 // '고칠 것 있음' 아래에 '키보드만으로 결제창을 열고 닫을 수 있다'라고만 적혀, 된 것으로 읽혔습니다.
-test('고칠 것이 있는 결과의 요구사항은 충족 안 됨이라고 먼저 말하고, 확인만 못 한 요구사항은 그렇게 말하지 않는다', t => {
+test('고칠 것이 있는 결과의 요구사항은 까닭을 먼저 적고 못 지킨 조건이라고 말하며, 확인만 못 한 요구사항은 그렇게 말하지 않는다', t => {
   installDom(t);
   const open = [{ id: 'finding1', kind: 'defect', label: 'Escape 키로 결제창을 닫을 수 없습니다.', evidence: '', command: '' }, { id: 'R1', kind: 'requirement', label: '키보드만으로 결제창을 열고 닫을 수 있다', evidence: 'src/pay.js에 Escape 처리가 없습니다.', command: '' }];
-  const names = (state, cause) => mount(runCard(run({ status: 'blocked', outcome: outcome({ state, cause, open }) }), { current: true })).card().querySelectorAll('.run-card-item-label').map(item => item.textContent);
-  assert.deepEqual(names('needs_fix', 'defect'), ['Escape 키로 결제창을 닫을 수 없습니다.', '충족 안 됨 키보드만으로 결제창을 열고 닫을 수 있다']);
-  assert.deepEqual(names('unverified', 'report_incomplete').at(-1), '키보드만으로 결제창을 열고 닫을 수 있다');
-  assert.equal(names('accepted').at(-1), '확인 안 됨 키보드만으로 결제창을 열고 닫을 수 있다', '이대로 완료해도 된 것으로 읽히지 않는다');
+  const names = (state, cause) => mount(runCard(run({ status: 'blocked', outcome: outcome({ state, cause, open }) }), { current: true })).card().querySelectorAll('.run-card-item').map(item => item.textContent);
+  assert.deepEqual(names('needs_fix', 'defect'), ['Escape 키로 결제창을 닫을 수 없습니다.', 'src/pay.js에 Escape 처리가 없습니다.못 지킨 조건: 키보드만으로 결제창을 열고 닫을 수 있다']);
+  for (const args of [['unverified', 'report_incomplete'], ['accepted']]) assert.equal(names(...args).at(-1), 'src/pay.js에 Escape 처리가 없습니다.확인 못 한 조건: 키보드만으로 결제창을 열고 닫을 수 있다', '이대로 완료해도 된 것으로 읽히지 않는다');
 });
 
-test('지적과 같은 명령이나 같은 파일을 같은 낱말로 대는 요구사항은 한 번만 적고, 뜻이 비슷한지는 짐작하지 않는다', () => {
+test('지적과 같은 명령이나 같은 파일을 같은 낱말로 대는 요구사항은 그 지적에 붙이고, 뜻이 비슷한지는 짐작하지 않는다', () => {
   const defect = { id: 'finding1', kind: 'defect', label: '할인이 두 번 적용됩니다.', evidence: '할인이 두 번 적용됩니다. src/cart.js 12번째 줄에서 할인을 다시 뺍니다.', command: '' };
   const left = (requirement, found = {}) => openList({ outcome: { state: 'needs_fix', open: [{ ...defect, ...found }, { id: 'R1', kind: 'requirement', label: '할인은 한 번만 적용된다', evidence: '', command: '', ...requirement }] } }).length;
   assert.equal(left({ evidence: 'src/cart.js: 할인이 두 번 적용됩니다' }), 1, '같은 파일과 같은 낱말');
@@ -620,7 +634,7 @@ test('지적과 같은 명령이나 같은 파일을 같은 낱말로 대는 요
   assert.equal(left({}), 2);
   assert.equal(left({ command: 'npm test' }), 2);
   const [one, two] = ['할인은 한 번만 적용된다', '합계는 원 단위로 맞는다'].map((label, i) => ({ id: 'R' + i, kind: 'requirement', label, evidence: '', command: 'npm test' }));
-  assert.equal(openList({ outcome: { state: 'needs_fix', open: [{ ...defect, command: 'npm test' }, one, two] } }).length, 3, '같은 명령을 대는 요구사항이 둘이면 둘 다 남긴다');
+  assert.deepEqual(openList({ outcome: { state: 'needs_fix', open: [{ ...defect, command: 'npm test' }, one, two] } }).map(({ unmet }) => unmet), [[one.label, two.label]], '같은 명령을 대는 요구사항이 둘이면 그 지적 아래에 둘 다 남긴다');
 });
 
 test('기본 버튼은 줄의 맨 앞에, 되돌리거나 버리는 버튼은 맨 끝에 둔다', () => {
@@ -655,27 +669,27 @@ test('오늘 풀리는 한도는 시각만, 다른 날이면 날짜까지 적는
 test('사용자가 중단한 실행은 실패로 적지 않고 바꾼 파일이 남아 있음을 알린다', () => {
   const model = runCard(run({ status: 'stopped', error: 'STOPPED', outcome: undefined, changes: { kind: 'git', files: [{ path: 'src/half.txt', before: '', after: '??' }] } }), { current: true, actions: [] });
   assert.equal(model.state, 'stopped');
-  assert.equal(model.title, '');
-  assert.equal(model.next, '중단하기 전까지 바꾼 파일은 그대로 있습니다.');
+  assert.equal(model.title, '바꾼 파일 1개는 그대로 있습니다');
+  assert.equal(model.next, '');
   assert.equal(runCard(run({ status: 'stopped', outcome: undefined }), { current: true, actions: [] }).title, '', '코드를 남기지 않는 호스트의 중단');
 });
 
 // F4: 결과를 보내지 않는 호스트의 실패는 까닭도, 할 일도 없이 '작업을 마치지 못했습니다'로만 남았습니다.
 test('결과가 없는 실패는 답변에 적힌 까닭을 남기고, 이어갈 버튼이 없으면 이어서 진행하라고 하지 않는다', () => {
   const failed = extra => runCard({ id: 'old', status: 'error', ...extra }, { current: true, actions: [], reported: '사용 한도에 도달했습니다.' });
-  assert.equal(failed().detail, '사용 한도에 도달했습니다.');
+  assert.deepEqual([failed().title, failed().detail], ['사용 한도에 도달했습니다', '']);
   assert.equal(failed().next, '요청을 다시 보내세요.');
   assert.equal(runCard({ id: 'old', status: 'error' }, { current: true, actions: [{ id: 'resume' }] }).next, RUN_CAUSES.unknown.next, '버튼이 있으면 그 버튼을 가리킨다');
-  assert.equal(runCard({ id: 'old', status: 'error' }, { reported: '사용 한도에 도달했습니다.' }).detail, '사용 한도에 도달했습니다.', '지난 실행에도 까닭은 남는다');
+  assert.equal(runCard({ id: 'old', status: 'error' }, { reported: '사용 한도에 도달했습니다.' }).title, '사용 한도에 도달했습니다', '지난 실행에도 까닭은 남는다');
   const done = runCard({ id: 'old', status: 'done', changes: { kind: 'git', files: [{ path: 'a.js', after: ' M' }] } }, { current: true, reported: '사용 한도에 도달했습니다.' });
-  assert.equal(done.detail, '', '끝낸 실행에는 지나간 실패를 적지 않는다');
+  assert.deepEqual([done.title, done.detail], ['파일 1개를 바꿨습니다', ''], '끝낸 실행에는 지나간 실패를 적지 않는다');
 });
 
 // F3: 결과를 보내는 호스트에는 권한을 켜는 동작이 없어, 권한 때문에 멈춘 카드에는 누를 것이 없었습니다.
 test('권한이 꺼져 멈췄으면 그 권한을 허용하는 버튼이 기본이고, 지난 실행에는 두지 않는다', () => {
   const held = run({ status: 'blocked', outcome: outcome({ state: 'blocked', cause: 'permission_full', actions: [{ id: 'resume', primary: true }, { id: 'view_changes' }] }) });
   const model = runCard(held, { current: true, enable: '전체 권한 허용하고 이어서' });
-  assert.deepEqual(model.actions.map(action => [action.id, action.label, action.primary]), [['enable_retry', '전체 권한 허용하고 이어서', true], ['resume', '이어서 진행', false], ['view_changes', '변경 보기', false]]);
+  assert.deepEqual(model.actions.map(action => [action.id, action.label, action.primary]), [['enable_retry', '전체 권한 허용하고 이어서', true], ['view_changes', '변경 보기', false], ['resume', '이어서 진행', false]]);
   assert.equal(model.next, '', '버튼이 할 일을 말한다');
   assert.deepEqual(labels(runCard(held, { current: false, enable: '전체 권한 허용하고 이어서' })), ['변경 보기']);
 });
@@ -686,7 +700,7 @@ test('모르는 동작은 호스트가 이름을 붙여 보내도 그리지 않�
     { id: 'grant_everything', label: '모두 허용', primary: true }, { id: 'enable_retry', label: '전체 권한 허용' }, { id: 'settle', label: '정리' },
     { id: 'resume', label: '승인하고 푸시', primary: 'yes', confirm: true }, { id: 'view_changes' },
   ] }) }), { current: true });
-  assert.deepEqual(model.actions, ['resume', 'view_changes'].map(id => ({ id, label: RUN_ACTIONS[id].label, primary: false, confirm: false })));
+  assert.deepEqual(model.actions, ['resume', 'view_changes'].map(id => ({ id, label: RUN_ACTIONS[id].label, primary: id === 'resume', confirm: false })), '이어가는 동작이 하나뿐이면 화면이 그것을 채운다');
 });
 
 test('결과를 보내지 않는 호스트의 실행도 같은 까닭과 동작으로 그린다', () => {
@@ -877,16 +891,16 @@ test('같은 내용으로 다시 그리면 펼친 목록과 초점을 그대로 
   const list = first.querySelector('.run-card-files');
   list.open = true;
   await list.dispatch('toggle');
-  first.querySelector('[data-action="accept"]').focus();
+  first.querySelector('[data-action="view_changes"]').focus();
   assert.equal(cards.render(runCard(structuredClone(value), { current: true })), first);
   const changed = cards.render(runCard(value, { current: true, busy: true }));
   assert.notEqual(changed, first);
   assert.equal(changed.querySelector('.run-card-files').open, true);
-  assert.equal(document.activeElement.dataset.action, 'accept');
+  assert.equal(document.activeElement, changed.querySelector('[data-action="view_changes"]'));
 });
 
 test('검사 결과에는 센 주체를 밝히고, 카드 코드는 화면 규칙을 지킨다', () => {
-  assert.equal(checksText({ passed: 3, failed: 1, skipped: 0, source: 'agent' }), '3개 통과 · 1개 실패 · 에이전트 보고');
+  assert.equal(checksText({ passed: 3, failed: 1, skipped: 0, source: 'agent' }), '테스트 3개 통과 · 1개 실패 · 에이전트 보고');
   assert.equal(checksText({ passed: 0, failed: 0, skipped: 0, source: 'host' }), '결과 없음');
   const source = readFileSync(new URL('../public/run-card.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /innerHTML|\.style\./u);

@@ -31,7 +31,7 @@ test('빨강 글자는 두 테마 모두 놓이는 바탕에서 4.5:1을 넘는�
     for (const [selector, grounds, wash] of [
       ['.secondary.stop:not(:disabled)', ['paper', 'surface', 'surface-2'], true],
       ['.status-line.error', ['paper', 'surface', 'surface-2']], ['.status-line .status-failure', ['paper', 'surface', 'surface-2']],
-      ['.run-doing[data-tone="danger"] > .run-doing-age', ['surface-2']], ['.state-mark[data-tone="danger"]', ['paper', 'surface', 'surface-2', 'sidebar-bg']], ['.system-message.error', ['paper'], true],
+      ['.state-mark[data-tone="danger"]', ['paper', 'surface', 'surface-2', 'sidebar-bg']], ['.system-message.error', ['paper'], true],
     ]) {
       const { color } = style(css, selector);
       assert.ok(color, selector + '에 글자색이 있어야 한다');
@@ -64,10 +64,10 @@ test('카드 안에 나란히 선 버튼은 높이가 같다', () => {
   const size = name => parseFloat(tokens(':root {')(/^var\(--([a-z\d-]+)\)$/u.exec(name)[1]));
   const text = parseFloat(style(story, '.run-card')['line-height']);
   assert.ok(text + 2 * size(row['padding-block']) + 2 <= size(row['min-height']), '글과 여백이 그 높이를 넘지 않아야 버튼마다 달라지지 않는다');
-  // 휴대폰에서는 기본 버튼이 한 줄을 다 쓰고 나머지가 그 아래 줄을 똑같이 나눕니다.
+  // 휴대폰에서는 기본 버튼이 한 줄을 다 쓰고 나머지는 그 아래에 한 줄에 둘씩 섭니다.
   const each = style(phone, '.run-card > .run-card-actions > button');
   // 44px은 손가락과 좁은 창의 규칙 하나가 정합니다(test/touch-sizes.test.js).
-  assert.deepEqual([each.flex, each['min-width'], each['min-height']], ['1 1 0', 'max-content', undefined]);
+  assert.deepEqual([each.flex, each['min-width'], each['min-height']], ['1 1 calc(50% - var(--space-4))', 'max-content', undefined]);
   assert.equal(style(phone, '.run-card > .run-card-actions > .primary')['flex-basis'], '100%');
 });
 
@@ -90,8 +90,8 @@ test('찾아간 메시지는 요약 띠와 떠 있는 알림 아래에 놓인다
   assert.equal(style(css.slice(0, css.indexOf('@media (max-width: 620px)')), '.conversation-stage > .conversation-scroll')['scroll-padding-top'], 'calc(var(--brief-h) + 16px)');
   assert.ok(parseFloat(style(phone, '.conversation-stage > .conversation-scroll')['scroll-padding-top']) >= 80);
   assert.equal(style(css, ':is(.show-inspector, .show-rooms) .app-toast-place').visibility, 'hidden', '덮은 목록 위로 나오지 않는다');
-  const top = parseFloat(style(phone, '.conversation-inner').padding) + parseFloat(style(phone, '.messages:not(:empty)')['padding-top']);
-  assert.ok(top >= 64, '굴릴 곳이 없는 짧은 대화의 날짜와 첫 메시지도 알림 아래에서 시작한다');
+  const top = parseFloat(style(phone, '.conversation-inner').padding) + parseFloat(style(phone, '.messages:not(:empty)')['padding-top']) + parseFloat(style(css, '.day-divider').margin);
+  assert.equal(top, 32, '휴대폰에서도 날짜 위는 32px이다');
   assert.doesNotMatch(css, /\.app-toast[^{]*~[^{]*\{/u, '알림이 뜨고 사라질 때 대화를 밀지 않는다');
 });
 

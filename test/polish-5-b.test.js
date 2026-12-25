@@ -170,8 +170,6 @@ test('5B2: B 구역 선택자는 조용한 버튼에 쉬는 상태 테두리를 
 test('실행 중 표시줄의 경고 문장은 라이트 테마의 회색 바탕에서도 대비 4.5:1 이상이다', () => {
   assert.match(rule(css, '.run-strip'), /background: var\(--surface-2\)/);
   assert.match(rule(css, '.run-doing[data-tone] > .run-doing-age'), /color: var\(--amber\)/);
-  const share = Number(css.match(/\n\.run-doing\[data-tone="danger"\] > \.run-doing-age[^{}]*\{ color: color-mix\(in srgb, var\(--red\) (\d+)%, var\(--ink\)\); \}/)?.[1]) / 100;
-  const [amber, ink, red, strip] = ['amber', 'ink', 'red', 'surface-2'].map(name => hex(lightToken(name)));
-  const danger = red.map((value, i) => value * share + ink[i] * (1 - share));
-  for (const [name, color] of Object.entries({ amber, danger })) assert.ok(contrast(color, strip) >= 4.5, name + ': ' + contrast(color, strip).toFixed(2));
+  const [amber, strip] = ['amber', 'surface-2'].map(name => hex(lightToken(name)));
+  assert.ok(contrast(amber, strip) >= 4.5, contrast(amber, strip).toFixed(2));
 });

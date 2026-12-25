@@ -32,7 +32,8 @@ const dot = cy => svgEl('circle', { cx: 8, cy, r: 0.65, fill: 'currentColor', st
 const stateShapes = {
   done: () => [ring(), stroke('M5.25 8.2 7.1 10.05 10.9 6.25')],
   answered: () => [stroke('M2.5 4.5a1.5 1.5 0 0 1 1.5-1.5h8a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H7.5L4.75 13.25V11H4a1.5 1.5 0 0 1-1.5-1.5z')],
-  unverified: () => [ring({ 'stroke-dasharray': '2.4 2.2' }), stroke('M5.25 8.2 7.1 10.05 10.9 6.25')],
+  // 확인 표시를 넣으면 끝난 일로 읽힙니다.
+  unverified: () => [ring({ 'stroke-dasharray': '2.4 2.2' }), stroke('M5.5 8h5')],
   running: () => [svgEl('circle', { cx: 8, cy: 8, r: 6, class: 'us-spinner-track' }), svgEl('path', { d: 'M8 2a6 6 0 0 1 6 6', class: 'us-spinner-arc' })],
   failed: () => [ring(), stroke('M5.75 5.75 10.25 10.25M10.25 5.75 5.75 10.25')],
   approval: () => [stroke('M8 2.25 13.75 12.75H2.25L8 2.25Z'), stroke('M8 6.25v3'), dot(11)],

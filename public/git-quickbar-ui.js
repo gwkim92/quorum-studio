@@ -105,7 +105,7 @@ export function createGitQuickbarController({
     const signature = JSON.stringify([branch, dirty, info.unread]);
     if (pill.dataset.signature === signature) return;
     pill.dataset.signature = signature;
-    pill.title = info.unread ? 'Git 상태를 읽지 못했습니다. 눌러서 다시 읽으세요.' : branch + (dirty ? ' · 바뀐 파일 ' + dirty + '개' : ' · 바뀐 파일 없음');
+    pill.title = info.unread ? 'Git 상태를 읽지 못했습니다. 눌러서 다시 읽으세요.' : branch + (dirty ? ' · 커밋 전 파일 ' + dirty + '개' : ' · 커밋할 파일 없음');
     pill.setAttribute('aria-label', 'Git 메뉴: ' + pill.title);
     pill.replaceChildren(svgIcon('branch'), node('span', 'git-branch-name', branch));
     if (dirty) pill.append(node('span', 'git-dirty-badge', '±' + dirty));
