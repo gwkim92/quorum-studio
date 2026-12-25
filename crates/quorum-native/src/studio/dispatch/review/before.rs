@@ -2,7 +2,7 @@
 //! and the environment of the later ones, so that their results compare.
 use super::measure::OwnCheck;
 use super::*;
-use workflow::{Before, Declared, Recalled};
+use workflow::{Before, Declared};
 
 // The first edit waits for this long at most.
 const SECONDS: u64 = 60;
@@ -35,7 +35,7 @@ pub(in super::super) async fn measure(
     if run["declaredBefore"].is_null() {
         let declared = Declared::read(project).await;
         update(shared, id, |room| {
-            workflow::declare(room, declared);
+            workflow::declare(&mut room["nativeRun"], &declared);
             Ok(())
         })?;
     }
@@ -51,17 +51,17 @@ pub(in super::super) async fn measure(
     let Ok(state) = SourceState::read(project).await else {
         return Ok(());
     };
-    match own.recall(&state)? {
-        Recalled::Known(before) => return begin(shared, id, *before),
-        Recalled::Slow => return Ok(()),
-        Recalled::Nothing => {}
+    if own.known_slow()? {
+        return Ok(());
     }
-    stage(shared, id, "작업 전 검사 중")?;
+    stage(shared, id, "baseline")?;
     let checked = own.execute().await;
     let after = SourceState::read(project).await;
-    if let Some(role) = run["steps"][starting[0]]["role"].as_str() {
-        stage(shared, id, role)?;
-    }
+    let role = &run["steps"][starting[0]]["role"];
+    update(shared, id, |room| {
+        room["nativeRun"]["stage"] = role.clone();
+        workflow::start_clock(room, starting)
+    })?;
     let (checked, after) = match (checked, after) {
         (Err("STOPPED"), _) => return Err("STOPPED"),
         (Err("TIMEOUT"), _) => return own.remember_slow(),
@@ -78,23 +78,9 @@ pub(in super::super) async fn measure(
     {
         return Ok(());
     }
-    let before = Before::measured(
-        &own.command,
-        workflow::rules(&after),
-        checked.exit,
-        &checked.report,
-    );
+    let before = Before::measured(&own.command, checked.exit, &checked.report);
     update(shared, id, |room| {
-        let known = Some(before.clone());
-        workflow::remember(room, &own.command, after.revision(), checked.ms, known);
-        Ok(())
-    })?;
-    begin(shared, id, before)
-}
-
-fn begin(shared: &Shared, id: &str, before: Before) -> Result<()> {
-    update(shared, id, |room| {
-        workflow::begin(room, before);
+        room["nativeRun"]["testsBefore"] = json!(before);
         Ok(())
     })
 }

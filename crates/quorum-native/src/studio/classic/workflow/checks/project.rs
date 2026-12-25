@@ -1,4 +1,5 @@
 //! The project's own check: what one result of it means.
+use super::table::Outcome;
 use super::tally::Tally;
 use super::*;
 use crate::terminal::Checked;
@@ -26,14 +27,16 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
             "complete":complete});
     }
     result["ok"] = json!(green);
-    let status = match compared.map(|compared| compared.standing) {
-        Some(Standing::Excused) => {
-            result["excused"] = json!(true);
-            result["tests"]["complete"] = json!(true);
-            "passed"
+    let status = match compared.map(|compared| compared.outcome) {
+        None => verification_status(&result).unwrap_or("not_run"),
+        Some(outcome) => {
+            result["outcome"] = json!(outcome);
+            match outcome {
+                Outcome::Passed | Outcome::Old => "passed",
+                Outcome::New => "failed",
+                Outcome::Unclear | Outcome::Unusable | Outcome::Empty => "not_run",
+            }
         }
-        Some(Standing::Open | Standing::Idle) => "not_run",
-        _ => verification_status(&result).unwrap_or("not_run"),
     };
     result["ok"] = json!(status == "passed");
     result["status"] = json!(status);
@@ -110,7 +113,7 @@ impl Hindrance {
     pub(super) fn undeclared() -> Self {
         Self {
             cause: "tests_unavailable",
-            reason: "프로젝트에 실행할 테스트 명령이 없습니다.".into(),
+            reason: "프로젝트 폴더에서 테스트 명령을 찾지 못했습니다.".into(),
             untried: false,
         }
     }
@@ -278,19 +281,50 @@ impl<'a> Reader<'a> {
         value.or_else(|| self.skip("package.json"))
     }
 
-    /// The file with the recipes that make or just takes.
+    /// The file with the recipes that make or just takes. Its comments can have
+    /// an old encoding, and it can be a link to another place in the project.
     pub(super) fn recipes(&self, program: &str) -> Option<String> {
-        let names = match program {
-            "make" => ["GNUmakefile", "makefile", "Makefile"],
-            _ => ["justfile", "Justfile", ".justfile"],
-        };
         let there: Vec<_> = self.names("").collect();
-        self.text(
-            names
-                .into_iter()
-                .find(|name| there.iter().any(|one| one == name))?,
-        )
+        let is_file =
+            |name: &&str| there.iter().any(|one| one == name) && !self.root.join(name).is_dir();
+        let name = recipe_files(program).into_iter().find(is_file)?;
+        let root = self.root.canonicalize().ok()?;
+        let place = root.join(name).canonicalize().ok();
+        let place = place.filter(|place| place.starts_with(&root));
+        let text = place.and_then(|place| quorum_files::read_lossy(&place, LARGEST).ok());
+        text.or_else(|| self.skip(name))
     }
+}
+
+pub(super) fn recipe_files(program: &str) -> [&'static str; 3] {
+    match program {
+        "make" => ["GNUmakefile", "makefile", "Makefile"],
+        _ => ["justfile", "Justfile", ".justfile"],
+    }
+}
+
+/// The rule of make or just with this name: its line and the lines below it.
+pub(super) fn recipe(rules: &str, program: &str, name: &str) -> Option<String> {
+    // A line of make can name several targets, a recipe of just takes parameters
+    // behind its name.
+    let most = if program == "just" { 1 } else { usize::MAX };
+    let mut kept = String::new();
+    let mut inside = false;
+    for line in rules.lines().filter(|line| !line.starts_with('#')) {
+        if !line.starts_with([' ', '\t']) && !line.is_empty() {
+            inside = line.split_once(':').is_some_and(|(names, rest)| {
+                let sets = program == "make" && names.contains('=');
+                let mut names = names.split_whitespace().take(most);
+                let named = names.any(|one| one.trim_start_matches('@') == name);
+                named && !sets && !rest.starts_with([':', '='])
+            });
+        }
+        if inside {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// The commands for the tests that the files of a project declare, one for each
@@ -313,7 +347,7 @@ pub(super) fn declared_tests(files: &Reader) -> Vec<&'static str> {
     });
     let target = |program: &str| {
         let text = files.recipes(program);
-        text.is_some_and(|text| declared::has_target(&text, program, "test"))
+        text.is_some_and(|text| recipe(&text, program, "test").is_some())
     };
     let others = [
         (has("go.mod"), "go test ./..."),

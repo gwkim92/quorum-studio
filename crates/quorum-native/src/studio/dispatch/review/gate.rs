@@ -69,7 +69,6 @@ pub(in super::super) async fn check(
                 stop(shared, id, index, files.into_iter().collect())?;
                 return Err("REVIEW_BLOCKED");
             }
-            measured.remember(shared, id)?;
             ending = measured.ending();
             measured.hand_over(&cache, run)
         }

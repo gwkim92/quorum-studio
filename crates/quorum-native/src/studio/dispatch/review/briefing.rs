@@ -2,7 +2,7 @@
 //! proof, and what the project's own check says about the result.
 use super::measure::OwnCheck;
 use super::*;
-use workflow::{Hindrance, Offer, Recalled, Unrun, Witness, quoted};
+use workflow::{Hindrance, Offer, Unrun, Witness, quoted};
 
 const READS_ONLY: &str = "실행해야만 확인할 수 있는 검사는 status를 not_run, basis를 command로 하고 recheckCommand에 실행할 명령을 적으세요. 실행하지 못한 것은 결함이 아닙니다. 코드로 확인할 수 있는 항목은 직접 읽고 inspection으로 판정하세요.";
 const NO_PAGE: &str = "이번 검토에서는 화면을 열 수 없습니다. 화면에서만 확인할 수 있는 항목은 status를 not_run, basis를 inspection으로 하고, 코드에서 확인한 내용을 evidence에 적으세요. 화면을 보지 못한 것은 결함이 아닙니다.";
@@ -32,7 +32,8 @@ fn takes_results(cache: &ReviewCache, run: &Value, index: usize) -> bool {
 }
 
 /// Run the project's own check for the reviews that are about to start, if the
-/// user allows it. The same files are not measured twice.
+/// user allows it. The same files are not measured twice, and documents need no
+/// test.
 pub(in super::super) async fn offer(
     shared: &Shared,
     id: &str,
@@ -43,7 +44,11 @@ pub(in super::super) async fn offer(
 ) -> Result<()> {
     let cache = review_cache(shared, id)?;
     let due = |&index: &usize| takes_results(&cache, run, index);
-    if run["requiresEdit"] != true || run["demo"] == true || !starting.iter().any(due) {
+    if run["requiresEdit"] != true
+        || run["demo"] == true
+        || workflow::only_documents(run)
+        || !starting.iter().any(due)
+    {
         return Ok(());
     }
     let Some(own) = OwnCheck::allowed(shared, id, run, project, rx).await else {
@@ -58,7 +63,7 @@ pub(in super::super) async fn offer(
             return Ok(());
         }
     }
-    let slow = matches!(own.recall(&now)?, Recalled::Slow);
+    let slow = own.known_slow()?;
     let measured = if slow {
         Err("TIMEOUT")
     } else {
@@ -81,7 +86,6 @@ pub(in super::super) async fn offer(
             cache.keep_offer(run, Offer::Unrun(unrun));
         }
         Ok(measured) => {
-            measured.remember(shared, id)?;
             measured.hand_over(&cache, run);
         }
     }

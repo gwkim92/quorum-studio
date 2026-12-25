@@ -17,25 +17,26 @@ fn scripts(scripts: Value) -> String {
 }
 
 #[tokio::test]
-async fn after_a_change_of_the_script_every_test_from_before_has_to_pass_by_its_name() {
+async fn a_changed_script_leaves_a_good_result_to_the_user() {
     let same = format!("{CHECK} --test-concurrency=1");
     let more = format!("{CHECK} more.test.mjs");
     let check = |script: &str| json!({"scripts":{"test":script}});
     let library = json!({"scripts":{"test":CHECK},"dependencies":{"shop-math":"1.0.0"}});
     let version = json!({"version":"2.0.0","scripts":{"test":CHECK}});
     let (proven, changed) = (("verified", "none"), ("unverified", "check_changed"));
+    let gone = ("unverified", "tests_unavailable");
     for (measured, manifest, state) in [
-        (true, check(&same), proven),
-        (true, check(&more), proven),
+        (true, check(&same), changed),
+        (true, check(&more), changed),
         (true, library.clone(), proven),
         (true, version.clone(), proven),
-        (true, check("echo ok"), ("unverified", "check_failed")),
-        // As many tests as before, but another one.
+        // The tests that ran before are not there any more.
+        (true, check("echo ok"), gone),
         (true, check("node --test more.test.mjs"), changed),
         // Nobody saw the tests before the run.
         (false, check(&same), changed),
         (false, check("echo ok"), changed),
-        (false, library, changed),
+        (false, library, proven),
         (false, version, proven),
     ] {
         let Some(scene) = before_the_first_edit(measured) else {
@@ -47,7 +48,7 @@ async fn after_a_change_of_the_script_every_test_from_before_has_to_pass_by_its_
         assert_eq!(scene.run()["testsBefore"].is_object(), measured);
         scene.changes("package.json", &manifest.to_string());
         scene.may_run_tests(true);
-        let told = manifest["version"].is_null();
+        let told = manifest["scripts"]["test"] != CHECK;
         let round = scene
             .review(async |r| {
                 let named = r
@@ -60,9 +61,14 @@ async fn after_a_change_of_the_script_every_test_from_before_has_to_pass_by_its_
         assert!(round.passed() || state != proven, "{}", round.step);
         let proof = scene.proof();
         assert_eq!(result(&proof), state, "{measured} {manifest}: {proof}");
-        // The user reads which file it is, also beside a good result.
-        let file = "검사 방법을 정하는 파일이 바뀌었습니다: package.json";
+        let file = "검사에 쓰이는 파일이 바뀌었습니다: package.json";
         assert_eq!(proof.to_string().contains(file), told, "{proof}");
+        // The good news stands first.
+        if state == changed && proof["checks"].is_object() {
+            let count = &proof["checks"]["passed"];
+            let good = format!("테스트 {count}개가 통과했습니다. 이번 작업에서");
+            assert!(scene.told().starts_with(&good), "{proof}");
+        }
     }
 }
 

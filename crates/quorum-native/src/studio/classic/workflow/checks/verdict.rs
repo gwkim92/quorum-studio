@@ -30,14 +30,6 @@ pub(super) const UNRECORDED: &str = "통과했다는 보고는 있지만 실행 
 pub(super) struct Finding {
     pub(super) scope: String,
     pub(super) evidence: String,
-    /// The tests of the host's list that failed before the run, if this is
-    /// about nothing else.
-    #[serde(
-        default,
-        rename = "failedBefore",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub(super) failed_before: Vec<String>,
 }
 
 impl Finding {
@@ -204,7 +196,8 @@ pub(super) struct Check {
     )]
     pub(super) recheck_cwd: String,
     pub(super) evidence: String,
-    /// The same as for a finding.
+    /// The tests of the host's list that failed before the run, if this failed
+    /// command is about nothing else.
     #[serde(
         default,
         rename = "failedBefore",
@@ -324,7 +317,7 @@ impl ReviewSpec {
         }));
         let finding = reply::object(json!({
             "scope":{"type":"string","enum":[self.scope]},
-            "evidence":string, "failedBefore":tests
+            "evidence":string
         }));
         reply::object(json!({
             "message":string,
@@ -366,9 +359,9 @@ pub(crate) fn review_prompt(run: &Value, step: &Value) -> String {
 이번 단계에 요구된 결과와 필수 검증을 기준으로 판정하세요. 조사·보고 단계라면 조사와 보고의 완료 여부를 확인하세요. 이번 단계에 포함되지 않은 배포·외부 변경 등 후속 작업은 실행하지 마세요. 후속 작업만 남았다면 이를 이유로 BLOCKED로 판정하지 마세요.
 message에는 요약을 적고 checks 배열에는 requiredCheckIds의 각 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, basis, evidence, failedBefore, verificationId, recheckCommand, recheckCwd가 필요합니다. not_run이면 recheckCommand에는 테스트 목록을 조회하는 명령을 제외하고 실제로 실행할 검증 명령만 넣으세요. 연결 저장소의 검사라면 recheckCwd에 해당 루트의 절대 경로를 넣고 주 프로젝트라면 빈 문자열을 넣으세요. 명령 안에 경로나 설명을 덧붙이지 마세요. 명령으로 확인할 수 없거나 이미 통과했으면 빈 문자열입니다. 이 필드만으로 명령이 실행되지 않습니다. 빌드·정적 검사·파일 해시도 재검증할 때는 quorum_run_command에 checkId를 지정하세요. quorum_run_command로 테스트를 실행했다면 해당 ID의 마지막 완전한 통과 결과(verification.complete=true 또는 verification.coverage.complete=true)에 있는 verification.id를 verificationId에 그대로 넣으세요. 그 외에는 빈 문자열입니다. 이전 호출의 ID를 재사용하지 마세요. 건너뛴 항목은 실제 통과를 확인할 때까지 not_run입니다. 별도로 통과한 검사는 passed로 기록하고 이전 시도의 경과는 message에 적으세요.
 각 항목에 basis도 넣으세요. 직접 파일·설계·산출물을 검토했다면 inspection입니다. 필수 명령이나 테스트를 검증한다면 command이고, 통과에는 이번 checkId로 발급된 verification.complete=true 또는 verification.coverage.complete=true인 결과의 verificationId가 필요합니다. 실행할 수 없는 검사를 inspection으로 대신하지 마세요. 이번에 실행한 필수 검사 중 하나라도 미완료이면 그 상태를 그대로 보고하세요.
-checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요. 조건 설명, 범위 밖 후속 작업과 필요한 승인, 이번 변경과 무관한 기존 실패는 message 본문에 분리해 적으세요.
+checks[].failedBefore는 빈 배열입니다. 명령으로 확인한 검사가 호스트의 작업 전 검사 기록에 있는 기존 실패 때문에만 통과하지 못했다면 그 테스트 이름을 넣으세요. checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요. 조건 설명, 범위 밖 후속 작업과 필요한 승인, 이번 변경과 무관한 기존 실패는 message 본문에 분리해 적으세요.
 필수 검사가 통과하지 못했다면 status를 failed 또는 not_run으로 표시하세요. 직접 확인한 실패에는 failed와 실패 위치·관찰 결과를, 실행하지 못한 검사에는 not_run과 그 이유를 적으세요. 미실행 자체를 결함으로 기록하지 마세요.
-승인된 변경을 통합해 검토하면서 새로 확인한 결함은 findings 배열에 한 건씩 기록하세요. 각 항목은 scope에 위 findingScope 값을 그대로 넣고 evidence에 파일·위치, 재현 조건, 실제 문제를 구체적으로 적으세요. checks와 findings의 failedBefore는 빈 배열입니다. 호스트가 작업 전 검사 기록에서 보여 준 기존 실패만 다루는 항목에만 그 테스트 이름을 넣으세요. 이전 수정이 통과했다면 해당 check는 passed로 유지하세요. 새 결함이 없으면 findings는 빈 배열입니다.
+승인된 변경을 통합해 검토하면서 새로 확인한 결함은 findings 배열에 한 건씩 기록하세요. 각 항목은 scope에 위 findingScope 값을 그대로 넣고 evidence에 파일·위치, 재현 조건, 실제 문제를 구체적으로 적으세요. 이전 수정이 통과했다면 해당 check는 passed로 유지하세요. 새 결함이 없으면 findings는 빈 배열입니다.
 필수 검사가 모두 통과하고 결함이 없을 때만 PASS입니다. 승인 범위 안에서 수정할 failed 항목이나 findings의 구체적인 결함이 있으면 다른 검사에 not_run이 있어도 FIX입니다. 미실행 항목은 not_run으로 남겨 다음 검토에서 다시 확인하세요. 수정할 결함 없이 미실행 검사만 남았거나 이번 단계의 필수 작업 자체에 추가 승인이 필요하면 BLOCKED입니다. 필수 작업을 수행하지 못한 항목은 반드시 not_run으로 표시하세요. 호스트가 승인한 검증 명령의 결과를 대신 보고하거나 변경하지 마세요."#
     );
     requirements::prompt(run, step, &mut prompt);

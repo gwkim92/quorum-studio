@@ -133,6 +133,8 @@ impl ReviewCache {
         let id = uuid();
         let verification = json!({"complete":true,"recovered":false,"id":id,"reason":"","passed":pass.count,"failed":0,"skipped":0});
         let result = json!({"command":suite.command,"cwd":primary,"reused":true,"ok":true,"exitCode":0,"verification":verification});
+        let tally = Tally::all_passed(pass.count);
+        view.latest.insert(suite.place(), tally.clone());
         view.receipts.retain(|r| !r.suite.same_command(&suite));
         view.executions.insert(
             view.slot(&suite),
@@ -141,7 +143,7 @@ impl ReviewCache {
                 after: Some(stamp.clone()),
                 args: target.args.clone(),
                 failed: false,
-                tally: Tally::all_passed(pass.count),
+                tally,
             },
         );
         view.receipts.push(Receipt {

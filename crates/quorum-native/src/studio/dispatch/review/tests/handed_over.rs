@@ -90,7 +90,10 @@ async fn a_run_that_changed_only_documents_needs_no_test() {
         assert!(round.passed(), "{}", round.step);
         let proof = scene.proof();
         assert_eq!(result(&proof), state, "{proof}");
-        assert_eq!(notes(&proof).contains("문서만 바뀌어"), documents);
+        // Nothing on the card speaks about tests.
+        let words = ["테스트", "검사"].iter();
+        let silent = words.clone().all(|word| !proof.to_string().contains(word));
+        assert_eq!(silent, documents, "{proof}");
     }
 }
 
@@ -185,7 +188,7 @@ async fn a_failure_behind_a_good_exit_code_comes_with_what_it_printed() {
 }
 
 #[tokio::test]
-async fn a_red_check_of_unknown_age_is_no_failure_of_the_run() {
+async fn a_red_check_that_nobody_measured_before_has_to_be_repaired() {
     let Some(scene) = Scene::mixed(false) else {
         return;
     };
@@ -196,7 +199,7 @@ async fn a_red_check_of_unknown_age_is_no_failure_of_the_run() {
         assert_eq!(round.goes_on, goes_on, "{}", round.step);
     }
     let proof = scene.proof();
-    assert_eq!(result(&proof), ("unverified", "check_failed"));
+    assert_eq!(result(&proof), ("failed", "check_failed"));
     let evidence = proof["open"][0]["evidence"].as_str().unwrap();
     assert!(evidence.contains("작업 전에 실행한 결과가 없어"), "{proof}");
     assert!(evidence.contains("오래된 실패"), "{proof}");
@@ -208,13 +211,14 @@ async fn a_test_that_is_always_left_out_does_not_end_a_review() {
     let Some(scene) = allowed(&skips) else {
         return;
     };
-    // It proves no check either.
     let round = scene.review(async |r| r.receipt()).await;
-    assert!(!round.passed(), "{}", round.step);
+    assert!(round.passed(), "{}", round.step);
     let scene = allowed(&skips).unwrap();
     let round = scene.review(async |_| None).await;
     assert!(round.passed(), "{}", round.step);
-    assert_eq!(scene.proof()["checks"]["skipped"], 1);
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("verified", "none"));
+    assert_eq!(proof["checks"]["skipped"], 1);
 }
 
 #[tokio::test]
@@ -371,11 +375,14 @@ async fn a_missing_permission_is_named_with_the_command_it_is_for() {
     assert_eq!(scene.runs(), 0);
 
     // An answer changes nothing in the project, so no test speaks for it.
-    scene.change(|room| room["nativeRun"]["requiresEdit"] = json!(false));
+    scene.change(|room| {
+        room["nativeRun"]["requiresEdit"] = json!(false);
+        room["nativeRun"]["steps"][0]["editedFiles"] = json!([]);
+    });
     assert!(scene.review(async |_| None).await.passed());
     let proof = scene.proof();
     assert_eq!(result(&proof), ("verified", "none"));
-    assert_eq!(proof["notes"], json!([told]));
+    assert_eq!(proof["notes"], json!([]));
 }
 
 /// A project can have no script for tests, only the line that npm writes, or no
@@ -402,7 +409,8 @@ async fn a_project_without_tests_has_neither_a_failure_nor_a_missing_permission(
                 };
                 let round = scene
                     .reported(async |r| {
-                        assert!(r.prompt.contains("테스트 명령이 없습니다"), "{}", r.prompt);
+                        let none = "테스트 명령을 찾지 못했습니다";
+                        assert!(r.prompt.contains(none), "{}", r.prompt);
                         if permitted {
                             let told = r.runs(TEST).await;
                             assert_eq!(told["status"], "not_run", "{told}");
@@ -432,7 +440,10 @@ async fn a_project_without_tests_has_neither_a_failure_nor_a_missing_permission(
             assert!(round.passed(), "{manifest:?} {}", round.step);
             let proof = scene.proof();
             assert_eq!(result(&proof), ("verified", "none"));
-            assert!(notes(&proof).contains("코드만 읽고"), "{proof}");
+            let told = notes(&proof);
+            assert!(told.contains("테스트 명령을 찾지 못했습니다"), "{proof}");
+            assert!(told.contains("코드를 읽고 확인한 결과"), "{proof}");
+            assert!(told.contains("세션 설정"), "{proof}");
         }
     }
 }

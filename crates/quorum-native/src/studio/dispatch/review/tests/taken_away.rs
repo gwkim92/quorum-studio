@@ -110,7 +110,10 @@ async fn a_manifest_that_nobody_can_read_any_more_names_no_tests() {
     scene.changes("package.json", "{\"scripts\":{\"test\":");
     let round = scene.review(async |r| r.tests().await).await;
     assert!(round.passed(), "{}", round.step);
-    assert_eq!(result(&scene.proof()), ("unverified", "tests_unread"));
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert_eq!(proof["open"][0]["command"], TEST);
+    assert!(notes(&proof).contains("읽지 못한 항목"), "{proof}");
 }
 
 #[tokio::test]
@@ -280,36 +283,33 @@ async fn a_test_script_with_another_name_is_another_check() {
 }
 
 #[tokio::test]
-async fn an_unproven_run_leaves_its_missing_tests_to_the_next_ones() {
+async fn a_run_only_answers_for_the_tests_that_it_took_away_itself() {
     let Some(scene) = Scene::before_the_first_edit(PASSES) else {
         return;
     };
     scene.measure().await.unwrap();
     scene.changes("package.json", NO_SCRIPTS);
+    scene.review(async |r| r.tests().await).await;
+    assert_eq!(scene.proof()["status"], "unverified");
     // The run ends here, and the user goes on with other ones.
-    for (state, status) in [
-        ("failed", "unverified"),
-        ("unverified", "unverified"),
-        ("accepted", "verified"),
-    ] {
+    for state in ["failed", "unverified", "accepted"] {
         scene.begins_after(state);
         scene.measure().await.unwrap();
         scene.write(state);
         let round = scene.review(async |r| r.tests().await).await;
         assert!(round.passed(), "{}", round.step);
-        assert_eq!(
-            scene.proof()["status"],
-            status,
-            "{state}: {}",
-            scene.proof()
-        );
+        let proof = scene.proof();
+        assert_eq!(proof["status"], "verified", "{state}: {proof}");
+        let told = notes(&proof);
+        assert!(told.contains("테스트 명령을 찾지 못했습니다"), "{proof}");
+        assert!(!told.contains("코드를 읽고"), "{proof}");
     }
 }
 
-/// The other test of the project is broken by the first run, and nobody proved
-/// that run. So nobody calls the failure an old one until it is repaired.
+/// The first run breaks a test, and nobody proves that run. The next ones find
+/// the failure before their first edit, and the user reads its name each time.
 #[tokio::test]
-async fn a_failure_that_an_unproven_run_left_stays_open() {
+async fn a_failure_that_an_earlier_run_left_is_told_by_its_name() {
     let broken = "import test from 'node:test'; test('합계', () => {});
 test('할인', () => { throw 1; });";
     let repaired = &broken.replace("throw 1;", "");
@@ -322,11 +322,13 @@ test('할인', () => { throw 1; });";
         scene.measure().await.unwrap();
         scene.changes("cart.test.mjs", broken);
         scene.may_run_tests(true);
-        for (state, body, status) in [
-            ("unverified", broken, "failed"),
-            ("needs_fix", broken, "failed"),
-            ("needs_fix", repaired, "verified"),
-            ("done", broken, "failed"),
+        for (state, body, old) in [
+            ("unverified", broken, Some(true)),
+            ("needs_fix", broken, Some(true)),
+            ("needs_fix", repaired, Some(false)),
+            // This one breaks it itself.
+            ("done", broken, None),
+            ("accepted", broken, Some(true)),
         ] {
             scene.begins_after(state);
             scene.measure().await.unwrap();
@@ -336,23 +338,11 @@ test('할인', () => { throw 1; });";
                 round = scene.review(async |r| r.receipt()).await;
             }
             let proof = scene.proof();
-            assert_eq!(
-                proof["status"] == "verified",
-                status == "verified",
-                "{state}: {proof}"
-            );
-            assert!(!proof.to_string().contains("예전부터"), "{proof}");
+            let status = if old.is_some() { "verified" } else { "failed" };
+            assert_eq!(proof["status"], status, "{state}: {proof}");
+            let named = "작업 전부터 실패한 테스트: 할인";
+            let told = notes(&proof).contains(named);
+            assert_eq!(told, old == Some(true), "{state}: {proof}");
         }
-        // The user took it over as it is, and then it is an old one.
-        scene.begins_after("accepted");
-        scene.measure().await.unwrap();
-        scene.write("next");
-        let round = scene.review(async |r| r.receipt()).await;
-        assert!(round.passed(), "{}", round.step);
-        assert!(
-            notes(&scene.proof()).contains("예전부터"),
-            "{}",
-            scene.proof()
-        );
     }
 }

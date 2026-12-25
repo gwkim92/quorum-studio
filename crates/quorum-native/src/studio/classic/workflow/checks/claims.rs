@@ -1,7 +1,7 @@
 //! Reports that do not fit what the host has measured. A reviewer can blame the
-//! run for a test that was open before its first edit, or pass over one that
-//! the run broke. It is asked once. What it calls an old failure counts as one
-//! only by the names of the tests in a field of their own. Nobody reads its
+//! run for a test that failed before its first edit, or pass over one that the
+//! run broke. It is asked once. What it calls an old failure counts as one only
+//! by the names of the tests at a check that ran as a command. Nobody reads its
 //! sentences for that.
 use super::declared::quoted;
 use super::receipts::ProofView;
@@ -16,8 +16,8 @@ pub(super) struct Claim {
     tests: String,
 }
 
-/// A pass that cites a check which was broken all along rests on reading, like
-/// the one of a reviewer that cites nothing.
+/// A pass that cites a result which says nothing rests on reading, like the one
+/// of a reviewer that cites nothing.
 pub(super) fn set_aside(report: &mut Review, proofs: &ProofView) {
     let cited = |check: &&mut Check| proofs.useless(&check.verification_id);
     for check in report.checks.iter_mut().filter(cited) {
@@ -29,27 +29,23 @@ pub(super) fn set_aside(report: &mut Review, proofs: &ProofView) {
     }
 }
 
-/// Take out the findings and failed checks that the reviewer itself puts down
-/// to tests from before the run. The host knows each of these tests by its name
-/// and has seen no other failure. A FIX with nothing else in it is none. Returns
-/// the words beside the names, for the user.
+/// Take out the failed commands that the reviewer itself puts down to tests from
+/// before the run. The host knows each of these tests by its name and has seen
+/// no other failure. A FIX with nothing else in it is none. Returns the words
+/// beside the names, for the user.
 pub(super) fn take_out_old_failures(report: &mut Review, proofs: &ProofView) -> Vec<String> {
     let known = proofs.old_failures();
     let old = |names: &[String]| {
         !names.is_empty() && names.iter().all(|name| known.contains(name.trim()))
     };
     let mut said = Vec::new();
-    report.findings.retain(|finding| {
-        let out = old(&finding.failed_before);
-        said.extend(out.then(|| finding.evidence.clone()));
-        !out
-    });
-    let failed = |check: &&mut Check| check.status == "failed" && old(&check.failed_before);
+    let failed = |check: &&mut Check| {
+        check.status == "failed" && check.basis == Some(Basis::Command) && old(&check.failed_before)
+    };
     for check in report.checks.iter_mut().filter(failed) {
         if let Some((receipt, _)) = proofs.excused(&check.id) {
             check.verification_id = receipt.to_owned();
             check.status = "passed".into();
-            check.basis = Some(Basis::Command);
             said.push(std::mem::replace(&mut check.evidence, COUNTED.into()));
         }
     }
@@ -71,10 +67,9 @@ pub(super) fn about_old_failures(report: &Review, proofs: &ProofView) -> Vec<Cla
     });
     open.filter_map(|check| {
         let (_, compared) = proofs.excused(&check.id)?;
-        let tests = compared.old_failures.iter().chain(&compared.old_skips);
         Some(Claim {
             check: check.id.clone(),
-            tests: list(tests, 5),
+            tests: list(&compared.old_failures, 5),
         })
     })
     .collect()
@@ -88,7 +83,7 @@ impl Claim {
     pub(super) fn question(&self) -> String {
         let Self { check, tests } = self;
         format!(
-            "검사 {check}: 호스트가 실행한 결과에는 작업 전에도 실패하거나 건너뛰던 테스트만 남아 있습니다({tests}). 이번 요청이 고쳐야 할 문제라면 요청한 결과와 무엇이 다른지 findings에 적고 FIX로 보고하세요. 아니면 status를 passed로 바꾸고 그 결과의 verification.id를 verificationId에 넣으세요."
+            "검사 {check}: 호스트가 실행한 결과에는 작업 전에도 실패하던 테스트만 남아 있습니다({tests}). 이번 요청이 고쳐야 할 문제라면 요청한 결과와 무엇이 다른지 findings에 적고 FIX로 보고하세요. 아니면 status를 passed로 바꾸고 그 결과의 verification.id를 verificationId에 넣으세요."
         )
     }
 }

@@ -505,17 +505,24 @@ async fn a_manifest_that_nobody_could_read_keeps_the_result_open() {
     let told = lost.told_to_reviewers().unwrap();
     assert!(told.contains("package.json"), "{told}");
     let proof = prove(&mut room, &report, &proofs.view_at("rev"));
-    assert_eq!(result(&proof), ("unverified", "tests_unread"));
-    assert!(proof["detail"].as_str().unwrap().contains("package.json"));
+    // Its check cannot be found any more, and the user reads why.
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert_eq!(proof["open"][0]["command"], TEST);
+    let told = proof["notes"].to_string();
+    assert!(
+        told.contains("읽지 못한 항목") && told.contains("package.json"),
+        "{proof}"
+    );
 
     // Somebody could read it in the next turn.
     write(&manifest);
     let lost = proofs.miss(&root).await;
     assert_eq!(lost.told_to_reviewers(), None);
     let proof = prove(&mut room, &report, &proofs.view_at("rev"));
-    assert_eq!(result(&proof), ("verified", "none"));
-    let notes = rows(&proof["notes"]);
-    assert_eq!(notes, ["실행하지 않은 프로젝트 검사: npm test"]);
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    let told = "프로젝트 테스트(npm test) 결과를 확인하지 못했습니다.";
+    assert_eq!(proof["detail"], told);
+    assert_eq!(proof["notes"], json!([]));
 }
 
 #[test]

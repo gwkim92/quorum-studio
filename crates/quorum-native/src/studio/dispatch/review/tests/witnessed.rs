@@ -374,17 +374,13 @@ async fn a_failed_check_of_codex_is_told_and_no_failure_of_the_run() {
     scene
         .codex(async |shell| shell.runs(LINE, 1, &red).await)
         .await;
-    for goes_on in [true, false] {
-        let round = scene
-            .review(async |r| {
-                let given = r.told(TOLD);
-                assert_eq!(given.is_some(), goes_on, "{}", r.prompt);
-                None
-            })
-            .await;
-        assert!(!round.passed(), "{}", round.step);
-        assert_eq!(round.goes_on, goes_on, "{}", round.step);
-    }
+    let round = scene
+        .review(async |r| {
+            assert!(r.told(TOLD).is_some(), "{}", r.prompt);
+            None
+        })
+        .await;
+    assert!(round.passed(), "{}", round.step);
     let proof = scene.proof();
     assert_eq!(result(&proof), ("unverified", "permission_tests"));
     let open = &proof["open"][0];
@@ -397,7 +393,7 @@ async fn a_failed_check_of_codex_is_told_and_no_failure_of_the_run() {
 }
 
 #[tokio::test]
-async fn a_test_that_codex_left_out_neither_proves_nor_ends_a_review() {
+async fn a_test_that_codex_left_out_does_not_end_a_review() {
     let scene = Scene::untested();
     let skips = printed(&[("✔", "합계"), ("﹣", "나중에")]);
     scene
@@ -406,15 +402,16 @@ async fn a_test_that_codex_left_out_neither_proves_nor_ends_a_review() {
     let round = scene
         .review(async |r| {
             let given = r.told(TOLD).unwrap();
-            assert_eq!(given["verification"]["complete"], false, "{given}");
-            assert!(r.prompt.contains("테스트 명령은 \"npm test\"입니다"));
+            assert_eq!(given["verification"]["complete"], true, "{given}");
             given["verification"]["id"].as_str().map(str::to_owned)
         })
         .await;
-    assert!(!round.passed(), "{}", round.step);
+    assert!(round.passed(), "{}", round.step);
     let round = scene.review(async |_| None).await;
     assert!(round.passed(), "{}", round.step);
-    assert_eq!(scene.proof()["checks"]["skipped"], 1);
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("verified", "none"));
+    assert_eq!(proof["checks"]["skipped"], 1);
 }
 
 #[tokio::test]

@@ -81,15 +81,14 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    Before, Declared, Ground, Handover, Hindrance, Judgement, Moved, NO_SCRIPT, Offer, Ran,
-    Recalled, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp, Target,
-    Unrun, Witness, always_written, ask_reviewer, begin, browser_review, check_minutes,
-    check_result, check_seconds, choose_limit, claims_pass, continues, current_test, data, declare,
+    Before, Compared, Declared, Ground, Handover, Hindrance, Judgement, Moved, NO_SCRIPT, Offer,
+    Origin, Ran, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp, Target,
+    Unrun, Witness, always_written, ask_reviewer, browser_review, check_minutes, check_result,
+    check_seconds, choose_limit, claims_pass, continues, current_test, data, declare,
     governs_checks, hooks, judge, known_check, lacks_script, link_repair, look_again, note_writes,
     only_documents, open_question, outdate_proof, output, project_check_passed, project_hooks,
-    prove_project_check, prove_review, quality_repair, question_answered, quoted, recall, remember,
-    restart_review, review_can_restart, review_diff, review_prompt, rules, targeted_review,
-    witnessed,
+    prove_project_check, prove_review, quality_repair, question_answered, quoted, restart_review,
+    review_can_restart, review_diff, review_prompt, targeted_review, witnessed,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome, secrets, verified_outcome};
@@ -2445,6 +2444,18 @@ fn duplicate_error(r: &Value, n: &Value, st: &Value, author: &str) -> bool {
         })
 }
 
+/// The agents of these steps begin only now. The host measured the project's
+/// check first, and that is none of their time.
+pub(crate) fn start_clock(r: &mut Value, steps: &[usize]) -> Result<()> {
+    for &index in steps {
+        let id = r["nativeRun"]["steps"][index]["taskId"].clone();
+        if let Ok(task) = task(r, &id) {
+            task["startedAt"] = json!(now());
+        }
+    }
+    Ok(())
+}
+
 // Run transitions are applied in the same transaction as visible messages.
 // Preserve the status of a completed task during a read-only follow-up.
 pub(crate) fn sync(r: &mut Value) -> Result<()> {
@@ -3773,8 +3784,8 @@ pub(crate) fn verification_status(result: &Value) -> Option<&'static str> {
     {
         return Some("not_run");
     }
-    // Only tests are open that were open before the first edit.
-    if result["status"] == "passed" && result["excused"] == true {
+    // The host has compared it with the time before the first edit.
+    if result["status"] == "passed" && result["outcome"].is_string() {
         return Some("passed");
     }
     let tests = &result["tests"];

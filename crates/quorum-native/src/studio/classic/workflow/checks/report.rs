@@ -108,13 +108,6 @@ impl LooseCheck {
 }
 
 impl LooseFinding {
-    fn tests(&self) -> Vec<String> {
-        match self {
-            Self::Text(_) => Vec::new(),
-            Self::Fields(fields) => tests(fields.get("failedBefore")),
-        }
-    }
-
     /// All that was written about the defect, in whichever field.
     fn text(&self) -> String {
         let fields = match self {
@@ -183,7 +176,7 @@ impl ReviewSpec {
             .findings
             .iter()
             .flatten()
-            .filter_map(|finding| Some((described(&finding.text())?, finding.tests())))
+            .filter_map(|finding| described(&finding.text()))
             .collect();
         let checks = self.rows(&loose, proofs, &mut findings, &mut problems);
         let mut message = word(&loose.message).to_owned();
@@ -209,10 +202,9 @@ impl ReviewSpec {
         }
         let findings = findings
             .into_iter()
-            .map(|(evidence, failed_before)| Finding {
+            .map(|evidence| Finding {
                 scope: self.scope.clone(),
                 evidence,
-                failed_before,
             })
             .collect();
         Some(Reading {
@@ -231,7 +223,7 @@ impl ReviewSpec {
         &self,
         loose: &Loose,
         proofs: &ProofView,
-        findings: &mut Vec<(String, Vec<String>)>,
+        findings: &mut Vec<String>,
         problems: &mut Vec<String>,
     ) -> Vec<Check> {
         let mut rows: Vec<Check> = Vec::new();
@@ -241,7 +233,7 @@ impl ReviewSpec {
             let status = status(&raw.status);
             if !self.ids.iter().any(|known| known == id) {
                 if status == Some("failed") {
-                    findings.extend(described(word(&raw.evidence)).map(|text| (text, Vec::new())));
+                    findings.extend(described(word(&raw.evidence)));
                 }
                 unknown.push(bounded(&json!(id), 60));
                 continue;
@@ -262,7 +254,7 @@ impl ReviewSpec {
                 row
             };
             if spare.status == "failed" && spare.evidence != kept.evidence {
-                findings.extend(described(&spare.evidence).map(|text| (text, Vec::new())));
+                findings.extend(described(&spare.evidence));
             }
         }
         for row in &mut rows {

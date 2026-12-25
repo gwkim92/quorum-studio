@@ -2,7 +2,7 @@
 use super::*;
 use crate::terminal::{Checked, Terminal};
 use std::time::Duration;
-use workflow::{Before, Ground, Handover, Hindrance, Moved, Offer, Ran, Recalled, Unrun};
+use workflow::{Before, Compared, Ground, Handover, Hindrance, Moved, Offer, Origin, Ran, Unrun};
 
 pub(super) struct Measured {
     /// As it is stored with the run.
@@ -29,23 +29,6 @@ impl Measured {
     pub(super) fn ending(&self) -> Option<String> {
         let output = &self.checked.output;
         (self.result["status"] == "failed" && !output.is_empty()).then(|| output.clone())
-    }
-
-    /// The next run then knows what was open before it, without a check of its
-    /// own.
-    pub(super) fn remember(&self, shared: &Shared, id: &str) -> Result<()> {
-        let Some(state) = self.state().filter(|_| self.settled()) else {
-            return Ok(());
-        };
-        let command = self.result["command"].as_str().unwrap_or_default();
-        let Checked {
-            exit, ms, report, ..
-        } = &self.checked;
-        let result = Before::measured(command, workflow::rules(state), *exit, report);
-        update(shared, id, |room| {
-            workflow::remember(room, command, state.revision(), *ms, Some(result));
-            Ok(())
-        })
     }
 
     /// Keep it for the reviewers of this run. Returns the stored result.
@@ -129,22 +112,22 @@ impl<'a> OwnCheck<'a> {
         }
     }
 
-    /// What is known about these files, or about the time that it takes.
-    pub(super) fn recall(&self, now: &SourceState) -> Result<Recalled> {
-        let limit = self.seconds * 1000;
-        in_room(self.shared, self.id, |_, room| {
-            workflow::recall(room, &self.command, now.revision(), limit)
-        })
+    /// It did not end within this time in this run. Trying again would end the
+    /// same way.
+    pub(super) fn known_slow(&self) -> Result<bool> {
+        let run = run_record(self.shared, self.id)?;
+        let slow = &run["slowCheck"];
+        Ok(slow["command"] == self.command && slow["seconds"].as_u64() >= Some(self.seconds))
     }
 
     pub(super) fn hindrance(&self, code: &str) -> Option<Hindrance> {
         Hindrance::of(&self.command, code, self.seconds)
     }
 
-    /// It did not end in time. Trying again would end the same way.
     pub(super) fn remember_slow(&self) -> Result<()> {
         update(self.shared, self.id, |room| {
-            workflow::remember(room, &self.command, "", self.seconds * 1000, None);
+            let slow = json!({"command":self.command,"seconds":self.seconds});
+            room["nativeRun"]["slowCheck"] = slow;
             Ok(())
         })
     }
@@ -213,11 +196,10 @@ impl<'a> OwnCheck<'a> {
             None => None,
         };
         let state = ran.as_ref().map(|ran| ran.state.as_ref());
-        let compared = Before::of(run).map(|record| {
-            let rules = state.map(workflow::rules).unwrap_or_default();
-            record.compare(command, &rules, checked.exit, &checked.report)
-        });
-        let mut result = workflow::check_result(command, &checked, compared.as_ref());
+        let before = Before::of(run);
+        let (exit, report) = (checked.exit, &checked.report);
+        let compared = Compared::of(before.as_ref(), Origin::Host, command, exit, report);
+        let mut result = workflow::check_result(command, &checked, Some(&compared));
         result["revision"] = json!(state.map(SourceState::revision));
         Ok(Measured {
             result,

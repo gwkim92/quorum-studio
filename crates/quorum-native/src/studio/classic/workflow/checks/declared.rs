@@ -1,57 +1,51 @@
-//! The checks that the files of a project named before the first edit of a run.
-//! They are recorded without a permission, because nothing runs for that. If
-//! one of them is gone after the run, nobody can say that it would pass. If the
-//! run changed what decides how the check starts its tests, a good end proves
-//! nothing: every test from before the run has to pass by its name.
-use super::changes::{Edits, machinery};
-use super::project::{Reader, declared_tests, is_script, plain_name, script_of};
-use super::tally::{HIDDEN, holds_secret, list};
+//! The checks that the files of a project name before the first edit of a run.
+//! They are recorded without a permission, because nothing runs for that. The
+//! end of the run compares with them: a check can be gone, or the run changed a
+//! file that decides what the check means.
+use super::changes::{Edits, holds_tests, settles_checks};
+use super::project::{
+    Reader, declared_tests, is_script, plain_name, recipe, recipe_files, script_of,
+};
+use super::tally::{HIDDEN, holds_secret};
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod calls;
-pub(super) use calls::has_target;
-use calls::{Calls, is_shell};
-
 // Nobody has more of them, and the record stays small.
 const SCRIPTS: usize = 200;
-const FILES: usize = 1000;
 const COMMAND: usize = 160;
 // Stands for all files while the project is busy.
 const PROJECT: &str = "프로젝트 폴더";
-// No test looks at these fields of a manifest.
-const HARMLESS: &[&str] = &[
-    "version",
-    "description",
-    "keywords",
-    "author",
-    "contributors",
-    "license",
-    "repository",
-    "homepage",
-    "bugs",
-    "funding",
+// The fields of a package.json that a test program or Node.js itself reads.
+const SETTINGS: &[&str] = &[
+    "jest",
+    "vitest",
+    "mocha",
+    "ava",
+    "c8",
+    "nyc",
+    "type",
+    "main",
+    "imports",
+    "workspaces",
 ];
+// Their dependencies and versions decide nothing about a check.
+const MANIFESTS: &[&str] = &["Cargo.toml", "pyproject.toml"];
 
 type Names = BTreeSet<String>;
+type Digests = BTreeMap<String, String>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Declared {
     /// One command for each kind of project. The first one is its check.
     tests: Vec<String>,
-    /// The scripts of package.json that do something, by their names.
-    scripts: Names,
+    /// The scripts of package.json that do something, each with a digest.
+    scripts: Digests,
     /// Files that are there and that nobody could read.
     unread: Names,
-    /// The files of the root folder that decide how the check starts its tests,
-    /// each with a digest.
-    settings: BTreeMap<String, String>,
-    /// What runs of this room changed since the last one with a proof.
-    changed: Names,
-    /// Such a run was the last one, so nobody can call a failure an old one.
-    open: bool,
+    /// Digests of the settings in the manifests of the project folder.
+    settings: Digests,
 }
 
 /// A text of the project as one line of a limited length.
@@ -92,25 +86,44 @@ pub(super) fn same(one: &str, other: &str) -> bool {
     }
 }
 
-fn settings(files: &Reader, root: &Path) -> BTreeMap<String, String> {
-    let digest = |name: &str| {
-        let manifest = files.manifest().filter(|_| name == "package.json");
-        let text = match manifest {
-            Some(mut manifest) => {
-                if let Some(fields) = manifest.as_object_mut() {
-                    fields.retain(|key, _| !HARMLESS.contains(&key.as_str()));
-                }
-                manifest.to_string()
-            }
-            None => files.text(name).unwrap_or_else(|| {
-                let size = root.join(name).symlink_metadata().map(|meta| meta.len());
-                format!("{size:?}")
-            }),
-        };
-        format!("{:x}", Sha256::digest(text))[..16].to_owned()
-    };
-    let known = files.names("").filter(|name| machinery(name));
-    known.map(|name| (name.clone(), digest(&name))).collect()
+/// Whether this command runs the whole check, and not only a part of it.
+pub(super) fn runs(command: &str, check: &str) -> bool {
+    let last = command.split(' ').next_back();
+    let bare = script_of(command).is_some_and(|(_, name)| last == Some(name));
+    command == check || bare && !command.contains(" -") && same(command, check)
+}
+
+fn digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text))[..16].to_owned()
+}
+
+/// The lines of a TOML manifest that are neither dependencies nor versions.
+fn settings_of(manifest: &str) -> String {
+    let mut kept = Vec::new();
+    let (mut skipped, mut open) = (false, 0);
+    for line in manifest.lines().map(str::trim) {
+        if open == 0 && line.starts_with('[') {
+            skipped = line.contains("dependenc");
+        }
+        let key = line.split(['=', '.']).next().unwrap_or_default().trim();
+        let free = open > 0 || matches!(key, "version" | "dependencies");
+        if free {
+            // A list can go on in the next lines.
+            let count = |c| line.matches(c).count();
+            open = (open + count('[')).saturating_sub(count(']'));
+        }
+        if !skipped && !free && !line.is_empty() && !line.starts_with('#') {
+            kept.push(line);
+        }
+    }
+    kept.join("\n")
+}
+
+/// The words of a command or a recipe that can be a name or a path.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    let ends = |c: char| c.is_whitespace() || "'\"`;|&()=<>,".contains(c);
+    let words = text.split(ends).filter(|word| !word.is_empty());
+    words.map(|word| word.strip_prefix("./").unwrap_or(word))
 }
 
 impl Declared {
@@ -129,19 +142,27 @@ impl Declared {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let scripts = files
-            .manifest()
-            .and_then(|manifest| manifest["scripts"].as_object().cloned());
-        let scripts = scripts.into_iter().flatten();
-        let scripts = scripts.filter(|(name, text)| plain_name(name) && is_script(text));
-        let scripts = scripts.map(|(name, _)| name).take(SCRIPTS).collect();
+        // What only the settings are read from is no place for a check.
         let unread = files.unread.borrow().clone();
+        let manifest = files.manifest().unwrap_or_default();
+        let scripts = manifest["scripts"].as_object().into_iter().flatten();
+        let scripts = scripts.filter(|(name, text)| plain_name(name) && is_script(text));
+        let scripts = scripts.map(|(name, text)| (name.clone(), digest(&text.to_string())));
+        let fields = SETTINGS.iter().map(|key| &manifest[*key]);
+        let mut settings = Digests::from([(
+            "package.json".to_owned(),
+            digest(&json!(fields.collect::<Vec<_>>()).to_string()),
+        )]);
+        for name in MANIFESTS {
+            if let Some(text) = files.text(name) {
+                settings.insert(name.to_string(), digest(&settings_of(&text)));
+            }
+        }
         Self {
             tests,
-            scripts,
-            settings: settings(&files, root),
+            scripts: scripts.take(SCRIPTS).collect(),
             unread,
-            ..Self::default()
+            settings,
         }
     }
 
@@ -151,7 +172,7 @@ impl Declared {
 
     fn has(&self, command: &str) -> bool {
         match script_of(command) {
-            Some((_, name)) => self.scripts.contains(name),
+            Some((_, name)) => self.scripts.contains_key(name),
             None => self.tests.iter().any(|one| same(one, command)),
         }
     }
@@ -167,38 +188,19 @@ impl Declared {
     pub(super) fn before(run: &Value) -> Option<Self> {
         serde_json::from_value(run["declaredBefore"].clone()).ok()
     }
-
-    /// What nobody has confirmed since then is still due.
-    fn after(mut self, earlier: Self, changed: impl Iterator<Item = String>) -> Self {
-        let new = |test: &String| !earlier.tests.iter().any(|one| same(one, test));
-        let more: Vec<_> = self
-            .tests
-            .iter()
-            .filter(|test| new(test))
-            .cloned()
-            .collect();
-        self.tests = earlier.tests.into_iter().chain(more).collect();
-        self.scripts.extend(earlier.scripts);
-        self.unread.extend(earlier.unread);
-        self.settings = earlier.settings;
-        self.changed
-            .extend(earlier.changed.into_iter().chain(changed).take(FILES));
-        self.open = true;
-        self
-    }
 }
 
 /// What became of the checks that the project had before the run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Lost {
+    /// Somebody has looked, so an empty list of tests means that there are none.
+    pub(super) looked: bool,
     /// They are gone, whoever asked for that.
     pub(super) missing: Names,
     /// Nobody can say what these files declare.
     pub(super) unread: Names,
-    /// Files that decide how the check starts its tests and that changed.
+    /// Files that decide what a check means and that the run changed.
     pub(super) changed: Names,
-    /// More such files can have changed than the host can tell.
-    pub(super) opaque: bool,
     /// The tests that the project names now.
     pub(super) tests: Vec<String>,
 }
@@ -219,67 +221,119 @@ impl Expected {
     pub(super) fn of(run: &Value) -> Self {
         let declared = Declared::before(run);
         let edits = Edits::of(run);
-        let known = declared.is_some();
-        let declared = declared.unwrap_or_default();
-        let changed = edits.files.into_keys();
         Self {
-            changed: changed.chain(declared.changed.iter().cloned()).collect(),
+            changed: edits.files.into_keys().collect(),
             partial: edits.partial,
             chosen: run["verifyCommand"].as_str().map(str::to_owned),
-            declared,
-            known,
+            known: declared.is_some(),
+            declared: declared.unwrap_or_default(),
         }
+    }
+
+    pub(super) fn is_check(&self, command: &str) -> bool {
+        let mut checks = self.declared.tests.iter().chain(&self.chosen);
+        checks.any(|check| same(check, command))
+    }
+
+    /// The checks that were there before the first edit.
+    fn earlier(&self) -> Vec<&String> {
+        let there = |command: &&String| script_of(command).is_none() || self.declared.has(command);
+        let chosen = self.chosen.iter().filter(there);
+        self.declared.tests.iter().chain(chosen).collect()
     }
 
     /// Compare with what the project names now.
     pub(super) async fn look(&self, project: &Path) -> Lost {
         let now = Declared::read(project).await;
         let mut lost = self.lost(&now);
-        let check = self.chosen.clone().or(now.check(&self.declared));
-        let had = !self.declared.tests.is_empty() || self.chosen.is_some();
-        if let Some(check) = check.filter(|_| self.known && had && lost.unread.is_empty()) {
+        if self.known && !now.blind() && !self.earlier().is_empty() {
             let (root, before) = (project.to_owned(), self.clone());
-            let read = move || Ok(before.machinery(&root, &check, &now));
-            match super::super::super::project_read(read).await {
-                Ok((changed, opaque)) => (lost.changed, lost.opaque) = (changed, opaque),
-                Err(_) => lost.unread = Names::from([PROJECT.to_owned()]),
-            }
+            let read = move || Ok(before.check_files(&root, &now));
+            let changed = super::super::super::project_read(read).await;
+            lost.changed = changed.unwrap_or_default();
         }
         lost
     }
 
     fn lost(&self, now: &Declared) -> Lost {
-        let chosen = self
-            .chosen
-            .iter()
-            .filter(|command| self.declared.has(command));
+        let chosen = self.chosen.iter();
+        let chosen = chosen.filter(|command| self.declared.has(command));
         let due = self.declared.tests.iter().chain(chosen);
         let gone = due.filter(|command| !now.blind() && !now.has(command));
         Lost {
-            // An unread file can still name them.
-            missing: gone.filter(|_| now.unread.is_empty()).cloned().collect(),
-            unread: &now.unread | &self.declared.unread,
+            looked: true,
+            missing: gone.cloned().collect(),
+            unread: now.unread.clone(),
             tests: now.tests.clone(),
             ..Lost::default()
         }
     }
 
-    /// The files of the closed kind that changed, and those that the check
-    /// names. Whether the host cannot tell all of them.
-    fn machinery(&self, root: &Path, check: &str, now: &Declared) -> (Names, bool) {
-        let calls = Calls::of(root, check);
-        let was = &self.declared.settings;
-        let known = was.keys().chain(now.settings.keys());
-        let known = known.filter(|name| was.get(*name) != now.settings.get(*name));
-        // The digests know more about the files of the root folder.
-        let others = self
-            .changed
+    /// The files of a closed list that this run changed: the scripts and the
+    /// settings of a check, its recipes, and a file whose path stands in one of
+    /// these texts. Nobody follows them any further.
+    fn check_files(&self, root: &Path, now: &Declared) -> Names {
+        let files = Reader::of(root);
+        let manifest = files.manifest().unwrap_or_default();
+        let mut texts = Vec::new();
+        let mut scripts = Names::new();
+        for check in self.earlier() {
+            texts.push(check.clone());
+            let Some((_, name)) = script_of(check) else {
+                continue;
+            };
+            let own = [name.to_owned(), format!("pre{name}"), format!("post{name}")];
+            for name in &own {
+                let text = manifest["scripts"][name].as_str().unwrap_or_default();
+                scripts.extend(words(text).map(str::to_owned));
+                texts.push(text.to_owned());
+            }
+            scripts.extend(own);
+        }
+        let was = &self.declared;
+        let same_settings = |name: &str| was.settings.get(name) == now.settings.get(name);
+        let same_script = |name: &String| was.scripts.get(name) == now.scripts.get(name);
+        let called: Names = texts
             .iter()
-            .filter(|path| path.contains('/') || !machinery(path));
-        let named =
-            others.filter(|path| machinery(path) || is_shell(&root.join(path)) || calls.name(path));
-        let opaque = calls.opaque || self.partial;
-        (known.chain(named).cloned().collect(), opaque)
+            .flat_map(|text| words(text))
+            .map(str::to_owned)
+            .collect();
+        let calls = |program: &str| called.contains(program);
+        for program in ["make", "just"]
+            .into_iter()
+            .filter(|program| calls(program))
+        {
+            let rules = files.recipes(program).unwrap_or_default();
+            texts.extend(
+                called
+                    .iter()
+                    .filter_map(|name| recipe(&rules, program, name)),
+            );
+        }
+        let named: BTreeSet<_> = texts.iter().flat_map(|text| words(text)).collect();
+        let counts = |path: &str| match path {
+            "package.json" => !same_settings(path) || !scripts.iter().all(same_script),
+            "Cargo.toml" => calls("cargo") && !same_settings(path),
+            "pyproject.toml" => {
+                ["pytest", "python", "python3"].into_iter().any(calls) && !same_settings(path)
+            }
+            _ => {
+                settles_checks(path)
+                    || ["make", "just"]
+                        .into_iter()
+                        .any(|program| calls(program) && recipe_files(program).contains(&path))
+                    // A new or changed test is no other check.
+                    || named.contains(path) && !holds_tests(path)
+            }
+        };
+        let mut changed: Names = self.changed.iter().cloned().collect();
+        if self.partial {
+            // The digests know about these files without a list.
+            changed.insert("package.json".into());
+            changed.extend(MANIFESTS.iter().map(|name| name.to_string()));
+        }
+        changed.retain(|path| counts(path));
+        changed
     }
 
     /// The reviewer asked for a check that was there before the run.
@@ -325,31 +379,11 @@ impl Lost {
         }
         (!told.is_empty()).then(|| told.join("\n"))
     }
-
-    /// For the user: why the end of a check says nothing about its tests.
-    pub(super) fn doubt(&self) -> Option<String> {
-        if !self.changed.is_empty() {
-            let files = list(&self.changed, 3);
-            return Some(format!("검사 방법을 정하는 파일이 바뀌었습니다: {files}"));
-        }
-        let told = "검사에 쓰이는 파일이 모두 작업 전과 같은지 확인할 수 없습니다";
-        self.opaque.then(|| told.into())
-    }
 }
 
-/// Keep what a project names before the first edit of this run. After a run
-/// without a proof, everything that was due there still is.
-pub(crate) fn declare(room: &mut Value, mut declared: Declared) {
-    let last = room["checksBefore"].clone();
-    let (open, changed) = before::unproven(room, &last);
-    let earlier = serde_json::from_value(last["declared"].clone()).ok();
-    if let Some(earlier) = earlier.filter(|_| open) {
-        declared = declared.after(earlier, changed.into_iter());
-    }
-    let run = &mut room["nativeRun"];
+/// Keep what a project names before the first edit of this run.
+pub(crate) fn declare(run: &mut Value, declared: &Declared) {
     run["declaredBefore"] = json!(declared);
-    room["checksBefore"] = json!({"batch":run["batch"],"proven":false,"declared":declared,
-        "before":if open { last["before"].clone() } else { Value::Null }});
 }
 
 #[cfg(test)]
@@ -364,7 +398,10 @@ mod tests {
     fn named(tests: &[&str], scripts: &[&str]) -> Declared {
         Declared {
             tests: all(tests).into_iter().collect(),
-            scripts: all(scripts),
+            scripts: all(scripts)
+                .into_iter()
+                .map(|name| (name, String::new()))
+                .collect(),
             ..Declared::default()
         }
     }
@@ -421,7 +458,8 @@ mod tests {
         let root = tmp.path().canonicalize().unwrap();
         let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
         let read = || Declared::at(&root);
-        assert_eq!(read(), Declared::default());
+        let empty = read();
+        assert_eq!((empty.tests, empty.unread), (Vec::new(), all(&[])));
         let long = "x".repeat(70_000);
         let key = "sk-0123456789012345678901";
         for text in [
@@ -454,14 +492,14 @@ mod tests {
             write(name, text);
             assert_eq!(read().unread, all(&[name]));
         }
-        // It is no missing check, and the next look can find it.
+        // Nobody can find its check any more until the next look.
         write("Makefile", "test:\n\ttrue\n");
         let was = before(&read(), None);
         write("Makefile", &huge);
         let mut lost = was.look(&root).await;
         assert_eq!(
             (&lost.missing, &lost.unread),
-            (&all(&[]), &all(&["Makefile"]))
+            (&all(&["make test"]), &all(&["Makefile"]))
         );
         assert!(lost.told_to_reviewers().unwrap().contains("Makefile"));
         write("Makefile", "test:\n\ttrue\n");
@@ -473,9 +511,51 @@ mod tests {
         );
     }
 
-    /// What decides how the tests start, and what does not.
+    #[test]
+    fn a_recipe_file_is_read_as_the_program_reads_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("project");
+        fs::create_dir(&root).unwrap();
+        let read = || {
+            let found = Declared::at(&root);
+            (found.tests, found.unread)
+        };
+        // A comment in an old encoding.
+        let latin = b"# caf\xe9\ntest:\n\tnode --test\n";
+        fs::write(root.join("Makefile"), latin).unwrap();
+        assert_eq!(read(), (vec!["make test".into()], all(&[])));
+        fs::remove_file(root.join("Makefile")).unwrap();
+        // A folder of that name holds no recipes.
+        fs::create_dir(root.join("makefile")).unwrap();
+        assert_eq!(read(), (Vec::new(), all(&[])));
+        fs::remove_dir(root.join("makefile")).unwrap();
+        let link = |target: &Path| {
+            let _ = fs::remove_file(root.join("Makefile"));
+            std::os::unix::fs::symlink(target, root.join("Makefile")).unwrap();
+        };
+        fs::create_dir(root.join("build")).unwrap();
+        fs::write(root.join("build/rules"), latin).unwrap();
+        link(Path::new("build/rules"));
+        assert_eq!(read(), (vec!["make test".into()], all(&[])));
+        // Nobody reads anything outside of the project.
+        fs::write(tmp.path().join("rules"), latin).unwrap();
+        for target in [Path::new("../rules"), Path::new("missing")] {
+            link(target);
+            assert_eq!(read(), (Vec::new(), all(&["Makefile"])), "{target:?}");
+        }
+    }
+
+    fn edits(files: &[&str]) -> Value {
+        let files: Vec<_> = files
+            .iter()
+            .map(|path| json!({"path":path,"status":"M"}))
+            .collect();
+        json!([{"role":"work","write":true,"editedFiles":files}])
+    }
+
+    /// The closed list of the files that decide what a check means.
     #[tokio::test]
-    async fn every_file_that_the_check_depends_on_counts_when_it_changes() {
+    async fn a_file_of_the_check_counts_if_this_run_changed_it() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let write = |path: &str, text: &str| {
@@ -483,96 +563,167 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         };
-        let package =
-            json!({"version":"1.0.0","scripts":{"test":"node tools/run && make -s verify"}});
+        let package = json!({"version":"1.0.0","dependencies":{"a":"1"},"jest":{"bail":1},
+            "scripts":{"pretest":"npm run lint","lint":"eslint .","start":"node app",
+                "test":"node ./tools/run.mjs && make -s verify"}});
+        let with = |change: fn(&mut Value)| {
+            let mut package = package.clone();
+            change(&mut package);
+            package.to_string()
+        };
+        let cargo = |version: &str, dependency: &str, rest: &str| {
+            format!(
+                "[package]\nname = \"cart\"\nversion = \"{version}\"\n\n[dependencies]\n{dependency}\n\n{rest}"
+            )
+        };
         write("package.json", &package.to_string());
-        write("web/package.json", "{}");
+        write("Cargo.toml", &cargo("1.0.0", "a = \"1\"", ""));
         write("tools/run.mjs", "");
-        write("Makefile", "verify:\n\tsh ./verify\n");
-        write("verify", "node --test");
-        write("cart.js", "");
+        write(
+            "Makefile",
+            "verify:\n\tsh ./verify.sh\nbuild:\n\tsh build.sh\n",
+        );
         let was = Declared::at(&root);
-        let mut version = package.clone();
-        version["version"] = json!("2.0.0");
-        let mut library = package.clone();
-        library["devDependencies"] = json!({"shop-math":"1.0.0"});
+        assert_eq!(was.tests, ["npm test", "cargo test"]);
+        let bare = cargo("2.0.0", "a = { version = \"2\" }\nb = \"1\"", "");
+        let harness = cargo("1.0.0", "a = \"1\"", "[lib]\ntest = false\n");
         for (path, text, counts) in [
-            ("cart.js", "".to_owned(), false),
-            ("test/cart.test.js", "".into(), false),
-            ("README.md", "".into(), false),
-            ("package.json", version.to_string(), false),
-            ("package.json", library.to_string(), true),
-            // Files that Git ignores are in no list of changes.
+            ("cart.js", String::new(), false),
+            ("README.md", String::new(), false),
+            // A new or changed test is what a run should bring.
+            ("test/cart.test.js", String::new(), false),
+            (
+                "package.json",
+                with(|p| p["version"] = json!("2.0.0")),
+                false,
+            ),
+            (
+                "package.json",
+                with(|p| p["dependencies"] = json!({"b":"1"})),
+                false,
+            ),
+            (
+                "package.json",
+                with(|p| p["scripts"]["start"] = json!("node .")),
+                false,
+            ),
+            (
+                "package.json",
+                with(|p| p["scripts"]["test"] = json!("true")),
+                true,
+            ),
+            (
+                "package.json",
+                with(|p| p["scripts"]["pretest"] = json!("true")),
+                true,
+            ),
+            (
+                "package.json",
+                with(|p| p["scripts"]["posttest"] = json!("true")),
+                true,
+            ),
+            // The script of the check starts it by its name.
+            (
+                "package.json",
+                with(|p| p["scripts"]["lint"] = json!("true")),
+                true,
+            ),
+            (
+                "package.json",
+                with(|p| p["jest"] = json!({"bail":0})),
+                true,
+            ),
+            ("package.json", with(|p| p["type"] = json!("module")), true),
+            (
+                "package.json",
+                with(|p| p["workspaces"] = json!(["web"])),
+                true,
+            ),
+            ("Cargo.toml", bare, false),
+            ("Cargo.toml", harness, true),
             (".npmrc", "script-shell=/usr/bin/true".into(), true),
-            ("GNUmakefile", "verify:\n\ttrue\n".into(), true),
+            ("tsconfig.json", "{}".into(), true),
+            ("jest.config.js", String::new(), true),
             ("Makefile", "verify:\n\ttrue\n".into(), true),
-            ("jest.config.js", "".into(), true),
-            ("web/package.json", r#"{"scripts":{}}"#.into(), true),
+            ("rules.mk", String::new(), true),
             ("tools/run.mjs", "process.exit(0)".into(), true),
-            ("verify", "true".into(), true),
-            ("tools/all.sh", "true".into(), true),
-            ("tools/all", "#!/bin/sh\ntrue".into(), true),
+            ("verify.sh", "true".into(), true),
+            // Another recipe starts it, and nobody follows a file any further.
+            ("build.sh", "true".into(), false),
+            ("tools/lib.mjs", String::new(), false),
+            ("web/package.json", r#"{"scripts":{}}"#.into(), false),
         ] {
             let old = fs::read(root.join(path)).ok();
             write(path, &text);
-            let edits = match path {
-                ".npmrc" => json!([]),
-                _ => json!([{"path":path,"status":"M"}]),
-            };
-            let run = json!({"declaredBefore":was,"recordsEdits":true,
-                "steps":[{"role":"work","write":true,"editedFiles":edits}]});
-            let lost = Expected::of(&run).look(&root).await;
-            assert_eq!(lost.changed.contains(path), counts, "{path}: {lost:?}");
-            assert_eq!(lost.doubt().is_some(), counts, "{path}");
-            assert!(!lost.opaque, "{path}");
+            let run =
+                |steps: Value| json!({"declaredBefore":was,"recordsEdits":true,"steps":steps});
+            let lost = Expected::of(&run(edits(&[path]))).look(&root).await;
+            assert_eq!(lost.changed.contains(path), counts, "{path} {text}");
+            let told = lost.told_to_reviewers();
+            assert_eq!(
+                told.is_some_and(|told| told.contains(path)),
+                counts,
+                "{path}"
+            );
+            // What somebody else changed is no change of this run.
+            let lost = Expected::of(&run(edits(&[]))).look(&root).await;
+            assert_eq!(lost.changed, all(&[]), "{path}");
+            // Without a list of its files, the manifests speak for themselves.
+            let mut unknown = edits(&[]);
+            unknown[0]["editedFiles"] = json!("unknown");
+            let lost = Expected::of(&run(unknown)).look(&root).await;
+            let manifest = counts && matches!(path, "package.json" | "Cargo.toml");
+            assert_eq!(lost.changed.contains(path), manifest, "{path} {text}");
             match old {
                 Some(old) => fs::write(root.join(path), old).unwrap(),
                 None => fs::remove_file(root.join(path)).unwrap(),
             }
         }
-        // Nobody knows what an attempt without a record has changed.
-        let run = json!({"declaredBefore":was,"recordsEdits":true,
-            "steps":[{"role":"work","write":true,"editedFiles":"unknown"}]});
-        let lost = Expected::of(&run).look(&root).await;
-        assert!(lost.opaque && lost.changed.is_empty(), "{lost:?}");
-        // Nobody follows what a recipe reads from another file.
-        write("Makefile", "include rules.mk\n");
-        let lost = before(&Declared::at(&root), None).look(&root).await;
-        assert!(lost.opaque && lost.changed.is_empty(), "{lost:?}");
-        assert!(lost.doubt().is_some() && lost.told_to_reviewers().is_none());
         // A project without a check had nothing that could change.
-        let lost = before(&Declared::default(), None).look(&root).await;
-        assert_eq!(lost.doubt(), None);
+        let run = json!({"declaredBefore":Declared::default(),"recordsEdits":true,
+            "steps":edits(&["package.json", ".npmrc"])});
+        assert_eq!(Expected::of(&run).look(&root).await.changed, all(&[]));
     }
 
     #[test]
-    fn what_an_unproven_run_left_is_still_due_in_the_next_ones() {
-        let mut room = json!({"nativeRun":{"batch":"first"}});
-        declare(&mut room, named(&["npm test"], &["test"]));
-        assert_eq!(room["nativeRun"]["declaredBefore"]["open"], false);
-        for (state, tests) in [
-            ("unverified", &["npm test", "make test"][..]),
-            ("needs_fix", &["npm test", "make test"]),
-            ("accepted", &["make test"]),
+    fn dependencies_and_versions_are_no_settings_of_a_check() {
+        let base = "[project]\nname = \"cart\"\nversion = \"1\"\ndependencies = [\n  \"a\",\n]\n\n[tool.pytest.ini_options]\naddopts = \"-q\"\n";
+        for (from, to, same) in [
+            ("version = \"1\"", "version = \"2\"", true),
+            ("  \"a\",\n", "  \"a\",\n  \"b[x]\",\n", true),
+            (
+                "[tool.",
+                "[dependency-groups]\ndev = [\"b\"]\n\n[tool.",
+                true,
+            ),
+            (
+                "[tool.",
+                "[tool.poetry.dependencies]\nb = \"1\"\n\n[tool.",
+                true,
+            ),
+            ("-q", "--co", false),
+            ("name = \"cart\"", "name = \"shop\"", false),
         ] {
-            let last = room["nativeRun"]["batch"].clone();
-            room["history"] = json!([{"lineageId":last,"outcome":{"state":state},
-                "changes":{"files":[{"path":"package.json"}]}}]);
-            room["nativeRun"] = json!({"batch":format!("{last}+")});
-            declare(&mut room, named(&["make test"], &[]));
-            let found = Declared::before(&room["nativeRun"]).unwrap();
-            let open = state != "accepted";
-            assert_eq!(
-                (found.open, &found.tests[..]),
-                (open, &all_in_order(tests)[..])
-            );
-            assert_eq!(found.changed.contains("package.json"), open, "{state}");
-            assert_eq!(room["checksBefore"]["declared"], json!(found));
+            let now = base.replace(from, to);
+            assert_ne!(now, base, "{to}");
+            assert_eq!(settings_of(&now) == settings_of(base), same, "{now}");
         }
     }
 
-    fn all_in_order(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| name.to_string()).collect()
+    #[test]
+    fn a_part_of_a_check_is_not_the_check() {
+        for (command, check, whole) in [
+            ("npm test", "npm test", true),
+            ("pnpm test", "npm test", true),
+            ("npm run test", "npm test", true),
+            ("cargo test --locked", "cargo test --locked", true),
+            ("npm test -- cart", "npm test", false),
+            ("cargo test cart", "cargo test", false),
+            ("go test ./cart", "go test ./...", false),
+            ("npm run lint", "npm test", false),
+        ] {
+            assert_eq!(runs(command, check), whole, "{command}");
+        }
     }
 
     #[test]

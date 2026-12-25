@@ -6,8 +6,9 @@ pub(crate) use cache::ReviewCache;
 mod coverage;
 mod handover;
 mod progress;
-use super::before::{self, Before, Compared, Standing};
+use super::before::{Before, Compared};
 use super::declared::{Expected, Lost};
+use super::table::Outcome;
 use super::tally::Tally;
 use super::*;
 use crate::{
@@ -140,6 +141,10 @@ impl Suite {
     fn same_run(&self, other: &Self) -> bool {
         self.cwd == other.cwd && self.command == other.command
     }
+
+    fn place(&self) -> [String; 2] {
+        [self.cwd.clone(), self.command.clone()]
+    }
 }
 
 // Historical signatures are constraints on a result, not independent
@@ -268,6 +273,8 @@ pub(crate) struct ProofView {
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
     executions: BTreeMap<[String; 3], Execution>,
+    // The last result of every command in its folder.
+    latest: BTreeMap<[String; 2], Tally>,
     // Files that moved while or after a check ran, so it ran once more.
     repeated: BTreeSet<String>,
     // Notes, logs and the like that may move on. A check has passed again after
@@ -409,18 +416,15 @@ impl ProofView {
     /// The host has a result with failures from before the run, and every other
     /// one is a full pass.
     pub(super) fn only_old_failures(&self) -> bool {
-        let standing = |tally: &Tally| tally.compared.standing;
-        let old = |tally: &Tally| standing(tally) == Standing::Excused;
-        let green = |tally: &Tally| {
-            standing(tally) == Standing::Plain && !tally.broken() && !tally.left_out()
+        let is = |outcome| move |(_, tally): (&str, &Tally)| tally.compared.outcome == outcome;
+        let good = |(command, tally)| {
+            is(Outcome::Old)((command, tally))
+                || is(Outcome::Passed)((command, tally)) && !tally.left_out()
         };
-        let ended = |tally: &Tally| tally.executed && !tally.timed_out;
         !self.invalid
             && !self.failing()
-            && self.results().any(|(_, tally)| old(tally))
-            && self
-                .results()
-                .all(|(_, tally)| ended(tally) && (old(tally) || green(tally)))
+            && self.results().any(is(Outcome::Old))
+            && self.results().all(good)
     }
 
     /// The tests that failed before the run and still do, if the host has seen
@@ -431,16 +435,12 @@ impl ProofView {
         tests.map(String::as_str).collect()
     }
 
-    /// A result on the files as they are now has every test from before the run
-    /// by its name, and each of them passed.
-    pub(super) fn all_named(&self) -> bool {
-        let now = self.primary.revision.as_ref();
-        let current = |last: &Execution| last.after.as_ref().map(|after| &after.revision) == now;
-        let mut last = self.executions.iter();
-        !self.invalid
-            && last.any(|([_, cwd, _], last)| {
-                cwd.is_empty() && last.tally.compared.named && current(last)
-            })
+    /// The results of a check of the project, wherever it stands in the command.
+    pub(super) fn results_of<'a>(&'a self, check: &'a str) -> impl Iterator<Item = &'a Tally> {
+        let own = self.latest.iter();
+        let own =
+            own.filter(move |([cwd, ran], _)| cwd.is_empty() && super::declared::runs(ran, check));
+        own.map(|(_, tally)| tally)
     }
 
     /// The files among these that the reviewer changed through a command.
@@ -463,18 +463,18 @@ impl ProofView {
     }
 
     // A correction needs results of its own. But some files still move by
-    // themselves, the project's own check still has nothing to say, and every
-    // test from before the run has still passed.
+    // themselves, and the project's own checks ended as they did.
     fn take_over(&mut self, earlier: Self) {
+        let checks = &earlier.lost.tests;
+        let own = earlier.latest.iter().filter(|([cwd, ran], _)| {
+            cwd.is_empty() && checks.iter().any(|test| super::declared::runs(ran, test))
+        });
+        self.latest = own
+            .map(|(place, tally)| (place.clone(), tally.clone()))
+            .collect();
         self.noise = earlier.noise;
         self.unrun = earlier.unrun;
         self.lost = earlier.lost;
-        let kept = |last: &Execution| {
-            let compared = &last.tally.compared;
-            compared.named || compared.standing == Standing::Idle
-        };
-        let known = earlier.executions.into_iter();
-        self.executions.extend(known.filter(|(_, last)| kept(last)));
     }
 
     /// The tests of the project, if the host did not run them.
@@ -766,8 +766,8 @@ impl ProofView {
             .any(|r| self.confirms(check, &r.id, false))
     }
 
-    /// A complete result for this check in which only tests are open that were
-    /// open before the first edit.
+    /// A complete result for this check in which only tests failed that had
+    /// failed before the first edit.
     pub(super) fn excused(&self, check: &str) -> Option<(&str, &Compared)> {
         self.receipts.iter().rev().find_map(|receipt| {
             let compared = &self
@@ -775,23 +775,32 @@ impl ProofView {
                 .get(&self.slot(&receipt.suite))?
                 .tally
                 .compared;
-            (compared.standing == Standing::Excused && self.confirms(check, &receipt.id, false))
+            (compared.outcome == Outcome::Old && self.confirms(check, &receipt.id, false))
                 .then_some((receipt.id.as_str(), compared))
         })
     }
 
-    /// Whether this is a result that could not have been a pass before the run
-    /// either, and so says nothing about it.
+    /// Whether this is a result of the project's own check that nobody can
+    /// compare or use. The state of the run already says so.
     pub(super) fn useless(&self, id: &str) -> bool {
-        let mut last = self.executions.values();
-        last.any(|last| last.id == id && last.tally.compared.standing == Standing::Idle)
+        let says_nothing = |tally: &Tally| {
+            let outcome = tally.compared.outcome;
+            let known = matches!(outcome, Outcome::New | Outcome::Old | Outcome::Passed);
+            tally.executed && !known
+        };
+        let own = |command: &str| {
+            let mut tests = self.lost.tests.iter();
+            tests.any(|test| super::declared::runs(command, test))
+        };
+        self.executions.iter().any(|([_, cwd, command], last)| {
+            last.id == id && cwd.is_empty() && own(command) && says_nothing(&last.tally)
+        })
     }
 
     /// The last result of every command that ran.
     pub(super) fn results(&self) -> impl Iterator<Item = (&str, &Tally)> {
-        self.executions
-            .iter()
-            .map(|([_, _, command], last)| (command.as_str(), &last.tally))
+        let latest = self.latest.iter();
+        latest.map(|([_, command], tally)| (command.as_str(), tally))
     }
 
     /// The commands that passed without a word about tests, a type check for
@@ -821,8 +830,8 @@ impl ProofView {
             return None;
         }
         let results = self.open_results(check).map(|tally| &tally.compared);
-        let mut decided = results.filter(|result| result.standing != Standing::Idle);
-        decided.find_map(Compared::reason)
+        let mut new = results.filter(|result| result.outcome == Outcome::New);
+        new.find_map(Compared::reason)
     }
 
     pub(super) fn recheck_key(
@@ -983,30 +992,14 @@ impl ReviewProofs {
         }
     }
 
-    /// The result beside the one from before the first edit. Another folder, a
-    /// database of its own and the shell of an agent make it a different check.
-    /// A failure that nobody asked about only counts if the host knows that it
-    /// is new.
-    fn compare(
-        &self,
-        (suite, origin): (&Suite, Origin),
-        on: Option<&Stamp>,
-        exit: &Value,
-        report: &Value,
-    ) -> Compared {
-        let state = on.and_then(|stamp| stamp.state.as_ref());
-        let before = self.before.as_ref().filter(|before| match origin {
-            Origin::Reviewer => true,
-            Origin::Host => before.measures(&suite.command),
-            Origin::Agent => false,
-        });
-        match (before, state) {
-            (Some(before), Some(state)) if report.get("environment").is_none() => {
-                let rules = before::rules(state);
-                before.compare(&suite.command, &rules, exit.as_i64(), report)
-            }
-            _ => Compared::alone(origin, exit.as_i64(), report),
-        }
+    /// The result beside the one from before the first edit. Another folder
+    /// makes it a different check.
+    fn compare(&self, suite: &Suite, origin: Origin, exit: &Value, report: &Value) -> Compared {
+        let here = suite.cwd.is_empty();
+        let before = self.before.as_ref().filter(|_| here);
+        let mut compared = Compared::of(before, origin, &suite.command, exit.as_i64(), report);
+        compared.spares_skips |= here && self.expected.is_check(&suite.command);
+        compared
     }
 
     /// The same results, also for a reviewer without a tool of the host.
@@ -1102,9 +1095,10 @@ impl ReviewProofs {
             let Some(at) = found.filter(|_| target.origin == Origin::Agent) else {
                 continue;
             };
-            let slot = view.slot(&view.receipts[at].suite);
-            view.receipts.remove(at);
+            let suite = view.receipts.remove(at).suite;
+            let slot = view.slot(&suite);
             view.executions.remove(&slot);
+            view.latest.remove(&suite.place());
             view.expired.extend(files);
         }
     }
@@ -1452,12 +1446,12 @@ impl ReviewProofs {
             }
             _ => false,
         };
-        let executed = stable
+        let ended = stable
             && !unavailable
             && result["timedOut"] != true
             && result["aborted"] != true
-            && result["exitCode"].is_i64()
-            && !unavailable_check(result);
+            && result["exitCode"].is_i64();
+        let executed = ended && !unavailable_check(result);
         view.inventories.retain(|prior| !prior.same_command(&suite));
         if report["format"] == "inventory"
             && executed
@@ -1472,13 +1466,14 @@ impl ReviewProofs {
             result["discovery"] = json!(true);
             return Ok(());
         }
-        let compared = if executed {
-            let ran = (&suite, target.origin);
-            self.compare(ran, after.as_ref(), &result["exitCode"], &report)
+        let compared = if ended {
+            self.compare(&suite, target.origin, &result["exitCode"], &report)
         } else {
             Compared::default()
         };
-        let excused = compared.standing == Standing::Excused;
+        let outcome = compared.outcome;
+        let old = outcome == Outcome::Old;
+        let spared = compared.spares_skips && skipped.is_some_and(|n| n > 0);
         let red = executed && (result["exitCode"] != 0 || failed.is_some_and(|n| n > 0));
         if red && crate::terminal::review_test(&suite.command) {
             view.coverage.invalidate_failures(&suite, &report);
@@ -1486,14 +1481,12 @@ impl ReviewProofs {
         let success =
             executed && result["ok"] == true && result["exitCode"] == 0 && failed == Some(0);
         view.progress.observe(&suite, &report, executed, success);
-        // Skipped tests that are no fault of the run need no other execution.
-        let samples = success && compared.standing == Standing::Plain;
+        // These skipped tests need no other execution.
+        let samples = success && !spared;
         let observed = view
             .coverage
             .observe(&id, &suite, &report, &labels, samples);
-        let green = success && result["ok"] == true && skipped == Some(0);
-        let complete =
-            executed && supported && (excused || green && compared.standing == Standing::Plain);
+        let complete = executed && supported && (old || success) && (spared || skipped == Some(0));
         view.executed += usize::from(executed);
         // Only a fresh, complete, case-bound run can retire the paired
         // "not run" and file-name obligations. Other signatures still apply.
@@ -1552,13 +1545,14 @@ impl ReviewProofs {
         });
         view.unsettled |= complete && flipped;
         let all = after.as_ref().map(|after| after.all.clone());
+        view.latest.insert(suite.place(), tally.clone());
         view.executions.insert(
             slot,
             Execution {
                 id: id.clone(),
                 after,
                 args: target.args,
-                failed: red && tally.blames_the_run(),
+                failed: red && outcome == Outcome::New,
                 tally,
             },
         );
@@ -1569,7 +1563,7 @@ impl ReviewProofs {
         view.failures
             .retain(|s| !s.same_command(&suite) && (!complete || !same(s)));
         if red
-            && compared.standing == Standing::Plain
+            && outcome == Outcome::New
             && view.failures.len() < 64
             && self.can_record_failure(&suite, &report, result, failed)
         {
@@ -1614,10 +1608,10 @@ impl ReviewProofs {
             // Replace an inherited obligation with this observation rather
             // than queuing the exact same test again on every repair.
             existing.revision = suite.revision;
-        } else if compared.standing == Standing::Idle
-            || target.origin != Origin::Reviewer && !red && compared.standing == Standing::Plain
+        } else if matches!(outcome, Outcome::Unclear | Outcome::Old)
+            || target.origin != Origin::Reviewer && outcome != Outcome::New
         {
-            // Another command can still prove the check.
+            // No other run of this command could say more.
         } else if view.receipts.len() + view.pending.len() >= 64 {
             view.invalid = true;
         } else {
@@ -1633,7 +1627,7 @@ impl ReviewProofs {
             ""
         } else if skipped.is_some_and(|n| n > 0) && !red {
             "SKIPPED_TESTS"
-        } else if matches!(compared.standing, Standing::Open | Standing::Idle) {
+        } else if red && outcome != Outcome::New {
             "NOT_COMPARABLE"
         } else {
             "CHECK_FAILED"
@@ -1656,7 +1650,7 @@ impl ReviewProofs {
                 && receipts.iter().any(|r| r.id == id && r.recovered);
             result["verification"]["coverage"] = json!({"complete":covered,"remaining":remaining});
         }
-        if complete && !excused && named && result["truncated"] != true {
+        if complete && !old && named && result["truncated"] != true {
             if let Some(receipt) = view.receipts.last_mut().filter(|r| r.id == id) {
                 receipt.completed = target
                     .request

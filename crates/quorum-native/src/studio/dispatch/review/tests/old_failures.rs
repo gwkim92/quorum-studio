@@ -81,9 +81,9 @@ async fn the_project_check_passes_when_only_old_failures_are_left() {
     assert!(round.passed(), "{}", round.step);
     let proof = scene.proof();
     assert_eq!(proof["status"], "verified");
-    assert!(notes(&proof).contains("예전부터 실패하던 검사 1건: 오래된 실패"));
-    assert!(notes(&proof).contains("예전부터 건너뛰던 테스트 1건: 나중에"));
+    assert!(notes(&proof).contains("작업 전부터 실패한 테스트: 오래된 실패"));
     assert_eq!(proof["checks"]["failed"], 1);
+    assert_eq!(proof["checks"]["failedBefore"], 1);
 }
 
 #[tokio::test]
@@ -105,15 +105,15 @@ async fn the_project_check_names_what_the_run_broke() {
     assert_eq!(proof["cause"], "check_failed");
     assert_eq!(proof["open"][0]["evidence"], result["detail"]);
 
-    // Leaving the test out does not help.
+    // Leaving the test out is no failure, and the user reads about it.
     scene.write("skips");
     let result = scene.check().await.unwrap().unwrap();
-    assert_eq!(result["status"], "not_run", "{result}");
-    assert_eq!(result["detail"], "새로 건너뛴 테스트: 할인 (cart.test.mjs)");
+    assert_eq!(result["status"], "passed", "{result}");
     scene.change(|room| workflow::prove_project_check(&mut room["nativeRun"]));
     let proof = scene.proof();
-    assert_eq!(proof["status"], "unverified");
-    assert_eq!(proof["cause"], "check_failed");
+    assert_eq!(proof["status"], "verified");
+    let told = notes(&proof);
+    assert!(told.contains("실행된 테스트가 1개 줄었습니다"), "{proof}");
 }
 
 #[tokio::test]
@@ -142,7 +142,6 @@ async fn a_reviewer_can_prove_a_check_beside_old_failures() {
             assert_eq!(result["exitCode"], 1);
             let told = &verification["beforeTheRun"];
             assert_eq!(told["failedBefore"], json!(["오래된 실패 (cart.test.mjs)"]));
-            assert_eq!(told["skippedBefore"], json!(["나중에 (cart.test.mjs)"]));
             verification["id"].as_str().map(str::to_owned)
         })
         .await;
@@ -151,7 +150,7 @@ async fn a_reviewer_can_prove_a_check_beside_old_failures() {
     let proof = scene.proof();
     assert_eq!(proof["status"], "verified");
     assert!(
-        notes(&proof).contains("예전부터 실패하던 검사 1건"),
+        notes(&proof).contains("작업 전부터 실패한 테스트: 오래된 실패"),
         "{proof}"
     );
 }
@@ -180,19 +179,17 @@ async fn a_reviewer_cannot_prove_a_check_that_the_run_broke() {
         return;
     };
     scene.measure().await.unwrap();
-    for (text, reason) in [("broken", "CHECK_FAILED"), ("skips", "NOT_COMPARABLE")] {
-        scene.write(text);
-        let round = scene
-            .review(async |r| {
-                let result = r.runs(CHECK).await;
-                let verification = &result["verification"];
-                assert_eq!(verification["complete"], false, "{result}");
-                assert_eq!(verification["reason"], reason);
-                verification["id"].as_str().map(str::to_owned)
-            })
-            .await;
-        assert!(!round.passed(), "{text}: {}", round.step);
-    }
+    scene.write("broken");
+    let round = scene
+        .review(async |r| {
+            let result = r.runs(CHECK).await;
+            let verification = &result["verification"];
+            assert_eq!(verification["complete"], false, "{result}");
+            assert_eq!(verification["reason"], "CHECK_FAILED");
+            verification["id"].as_str().map(str::to_owned)
+        })
+        .await;
+    assert!(!round.passed(), "{}", round.step);
 }
 
 const OLD: &str = "오래된 실패 (cart.test.mjs)";
@@ -268,35 +265,37 @@ async fn an_old_failure_is_one_only_by_the_names_of_its_tests() {
     }
 }
 
+/// A finding is a defect, whatever stands in it. Only a check that ran as a
+/// command can name old failures.
 #[tokio::test]
-async fn a_finding_about_an_old_failure_names_it_too() {
-    let old = json!({"scope":"work","evidence":"작업 전부터 실패했습니다.","failedBefore":[OLD]});
-    let defect = json!({"scope":"work","evidence":"cart.js:1 배송비에도 할인이 적용됩니다.",
-        "failedBefore":[]});
-    let mut unnamed = old.clone();
-    unnamed["failedBefore"] = json!([]);
-    for (status, findings, repairs) in [
-        ("failed", json!([old]), false),
-        ("passed", json!([old]), false),
-        ("failed", json!([old, defect]), true),
-        ("passed", json!([defect]), true),
-        ("passed", json!([unnamed]), true),
+async fn only_a_command_names_old_failures() {
+    let defect = json!({"scope":"work","evidence":"cart.js:1 배송비에도 할인이 적용됩니다."});
+    let mut named = defect.clone();
+    named["failedBefore"] = json!([OLD]);
+    for (status, basis, findings, repairs) in [
+        ("failed", "command", json!([]), false),
+        ("failed", "inspection", json!([]), true),
+        ("failed", "command", json!([defect]), true),
+        ("passed", "command", json!([defect]), true),
+        ("passed", "command", json!([named]), true),
     ] {
         let Some(scene) = Scene::mixed(false) else {
             return;
         };
         scene.measure().await.unwrap();
         scene.write("two");
-        let round = scene
-            .reported(async |r| {
-                let result = r.runs(CHECK).await;
-                let id = result["verification"]["id"].as_str().unwrap();
-                let mut report = report("FIX", status, "command", id);
-                report["checks"][0]["failedBefore"] = json!([OLD]);
-                report["findings"] = findings.clone();
-                report
-            })
-            .await;
+        let answer = async |r: &Reviewer<'_>| {
+            let result = r.runs(CHECK).await;
+            let id = result["verification"]["id"].as_str().unwrap();
+            let mut report = report("FIX", status, basis, id);
+            report["checks"][0]["failedBefore"] = json!([OLD]);
+            report["findings"] = findings.clone();
+            report
+        };
+        let mut round = scene.reported(answer).await;
+        if round.goes_on && !round.wants_repairs() {
+            round = scene.reported(answer).await;
+        }
         assert_eq!(round.wants_repairs(), repairs, "{findings} {}", round.step);
         assert_eq!(round.passed(), !repairs, "{findings} {}", round.step);
         let proof = scene.proof();
@@ -339,8 +338,10 @@ async fn a_check_that_never_passed_says_the_same_to_everybody() {
         let round = scene.review(async |r| r.receipt().filter(|_| cites)).await;
         assert!(round.passed(), "{cites} {}", round.step);
         let proof = scene.proof();
-        assert_eq!(proof["status"], "verified");
-        assert!(notes(&proof).contains("작업 전부터"), "{proof}");
+        assert_eq!(proof["status"], "unverified");
+        assert_eq!(proof["cause"], "check_failed");
+        let told = proof["detail"].as_str().unwrap();
+        assert!(told.contains("작업 전에도 실패했습니다"), "{proof}");
         ends.push(proof);
     }
     assert_eq!(ends[0], ends[1]);
@@ -349,12 +350,12 @@ async fn a_check_that_never_passed_says_the_same_to_everybody() {
 #[tokio::test]
 async fn tests_that_a_run_takes_away_are_named() {
     const OTHER: &str = "import test from 'node:test'; test('배송비', () => {});";
-    // Nobody lets them go with the words of a request.
+    // The words of a request decide nothing.
     for (text, left) in [
         ("할인 계산을 고쳐 줘", None),
-        ("할인 계산을 고쳐 줘", Some("cart.test.mjs")),
         ("할인 계산을 고쳐 줘", Some("fee.test.mjs")),
         ("쓰지 않는 할인 기능을 삭제해 줘", Some("fee.test.mjs")),
+        ("쓰지 않는 할인 기능을 삭제해 줘", None),
     ] {
         let Some(scene) = Scene::mixed(false) else {
             return;
@@ -366,10 +367,7 @@ async fn tests_that_a_run_takes_away_are_named() {
         scene.measure().await.unwrap();
         scene.write("two");
         for name in ["cart.test.mjs", "fee.test.mjs"] {
-            // An empty file still counts as a test for Node.js.
-            if left == Some("cart.test.mjs") {
-                scene.save(name, "");
-            } else if left != Some(name) {
+            if left != Some(name) {
                 fs::remove_file(scene.project.join(name)).unwrap();
                 scene.change(|room| {
                     let edits = &mut room["nativeRun"]["steps"][0]["editedFiles"];
@@ -379,25 +377,24 @@ async fn tests_that_a_run_takes_away_are_named() {
             }
         }
         let round = scene.review(async |r| r.receipt()).await;
-        let round = match round.goes_on {
-            true => scene.review(async |r| r.receipt()).await,
-            false => round,
-        };
         let proof = scene.proof();
-        assert!(!round.passed(), "{left:?} {proof} {}", round.step);
-        assert_eq!(proof["status"], "unverified", "{left:?} {proof}");
-        let open = proof["open"][0]["evidence"].as_str().unwrap();
-        let told = match left {
-            Some("cart.test.mjs") => "실행된 테스트를 찾지 못했습니다",
-            _ => "cart.test.mjs",
-        };
-        assert!(open.contains(told), "{left:?} {proof}");
+        assert!(round.passed(), "{left:?} {proof} {}", round.step);
+        if left == Some("fee.test.mjs") {
+            assert_eq!(proof["status"], "verified", "{proof}");
+            let told = notes(&proof);
+            assert!(told.contains("실행된 테스트가 1개 줄었습니다"), "{proof}");
+        } else {
+            assert_eq!(proof["status"], "unverified", "{left:?} {proof}");
+            let open = proof["open"][0]["evidence"].as_str().unwrap();
+            let told = "실행된 테스트를 찾지 못했습니다";
+            assert!(open.contains(told), "{left:?} {proof}");
+        }
     }
 }
 
 // The tests of this project never ran with its own command.
 #[tokio::test]
-async fn a_check_that_was_broken_before_leaves_the_proof_to_another_one() {
+async fn a_check_that_was_broken_before_stays_open_beside_another_one() {
     let broken = || {
         let scene = Scene::mixed(false)?;
         crate::tools::locate("npm").ok()?;
@@ -418,18 +415,19 @@ async fn a_check_that_was_broken_before_leaves_the_proof_to_another_one() {
             let verification = &given["verification"];
             assert_eq!(verification["complete"], false);
             let told = verification["beforeTheRun"]["meaning"].to_string();
-            assert!(told.contains("다른 명령"), "{told}");
+            assert!(told.contains("작업 전에도 실패했습니다"), "{told}");
             r.tests().await
         })
         .await;
     assert!(round.passed(), "{}", round.step);
     assert!(round.step["pendingVerification"].is_null());
     let proof = scene.proof();
-    assert_eq!(proof["status"], "verified");
+    assert_eq!(proof["status"], "unverified");
+    assert_eq!(proof["cause"], "check_failed");
     assert_eq!(proof["checks"]["command"], CHECK);
-    let told = notes(&proof);
+    let told = proof["detail"].as_str().unwrap();
     assert!(
-        told.contains("npm test") && told.contains("작업 전부터"),
+        told.contains("npm test") && told.contains("작업 전에도 실패"),
         "{told}"
     );
 
@@ -441,7 +439,7 @@ async fn a_check_that_was_broken_before_leaves_the_proof_to_another_one() {
     let proof = scene.proof();
     assert_eq!(proof["status"], "unverified");
     assert_eq!(proof["cause"], "check_failed");
-    assert!(notes(&proof).contains("작업 전부터"), "{proof}");
+    assert!(proof.to_string().contains("작업 전에도 실패"), "{proof}");
 
     // The check that the user set stays binding.
     let scene = broken().unwrap();
@@ -470,9 +468,9 @@ fs.writeFileSync(mark, '');
 test('합계', { skip: first }, () => {});
 test('할인', () => {});";
     let slow = "setTimeout(() => {}, 60_000);";
-    for (script, seconds, reason) in [
-        ("process.exit(1);", 60.0, "작업 전부터"),
-        (slow, 1.0, "제한 시간"),
+    for (script, seconds, cause, reason) in [
+        ("process.exit(1);", 60.0, "check_failed", "작업 전에도"),
+        (slow, 1.0, "timeout", "제한 시간"),
     ] {
         let Some(scene) = Scene::mixed(false) else {
             return;
@@ -500,7 +498,9 @@ test('할인', () => {});";
         assert!(first.step["reportQuestion"].is_null(), "{}", first.step);
         let second = scene.review(async |r| r.tests().await).await;
         assert!(second.passed(), "{}", second.step);
-        let told = notes(&scene.proof());
+        let proof = scene.proof();
+        assert_eq!(proof["cause"], cause, "{proof}");
+        let told = proof["detail"].as_str().unwrap();
         assert!(told.contains("npm test") && told.contains(reason), "{told}");
     }
 }
@@ -526,7 +526,7 @@ async fn a_finding_about_an_old_failure_stays_a_defect() {
 }
 
 #[tokio::test]
-async fn a_check_is_measured_once_for_the_same_files() {
+async fn every_run_measures_its_check_once() {
     let Some(scene) = Scene::mixed(true) else {
         return;
     };
@@ -544,23 +544,16 @@ async fn a_check_is_measured_once_for_the_same_files() {
     };
     let known = || scene.run()["testsBefore"].is_object();
     scene.measure().await.unwrap();
-    // Another attempt of this run keeps the record, another run finds it.
-    scene.measure().await.unwrap();
-    next("two");
+    // Another attempt of this run keeps the record.
     scene.measure().await.unwrap();
     assert!(known());
     assert_eq!(scene.runs(), 1);
-    // The project check at the end of a run serves the next one.
-    scene.write("two");
-    scene.check().await.unwrap();
-    next("three");
+    // Another run takes nothing from it.
+    next("two");
+    assert!(!known());
     scene.measure().await.unwrap();
     assert!(known());
     assert_eq!(scene.runs(), 2);
-    scene.save("cart.js", "three");
-    next("four");
-    scene.measure().await.unwrap();
-    assert_eq!(scene.runs(), 3);
 }
 
 #[tokio::test]

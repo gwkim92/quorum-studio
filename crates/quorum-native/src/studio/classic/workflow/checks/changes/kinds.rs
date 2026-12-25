@@ -81,43 +81,20 @@ const SETUP: &[&str] = &[
 // For example vite.config.ts, karma.conf.js and jest.setup.js.
 const SETUP_MARKS: &[&str] = &[".config.", ".conf.", ".setup.", ".workspace."];
 
-// Files that decide how the check of a project starts its tests.
-const MACHINERY: &[&str] = &[
-    "package.json",
+// Settings of package managers and test programs.
+const SETTINGS: &[&str] = &[
     ".npmrc",
     ".pnpmfile.cjs",
     "pnpm-workspace.yaml",
-    "lerna.json",
-    "nx.json",
-    "turbo.json",
-    "bunfig.toml",
-    "deno.json",
-    "gnumakefile",
-    "makefile",
-    "justfile",
-    ".justfile",
-    "cargo.toml",
-    "go.mod",
-    "go.work",
-    "package.swift",
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
-    "settings.gradle",
-    "settings.gradle.kts",
-    "gradle.properties",
     "pytest.ini",
-    "conftest.py",
     "tox.ini",
     "setup.cfg",
-    "pyproject.toml",
-    "noxfile.py",
-    "rakefile",
     ".rspec",
 ];
 
-// Each has a file with settings, for example .mocharc.yml or vite.config.ts.
-const RUNNERS: &[&str] = &[
+// Each has a file with settings, for example .mocharc.yml, vite.config.ts and
+// .eslintignore.
+const PROGRAMS: &[&str] = &[
     "jest",
     "vitest",
     "vite",
@@ -132,6 +109,10 @@ const RUNNERS: &[&str] = &[
     "tap",
     "web-test-runner",
     "phpunit",
+    "eslint",
+    "biome",
+    "prettier",
+    "stylelint",
 ];
 
 // Agents read these as rules of the project.
@@ -277,32 +258,38 @@ pub(crate) fn governs_checks(path: &str) -> bool {
         || name.file.starts_with('.') && name.file.contains("rc")
 }
 
-/// A file of the closed kind that can make a check pass without its tests:
-/// manifests, recipes, shell files and the settings of known test programs.
-pub(in super::super) fn machinery(path: &str) -> bool {
+/// A file of a closed list that decides what a check looks at, wherever it is:
+/// the settings of package managers, test programs, compilers and linters.
+/// What only one check reads is found by its name in that check.
+pub(in super::super) fn settles_checks(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     let name = Name::of(&path);
     let bare = name.file.trim_start_matches('.');
-    let settings = |runner: &&str| {
-        let marks = ["rc", ".config", ".conf", ".setup", ".workspace"];
-        bare.strip_prefix(*runner).is_some_and(|rest| {
+    let settings = |program: &&str| {
+        let marks = ["rc", "ignore", ".config", ".conf", ".workspace"];
+        bare.strip_prefix(*program).is_some_and(|rest| {
             marks.iter().any(|mark| rest.starts_with(mark))
-                || [".json", ".opts", ".xml", ".xml.dist"].contains(&rest)
+                || [".json", ".jsonc", ".opts", ".xml", ".xml.dist"].contains(&rest)
         })
     };
-    MACHINERY.contains(&name.file)
+    let compiler =
+        name.kind == "json" && ["tsconfig", "jsconfig"].iter().any(|s| bare.starts_with(s));
+    SETTINGS.contains(&name.file)
+        || compiler
+        || name.kind == "mk"
         || name.file.starts_with(".yarnrc")
-        || matches!(name.kind, "mk" | "sh" | "bash" | "zsh")
-        || name.folders.last() == Some(&".cargo")
-        || RUNNERS.iter().any(settings)
+        || PROGRAMS.iter().any(settings)
 }
 
-/// A file with tests, and not the data beside them.
+/// A file with tests, and neither the data beside them nor a shell file that
+/// starts them.
 pub(in super::super) fn holds_tests(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     let name = Name::of(&path);
-    let data = ["snap", "json", "csv", "txt", "xml", "md"];
-    name.tests() && !data.contains(&name.kind)
+    let others = [
+        "snap", "json", "csv", "txt", "xml", "md", "sh", "bash", "zsh",
+    ];
+    (name.tests() || matches!(name.stem, "test" | "tests")) && !others.contains(&name.kind)
 }
 
 /// A text or a picture that no program is made of. In a folder that a build or
@@ -426,45 +413,65 @@ mod tests {
     }
 
     #[test]
-    fn some_files_decide_how_the_tests_start() {
+    fn a_closed_list_of_files_settles_what_a_check_looks_at() {
         for path in [
-            "package.json",
-            "web/package.json",
             ".npmrc",
             ".yarnrc.yml",
             ".yarnrc",
             ".pnpmfile.cjs",
             "pnpm-workspace.yaml",
-            "GNUmakefile",
-            "makefile",
-            "Makefile",
             "rules.mk",
-            "justfile",
-            "Justfile",
-            ".justfile",
-            "tools/run.sh",
-            "tools/run.bash",
-            "tools/run.zsh",
             ".mocharc.yml",
             "vitest.config.ts",
+            "vitest.workspace.ts",
             "web/jest.config.js",
             "playwright.config.ts",
             "pytest.ini",
-            ".cargo/config.toml",
+            "tsconfig.json",
+            "web/tsconfig.build.json",
+            "jsconfig.json",
+            ".eslintrc.json",
+            "eslint.config.mjs",
+            ".eslintignore",
+            "biome.json",
+            "biome.jsonc",
+            ".prettierrc",
+            ".prettierignore",
+            "stylelint.config.js",
+            ".stylelintignore",
         ] {
-            assert!(machinery(path), "{path}");
+            assert!(settles_checks(path), "{path}");
         }
         for path in [
             "src/cart.js",
             "test/cart.test.js",
             "test/tap.js",
+            "tests/conftest.py",
             "src/vite.ts",
+            "src/tsconfig.ts",
+            "jest.setup.js",
+            "tools/run.sh",
+            "go.mod",
             "package-lock.json",
             "README.md",
             "src/config.js",
-            "make.js",
+            // These depend on the check.
+            "package.json",
+            "Cargo.toml",
+            "Makefile",
         ] {
-            assert!(!machinery(path), "{path}");
+            assert!(!settles_checks(path), "{path}");
+        }
+        for path in ["test.js", "tests.mjs", "test/run.mjs", "src/cart.spec.ts"] {
+            assert!(holds_tests(path), "{path}");
+        }
+        for path in [
+            "src/latest.js",
+            "test/orders.json",
+            "tools/run.mjs",
+            "test.sh",
+        ] {
+            assert!(!holds_tests(path), "{path}");
         }
     }
 

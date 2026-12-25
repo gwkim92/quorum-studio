@@ -151,7 +151,7 @@ mod again;
 pub(crate) use again::{restart_review, review_can_restart};
 mod before;
 mod claims;
-pub(crate) use before::{Before, Compared, Recalled, Standing, begin, recall, remember, rules};
+pub(crate) use before::{Before, Compared};
 mod changes;
 pub(crate) use changes::{
     Ground, Moved, SourceWatch, always_written, data, governs_checks, note_writes, only_documents,
@@ -174,12 +174,15 @@ pub(crate) use question::{
 pub(crate) use report::claims_pass;
 mod receipts;
 pub(in crate::studio) use receipts::ProofView;
-pub(crate) use receipts::{Handover, Offer, Ran, ReviewCache, ReviewProofs, Stamp, Target, Unrun};
+pub(crate) use receipts::{
+    Handover, Offer, Origin, Ran, ReviewCache, ReviewProofs, Stamp, Target, Unrun,
+};
 mod report;
 mod screen;
 #[cfg(test)]
 pub(crate) mod secrets;
 pub(crate) use screen::{browser_review, look_again};
+mod table;
 mod tally;
 mod verdict;
 pub(super) use verdict::has_marker;

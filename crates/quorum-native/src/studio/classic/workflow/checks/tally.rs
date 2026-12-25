@@ -1,6 +1,7 @@
 //! What a test runner counted and named in one execution. The names belong to
 //! the project: they are shown and compared, never obeyed.
-use super::before::{Compared, Standing};
+use super::before::Compared;
+use super::table::Outcome;
 use super::*;
 use crate::source;
 use std::collections::BTreeSet;
@@ -139,25 +140,18 @@ impl Tally {
     }
 
     pub(crate) fn all_passed(count: u64) -> Self {
-        Self::stored(&json!({"passed":count,"failed":0,"skipped":0}))
-    }
-
-    /// Tests that were open before the run are no fault of it.
-    pub(super) fn blames_the_run(&self) -> bool {
-        matches!(self.compared.standing, Standing::Plain | Standing::Open)
-    }
-
-    pub(crate) fn broken(&self) -> bool {
-        self.failed.unwrap_or(0) > 0 && self.blames_the_run()
+        let mut tally = Self::stored(&json!({"passed":count,"failed":0,"skipped":0}));
+        tally.compared.outcome = Outcome::Passed;
+        tally
     }
 
     pub(crate) fn left_out(&self) -> bool {
-        self.skipped.unwrap_or(0) > 0 && self.blames_the_run()
+        self.skipped.unwrap_or(0) > 0 && !self.compared.spares_skips
     }
 
     /// Which tests keep this result from being a proof.
     pub(super) fn reason(&self) -> Option<String> {
-        if self.compared.standing == Standing::Excused {
+        if self.compared.outcome == Outcome::Old {
             return None;
         }
         let open = [

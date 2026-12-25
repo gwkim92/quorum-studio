@@ -3,8 +3,8 @@
 //! merges and schedules read it. Only this projection tells missing proof
 //! apart from a failure.
 use super::{
-    Value, checks_possible, commit, enabled, failures, json, permits_tests, request_message,
-    reviewer, rooms, rows, steering, verification_status, vote,
+    Value, checks_possible, commit, enabled, failures, json, only_documents, permits_tests,
+    request_message, reviewer, rooms, rows, steering, verification_status, vote,
 };
 use crate::studio::dispatch::copies::beyond;
 use crate::{
@@ -475,10 +475,12 @@ fn executed(step: &Value) -> bool {
         .any(|key| step["reviewStats"][*key].as_u64().unwrap_or_default() > 0)
 }
 
-// The writer could not run the tests, and nobody did it afterwards either.
+// The writer could not run the tests, and nobody did it afterwards either. A
+// change of documents needs none.
 fn untested(n: &Value) -> bool {
     let steps = rows(&n["steps"]);
     steps.iter().any(|s| s["untested"] == true)
+        && !only_documents(n)
         && !steps.iter().any(executed)
         && verification_status(&n["verification"]) != Some("passed")
 }

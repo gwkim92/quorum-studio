@@ -1,8 +1,9 @@
 //! What an ended review or project check proved, in the words of the result the
 //! user reads. It explains the stored verdict. It never grants anything, and
 //! texts of agents in it are data.
-use super::before::{self, Standing};
+use super::before;
 use super::changes::{Edits, only_documents};
+use super::table::{Facts, Outcome, Row, decide};
 use super::tally::{HIDDEN, Tally, list};
 use super::verdict::UNRECORDED;
 use super::*;
@@ -14,6 +15,7 @@ mod tests;
 
 // The project's own check, wherever it is named as open.
 const PROJECT_CHECK: &str = "project-check";
+const CHANGED: &str = "이번 작업에서 검사에 쓰이는 파일이 바뀌었습니다";
 const OPEN: usize = 8;
 const NOTES: usize = 5;
 const LABEL: usize = 160;
@@ -125,8 +127,12 @@ fn distinct(mut open: Vec<Value>) -> Vec<Value> {
 
 fn tests(command: &str, tally: &Tally) -> Value {
     let source = if tally.by_agent { "agent" } else { "host" };
-    json!({"command":whole(command),"passed":tally.passed.unwrap_or(0),
-        "failed":tally.failed.unwrap_or(0),"skipped":tally.skipped.unwrap_or(0),"source":source})
+    let mut tests = json!({"command":whole(command),"passed":tally.passed.unwrap_or(0),
+        "failed":tally.failed.unwrap_or(0),"skipped":tally.skipped.unwrap_or(0),"source":source});
+    if tally.compared.outcome == Outcome::Old {
+        tests["failedBefore"] = tests["failed"].clone();
+    }
+    tests
 }
 
 /// Without counts only the commands tell what was checked.
@@ -138,16 +144,13 @@ fn passes<'a>(commands: impl Iterator<Item = &'a str>) -> Option<String> {
     (!commands.is_empty()).then(|| format!("{} 통과", list(&commands, 3)))
 }
 
-// The result that says most: a failure before a pass, and then the largest one.
+// The result that says most, and then the largest one.
 fn main_result<'a>(
     results: impl Iterator<Item = (&'a str, &'a Tally)>,
 ) -> Option<(&'a str, &'a Tally)> {
     results
         .filter(|(_, tally)| tally.total() > 0)
-        .max_by_key(|(_, tally)| {
-            let says_something = tally.compared.standing != Standing::Idle;
-            (tally.broken(), says_something, tally.total())
-        })
+        .max_by_key(|(_, tally)| (tally.compared.outcome, tally.total()))
 }
 
 // It takes a command to confirm this check.
@@ -157,20 +160,28 @@ fn takes_command(check: &Value) -> bool {
         || check["status"] == "passed"
 }
 
-/// A check of the project that no result proves.
-struct Untested {
+/// A check of the project beside its result in this run.
+struct OwnCheck {
+    command: String,
+    outcome: Outcome,
+    /// Why the result does not count.
+    reason: String,
+}
+
+/// What keeps the result open although the reviewer has no objection.
+struct Due {
     cause: &'static str,
     command: String,
-    reason: String,
+    /// In the list of the open points, below a title for the cause.
+    said: String,
+    /// The same in full sentences, for the whole result.
     told: String,
 }
 
-impl Untested {
-    /// The first one is told as the detail of the whole result.
-    fn item(&self, first: bool) -> Value {
-        let said = if first { &self.reason } else { &self.told };
+impl Due {
+    fn item(&self) -> Value {
         let label = "프로젝트 검사";
-        item(PROJECT_CHECK, "check", label, said, &self.command)
+        item(PROJECT_CHECK, "check", label, &self.said, &self.command)
     }
 }
 
@@ -259,9 +270,7 @@ impl Review<'_> {
             return "permission_tests";
         }
         let any = |says: fn(&Tally) -> bool| self.proofs.results().any(|(_, tally)| says(tally));
-        let doubtful = |t: &Tally| {
-            t.left_out() || matches!(t.compared.standing, Standing::Open | Standing::Idle)
-        };
+        let doubtful = |t: &Tally| t.left_out() || t.compared.outcome == Outcome::Unclear;
         if any(|tally| tally.timed_out) {
             "timeout"
         } else if self.proofs.failing() || any(doubtful) {
@@ -275,49 +284,6 @@ impl Review<'_> {
         }
     }
 
-    /// What became of the checks that the project had before the run, as far as
-    /// it keeps the result open. Other tests say nothing about them.
-    fn lost(&self) -> Vec<Untested> {
-        let lost = self.proofs.lost();
-        let open = |cause: &'static str, command: &str, told: String| Untested {
-            cause,
-            command: command.to_owned(),
-            reason: String::new(),
-            told,
-        };
-        let missing = lost.missing.iter().map(|command| {
-            let told = format!("작업 전에 있던 프로젝트 검사({command})를 더는 찾을 수 없어 결과를 확인하지 못했습니다. 의도한 변경인지 확인해 주세요.");
-            open("tests_unavailable", command, told)
-        });
-        let unread = self.unread().filter(|_| self.edited());
-        let unread = unread.map(|told| open("tests_unread", "", told));
-        let gone = !lost.missing.is_empty();
-        let doubt = lost.doubt().filter(|_| !gone && !self.proofs.all_named());
-        let doubt = doubt.map(|doubt| {
-            let told = format!("{doubt}. 작업 전에 있던 테스트가 모두 그대로 통과했는지 테스트 이름으로 확인하지 못했습니다.");
-            open("check_changed", self.check().unwrap_or_default(), told)
-        });
-        missing.chain(unread).chain(doubt).collect()
-    }
-
-    /// The check of the project, whether it ran or not.
-    fn check(&self) -> Option<&str> {
-        let chosen = self.run["verifyCommand"].as_str();
-        let unrun = self.proofs.unrun().map(|unrun| unrun.command.as_str());
-        let unrun = unrun.filter(|command| !command.is_empty());
-        let known = self.proofs.lost().tests.first().map(String::as_str);
-        chosen.or(unrun).or(known)
-    }
-
-    fn confirms_the_check(&self) -> bool {
-        let check = self.check().unwrap_or_default();
-        self.proofs.results().any(|(command, tally)| {
-            let standing = tally.compared.standing;
-            let proves = matches!(standing, Standing::Plain | Standing::Excused);
-            tally.executed && proves && !tally.broken() && declared::same(command, check)
-        })
-    }
-
     // Nobody may say that a project has no tests while a file is unread.
     fn unread(&self) -> Option<String> {
         let unread = &self.proofs.lost().unread;
@@ -327,64 +293,144 @@ impl Review<'_> {
         })
     }
 
-    fn edited(&self) -> bool {
+    /// The command of the settings and the tests that the project names.
+    fn own_checks(&self) -> Vec<OwnCheck> {
+        let chosen = self.run["verifyCommand"].as_str().into_iter();
+        let named = self.proofs.lost().tests.iter().map(String::as_str);
+        let mut checks: Vec<OwnCheck> = Vec::new();
+        for command in chosen.chain(named) {
+            if !checks
+                .iter()
+                .any(|one| declared::same(&one.command, command))
+            {
+                checks.push(self.own_check(command));
+            }
+        }
+        checks
+    }
+
+    fn own_check(&self, command: &str) -> OwnCheck {
+        let stored = &self.run["verification"];
+        let gate = stored["runId"] == self.run["id"] && stored["command"] == command;
+        let gate = gate.then(|| serde_json::from_value(stored["outcome"].clone()).ok());
+        let results = self.proofs.results_of(command).map(|tally| &tally.compared);
+        let results: Vec<_> = results.collect();
+        let outcomes = results.iter().map(|result| result.outcome);
+        let outcome = outcomes.chain(gate.flatten()).max().unwrap_or_default();
+        let known = self.proofs.unrun().filter(|unrun| unrun.command == command);
+        let known = known.and_then(|unrun| Some(unrun.hindrance.as_ref()?.reason.clone()));
+        let said = stored["detail"].as_str().filter(|_| gate.is_some());
+        let results = results.iter().filter(|result| result.outcome == outcome);
+        let reason = results
+            .filter_map(|result| result.reason())
+            .next()
+            .or(known);
+        OwnCheck {
+            command: command.to_owned(),
+            outcome,
+            reason: reason.or(said.map(str::to_owned)).unwrap_or_default(),
+        }
+    }
+
+    /// The row of the table for this run. None if there is nothing to decide:
+    /// the run was not meant to edit, or its plan goes on.
+    fn row(&self, checks: &[OwnCheck]) -> Option<Row> {
+        let lost = self.proofs.lost();
         let edits = Edits::of(self.run);
-        self.run["requiresEdit"] == true || edits.partial || !edits.files.is_empty()
+        let edited = self.run["requiresEdit"] == true || edits.partial || !edits.files.is_empty();
+        (lost.looked && edited).then(|| {
+            decide(&Facts {
+                documents: only_documents(self.run),
+                missing: !lost.missing.is_empty(),
+                changed: !lost.changed.is_empty(),
+                unread: !lost.unread.is_empty(),
+                checks: checks.iter().map(|check| check.outcome).collect(),
+            })
+        })
     }
 
-    /// The tests that the project names, that have no result and that no other
-    /// text of the card names.
-    fn not_run<'a>(&self, told: impl Iterator<Item = &'a str>) -> Option<String> {
-        let told: Vec<_> = told.collect();
-        let known = |test: &str| {
-            let mut results = self.proofs.results();
-            results.any(|(command, tally)| tally.executed && declared::same(command, test))
-                || told.iter().any(|text| text.contains(test))
+    /// What this row leaves open, in the words for the user.
+    fn due(&self, row: Option<Row>, checks: &[OwnCheck]) -> Vec<Due> {
+        let first = |outcome| checks.iter().find(|check| check.outcome == outcome);
+        let due = |cause, command: &str, said: &str, told: String| Due {
+            cause,
+            command: command.to_owned(),
+            said: said.to_owned(),
+            told,
         };
-        let tests = self.proofs.lost().tests.iter();
-        let left: Vec<_> = tests.filter(|test| !known(test)).collect();
-        (!left.is_empty()).then(|| format!("실행하지 않은 프로젝트 검사: {}", list(left, 3)))
+        match row {
+            Some(Row::Missing) => {
+                let missing = self.proofs.lost().missing.iter();
+                let missing = missing.map(|command| {
+                    let told = format!("작업 전에 있던 프로젝트 검사({command})를 더는 찾을 수 없어 결과를 확인하지 못했습니다. 의도한 변경인지 확인해 주세요.");
+                    due("tests_unavailable", command, &told.clone(), told)
+                });
+                missing.collect()
+            }
+            Some(Row::NoResult) => match first(Outcome::Unusable) {
+                Some(check) => {
+                    let (cause, told) = self.no_result(check);
+                    vec![due(cause, &check.command, &check.reason, told)]
+                }
+                None => {
+                    let told = self.unread().unwrap_or_default();
+                    vec![due("tests_unread", "", &told.clone(), told)]
+                }
+            },
+            Some(Row::Broken) => {
+                let check = first(Outcome::New);
+                let check = check.map(|c| (c.command.as_str(), c.reason.as_str()));
+                let (command, reason) = check.unwrap_or_default();
+                vec![due("check_failed", command, reason, reason.to_owned())]
+            }
+            Some(Row::Unclear) => {
+                let check = first(Outcome::Unclear);
+                let check = check.map(|c| (c.command.as_str(), c.reason.as_str()));
+                let (command, reason) = check.unwrap_or_default();
+                vec![due("check_failed", command, reason, reason.to_owned())]
+            }
+            Some(Row::Changed) => {
+                let good = checks
+                    .iter()
+                    .filter(|check| matches!(check.outcome, Outcome::Passed | Outcome::Old));
+                let Some(check) = good.max_by_key(|check| check.outcome) else {
+                    return Vec::new();
+                };
+                let results = self.proofs.results_of(&check.command);
+                let tally = results.max_by_key(|tally| (tally.compared.outcome, tally.total()));
+                let count = |n: Option<u64>| n.filter(|n| *n > 0);
+                let passed = tally.and_then(|tally| count(tally.passed));
+                let old = tally.and_then(|tally| count(tally.failed));
+                let good = match (passed, old) {
+                    (Some(passed), Some(old)) => format!(
+                        "테스트 {passed}개가 통과했고, 작업 전부터 실패한 테스트 {old}개만 남았습니다."
+                    ),
+                    (Some(passed), None) => format!("테스트 {passed}개가 통과했습니다."),
+                    (None, Some(old)) => format!("작업 전부터 실패한 테스트 {old}개만 남았습니다."),
+                    (None, None) => format!("{}가 통과했습니다.", check.command),
+                };
+                let files = list(&self.proofs.lost().changed, 3);
+                let told = format!("{good} {CHANGED}: {files}");
+                vec![due("check_changed", &check.command, &told.clone(), told)]
+            }
+            _ => Vec::new(),
+        }
     }
 
-    // The project's tests have no result, although the review has one. An agent
-    // may still have run them on other files or together with other commands.
-    // The user only gets a note if no test could say more.
-    fn untested(&self) -> (Vec<Untested>, Option<String>) {
-        let mut open = self.lost();
-        let Some(Unrun { command, hindrance }) = self.proofs.unrun() else {
-            return (open, None);
+    // Why this check has no result, and what the user can do about it.
+    fn no_result(&self, check: &OwnCheck) -> (&'static str, String) {
+        let OwnCheck {
+            command, reason, ..
+        } = check;
+        let cause = match self.no_command(&[]) {
+            "check_failed" | "report_incomplete" => "tests_unavailable",
+            cause => cause,
         };
-        let mut results = self.proofs.results();
-        let ran =
-            results.any(|(ran, tally)| tally.executed && (command.is_empty() || ran == command));
-        let gone = |due: &Untested| command.is_empty() || due.command == *command;
-        let mut told_already = open.iter().filter(|due| due.cause != "check_changed");
-        if ran || told_already.any(gone) {
-            return (open, None);
-        }
-        // Other tests of the reviewer can prove what the run did.
-        let proves = |tally: &Tally| {
-            let standing = tally.compared.standing;
-            tally.executed && matches!(standing, Standing::Plain | Standing::Excused)
-        };
-        let only_read = !self.proofs.results().any(|(_, tally)| proves(tally));
-        if command.is_empty() {
-            let told = "실행할 테스트가 없어 코드만 읽고 확인했습니다.";
-            return (open, Some(self.unread().unwrap_or(told.into())));
-        }
-        // An earlier run left something open, so the check has to say how it is.
-        let due = self.run["declaredBefore"]["open"] == true && self.edited();
-        // Nothing changed that tests could look at.
-        if only_read && only_documents(self.run) && !due {
-            let told = "문서만 바뀌어 테스트 결과 없이 확인했습니다.";
-            return (open, Some(told.into()));
-        }
-        let reason = hindrance.as_ref().map_or("", |known| &known.reason);
         let mut told = format!("프로젝트 테스트({command}) 결과를 확인하지 못했습니다.");
         if !reason.is_empty() {
-            told.push_str(&format!(" {reason}"));
+            let end = if reason.ends_with('.') { "" } else { "." };
+            told.push_str(&format!(" {reason}{end}"));
         }
-        let cause = self.no_command(&[]);
         if cause == "permission_tests" {
             // A private copy is gone when its card appears.
             told.push_str(if self.run["isolated"] == true {
@@ -393,48 +439,63 @@ impl Review<'_> {
                 " 테스트·빌드 실행을 허용하면 확인할 수 있습니다."
             });
         }
-        // An answer changes nothing that tests could look at.
-        let changed = open.iter().any(|due| due.cause == "check_changed");
-        if changed || due || only_read && self.run["requiresEdit"] == true {
-            let untested = Untested {
-                cause,
-                command: command.clone(),
-                reason: reason.to_owned(),
-                told,
-            };
-            open.retain(|due| due.cause != "check_changed");
-            open.insert(0, untested);
-            return (open, None);
+        (cause, told)
+    }
+
+    /// What the user should know about the checks beside the state of the run.
+    fn about_checks(&self, row: Option<Row>, checks: &[OwnCheck], due: &[Due]) -> Vec<String> {
+        if row == Some(Row::Documents) {
+            return Vec::new();
         }
-        (open, Some(told))
-    }
-
-    // The tests of the project were broken before the first edit, too.
-    fn useless_check(&self) -> Option<String> {
-        let own = &self.run["testsBefore"]["command"];
-        let (command, _) = self.proofs.results().find(|(command, tally)| {
-            *own == **command && tally.compared.standing == Standing::Idle
-        })?;
-        Some(format!(
-            "프로젝트 검사({command})는 작업 전부터 통과하지 못해 판정에 쓰지 않았습니다"
-        ))
-    }
-
-    // The project has a check, and nobody has a result of it.
-    fn lacks_result(&self) -> bool {
-        let unrun = self.proofs.unrun().map(|unrun| unrun.command.as_str());
-        let unrun = unrun.filter(|command| !command.is_empty());
-        let ran = |command: &str| {
-            let mut results = self.proofs.results();
-            results.any(|(ran, tally)| tally.executed && ran == command)
+        let of = |outcome| {
+            let told = |command: &String| due.iter().any(|due| due.command == *command);
+            let commands = checks.iter().filter(move |check| check.outcome == outcome);
+            let commands = commands.map(|check| &check.command);
+            commands
+                .filter(move |command| !told(command))
+                .collect::<Vec<_>>()
         };
-        unrun.is_some_and(|command| !ran(command))
+        let results = || self.proofs.results().map(|(_, tally)| tally);
+        let read = match results().any(|tally| tally.compared.outcome >= Outcome::Passed) {
+            true => "",
+            false => " 코드를 읽고 확인한 결과입니다.",
+        };
+        let mut notes = Vec::new();
+        let (empty, open) = (of(Outcome::Empty), of(Outcome::Unusable));
+        if row == Some(Row::NoCheck) && empty.is_empty() {
+            notes.push(format!("프로젝트 폴더에서 테스트 명령을 찾지 못했습니다.{read} 세션 설정의 ‘테스트 명령’에서 정할 수 있습니다."));
+        } else if row.is_some() && !empty.is_empty() {
+            notes.push(format!(
+                "{}에서 실행된 테스트가 없습니다.{read}",
+                list(empty, 3)
+            ));
+        }
+        if row.is_some() && !open.is_empty() {
+            notes.push(format!(
+                "결과를 확인하지 못한 프로젝트 검사: {}",
+                list(open, 3)
+            ));
+        }
+        let mut note = |text: String| {
+            if row.is_some() && !due.iter().any(|due| due.told.contains(&text)) {
+                notes.push(text);
+            }
+        };
+        self.unread().map(&mut note);
+        let changed = &self.proofs.lost().changed;
+        if !changed.is_empty() {
+            note(format!("{CHANGED}: {}", list(changed, 3)));
+        }
+        notes.extend(before::notes(results().map(|tally| &tally.compared)));
+        let missed = results().filter_map(|tally| tally.missed.clone());
+        notes.extend(missed.collect::<BTreeSet<_>>());
+        notes
     }
 
     fn cause(
         &self,
-        defects: bool,
-        failed: bool,
+        (row, due): (Option<Row>, &[Due]),
+        (defects, failed): (bool, bool),
         missing: &[Value],
     ) -> (&'static str, &'static str) {
         let stats = &self.step["reviewStats"];
@@ -448,24 +509,22 @@ impl Review<'_> {
             ("unverified", "user_action")
         } else if self.judgement.report.is_null() {
             ("unverified", "report_incomplete")
+        } else if let (Some(row), Some(due)) = (row, due.first()) {
+            (row.status(), due.cause)
         } else if missing.iter().any(takes_command) {
             ("unverified", self.no_command(missing))
         } else if self.step["browserRequired"] == true
             && self.step["browserProof"]["status"] != "observed"
         {
             ("unverified", "browser_check")
-        } else if let Some(lost) = self.lost().first() {
-            ("unverified", lost.cause)
-        } else if !missing.is_empty() && self.lacks_result() {
-            ("unverified", self.no_command(missing))
         } else {
             ("unverified", "report_incomplete")
         }
     }
 
-    fn detail(&self, cause: &str, open: &[Value]) -> Option<String> {
+    fn detail(&self, cause: &str, due: &[Due], open: &[Value]) -> Option<String> {
         let stats = &self.step["reviewStats"];
-        let lost = self.lost().into_iter().find(|lost| lost.cause == cause);
+        let due = due.iter().find(|due| due.cause == cause);
         let text = match cause {
             "source_changed" => {
                 let files = words(rows(&stats["changedFiles"]));
@@ -478,7 +537,7 @@ impl Review<'_> {
                 "읽을 수 없는 항목이 있어 검사 결과를 확인하지 못했습니다: {}",
                 stats["unreadable"].as_str()?
             ),
-            _ if lost.is_some() => lost?.told,
+            _ if due.is_some() => due?.told.clone(),
             "tests_unavailable" | "timeout" => {
                 let Unrun { command, hindrance } = self.proofs.unrun()?;
                 let reason = &hindrance.as_ref()?.reason;
@@ -537,17 +596,6 @@ impl Review<'_> {
             let text = "검토자가 파일 수정 도구를 썼지만 바뀐 파일을 찾지 못했습니다. Git이 무시하는 파일과 프로젝트 밖은 비교하지 않습니다";
             notes.push(text.into());
         }
-        notes.extend(self.proofs.lost().doubt());
-        let results = self.proofs.results().map(|(_, tally)| &tally.compared);
-        notes.extend(before::notes(
-            results.filter(|result| result.standing != Standing::Idle),
-        ));
-        notes.extend(self.useless_check());
-        let missed = self
-            .proofs
-            .results()
-            .filter_map(|(_, tally)| tally.missed.clone());
-        notes.extend(missed.collect::<BTreeSet<_>>());
         let words = [
             (
                 "검토자가 다시 확인하고 철회한 지적",
@@ -566,41 +614,32 @@ impl Review<'_> {
     }
 
     fn prove(&self) -> Value {
+        let own = self.own_checks();
+        let row = self.row(&own);
+        let due = self.due(row, &own);
         let checks = main_result(self.proofs.results()).map(|(cmd, tally)| tests(cmd, tally));
-        let mut notes = self.notes();
-        // What an open check says needs no note beside it.
-        let leave_out = |open: &[Untested], notes: &mut Vec<String>| {
-            notes.retain(|note| !open.iter().any(|due| due.told.contains(note.as_str())));
-        };
+        let checks = checks.filter(|_| row != Some(Row::Documents));
+        let mut notes = self.about_checks(row, &own, &due);
+        notes.extend(self.notes());
         if matches!(self.judgement.outcome, ReviewOutcome::Pass) {
-            let mut proof = json!({"status":"verified","cause":null,"detail":null,"open":[],
-                "checks":checks});
-            let (open, told) = self.untested();
-            leave_out(&open, &mut notes);
-            if checks.is_none() {
+            if checks.is_none() && row != Some(Row::Documents) {
                 let silent = self.proofs.silent_passes();
-                let counts = |command: &&str| !open.iter().any(|due| due.command == *command);
+                let counts = |command: &&str| !due.iter().any(|due| due.command == *command);
                 notes.splice(0..0, passes(silent.filter(counts)));
             }
-            if let Some(first) = open.first() {
-                proof["status"] = json!("unverified");
-                proof["cause"] = json!(first.cause);
-                proof["detail"] = json!(line(&first.told, DETAIL));
-                let items = open.iter().enumerate();
-                proof["open"] = items.map(|(i, due)| due.item(i == 0)).collect();
-            }
-            let commands = open.iter().map(|due| due.command.as_str());
-            let not_run = self.not_run(commands.chain(told.as_deref()));
-            notes.splice(0..0, told.into_iter().chain(not_run));
-            proof["notes"] = json!(notes);
-            return proof;
+            let first = due.first();
+            let detail = first.and_then(|due| line(&due.told, DETAIL));
+            let open: Vec<_> = due.iter().map(Due::item).collect();
+            return json!({"status":row.map_or("verified", Row::status),
+                "cause":first.map(|due| due.cause),"detail":detail,"open":open,
+                "notes":notes,"checks":checks});
         }
         let (failed, missing) = self.checks();
         let checks = checks.filter(|_| !self.step["reviewStats"]["changedFiles"].is_array());
         let findings = rows(&self.judgement.report["findings"]);
         let wrong = |c: &Value| c["basis"] != "command";
         let defects = !findings.is_empty() || failed.iter().any(wrong);
-        let (status, cause) = self.cause(defects, !failed.is_empty(), &missing);
+        let (status, cause) = self.cause((row, &due), (defects, !failed.is_empty()), &missing);
         let mut open: Vec<_> = findings
             .iter()
             .enumerate()
@@ -623,14 +662,13 @@ impl Review<'_> {
             let ids = review_ids(self.run, self.step);
             open.extend(ids.into_iter().map(|id| named(self.run, id, "", "")));
         }
-        let lost = self.lost();
-        leave_out(&lost, &mut notes);
-        open.extend(lost.iter().map(|due| due.item(false)));
+        // The failed checks of the review already name a new failure.
+        if row != Some(Row::Broken) || failed.is_empty() {
+            open.extend(due.iter().map(Due::item));
+        }
         let open = distinct(open);
-        let commands = open.iter().filter_map(|item| item["command"].as_str());
-        notes.splice(0..0, self.not_run(commands));
-        json!({"status":status,"cause":cause,"detail":self.detail(cause, &open),"open":open,
-            "notes":notes,"checks":checks})
+        json!({"status":status,"cause":cause,"detail":self.detail(cause, &due, &open),
+            "open":open,"notes":notes,"checks":checks})
     }
 }
 
@@ -652,20 +690,9 @@ pub(crate) fn prove_review(
         proofs,
     };
     let proof = review.prove();
-    let confirmed = review.confirms_the_check();
     let run = &mut room["nativeRun"];
     run["steps"][index]["proof"] = proof;
     combine(run);
-    let proven = run["proof"]["status"] == "verified";
-    let batch = run["batch"].clone();
-    let record = &mut room["checksBefore"];
-    if record.is_object() && record["batch"] == batch {
-        record["proven"] = json!(proven);
-        if proven && confirmed {
-            // From here on, a failure from before a run is an old one again.
-            record["declared"]["open"] = json!(false);
-        }
-    }
 }
 
 /// Store the result of the project's own check, which ends a run when it fails.
@@ -705,15 +732,16 @@ fn project_check(run: &Value) -> Option<Value> {
     let check = &run["verification"];
     let status = verification_status(check).filter(|_| check["runId"] == run["id"])?;
     let command = check["command"].as_str().unwrap_or_default();
-    let tally = Tally::stored(&check["tests"]);
+    let outcome = serde_json::from_value(check["outcome"].clone()).ok();
+    let mut tally = Tally::stored(&check["tests"]);
+    tally.compared.outcome = outcome.unwrap_or_default();
     let (state, cause) = match status {
         "passed" => ("verified", None),
         "failed" => ("failed", Some("check_failed")),
+        _ if outcome == Some(Outcome::Unclear) => ("unverified", Some("check_failed")),
         _ if check["timedOut"] == true => ("unverified", Some("timeout")),
         _ if check["exitCode"].is_null() => ("unverified", Some("tests_unavailable")),
-        _ if tally.skipped.unwrap_or(0) > 0 || check["detail"].is_string() => {
-            ("unverified", Some("check_failed"))
-        }
+        _ if tally.skipped.unwrap_or(0) > 0 => ("unverified", Some("check_failed")),
         _ => ("unverified", Some("tests_unavailable")),
     };
     let summary = tally.summary();
@@ -770,7 +798,9 @@ fn combine(run: &mut Value) {
             part["open"] = json!(left);
         }
     }
-    parts.extend(project_check(run));
+    // Tests that passed say nothing about documents.
+    let silent = |part: &Value| part["status"] == "verified" && only_documents(run);
+    parts.extend(project_check(run).filter(|part| !silent(part)));
     let Some(worst) = parts.iter().max_by_key(|part| rank(part)) else {
         return;
     };
