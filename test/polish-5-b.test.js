@@ -58,7 +58,7 @@ test('5B: 폴더 경로가 넘치면 말줄임은 앞쪽 단계에 생기고 마
   assert.match(css, /\n\.workspace-detail\.is-path::before, \.workspace-detail\.is-path::after \{ content: "\\200E"; \}/, "'…/' 기호가 반대쪽으로 옮겨 가지 않게 LRM");
   assert.doesNotMatch(rule(css, '.workspace-detail'), /direction/, '체험 안내·오류 문장은 뒤쪽에서 줄인다');
   assert.match(app, /\$\('workspace-detail'\)\.classList\.toggle\('is-path', Boolean\(room\.workspace && !room\.demo\)\)/);
-  assert.match(app, /composerError = '세션을 불러오지 못했습니다\. 페이지를 새로고침하세요\./, '시작 오류는 접힌 목록이 아니라 입력창 옆에 보인다');
+  assert.match(app, /start \? 'Quorum을 불러오지 못했습니다\.'/, '시작 오류는 접힌 목록이 아니라 대화 자리 가운데에 보인다');
 });
 
 test('5B: 에이전트와 사용량에는 테두리 상자가 없고 에이전트 사이에만 구분선을 둔다', () => {

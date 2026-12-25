@@ -532,5 +532,13 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }
   }
 
-  return { bind, sync, loadTree, loadFile, refreshDaemons, applyDaemons, refreshGitWorkflow, openGit };
+  // 연결이 돌아왔습니다. 그동안 읽지 못해 까닭만 적힌 자리를 다시 읽습니다.
+  function reread() {
+    const failed = id => $(id)?.querySelector('.form-error');
+    if (failed('code-tree-list')) loadTree(currentDir);
+    if (failed('code-file-viewer')) loadFile(currentFile, 1, highlightLine);
+    if (failed('code-symbol-results')) runSymbolsSearch($('code-symbol-input').value);
+  }
+
+  return { bind, sync, reread, loadTree, loadFile, refreshDaemons, applyDaemons, refreshGitWorkflow, openGit };
 }

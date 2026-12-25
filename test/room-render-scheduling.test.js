@@ -32,7 +32,7 @@ test('urgent updates replace a queued stream timer and render the newest snapsho
   let seq = 0;
   const renders = [];
   const context = {
-    room:{id:'initial'}, performance:{now:()=>10},
+    room:{id:'initial'}, opening:null, performance:{now:()=>10},
     setTimeout(fn,ms) { pending.set(++seq,{fn,ms}); return seq; },
     clearTimeout(id) { assert.ok(pending.delete(id)); },
     render() { renders.push(context.room.id); },
@@ -57,4 +57,10 @@ test('urgent updates replace a queued stream timer and render the newest snapsho
   assert.deepEqual(renders,['initial','latest']);
   context.scheduleLiveRender();
   assert.equal(pending.get(seq).ms,200);
+  // While another session opens, the former chat stays as it was.
+  context.opening = {id:'next'};
+  flush();
+  context.scheduleLiveRender(true,true);
+  flush();
+  assert.equal(renders.length,2);
 });

@@ -32,8 +32,18 @@ export async function connectBrowser(node, authorized, api) {
   dialog.setAttribute('aria-labelledby',title.id);
   const text = message => node('p',message,'local-auth-text');
   const intro = text('연결하면 이 브라우저에서 등록된 모든 프로젝트를 열 수 있습니다. 한 번 연결하면 Quorum을 다시 시작해도 유지됩니다.');
-  const status = node('p','','form-error local-auth-error');
-  status.setAttribute('role','status');
+  // Each failure is written directly below the button that failed.
+  const problem = () => {
+    const item = node('p','','form-error local-auth-error');
+    item.setAttribute('role','status');
+    return item;
+  };
+  const startProblem = problem();
+  const codeProblem = problem();
+  const createProblem = problem();
+  const copyProblem = problem();
+  const verifyProblem = problem();
+  const problems = [startProblem,codeProblem,createProblem,copyProblem,verifyProblem];
   const start = node('button','이 Mac 화면에 연결 코드 띄우기','primary local-auth-start');
   const form = node('form','','local-auth-form');
   form.hidden = true;
@@ -60,7 +70,7 @@ export async function connectBrowser(node, authorized, api) {
   const submit = node('button','연결','primary');
   submit.type = 'submit';
   codeActions.append(again,submit);
-  form.append(text('Mac 화면에 표시된 8자리 숫자를 5분 안에 입력하세요.'),label,input,codeError,hint,codeActions);
+  form.append(text('Mac 화면에 표시된 8자리 숫자를 5분 안에 입력하세요.'),label,input,codeError,hint,codeActions,codeProblem);
 
   const terminal = node('details','','local-auth-more');
   const create = node('button','등록 요청 만들기','secondary local-auth-start');
@@ -74,27 +84,26 @@ export async function connectBrowser(node, authorized, api) {
   box.append(head,request);
   const command = node('code','quorum-native trust-browser PRIVATE_DIR','local-auth-command-text');
   guide.append(text('이 Mac의 터미널에서 PRIVATE_DIR을 Quorum 설정 폴더 경로로 바꿔 실행하세요.'),
-    command,text('터미널에 입력 안내가 나오면 아래 요청을 붙여넣고 Enter를 누르세요. 이 탭은 열어 두세요.'),box);
+    command,text('터미널에 입력 안내가 나오면 아래 요청을 붙여넣고 Enter를 누르세요. 이 탭은 열어 두세요.'),box,copyProblem);
   const actions = node('div','','local-auth-actions');
   const reload = node('button','다시 불러오기','secondary');
   const verify = node('button','연결 확인','primary');
   actions.append(reload,verify);
-  guide.append(actions);
+  guide.append(actions,verifyProblem);
   dialog.append(title,intro);
   if (api) {
-    terminal.append(node('summary','터미널에서 연결하기'),create,guide);
-    dialog.append(start,form,terminal);
+    terminal.append(node('summary','터미널에서 연결하기'),create,createProblem,guide);
+    dialog.append(start,startProblem,form,terminal);
   } else {
     create.className = 'primary local-auth-start';
-    dialog.append(create,guide);
+    dialog.append(create,createProblem,guide);
   }
-  dialog.append(status);
   document.body.append(dialog);
   dialog.oncancel = e => e.preventDefault();
   reload.onclick = () => location.reload();
   copy.onclick = async () => {
     try { await navigator.clipboard.writeText(request.textContent); copy.textContent='복사됨'; }
-    catch { status.textContent='복사할 수 없습니다. 등록 요청을 직접 선택해 복사하세요.'; }
+    catch { copyProblem.textContent='복사할 수 없습니다. 등록 요청을 직접 선택해 복사하세요.'; }
   };
   dialog.showModal();
   return new Promise(resolve => {
@@ -106,6 +115,10 @@ export async function connectBrowser(node, authorized, api) {
       busy = pending;
       start.disabled = again.disabled = create.disabled = verify.disabled = input.disabled = pending;
       submit.disabled = pending || !challenge || !digits();
+    }
+    function clearErrors() {
+      for (const item of problems) item.textContent = '';
+      clearError();
     }
     function clearError() {
       codeError.textContent = '';
@@ -124,8 +137,7 @@ export async function connectBrowser(node, authorized, api) {
     async function begin(withCode) {
       if (busy) return;
       sync(true);
-      status.textContent = '';
-      clearError();
+      clearErrors();
       try {
         if (!pair || withCode) pair = await registration();
         if (!withCode) return showTerminal();
@@ -138,14 +150,14 @@ export async function connectBrowser(node, authorized, api) {
         start.textContent = '코드 창을 여는 중입니다…';
         const result = await api('/api/local-auth/request',{request:pair.request});
         if (!result.dialog || !result.challenge) {
-          status.textContent = '이 Mac에서 코드 창을 열지 못했습니다. 터미널에서 연결하세요.';
+          startProblem.textContent = '이 Mac에서 코드 창을 열지 못했습니다. 터미널에서 연결하세요.';
           return showTerminal();
         }
         challenge = result.challenge;
         start.hidden = true;
         form.hidden = false;
       } catch (failure) {
-        status.textContent = failure.status === 429 ? failure.message :
+        (withCode ? startProblem : createProblem).textContent = failure.status === 429 ? failure.message :
           '등록 요청을 만들지 못했습니다. 서버 연결을 확인한 뒤 다시 시도하세요.';
       } finally {
         start.textContent = '이 Mac 화면에 연결 코드 띄우기';
@@ -154,23 +166,23 @@ export async function connectBrowser(node, authorized, api) {
       }
     }
     async function finish(withCode) {
+      const place = withCode ? codeProblem : verifyProblem;
       if (busy || !pair || (withCode && (!challenge || !digits()))) return;
       sync(true);
-      status.textContent = '';
-      clearError();
+      clearErrors();
       try {
         if (withCode) {
           await api('/api/local-auth/redeem',{request:pair.request,challenge,code:digits()});
           input.value = '';
         }
         if (!await authorized(pair.token)) {
-          status.textContent = '아직 등록되지 않았습니다. 등록을 마친 뒤 다시 확인하세요.';
+          place.textContent = '아직 등록되지 않았습니다. 등록을 마친 뒤 다시 확인하세요.';
           return;
         }
         try { localStorage.setItem(store,pair.token); }
         catch {
-          status.textContent = '연결 정보를 저장할 수 없습니다. 이 사이트의 데이터 저장을 허용하고 다시 확인하세요.';
           showTerminal();
+          verifyProblem.textContent = '연결 정보를 저장할 수 없습니다. 이 사이트의 데이터 저장을 허용하고 다시 확인하세요.';
           return;
         }
         dialog.close();
@@ -182,7 +194,7 @@ export async function connectBrowser(node, authorized, api) {
           input.setAttribute('aria-invalid','true');
           codeError.textContent = '코드가 맞지 않거나 만료됐습니다. 다시 입력하거나 새 코드를 받으세요.';
         } else {
-          status.textContent = failure.status ? failure.message : '서버 연결을 확인한 뒤 다시 시도하세요.';
+          place.textContent = failure.status ? failure.message : '서버 연결을 확인한 뒤 다시 시도하세요.';
         }
       } finally {
         sync(false);

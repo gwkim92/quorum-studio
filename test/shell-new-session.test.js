@@ -220,7 +220,7 @@ test('세션이 하나도 없으면 첫 화면에 폴더 열기와 에이전트 
   assert.equal(sendControls({ hasRoom: false, text: '' }).sendDisabled, false);
   assert.equal(sendControls({ hasRoom: false, text: '' }).sendLabel, '새 세션 시작');
   assert.match(body(app, "$('composer').onsubmit", '\n};'), /if \(!room\) \{\s*openCreateSession\(\);/);
-  assert.match(app, /keepDraft\(draftScope\(room\?\.id \|\| 'new', composerTaskId\), \$\('draft'\)\.value\)/, '세션이 없을 때 쓴 글도 저장한다');
+  assert.match(app, /const draftPlace = \(\) => draftScope\(opening\?\.id \|\| room\?\.id \|\| 'new', composerTaskId\);/, '세션이 없을 때 쓴 글도 저장한다');
 });
 
 test('마지막 세션을 지우면 연결을 닫고 첫 화면으로 돌아간다', () => {
@@ -242,7 +242,7 @@ test('요청을 보내는 사이에 마지막 세션이 지워져도 보내기�
   for (const [name, answer] of [['받은 뒤', () => ({ runId: 'r1' })], ['거절된 뒤', () => { throw Error('세션이 없습니다.'); }]]) {
     const draft = { value: '고쳐 주세요' };
     const scope = {
-      room: { id: 'a', name: '결제', messages: [] }, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '',
+      room: { id: 'a', name: '결제', messages: [] }, opening: null, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '',
       running: () => false, awaitingRun: () => false, $: id => (id === 'draft' ? draft : { hidden: true }), composerRequest: text => ({ mode: 'auto', text }),
       composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [], hideMentionPopover() {} }, citationsUi: undefined, savedDraft: () => '',
       route: id => '/api/rooms/' + id, nameFromRequest: async () => {}, api: async () => { scope.room = null; return answer(); },

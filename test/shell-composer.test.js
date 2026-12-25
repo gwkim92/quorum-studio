@@ -134,7 +134,7 @@ test('보내기를 겨냥한 두 번째 누름은 막 나타난 중단을 누르
   doc.body.append(...['draft', 'send', 'stop', 'stop-label'].map(id => doc.element('button', { id, value: '', hidden: id === 'stop' })));
   let now = 5000, stopped = 0;
   const scope = {
-    $: doc.getElementById, document: doc, room: { id: 'a' }, performance: { now: () => now }, stopShownAt: 0, stopAccepts, sendControls,
+    $: doc.getElementById, document: doc, room: { id: 'a' }, opening: null, performance: { now: () => now }, stopShownAt: 0, stopAccepts, sendControls,
     sending: false, savingComputerUse: false, awaitingRun: () => false, running: () => Boolean(scope.room.run), focusDraft() {}, stopMessage: () => { stopped += 1; },
   };
   const draw = runPart(part('function renderSendControls(', '\n}\n'), scope);
@@ -171,7 +171,7 @@ test('보내기나 중단을 누른 뒤 그 단추가 꺼지면 이어서 쓸 �
   draft.setSelectionRange = () => {};
   const touchScreen = { matches: false };
   const scope = {
-    $: doc.getElementById, document: doc, room: { id: 'a' }, performance, stopShownAt: 0, stopAccepts, sendControls, touchScreen,
+    $: doc.getElementById, document: doc, room: { id: 'a' }, opening: null, performance, stopShownAt: 0, stopAccepts, sendControls, touchScreen,
     sending: false, savingComputerUse: false, awaitingRun: () => false, running: () => Boolean(scope.room.run),
   };
   scope.focusDraft = runPart(part('function focusDraft(', '\n}\n'), scope);
@@ -194,7 +194,7 @@ test('보내기를 잇달아 눌러도 요청은 하나만 나간다', async () 
   const sent = [], fields = { draft: { value: '할인을 상품 금액에만 적용해 주세요' } };
   const answer = Promise.withResolvers();
   const scope = {
-    room: { id: 'a' }, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', citationsUi: { getCitations: () => [], clearCitations() {} },
+    room: { id: 'a' }, opening: null, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', citationsUi: { getCitations: () => [], clearCitations() {} },
     $: id => (fields[id] ??= { value: '', textContent: '', hidden: true }), running: () => false, awaitingRun: () => Boolean(scope.acceptedRun), composerRequest, roomCommands: () => [],
     composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [], hideMentionPopover() {}, clearAttachments() {} }, route: id => '/api/rooms/' + id, nameFromRequest: async () => {},
     draftScope: id => id, savedDraft: () => '', keepDraft() {}, nativeBrowserRequest: () => false, api: async (path, message) => { if (message) { sent.push([path, message.text]); return answer.promise; } return null; },
@@ -215,12 +215,13 @@ test('쓰던 글은 세션마다 따로 남고, 세션이 없을 때 쓴 글과 
   const openApp = () => {
     const box = { value: '', addEventListener: (type, listener) => { box[type] = listener; } };
     const scope = {
-      room: null, switched: 0, composerTaskId: '', drafts: new Map(), draftKey: id => 'draft:' + id, draftScope: (roomId, taskId) => (taskId ? roomId + ':' + taskId : roomId),
+      room: null, opening: null, followAfter: 60, switched: 0, composerTaskId: '', drafts: new Map(), draftKey: id => 'draft:' + id, draftScope: (roomId, taskId) => (taskId ? roomId + ':' + taskId : roomId),
       localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, text) => stored.set(key, text), removeItem: key => stored.delete(key) }, localRoom: 'last',
       $: id => (id === 'draft' ? box : { dataset: {} }), route: id => id, api: async id => ({ id, messages: [], history: [] }), render: () => { if (!scope.room) scope.renderWelcome(); },
       rested: [], restChat: () => scope.rested.push(scope.room.id),
     };
     for (const head of ['function keepDraft(', 'function savedDraft(', 'function renderWelcome(', 'function leaveRoom(', 'async function selectRoom(']) scope[head.match(/(\w+)\($/)[1]] = runPart(part(head, '\n}\n'), scope);
+    scope.draftPlace = runPart(app.match(/\nconst draftPlace = (.*);\n/)[1], scope);
     runPart(part("$('draft').addEventListener('input'", '\n})'), scope);
     scope.render();
     return { box, scope, write: text => { box.value = text; box.input(); } };
@@ -423,7 +424,7 @@ test('합의를 다시 해도 쓰던 글과 첨부는 입력창에 남고, 보�
   for (const refusal of ['', '다른 실행이 진행 중입니다.']) {
     const sent = [], fields = { draft: { value: '이 부분도 봐 주세요' } };
     const scope = {
-      room: { id: 'a', run: { id: 'r2' } }, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', citationsUi: { getCitations: () => ['인용'] },
+      room: { id: 'a', run: { id: 'r2' } }, opening: null, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', citationsUi: { getCitations: () => ['인용'] },
       $: id => (fields[id] ??= { value: '', textContent: '', hidden: true }), running: () => false, awaitingRun: () => false, composerRequest, roomCommands: () => [],
       composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [{ name: '화면.png' }], hideMentionPopover() {}, clearAttachments() {} }, route: id => '/api/rooms/' + id, nameFromRequest: async () => {},
       draftScope: id => id, savedDraft: () => fields.draft.value, api: async (path, message) => { sent.push(message); if (refusal) throw Error(refusal); return { runId: 'r2' }; },
