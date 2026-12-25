@@ -1,7 +1,7 @@
 // 변경 보기: 실행 하나가 바꾼 파일이나 커밋하지 않은 파일을 모두 이어서 보입니다.
 // 무엇을 보일지(모델)와 누르면 무엇을 할지는 app.js가 정하고, 여기서는 그리고 차례대로 불러옵니다.
 // 짝지은 기기에서는 파일 하나를 읽을 때마다 Mac이 묻습니다. 그때(on.asks)는 스스로 읽지 않고 '내용 보기'를 누른 파일만 하나씩 읽습니다.
-import { changeLabel, commentDraft, copyDiff, countNodes, diffBody, diffDisplayLines, hasDiff, noDiffLabel, openComment } from './diff.js';
+import { changeLabel, commentDraft, copyDiff, countNodes, diffBody, diffDisplayLines, hasDiff, modeLabel, noDiffLabel, openComment } from './diff.js';
 import { byName, notText, orderFiles, renameLabel, renameNote } from './diff-review-ui.js';
 import { panelWidths, splitPath } from './layout-rules.js';
 import { moveFocus } from './sidebar-ui.js';
@@ -77,7 +77,7 @@ export function joinPairs(files, rows) {
 // 커밋하지 않은 파일입니다(commitRows의 줄). 호스트는 줄 수를 알려 주지 않으므로 내용을 불러온 뒤에 셉니다.
 export function openFiles(rows) {
   return orderFiles(rows.map(({ path, paths, from, same, hidden, reason, label, ...file }) => ({
-    path, paths, uncounted: true, ...(hidden && { hidden }), ...(reason && { reason }), ...(from && { from, same: Boolean(same) }),
+    path, paths, uncounted: true, ...(hidden && { hidden }), ...(reason && { reason }), ...(modeLabel(file) && { executable: file.executable }), ...(from && { from, same: Boolean(same) }),
     label: [from && renameLabel(same), label].filter(Boolean).join(' · ') || plainLabel(changeLabel(file)),
   })));
 }
@@ -345,9 +345,11 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     const label = result?.undone ? '되돌림' : file.label;
     // 비밀 파일이라는 말에는 내용을 보이지 않는다는 뜻이 이미 있습니다.
     const told = Boolean(label && file.hidden);
+    const mode = !none && (modeLabel(file) || result && modeLabel(result));
     return [
       ...(label ? [{ text: label, title: file.from ? renameNote(file.from) : told ? none?.title : '' }] : []),
       ...(none && !told ? [none] : []),
+      ...(mode ? [{ text: mode }] : []),
       ...(file.check ? [{ text: '확인 필요', title: file.check, check: true }] : []),
     ];
   }

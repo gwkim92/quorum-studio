@@ -35,7 +35,7 @@ import { formatCapabilitiesSummary, recordFault } from './diagnostics-ui.js';
 import { createChangesView, joinPairs, openFiles, runFiles } from './changes-ui.js';
 import { createCitationsController } from './citations-ui.js';
 import {
-  byName, changeTotal, checkNote, commitChoices, commitCounts, commitLead, commitLine, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
+  branchBlock, byName, changeTotal, checkNote, commitChoices, commitCounts, commitLead, commitLine, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
   finishedTitles, nameKey, needsCheck, orderFiles, otherName, undoChoices, wholeRunChoice, withinLimit,
 } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
@@ -1545,13 +1545,15 @@ function ownFiles(run, record, status) {
   const earlier = new Set(run.changes?.earlier);
   const ended = Date.parse(run.endedAt);
   const saved = byName([...(status?.files || []), ...(status?.leftOut || [])]);
+  const left = byName(run.changes?.files || []);
   const runs = room?.history || [];
   const next = runs.slice(runs.findIndex(({ id }) => id === run.id) + 1);
   const touched = new Set((runs.some(({ id }) => id === run.id) ? next : []).filter(item => !isElsewhere(item)).flatMap(runPaths));
   const secrets = (record?.unrecorded || []).filter(file => file.hidden).map(({ path }) => ({ path, hidden: true }));
   return [...secrets, ...runFiles(run, record?.files).filter(file => !file.undone).flatMap(file => file.paths).map(path => {
     const facts = known.get(path);
-    const guess = () => touched.has(path) || saved.get(path)?.modified > ended + 1000;
+    const now = saved.get(path);
+    const guess = () => touched.has(path) || now?.modified > ended + 1000 || movedOn(left.get(path)?.after, now?.after);
     // 터미널에서 실행 전으로 돌려놓은 파일(asBefore)에도 이 실행의 결과는 없습니다.
     const changed = Boolean(facts?.changedSince || facts?.asBefore);
     const later = changed || ((!facts || record.old) && guess());
@@ -1573,6 +1575,14 @@ function lastRuns(status) {
   return found;
 }
 
+// 되돌리기 기록 없이, 실행이 남긴 것(was)과 지금(now)의 Git 상태만 견줍니다. 실행이 지우지 않은 파일이 없거나, 지운 파일이 있거나, 새로 만든 파일이 이미 커밋돼 있으면 그 뒤에 바뀐 것입니다.
+// 스테이징만 한 것은 파일을 바꾸지 않습니다.
+function movedOn(was, now) {
+  if (!was || !now) return false;
+  const [before, after] = [was, now].map(code => ({ gone: code.includes('D') && !code.startsWith('U'), made: code === '??' || code.includes('A') }));
+  return before.gone !== after.gone || before.made && !after.made;
+}
+
 // 실행 없이 볼 때의 own입니다. 어느 화면에서 커밋 창을 열어도 같은 파일을 골라 두도록 마지막으로 바꾼 실행의 기록으로 봅니다.
 // 실행한 적이 없는 세션에는 견줄 기록이 없으므로 undefined입니다. 실행이 있는데 남은 것이 없으면(모두 커밋했거나 질문만 한 세션) 어느 파일도 이 세션의 것이 아닙니다.
 function claimsOf(status, runs = lastRuns(status), recordFor = recordOf) {
@@ -1581,6 +1591,7 @@ function claimsOf(status, runs = lastRuns(status), recordFor = recordOf) {
 }
 
 // 변경 보기에서 본 파일마다 그 내용이 어느 상태(stamp)의 파일이었고 어느 이름과 짝지어 있었는지(other) 적어 둡니다. 커밋 창은 지금 상태와 견주어, 보지 못한 내용이 든 파일을 골라 두지 않습니다.
+// whole은 마지막 커밋 뒤의 변경을 모두 보이는 화면에서 보았다는 뜻입니다. 실행의 화면을 나중에 보았어도 파일이 그대로면 남습니다.
 // 그 파일을 새 실행이 다시 바꾸면 지난 기록은 이 일과 상관이 없습니다. 그때는 지금 화면에 보이는 것만 견줍니다.
 const drawnFiles = new Map();
 const newestRuns = () => new Map(lastRuns(gitInfo).flatMap(({ run, keys }) => [...keys].map(key => [key, run.id])));
@@ -1596,9 +1607,11 @@ function keepDrawn({ paths, check, same }, stamps, unseen = '') {
     const key = nameKey(path);
     const last = kept.get(key);
     const [stamp, other] = [stamps[at], stamps[paths.length + at]];
+    const moved = Boolean(last) && (last.stamp !== stamp || last.other !== other);
+    const whole = !changesRun() || Boolean(last?.whole) && !moved;
     if (!stamp) kept.delete(key);
-    else kept.set(key, { stamp, other, unseen, runId: runs.get(key) || '' });
-    differs ||= Boolean(last) && (last.stamp !== stamp || last.other !== other);
+    else kept.set(key, { stamp, other, unseen, whole, runId: runs.get(key) || '' });
+    differs ||= moved;
   });
   if (differs) recount();
 }
@@ -1669,10 +1682,10 @@ async function openCommit(run, opener) {
   if (studioPage) for (const item of last) await read(item.run);
   else await Promise.all(last.map(item => read(item.run)));
   if (!here()) return;
-  const scope = mine ? {
-    own: ownFiles(mine, heldRecord(mine), found), tasks: finishedTitles(room, mine), request: mine.request, again: commitsOf(mine).length > 0,
-    earlier: !mine.changes?.earlier && Number(mine.changes?.preexisting) > 0,
-  } : { claims: claimsOf(found, last, heldRecord) };
+  const scope = {
+    ...(mine ? { own: ownFiles(mine, heldRecord(mine), found), tasks: finishedTitles(room, mine), request: mine.request, again: commitsOf(mine).length > 0 } : { claims: claimsOf(found, last, heldRecord) }),
+    earlier: (mine ? [mine] : last.map(({ run: item }) => item)).some(({ changes }) => !changes?.earlier && Number(changes?.preexisting) > 0),
+  };
   const stamps = stampsOf(found);
   // 창이 말하고 있는 상태입니다. 거절되면 새로 읽은 상태로 바꾸고, 다시 누르면 그것으로 보냅니다.
   let told = found;
@@ -1688,7 +1701,8 @@ async function openCommit(run, opener) {
         message, files, ...(before.stamped && { stamps: files.map(path => stampsOf(before).get(path) ?? null) }), ...(before.checksBranch && { branch: before.branch }),
       });
     } catch (error) {
-      if (!['STALE_RUN', 'BRANCH_CHANGED'].includes(error.code)) throw error;
+      // 선택한 브랜치가 없어졌을 때는 Git이 이름을 대지 못한 것(GIT)으로 옵니다.
+      if (!['STALE_RUN', 'BRANCH_CHANGED', 'GIT'].includes(error.code)) throw error;
       told = await api(route(roomId) + '/git-workflow').catch(() => null) || before;
       throw staleCommit(error, before, told, roomId, run);
     }
@@ -1709,12 +1723,12 @@ function staleCommit(error, was, is, roomId, run) {
   if (!changed.length && !gone.length && !moved) return error;
   if (stillIn(roomId)) fetchGitInfo(roomId);
   const texts = [
-    moved && `창을 연 뒤에 브랜치가 바뀌었습니다. 지금은 ${is.branch} 브랜치입니다.`,
+    moved && (branchBlock(is.branch) ? '창을 연 뒤에 브랜치 선택이 풀렸습니다.' : `창을 연 뒤에 브랜치가 바뀌었습니다. 지금은 ${is.branch} 브랜치입니다.`),
     changed.length ? `창을 연 뒤에 파일 ${changed.length}개가 다시 바뀌어 선택에서 뺐습니다.` : gone.length > 0 && `창을 연 뒤에 파일 ${gone.length}개는 커밋할 변경이 없어져 선택에서 뺐습니다.`,
-    moved && '이 브랜치에 커밋하려면 다시 누르세요.',
+    moved && !branchBlock(is.branch) && '이 브랜치에 커밋하려면 다시 누르세요.',
   ];
   return Object.assign(Error(texts.filter(Boolean).join(' ')), {
-    changed, gone, ...(moved && { lead: commitLead(is.branch) }), ...(changed.length && { look: { label: '바뀐 내용 보기', act(message) {
+    changed, gone, ...(moved && { lead: commitLead(is.branch), blocked: branchBlock(is.branch) }), ...(changed.length && { look: { label: '바뀐 내용 보기', act(message) {
       if (message) commitDrafts.set(roomId, message);
       if (stillIn(roomId)) showUncommitted(changed[0], run || (readingChanges ? shownRun() : null));
     } } }),

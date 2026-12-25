@@ -1,5 +1,5 @@
 // 변경 내용을 보고 하는 일입니다: 줄마다 의견 남기기, 되돌리거나 커밋할 파일 고르기.
-import { changeLabel, countNodes, pathNode } from './diff.js';
+import { changeLabel, countNodes, modeLabel, pathNode } from './diff.js';
 import { ownWords, quoteText } from './ui-format.js';
 
 export function isTestFilePath(filePath) {
@@ -229,7 +229,7 @@ export const otherName = file => file?.renamedFrom || file?.renamedTo || '';
 // 파일마다 지금 커밋할 수 있는지 봅니다. 변경 보기의 제목과 버튼, 코드 탭, 브랜치 표시, 커밋 창이 모두 이 줄을 세므로 서로 어긋나지 않습니다.
 // status는 Git 상태({ files, leftOut })입니다. own은 실행이 바꾼 파일(path, maybeMine, later, earlier, mixed)이고, 있으면 그 실행의 파일만 셉니다.
 // 없으면 커밋하지 않은 파일을 모두 셉니다. claims는 이 세션의 실행들이 바꾼 파일(own과 같은 모양)이고, 있으면 거기 없는 파일은 골라 두지 않습니다.
-// shown.get(경로)는 화면에서 본 내용이 어느 상태(stamp)의 파일이었고 어느 이름과 짝지어 있었는지(other), 보이지 못한 것(unseen)이 있는지입니다.
+// shown.get(경로)는 화면에서 본 내용이 어느 상태(stamp)의 파일이었고 어느 이름과 짝지어 있었는지(other), 보이지 못한 것(unseen)이 있는지, 마지막 커밋 뒤의 변경을 모두 보인 화면이었는지(whole)입니다.
 // 지금 상태와 다르면 보지 못한 내용이 있습니다. 짝이 바뀌면 이름만 바뀐 것으로 본 파일이 통째로 새 파일이 됩니다.
 // why가 비어 있으면 골라 두고, checkNotes의 까닭이면 사용자가 직접 고르며, secret과 blocked는 고를 수 없습니다.
 export function commitRows({ files = [], leftOut = [] } = {}, { own, claims, shown } = {}) {
@@ -246,7 +246,8 @@ export function commitRows({ files = [], leftOut = [] } = {}, { own, claims, sho
       : seen && !current ? 'fresh' : made?.maybeMine ? 'unsure' : asked.has(file) ? 'asked' : any && !made ? 'other' : '';
     return {
       ...file, paths: [file.path], own: mine ? Boolean(made) : true, claimed: Boolean(made) && !made.maybeMine,
-      earlier: Boolean(mine && made?.earlier), mixed: Boolean(made?.mixed && (mine || !seen)), unseen: current && seen.unseen || '', why,
+      // 실행의 화면은 실행 전부터 있던 변경을 보이지 못합니다. 그것까지 보이는 화면에서 본 파일이 아니면 어느 창에서나 말합니다.
+      earlier: Boolean(made?.earlier && (mine || !(current && seen.whole))), mixed: Boolean(made?.mixed && (mine || !seen)), unseen: current && seen.unseen || '', why,
     };
   });
   // 호스트가 짝지어 준 지운 파일과 새 파일은 이름을 바꾼 한 파일입니다. 한쪽만 커밋하면 둘 다 남거나 둘 다 사라지므로 한 줄로 세고 함께 고릅니다.
@@ -311,34 +312,39 @@ export function commitLine(counts) {
 // 커밋할 파일 한 줄의 설명입니다. 호스트가 알려 준 까닭(label)이 이미 말하는 '새 파일'과 '스테이징'은 되풀이하지 않습니다.
 // Node 호스트는 Git 상태를 after가 아니라 status에 적습니다.
 const commitLabel = file => [
-  file.from ? renameLabel(file.same) : file.reason !== 'unfamiliar' && changeLabel({ ...file, after: file.after ?? file.status }), file.label, file.staged && file.reason !== 'staged' && '스테이징됨',
+  file.from ? renameLabel(file.same) : file.reason !== 'unfamiliar' && changeLabel({ ...file, after: file.after ?? file.status }), modeLabel(file), file.label, file.staged && file.reason !== 'staged' && '스테이징됨',
 ].filter(Boolean).join(' · ');
 
-function commitNote(row) {
+// 커밋은 파일을 통째로 담습니다. 확인이 필요한 까닭과 실행 전부터 있던 변경은 서로 다른 사실이라 함께 적습니다. start는 그 실행의 이름입니다.
+function commitNote(row, start) {
   const reason = row.why === 'secret' ? '비밀 정보가 들어 있을 수 있어 여기서는 커밋하지 않습니다.' : row.why === 'blocked' ? blockedNotes[row.reason] : checkNotes[row.why];
-  const more = row.earlier ? '이 실행 전부터 있던 변경도 함께 커밋됩니다.' : row.mixed && '직접 고친 내용도 함께 커밋될 수 있습니다.';
+  const more = lockedWhy.includes(row.why) ? '' : row.earlier ? `${start} 전부터 있던 변경도 함께 커밋됩니다.` : !reason && row.mixed && '직접 고친 내용도 함께 커밋될 수 있습니다.';
   // 고를 수 없는 파일에는 무엇을 보지 못했는지가 상관이 없습니다.
   const { [lockedWhy.includes(row.why) ? '' : row.unseen]: unseen } = { part: '화면에는 앞부분만 보였습니다.', binary: '글자 파일이 아니라 내용은 보이지 못했습니다.' };
-  return [row.from && renameNote(row.from), reason, !reason && more, unseen].filter(Boolean).join(' ');
+  return [row.from && renameNote(row.from), reason, more, unseen].filter(Boolean).join(' ');
 }
 
-export const commitLead = branch => `고른 파일만 ${branch || '지금'} 브랜치에 커밋합니다.`;
+// 선택한 브랜치가 없으면(detached HEAD) 커밋이 어느 브랜치에도 남지 않습니다. 호스트도 거절합니다.
+const noBranch = branch => branch === 'HEAD';
+export const branchBlock = branch => (noBranch(branch) ? '선택한 브랜치가 없어 커밋할 수 없습니다. 브랜치를 만들거나 선택한 뒤 다시 여세요.' : '');
+export const commitLead = branch => branchBlock(branch) || `고른 파일만 ${branch || '지금'} 브랜치에 커밋합니다.`;
 
 // workflow: GET git-workflow의 응답, own·claims·shown: commitRows와 같습니다. earlier: 어느 파일인지는 모르지만 실행 전부터 커밋하지 않은 변경이 있었는지
 // message가 있으면 초안 대신 씁니다. 이미 커밋한 실행(again)의 남은 파일에는 앞 커밋의 초안이 맞지 않으므로 비워 둡니다.
 export function commitChoices(workflow, { own, claims, shown, tasks, request, earlier = false, message, again = false } = {}) {
   const { branch } = workflow;
+  const start = own ? '이 실행' : '마지막 실행';
   const rows = orderFiles(commitRows(workflow, { own, claims, shown }));
   const locked = row => lockedWhy.includes(row.why);
   const row = file => ({
-    path: file.path, paths: file.paths, label: commitLabel(file), checked: file.own && !file.why, disabled: locked(file), note: commitNote(file),
+    path: file.path, paths: file.paths, label: commitLabel(file), checked: file.own && !file.why, disabled: locked(file), note: commitNote(file, start),
   });
   const listed = match => rows.filter(match).map(row);
   const ready = rows.filter(file => file.own && !file.why);
   const fits = withinLimit(ready);
   return {
     title: '커밋할 파일 고르기',
-    lead: commitLead(branch),
+    lead: commitLead(branch), blocked: branchBlock(branch),
     message: { label: '커밋 메시지', value: message ?? (again ? '' : commitMessage({ tasks, request })), max: messageMax, hint: again ? '남은 파일에서 무엇을 바꿨는지 적으세요' : '무엇을 바꿨는지 적으세요', act: '커밋', missing: '커밋 메시지를 적으면 커밋할 수 있습니다.' },
     busy: '커밋하는 중입니다…', failed: '커밋하지 못했습니다',
     groups: [
@@ -353,7 +359,7 @@ export function commitChoices(workflow, { own, claims, shown, tasks, request, ea
       return half ? `${half.path}은(는) 이름을 바꾼 파일의 한쪽입니다. 다른 쪽(${half.renamedFrom || half.renamedTo})은 이 커밋에 담기지 않습니다.` : '';
     },
     notes: [
-      earlier && '이 실행 전부터 커밋하지 않은 변경이 있었습니다. 같은 파일에 있던 예전 변경도 함께 커밋됩니다.',
+      earlier && `${start} 전부터 커밋하지 않은 변경이 있었습니다. 같은 파일에 있던 예전 변경도 함께 커밋됩니다.`,
       ready.length > fits.length && `한 번에 ${commitMax}개까지 커밋할 수 있습니다. 나머지는 이 커밋이 끝난 뒤 다시 커밋하세요.`,
     ].filter(Boolean),
     verb: count => (count ? `파일 ${count}개 커밋` : '커밋'),
@@ -364,6 +370,7 @@ const messageLines = [2, 6];
 
 // 고른 파일로 한 가지 일을 하는 창을 여는 함수를 만듭니다. act({ files, message })가 실패하면 창을 닫지 않고 까닭을 보입니다.
 // 그 오류가 창을 연 뒤에 바뀐 파일(changed)이나 바뀐 것이 없어진 파일(gone)을 알려 주면 그 줄에 적고 선택에서 뺍니다. look은 그 내용을 보러 가는 버튼이고, lead는 창의 첫 줄을 바꿉니다.
+// blocked는 지금은 어느 파일도 보낼 수 없는 까닭입니다. 첫 줄(lead)이 그 까닭을 말하고 버튼은 꺼 둡니다. 실패한 뒤의 오류도 blocked를 알려 줄 수 있습니다.
 // 창을 먼저 닫았으면 실패는 lost가 전합니다.
 // 보내는 길은 버튼과 ⌘Enter뿐입니다. 체크 상자에서 누른 Enter는 그 상자를 고르거나 뺄 뿐입니다.
 // closed는 창을 치운 뒤에 부릅니다. 창을 연 버튼이 그사이 사라졌으면 초점을 둘 곳을 여기서 정합니다.
@@ -443,6 +450,7 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
     const send = node('button', 'primary' + (choice.danger ? ' is-danger' : ''));
     send.type = 'submit';
     let busy = false;
+    let { blocked = '' } = choice;
     const groups = choice.groups.filter(group => group.files.length).map(group => fileGroup(group, choice.whole, () => sync()));
     const rows = () => groups.flatMap(group => group.open());
     const picked = () => rows().filter(({ box }) => box.checked);
@@ -454,11 +462,11 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
       const none = !choice.whole && !count;
       const missing = none ? '고른 파일이 없습니다.' : field && !field.input.value.trim() ? choice.message.missing : '';
       send.textContent = choice.verb(count);
-      send.disabled = Boolean(missing);
+      send.disabled = Boolean(blocked || missing);
       chosen.textContent = choice.whole || none ? '' : `${rows().length}개 중 ${count}개 선택`;
-      progress.textContent = busy ? choice.busy || '' : missing;
+      progress.textContent = busy ? choice.busy || '' : blocked ? '' : missing;
       warning.textContent = choice.warn?.(pickedPaths()) || '';
-      keys.hidden = busy || Boolean(missing);
+      keys.hidden = busy || send.disabled;
       form.classList.toggle('is-busy', busy);
       cancel.textContent = busy ? '창 닫기' : '취소';
       for (const { box } of rows()) box.disabled = busy;
@@ -515,6 +523,7 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
         }
         const { look } = error;
         if (error.lead) lead.textContent = error.lead;
+        blocked = error.blocked ?? blocked;
         // 두 번 누르기의 둘째 누름이 거절을 읽기도 전에 다시 보내지 않게 합니다.
         pause(dialog);
         alert.replaceChildren(node('strong', '', choice.failed), node('p', '', error.message), ...(look ? [button('quiet-button', look.label, () => {

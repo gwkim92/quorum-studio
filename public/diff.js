@@ -157,6 +157,9 @@ export function noDiffLabel(result) {
   return noDiffLabels[kind] ? { text: noDiffLabels[kind], title: result.message || noDiffTexts[kind] } : null;
 }
 
+// 실행 권한이 바뀐 파일입니다. 호스트가 알려 주거나(executable) 읽은 내용의 머리 줄에 있습니다. 내용도 함께 바뀌었으면 줄만 보아서는 알 수 없습니다.
+export const modeLabel = ({ executable, content = '' } = {}) => (typeof executable === 'boolean' || /^new mode /mu.test(content) ? '실행 권한 바뀜' : '');
+
 // 화면 줄이 아니라 원문을 그대로 복사합니다.
 export async function copyDiff(result) {
   try {

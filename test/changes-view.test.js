@@ -252,7 +252,7 @@ test('권한만 바뀐 파일과 빈 파일은 머리의 한 마디가 전부이
   show(...Object.keys(texts));
   await settled();
   const told = heads().map(head => [head.querySelector('.file-diff-facts').textContent, head.querySelector('.file-diff-body').children.length > 0]);
-  assert.deepEqual(told, [['실행 권한만 바뀜', false], ['빈 파일', false], ['빈 파일', false], ['+1−1', true]]);
+  assert.deepEqual(told, [['실행 권한만 바뀜', false], ['빈 파일', false], ['빈 파일', false], ['실행 권한 바뀜+1−1', true]]);
   assert.equal(heads()[0].querySelector('.file-label').title, '내용은 그대로이고 실행 권한만 바뀌었습니다.');
   assert.deepEqual(drawn, ['', '', '', '']);
 });
