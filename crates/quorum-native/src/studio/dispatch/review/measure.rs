@@ -1,8 +1,10 @@
 //! One result of the project's own check, for the files that it ran on.
 use super::*;
 use crate::terminal::{Checked, Terminal};
-use std::time::Duration;
-use workflow::{Before, Compared, Ground, Handover, Hindrance, Moved, Offer, Origin, Ran, Unrun};
+use std::time::{Duration, SystemTime};
+use workflow::{
+    Before, Compared, Declared, Ground, Handover, Hindrance, Moved, Offer, Origin, Ran, Unrun,
+};
 
 pub(super) struct Measured {
     /// As it is stored with the run.
@@ -134,6 +136,20 @@ impl<'a> OwnCheck<'a> {
 
     /// One execution. The screen shows how long it has been running.
     pub(super) async fn execute(&self) -> Result<Checked> {
+        let own = json!(self.command);
+        let before = Declared::record(self.project, &own).await;
+        let since = SystemTime::now();
+        let checked = self.start().await;
+        let after = Declared::record(self.project, &own).await;
+        let files = before.written(&after, self.project, since);
+        update(self.shared, self.id, |room| {
+            workflow::note_written(&mut room["nativeRun"], files);
+            Ok(())
+        })?;
+        checked
+    }
+
+    async fn start(&self) -> Result<Checked> {
         let stop = self.rx.clone();
         let check = Terminal::project_check(self.project, &self.command, true, self.seconds, stop);
         let checked = with_clock(check, Duration::from_secs(60), |minutes| {

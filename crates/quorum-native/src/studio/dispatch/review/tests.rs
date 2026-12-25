@@ -5,6 +5,7 @@ use std::fs;
 mod changed_script;
 mod handed_over;
 mod old_failures;
+mod own_writes;
 mod surroundings;
 mod taken_away;
 mod time_limit;

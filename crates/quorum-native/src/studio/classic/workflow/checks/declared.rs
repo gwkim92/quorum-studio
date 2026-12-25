@@ -8,6 +8,7 @@ use super::tally::{HIDDEN, holds_secret};
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::SystemTime;
 mod files;
 mod manifest;
 use files::Texts;
@@ -128,7 +129,7 @@ impl Declared {
         let checks = found.checks(chosen);
         if !checks.is_empty() {
             let files = Reader::of(root);
-            found.files = Texts::of(&files, &checks).digests(&files, root);
+            found.files = Texts::of(&files, &checks).digests(&files);
         }
         found
     }
@@ -194,6 +195,23 @@ impl Declared {
         kept.or(self.tests.first()).cloned()
     }
 
+    /// The files that one run of a check created or wrote again, between this
+    /// record and the one after it.
+    pub(crate) fn written(&self, after: &Self, project: &Path, since: SystemTime) -> Names {
+        if self.blind() || after.blind() {
+            return Names::new();
+        }
+        let again = |path: &str| {
+            let saved = project.join(path).metadata().and_then(|m| m.modified());
+            saved.is_ok_and(|at| at >= since)
+        };
+        let all = self.files.keys().chain(after.files.keys());
+        let differs = |path: &str| self.files.get(path) != after.files.get(path);
+        all.filter(|path| *path != PROJECT && (differs(path) || again(path)))
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn before(run: &Value) -> Option<Self> {
         serde_json::from_value(run["declaredBefore"].clone()).ok()
     }
@@ -230,6 +248,8 @@ pub(crate) struct Expected {
     // The check that the user set for the room.
     chosen: Option<String>,
     changed: Names,
+    /// What the check wrote while the host ran it.
+    written: Names,
 }
 
 impl Expected {
@@ -237,6 +257,7 @@ impl Expected {
         let declared = Declared::before(run);
         Self {
             changed: Edits::of(run).files.into_keys().collect(),
+            written: written(run),
             chosen: run["verifyCommand"].as_str().map(str::to_owned),
             known: declared.is_some(),
             declared: declared.unwrap_or_default(),
@@ -285,8 +306,8 @@ impl Expected {
     }
 
     /// The files of a closed list that are not the same as before the run: the
-    /// scripts and the settings of a check, its recipes, and a file whose path
-    /// stands in one of these texts. The digests tell about files at the top of
+    /// scripts and the settings of a check, its recipes, and a file that one of
+    /// these texts names as a part of the check. The digests tell about files at the top of
     /// the project and the named ones, the list of the run about other folders.
     fn check_files(&self, root: &Path, now: &Declared) -> Names {
         let was = &self.declared;
@@ -324,6 +345,9 @@ impl Expected {
             .filter(|path| texts.settle(path) || texts.name(path));
         let new = new.chain(own).filter(|path| !was.files.contains_key(*path));
         changed.extend(new.cloned());
+        // What the check writes itself is no part of it.
+        let own = |path: &String| self.changed.contains(path) || texts.settle(path);
+        changed.retain(|path| own(path) || !self.written.contains(path));
         changed.extend(manifests);
         changed
     }
@@ -362,6 +386,19 @@ impl Lost {
 /// Keep what a project names before the first edit of this run.
 pub(crate) fn declare(run: &mut Value, declared: &Declared) {
     run["declaredBefore"] = json!(declared);
+}
+
+fn written(run: &Value) -> Names {
+    serde_json::from_value(run["checkFiles"].clone()).unwrap_or_default()
+}
+
+/// Remember what the check of this run writes.
+pub(crate) fn note_written(run: &mut Value, files: Names) {
+    let mut all = written(run);
+    all.extend(files);
+    if !all.is_empty() {
+        run["checkFiles"] = json!(all);
+    }
 }
 
 #[cfg(test)]
@@ -787,7 +824,7 @@ mod tests {
             let files = Reader::of(&root);
             let tests = vec!["npm test".to_owned()];
             let was = Declared {
-                files: Texts::of(&files, &[&tests[0]]).digests(&files, &root),
+                files: Texts::of(&files, &[&tests[0]]).digests(&files),
                 tests,
                 ..Declared::at(&root)
             };

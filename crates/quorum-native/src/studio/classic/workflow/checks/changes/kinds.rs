@@ -115,8 +115,7 @@ const PROGRAMS: &[&str] = &[
     "stylelint",
 ];
 
-// Files in a programming language. A shell file, a recipe and settings are no
-// product that a check could look at.
+// Files in a programming language.
 const CODE: &[&str] = &[
     "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "vue", "svelte", "py", "rb", "php", "pl",
     "lua", "rs", "go", "c", "h", "cc", "cpp", "cxx", "hh", "hpp", "m", "mm", "swift", "java", "kt",
@@ -306,21 +305,55 @@ pub(in super::super) fn settles_checks(path: &str) -> bool {
         || PROGRAMS.iter().any(settings)
 }
 
-/// Whether a file that stands in the text of a check is a part of the check. A
-/// program in the text can also be what the check looks at, so its folder or
-/// its name has to say that it is a tool. New and changed tests are what a run
-/// should bring.
-pub(in super::super) fn belongs_to_check(path: &str) -> bool {
+/// What a file is that stands in the text of a check.
+#[derive(Debug, PartialEq, Eq)]
+pub(in super::super) enum Named {
+    /// A part of the check. Settings are none if the check writes them, and
+    /// without an ending the content tells whether it is a script.
+    Part,
+    Settings,
+    Program,
+    Other,
+}
+
+/// A program in the text of a check can also be what the check looks at, so its
+/// folder or its name has to say that it is a tool. New and changed tests are
+/// what a run should bring.
+pub(in super::super) fn named_as(path: &str) -> Named {
     let lower = path.to_ascii_lowercase();
     let name = Name::of(&lower);
-    if holds_tests(path) {
-        let marked = TEST_MARKS.iter().any(|mark| name.stem.ends_with(mark));
-        return name.stem.starts_with("run") && !marked;
-    }
-    let file = path.rsplit('/').next().unwrap_or_default();
-    !CODE.contains(&name.kind)
-        || name.inside(TOOLS)
-        || spoken(file).any(|word| CHECKS.contains(&word.as_str()))
+    let part = match name.kind {
+        "sh" | "bash" | "zsh" | "fish" | "ksh" | "dash" | "bats" | "ps1" | "bat" | "cmd" => true,
+        "json" | "jsonc" | "json5" | "yaml" | "yml" | "toml" | "xml" | "ini" | "cfg" | "conf"
+        | "config" | "properties" | "env" => return Named::Settings,
+        _ if name.file.starts_with(".env") => return Named::Settings,
+        kind if name.stem.is_empty() && kind.ends_with("rc") => return Named::Settings,
+        "" | "justfile" => match name.file.trim_start_matches('.') {
+            "makefile" | "gnumakefile" | "justfile" | "rakefile" | "dockerfile" => true,
+            _ => return Named::Program,
+        },
+        kind if !CODE.contains(&kind) => false,
+        _ if holds_tests(path) => {
+            let marked = TEST_MARKS.iter().any(|mark| name.stem.ends_with(mark));
+            name.stem.starts_with("run") && !marked
+        }
+        _ => {
+            let file = path.rsplit('/').next().unwrap_or_default();
+            name.inside(TOOLS) || spoken(file).any(|word| CHECKS.contains(&word.as_str()))
+        }
+    };
+    if part { Named::Part } else { Named::Other }
+}
+
+/// Whether an option or a variable names a place to write, for example
+/// `--outputFile`, `--junitxml` and `COVERAGE_REPORT`.
+pub(in super::super) fn names_an_output(name: &str) -> bool {
+    let says = |word: &str| match word {
+        "out" | "outfile" | "outdir" | "destination" | "log" | "logs" | "logfile" => true,
+        "report" | "reports" | "result" | "results" | "coverage" | "cache" => true,
+        _ => word.starts_with("output") || word.starts_with("junit"),
+    };
+    spoken(name).any(|word| says(&word))
 }
 
 /// The words in a name like checkTypes.mjs or run-tests.py.
@@ -551,11 +584,23 @@ mod tests {
             "tests/run-tests.py",
             // Nobody takes these for a product.
             "src/run.sh",
-            "verify",
+            "tools/Makefile",
+            "ci/Dockerfile",
+        ] {
+            assert_eq!(named_as(path), Named::Part, "{path}");
+        }
+        for path in [
             "src/rules.json",
             "test/orders.json",
+            "test/limits.yaml",
+            ".env",
+            ".env.test",
+            "ci/.lintrc",
         ] {
-            assert!(belongs_to_check(path), "{path}");
+            assert_eq!(named_as(path), Named::Settings, "{path}");
+        }
+        for path in ["verify", "build/test_cart", "test/run"] {
+            assert_eq!(named_as(path), Named::Program, "{path}");
         }
         for path in [
             "src/cart.js",
@@ -569,8 +614,11 @@ mod tests {
             "test/run.test.js",
             "test/cart.js",
             "cart_test.go",
+            // No program, no script and no settings.
+            "test.log",
+            "checks/result.dat",
         ] {
-            assert!(!belongs_to_check(path), "{path}");
+            assert_eq!(named_as(path), Named::Other, "{path}");
         }
     }
 

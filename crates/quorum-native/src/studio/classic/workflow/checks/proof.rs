@@ -46,7 +46,11 @@ fn whole(command: &str) -> String {
 
 fn shown(command: &str) -> String {
     let command = whole(command);
-    if command.is_empty() { HIDDEN.into() } else { command }
+    if command.is_empty() {
+        HIDDEN.into()
+    } else {
+        command
+    }
 }
 
 fn words(list: &[Value]) -> BTreeSet<String> {

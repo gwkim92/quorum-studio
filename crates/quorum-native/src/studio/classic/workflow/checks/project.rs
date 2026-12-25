@@ -242,7 +242,7 @@ pub(super) fn is_script(script: &Value) -> bool {
 /// Reads what the files of a project say about its checks. Their texts stay in
 /// here: a script can hold a key, but its name can not.
 pub(super) struct Reader<'a> {
-    root: &'a Path,
+    pub(super) root: &'a Path,
     /// Files that are there although nobody could read them.
     pub(super) unread: RefCell<BTreeSet<String>>,
 }
