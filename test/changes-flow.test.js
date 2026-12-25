@@ -39,7 +39,7 @@ function hostWith({ head, disk, runs = {}, renames = {}, asks = [] }) {
     const secret = path => path.endsWith('.env');
     const files = paths.filter(path => !secret(path) && !asks.includes(path)).map(row);
     const leftOut = [...paths.filter(secret).map(path => ({ ...row(path), hidden: true, reason: 'secret', label: '비밀 파일' })), ...asks.map(path => ({ ...row(path), reason: 'unfamiliar', label: '새 파일' }))];
-    return { isGit: true, stamped: true, branch: host.branch, head: JSON.stringify(host.head), files, leftOut, changedCount: files.length, skippedSensitive: leftOut.length, hasChanges: files.length > 0 };
+    return { isGit: true, stamped: true, checksBranch: true, branch: host.branch, head: JSON.stringify(host.head), files, leftOut, changedCount: files.length, skippedSensitive: leftOut.length, hasChanges: files.length > 0 };
   };
   const undone = (name, path) => runs[name][path].undone;
   const record = name => ({
@@ -79,6 +79,7 @@ function hostWith({ head, disk, runs = {}, renames = {}, asks = [] }) {
       return {};
     }
     if (action !== 'git-commit') throw Error(url);
+    if (body.branch !== host.branch) throw Object.assign(Error('브랜치가 바뀌었습니다.'), { code: 'BRANCH_CHANGED' });
     if (body.files.some((file, at) => body.stamps[at] !== stamp(file))) throw Object.assign(Error('바뀐 파일이 있습니다.'), { code: 'STALE_RUN' });
     const files = Object.fromEntries(body.files.map(file => [file, host.disk[file]]));
     const had = Object.values(host.head);
@@ -348,6 +349,49 @@ test('이 세션의 실행이 바꾼 파일이 남아 있지 않으면 다른 �
   assert.deepEqual(view.ticks(), { 'memo.md': true, 'todo.md': true }, '한 번에 고를 수 있다');
   const fresh = open(t, hostWith({ head: {}, disk: { 'memo.md': '메모\n' } }));
   assert.deepEqual(await fresh.commit('menu'), { 'memo.md': true }, '실행한 적이 없는 세션에는 견줄 기록이 없다');
+});
+
+// 창은 main이라고 적고 다른 브랜치에 커밋했습니다.
+test('창을 연 뒤에 브랜치가 바뀌면 커밋하지 않고 새 브랜치를 말한 뒤, 다시 눌러야 그 브랜치에 커밋한다', async t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const view = open(t, priced());
+  await view.show();
+  await view.commit();
+  view.host.branch = 'feature';
+  now += 5000;
+  await view.send();
+  assert.equal(view.host.commits.length, 0);
+  const press = async () => {
+    let taken = true;
+    await view.picker().dispatch('click', { isTrusted: true, preventDefault() { taken = false; } });
+    return taken;
+  };
+  assert.equal(await press(), false, '두 번 누르기의 둘째 누름은 새 브랜치에 커밋하지 않는다');
+  now += 500;
+  assert.equal(await press(), true);
+  assert.equal(view.picker().querySelector('.pick-failure').textContent, '커밋하지 못했습니다창을 연 뒤에 브랜치가 바뀌었습니다. 지금은 feature 브랜치입니다. 이 브랜치에 커밋하려면 다시 누르세요.');
+  assert.equal(view.picker().querySelector('.pick-lead').textContent, '고른 파일만 feature 브랜치에 커밋합니다.');
+  assert.deepEqual(view.ticks(), { 'src/price.js': true, 'src/price.test.js': true }, '고른 것은 그대로다');
+  await view.send('');
+  assert.deepEqual(view.host.asked.filter(([action, body]) => action === 'git-commit' && body).map(([, body]) => body.branch), ['main', 'feature']);
+  assert.equal(view.host.commits.length, 1);
+});
+
+test('브랜치를 견주지 않는 예전 호스트에는 브랜치를 보내지 않는다', async t => {
+  const host = priced();
+  const { reply } = host;
+  const sent = [];
+  host.reply = async (url, body) => {
+    if (url.endsWith('/git-commit')) sent.push(Object.keys(body));
+    const { checksBranch, ...answer } = await reply(url, body && { branch: 'main', ...body });
+    return answer;
+  };
+  const view = open(t, host);
+  await view.show();
+  await view.commit();
+  await view.send();
+  assert.deepEqual([sent, host.commits.length], [[['message', 'files', 'stamps']], 1]);
 });
 
 // 화면을 연 적이 없으면 무엇을 보았는지 모릅니다. 창이 파일의 이름을 모두 대므로 그대로 골라 둡니다.

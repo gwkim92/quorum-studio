@@ -322,6 +322,8 @@ function commitNote(row) {
   return [row.from && renameNote(row.from), reason, !reason && more, unseen].filter(Boolean).join(' ');
 }
 
+export const commitLead = branch => `고른 파일만 ${branch || '지금'} 브랜치에 커밋합니다.`;
+
 // workflow: GET git-workflow의 응답, own·claims·shown: commitRows와 같습니다. earlier: 어느 파일인지는 모르지만 실행 전부터 커밋하지 않은 변경이 있었는지
 // message가 있으면 초안 대신 씁니다. 이미 커밋한 실행(again)의 남은 파일에는 앞 커밋의 초안이 맞지 않으므로 비워 둡니다.
 export function commitChoices(workflow, { own, claims, shown, tasks, request, earlier = false, message, again = false } = {}) {
@@ -336,7 +338,7 @@ export function commitChoices(workflow, { own, claims, shown, tasks, request, ea
   const fits = withinLimit(ready);
   return {
     title: '커밋할 파일 고르기',
-    lead: `고른 파일만 ${branch || '지금'} 브랜치에 커밋합니다.`,
+    lead: commitLead(branch),
     message: { label: '커밋 메시지', value: message ?? (again ? '' : commitMessage({ tasks, request })), max: messageMax, hint: again ? '남은 파일에서 무엇을 바꿨는지 적으세요' : '무엇을 바꿨는지 적으세요', act: '커밋', missing: '커밋 메시지를 적으면 커밋할 수 있습니다.' },
     busy: '커밋하는 중입니다…', failed: '커밋하지 못했습니다',
     groups: [
@@ -385,7 +387,7 @@ export function restAfterOpening(element, now = () => performance.now()) {
 const messageLines = [2, 6];
 
 // 고른 파일로 한 가지 일을 하는 창을 여는 함수를 만듭니다. act({ files, message })가 실패하면 창을 닫지 않고 까닭을 보입니다.
-// 그 오류가 창을 연 뒤에 바뀐 파일(changed)이나 바뀐 것이 없어진 파일(gone)을 알려 주면 그 줄에 적고 선택에서 뺍니다. look은 그 내용을 보러 가는 버튼입니다.
+// 그 오류가 창을 연 뒤에 바뀐 파일(changed)이나 바뀐 것이 없어진 파일(gone)을 알려 주면 그 줄에 적고 선택에서 뺍니다. look은 그 내용을 보러 가는 버튼이고, lead는 창의 첫 줄을 바꿉니다.
 // 창을 먼저 닫았으면 실패는 lost가 전합니다.
 // 보내는 길은 버튼과 ⌘Enter뿐입니다. 체크 상자에서 누른 Enter는 그 상자를 고르거나 뺄 뿐입니다.
 // closed는 창을 치운 뒤에 부릅니다. 창을 연 버튼이 그사이 사라졌으면 초점을 둘 곳을 여기서 정합니다.
@@ -489,7 +491,8 @@ export function createFilePicker({ node, button, openModal, canType = () => true
       else send.removeAttribute('aria-disabled');
       for (const group of groups) group.sync();
     }
-    body.append(node('p', 'pick-lead', choice.lead), ...(field ? [field.wrap] : []), ...groups.map(group => group.element), ...choice.notes.map(text => node('p', 'field-hint', text)));
+    const lead = node('p', 'pick-lead', choice.lead);
+    body.append(lead, ...(field ? [field.wrap] : []), ...groups.map(group => group.element), ...choice.notes.map(text => node('p', 'field-hint', text)));
     const warning = node('p', 'pick-warning');
     warning.setAttribute('role', 'status');
     const actions = node('div', 'dialog-actions');
@@ -534,6 +537,9 @@ export function createFilePicker({ node, button, openModal, canType = () => true
           row.mark(gone ? '변경이 없어짐' : '다시 바뀜');
         }
         const { look } = error;
+        if (error.lead) lead.textContent = error.lead;
+        // 두 번 누르기의 둘째 누름이 거절을 읽기도 전에 다시 보내지 않게 합니다.
+        opened();
         alert.replaceChildren(node('strong', '', choice.failed), node('p', '', error.message), ...(look ? [button('quiet-button', look.label, () => {
           const text = field?.input.value;
           dialog.close();

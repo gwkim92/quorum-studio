@@ -35,7 +35,7 @@ import { formatCapabilitiesSummary, recordFault } from './diagnostics-ui.js';
 import { createChangesView, joinPairs, openFiles, runFiles } from './changes-ui.js';
 import { createCitationsController } from './citations-ui.js';
 import {
-  byName, changeTotal, checkNote, commitChoices, commitCounts, commitLine, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
+  byName, changeTotal, checkNote, commitChoices, commitCounts, commitLead, commitLine, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
   finishedTitles, nameKey, needsCheck, orderFiles, otherName, restAfterOpening, undoChoices, wholeRunChoice, withinLimit,
 } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
@@ -1658,22 +1658,24 @@ async function openCommit(run, opener) {
     own: ownFiles(mine, heldRecord(mine), found), tasks: finishedTitles(room, mine), request: mine.request, again: commitsOf(mine).length > 0,
     earlier: !mine.changes?.earlier && Number(mine.changes?.preexisting) > 0,
   } : { claims: claimsOf(found, last, heldRecord) };
-  let stamps = stampsOf(found);
+  const stamps = stampsOf(found);
+  // 창이 말하고 있는 상태입니다. 거절되면 새로 읽은 상태로 바꾸고, 다시 누르면 그것으로 보냅니다.
+  let told = found;
   const choice = commitChoices(found, { ...scope, message: commitDrafts.get(roomId), ...(found.stamped && { shown: drawnStamps() }) });
   // 보던 목록이 낡았으면 창 뒤의 화면도 새로 읽습니다.
   const shown = gitInfo?.stamped ? stampsOf(gitInfo) : stamps;
   if (shown.size !== stamps.size || [...stamps].some(([path, stamp]) => shown.get(path) !== stamp)) fetchGitInfo(roomId);
   pickFiles({ ...choice, ...(studioPage && { busy: macWait + '…' }), closed, lost: lostIn('커밋하지 못했습니다'), async act({ files, message }) {
     let reply;
+    const before = told;
     try {
-      reply = await api(route(roomId) + '/git-commit', { message, files, ...(found.stamped && { stamps: files.map(path => stamps.get(path) ?? null) }) });
+      reply = await api(route(roomId) + '/git-commit', {
+        message, files, ...(before.stamped && { stamps: files.map(path => stampsOf(before).get(path) ?? null) }), ...(before.checksBranch && { branch: before.branch }),
+      });
     } catch (error) {
-      if (error.code !== 'STALE_RUN') throw error;
-      const now = await api(route(roomId) + '/git-workflow').catch(() => null);
-      if (!now) throw error;
-      const before = stamps;
-      stamps = stampsOf(now);
-      throw staleCommit(error, before, stamps, roomId, run);
+      if (!['STALE_RUN', 'BRANCH_CHANGED'].includes(error.code)) throw error;
+      told = await api(route(roomId) + '/git-workflow').catch(() => null) || before;
+      throw staleCommit(error, before, told, roomId, run);
     }
     commitDrafts.delete(roomId);
     takeRoom(reply.room);
@@ -1683,14 +1685,21 @@ async function openCommit(run, opener) {
   } });
 }
 
-// 창을 연 뒤에 바뀐 파일이 있어 호스트가 커밋하지 않았습니다. 고른 파일만이 아니라 창에 적힌 파일을 모두 견주어, 바뀐 것을 그 줄에 적게 합니다.
-function staleCommit(error, before, now, roomId, run) {
+// 창을 연 뒤에 파일이나 브랜치가 바뀌어 호스트가 커밋하지 않았습니다. 고른 파일만이 아니라 창에 적힌 파일을 모두 견주어, 바뀐 것을 그 줄에 적게 합니다.
+function staleCommit(error, was, is, roomId, run) {
+  const [before, now] = [stampsOf(was), stampsOf(is)];
   const changed = [...before].filter(([path, stamp]) => now.has(path) && now.get(path) !== stamp).map(([path]) => path);
   const gone = [...before.keys()].filter(path => !now.has(path));
-  if (!changed.length && !gone.length) return error;
+  const moved = is.branch !== was.branch;
+  if (!changed.length && !gone.length && !moved) return error;
   if (stillIn(roomId)) fetchGitInfo(roomId);
-  return Object.assign(Error(changed.length ? `창을 연 뒤에 파일 ${changed.length}개가 다시 바뀌어 선택에서 뺐습니다.` : `창을 연 뒤에 파일 ${gone.length}개는 커밋할 변경이 없어져 선택에서 뺐습니다.`), {
-    changed, gone, ...(changed.length && { look: { label: '바뀐 내용 보기', act(message) {
+  const texts = [
+    moved && `창을 연 뒤에 브랜치가 바뀌었습니다. 지금은 ${is.branch} 브랜치입니다.`,
+    changed.length ? `창을 연 뒤에 파일 ${changed.length}개가 다시 바뀌어 선택에서 뺐습니다.` : gone.length > 0 && `창을 연 뒤에 파일 ${gone.length}개는 커밋할 변경이 없어져 선택에서 뺐습니다.`,
+    moved && '이 브랜치에 커밋하려면 다시 누르세요.',
+  ];
+  return Object.assign(Error(texts.filter(Boolean).join(' ')), {
+    changed, gone, ...(moved && { lead: commitLead(is.branch) }), ...(changed.length && { look: { label: '바뀐 내용 보기', act(message) {
       if (message) commitDrafts.set(roomId, message);
       if (stillIn(roomId)) showUncommitted(changed[0], run || (readingChanges ? shownRun() : null));
     } } }),
