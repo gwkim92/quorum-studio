@@ -167,3 +167,13 @@ test('색을 정한 글자는 밝은 화면과 어두운 화면 모두에서 바
   assert.ok(measured > 200, '규칙을 읽었는지 확인한다: ' + measured);
   assert.deepEqual(weak, []);
 });
+
+test('연결이 끊겼다는 띠의 글자는 밝은 화면과 어두운 화면 모두에서 5:1 이상이다', () => {
+  const root = tokensIn(':root');
+  const { body } = rules.find(({ selector }) => selector === '.connection-banner');
+  for (const [theme, tokens] of Object.entries({ 밝음: root, 어두움: { ...root, ...tokensIn(':root[data-theme="dark"]') } })) {
+    const wash = colorOf('var(--amber-wash)', tokens), paper = colorOf('var(--paper)', tokens);
+    const seen = contrast(colorOf(body.match(/;\s*color: ([^;]+);/)[1], tokens), [0, 1, 2].map(i => wash[i] * wash[3] + paper[i] * (1 - wash[3])));
+    assert.ok(seen >= 5, `${theme} ${seen.toFixed(2)}`);
+  }
+});

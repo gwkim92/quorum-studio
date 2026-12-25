@@ -10,6 +10,13 @@ export const reorderAfter = 300;
 // 포인터가 목록 위에 그냥 놓여 있으면 이만큼(ms) 지나서 목록을 쓰지 않는 것으로 봅니다. 줄을 누른 손은 그 자리에 오래 남습니다.
 export const pointerRest = 3000;
 
+// 누른 세션의 대화가 이만큼(ms) 안에 오면 한 번에 바꿉니다. 더 걸리면 목록의 줄과 이름, 입력란이 먼저 따라갑니다.
+export const followAfter = 60;
+// 이만큼(ms) 지나도 오지 않으면 앞 대화를 가리고 불러오는 중이라고 알립니다. 그 전에는 앞 대화를 그대로 두어 빈 화면이 끼지 않습니다.
+export const busyAfter = 300;
+// 호스트의 답이 이만큼(ms) 없으면 연결이 끊긴 것으로 봅니다.
+export const offlineAfter = 3000;
+
 // 작업 패널의 폭(px)입니다. 대화에는 늘 chatMin이 남고, 끌어서 정하는 폭과 변경 보기의 기본 폭은 panelMax까지입니다.
 // 변경 보기의 칸이 filesBeside 이상이면 파일 목록을 왼쪽 열로 두고, 창이 changesNarrow 이하이면 목록을 한 줄로 접고 긴 줄을 바꿉니다.
 // styles.css에 같은 값이 있습니다(test/layout-rules.test.js가 맞춰 봅니다).

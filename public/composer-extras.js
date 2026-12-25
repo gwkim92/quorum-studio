@@ -112,7 +112,8 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
 }
 
 // 보내기와 중단의 상태입니다. 실행 중의 보내기는 추가 지시를 전하므로 자리를 지키고, 중단은 그 앞에 따로 나타납니다.
-export function sendControls({ hasRoom, demo, running, stopping, sending, waiting, uploading, saving, text }) {
+export function sendControls({ opening, hasRoom, demo, running, stopping, sending, waiting, uploading, saving, text }) {
+  if (opening) return { sendLabel: '메시지 보내기', sendDisabled: true, stopHidden: true, stopDisabled: true, stopLabel: '중단' };
   if (!hasRoom) return { sendLabel: '새 세션 시작', sendDisabled: false, stopHidden: true, stopDisabled: false, stopLabel: '중단' };
   const blocked = sending || waiting || uploading || saving;
   return {
@@ -313,7 +314,7 @@ function fileReference(name, before) {
 
 export function createComposerExtras({
   $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
-  closeComposerTools, renderComposer, showAppToast, people, enabledAgentIds, getRoom, getComposerTaskId,
+  closeComposerTools, renderComposer, showAppToast, people, enabledAgentIds, getRoom, isOpening, getComposerTaskId,
   getCommands = () => [], isTaskReadOnly = () => false, isRunning, isSending, setComposerError, onPinLocation,
 }) {
   // 보내기를 기다리는 첨부는 세션마다 따로 둡니다. 다른 세션을 보고 와도 쓰던 글과 함께 남아 있습니다.
@@ -571,6 +572,7 @@ export function createComposerExtras({
 
   function attachmentBlocker() {
     const room = getRoom();
+    if (isOpening?.()) return '대화를 불러온 뒤 첨부하세요.';
     if (!room || room.demo) return '이 세션에는 파일을 첨부할 수 없습니다. 새 세션에서 첨부하세요.';
     if (getComposerTaskId()) return '작업에는 파일을 첨부할 수 없습니다. 받는 곳을 이 세션으로 바꾼 뒤 첨부하세요.';
     if (uploading.has(room.id)) return '업로드가 끝나면 파일을 추가해 주세요.';

@@ -78,7 +78,7 @@ function fixture(room, { tolerant = false } = {}) {
     document: { createElement: node }, $: () => feed, performance: { now: () => 0 },
     composerExtras: {}, modelText: model => model.id, commandKey: '⌘', touchScreen: { matches: false },
     setTimeout: fn => timers.push(fn), sessionMail: { feed: () => [] },
-    sending: false, acceptedRun: null, agentIds: ['codex', 'claude'], people: {},
+    opening: null, sending: false, acceptedRun: null, agentIds: ['codex', 'claude'], people: {},
     renderMarkdown: (body, value) => { body.textContent = value; },
     renderRunStrip: noop, renderMembers: noop, renderTask: noop,
     renderDirectWorkDraft: noop, renderRoomModels: noop, createStateMark: (key, { text }) => ({ textContent: text || key }),

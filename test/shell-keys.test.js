@@ -350,7 +350,7 @@ test('제목은 h1로 남고 그 안의 단추로 이름을 바꾸며, 끝나면
 test('사용자가 고른 세션은 입력칸에서 시작하고, 처음 열 때와 터치 화면·열린 창에서는 두지 않는다', () => {
   const select = cut('async function selectRoom(', '\n}\n');
   assert.match(select, /const starting = !room;/);
-  assert.match(select, /else if \(!starting\) startWriting\(\);/);
+  assert.match(select, /else if \(!starting && [^\n]*\) startWriting\(\);/);
   // 새로 만든 세션도 같은 길로 시작한다.
   const created = cut('async function startSession(', '\n}\n');
   assert.match(created, /\n  startWriting\(\);\s*$/);

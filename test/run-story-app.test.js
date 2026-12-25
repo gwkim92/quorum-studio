@@ -1062,19 +1062,22 @@ test('Git 상태를 읽지 못하면 한 번 더 읽고, 그래도 안 되면 �
 // 목록을 바로 갈아 끼우면 본 표시가 사라지고, 그사이 끝난 세션의 소식도 나오지 않습니다.
 test('프로젝트를 옮기거나 세션을 복원한 뒤 다시 읽은 목록도 같은 규칙을 거친다', async () => {
   const next = [{ id: 'r', workspace: '/tmp/shop' }], calls = [];
-  const context = { room: next[0], rooms: [], api: async () => next, byId: (items, id) => items.find(item => item.id === id),
+  const context = { room: next[0], rooms: [], opening: null, api: async () => next, byId: (items, id) => items.find(item => item.id === id),
     replaceRooms(list) { context.rooms = list; calls.push('list'); }, renderRooms: () => calls.push('drawn past the rule'),
     renderComposer: () => calls.push('composer'), selectRoom: () => calls.push('select'), openNextRoom: () => calls.push('next') };
   runInNewContext(part('async function reloadSessions(', '// 열려 있던 세션이 없어지면'), context);
   await context.reloadSessions();
   assert.deepEqual(calls, ['list', 'composer']);
+  Object.assign(context, { room: { id: 'gone' }, opening: { id: 'r' } });
+  await context.reloadSessions();
+  assert.deepEqual(calls.slice(2), ['list'], '다른 세션을 여는 중이면 그 세션을 바꾸지 않는다');
 });
 
 // 기록이 모두 닫혀 세션이 하나도 없던 화면에서 '다시 열기'를 누르면, 세션이 돌아왔는데도 새로고침할 때까지 사이드바가 비어 있었습니다.
 test('첫 화면에서 프로젝트를 다시 열면 세션 목록을 다시 읽어 첫 세션을 연다', async () => {
   const shop = { path: '/tmp/shop', status: 'ready' }, session = { id: 'r', workspace: '/tmp/shop' };
   let next = [], welcome = true, calls = [];
-  const context = { room: null, rooms: [], studioPage: false, canChooseFolder: true, api: async path => { calls.push(path); return next; }, byId: (items, id) => items.find(item => item.id === id),
+  const context = { room: null, rooms: [], opening: null, studioPage: false, canChooseFolder: true, api: async path => { calls.push(path); return next; }, byId: (items, id) => items.find(item => item.id === id),
     document: { body: { classList: { contains: name => welcome && name === 'no-session' } } }, createProjectListController: options => options,
     $: null, node: null, button: null, openModal: null, togglePanel: null, statusText: null, pathBase: null, projects: [], roomsRead: false, renderRooms: () => calls.push('list'),
     replaceRooms(list) { context.rooms = list; }, renderComposer: () => calls.push('composer'), selectRoom: () => calls.push('select'), openNextRoom: () => calls.push('next') };
@@ -1278,7 +1281,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
   const result = node('section', 'run-card');
   result.getBoundingClientRect = () => place.latest;
   $('messages').append(result);
-  const log = { sounds: [], notices: [], opened: [], calls: [], badges: [] };
+  const log = { sounds: [], notices: [], opened: [], calls: [], badges: [], link: [] };
   const streams = [];
   class Stream {
     constructor(url) { this.url = url; this.on = {}; this.readyState = 1; streams.push(this); }
@@ -1306,6 +1309,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     soundUi: { playAttention: () => log.sounds.push('attention'), playCompletion: () => log.sounds.push('completion') },
     sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
     notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
+    opening: null, hostLink: { open() {}, beat: () => log.link.push('답'), lost: () => log.link.push('끊김') }, reopenLost() {},
     sessionMail: { sync() {} }, previewUi: null, codeUi: {}, storageUi: {}, fetchReputation() {}, fetchGitInfo() {}, handleServerVersion() {}, applyRoomDelta() {}, renderComposer() {},
     selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} }, drawers: { current: () => '' },
     ...extra.context,
@@ -1337,9 +1341,21 @@ test('내용이 같은 갱신은 그리지 않고, 그사이 화면이 바뀌었
   let composer = 0;
   app.context.renderComposer = () => { composer++; };
   app.stream.onerror();
-  assert.match(app.context.composerError, /복구하는 중/u);
+  assert.deepEqual([app.log.link.at(-1), app.context.composerError, composer], ['끊김', '', 0], '끊긴 것은 입력창의 오류가 아니라 머리 줄 아래의 띠가 말한다');
   app.stream.send('room', room);
-  assert.deepEqual([app.context.composerError, composer, drawn], ['', 2, 2], '연결이 돌아오면 안내만 지운다');
+  assert.deepEqual([app.log.link.at(-1), composer, drawn], ['답', 0, 2]);
+});
+
+test('다른 세션을 여는 동안 앞 세션이 지워져도 여는 세션을 바꾸지 않고, 여는 세션이 지워지면 다음 세션으로 간다', t => {
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r'), sessionRow('other')] });
+  const next = [];
+  app.context.openNextRoom = () => next.push(app.context.rooms.map(row => row.id));
+  app.context.opening = { id: 'other' };
+  app.stream.send('room-deleted', { id: 'r' });
+  assert.deepEqual(next, []);
+  app.stream.send('room-deleted', { id: 'other' });
+  assert.equal(next.length, 1);
+  assert.equal(app.context.document.title, 'Quorum · Multi-Agent Studio', '없는 이름을 두 번 적지 않는다');
 });
 
 // FLOW-10: 열지 않은 세션의 질문·실패·승인 요청은 사이드바를 볼 때까지 알 수 없었습니다.
@@ -1479,6 +1495,10 @@ test('보고 있는 세션의 결과는 본 것으로만 한 번 적고, 창을 
   assert.deepEqual(app.log.calls, []);
   assert.match(app.context.document.title, /^\(1\) /u);
   app.context.document.hasFocus = () => true;
+  app.context.opening = { id: 'other' };
+  app.context.onfocus();
+  assert.deepEqual(app.log.calls, [], '다른 세션을 여는 동안에는 이 세션을 보고 있지 않다');
+  app.context.opening = null;
   app.context.onfocus();
   assert.deepEqual(plain(app.log.calls), [['/api/rooms/r/seen', { runId: 'a' }]]);
   assert.doesNotMatch(app.context.document.title, /^\(/u, '수에서만 빠진다');
