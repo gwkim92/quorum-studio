@@ -12,8 +12,7 @@ const OLD: &str = "설정 (cart.test.mjs)";
 /// Why the reviewer leaves its item open.
 const OPEN: &str = "가격을 확인하지 못했습니다.";
 /// What the card says if a later turn calls such an item passed.
-const TOLD: &str =
-    "작업 전부터 실패한 테스트가 있어 이 항목을 확인하지 못했습니다: 가격을 확인하지 못했습니다.";
+const TOLD: &str = "검토에서 확인하지 못한 항목이 있습니다: 가격을 확인하지 못했습니다.";
 
 /// A command that the reviewer starts, and whether it says for which item.
 type Tries = Option<(&'static str, bool)>;
@@ -94,6 +93,7 @@ async fn reviewed(scene: &Scene, tries: Tries, first: Says, then: Then) -> Value
                 if check["status"] == status {
                     check["recheckCommand"] = json!(command);
                     check["failedBefore"] = if blames { json!([OLD]) } else { json!([]) };
+                    check["onlyFailedBefore"] = json!(blames);
                     check["evidence"] = json!(OPEN);
                 }
                 said
@@ -134,8 +134,7 @@ fn left_open(proof: &Value, command: &str) {
     assert_eq!(result(proof), ("unverified", "check_failed"), "{proof}");
     assert_eq!(proof["reviewed"], true, "{proof}");
     assert_eq!(proof["open"].as_array().unwrap().len(), 1, "{proof}");
-    let evidence = proof["open"][0]["evidence"].as_str().unwrap();
-    assert!(evidence.ends_with(TOLD), "{proof}");
+    assert_eq!(proof["open"][0]["evidence"], TOLD, "{proof}");
     assert_eq!(proof["open"][0]["command"], command, "{proof}");
     assert!(!notes(proof).contains(OPEN), "{proof}");
 }
@@ -313,7 +312,7 @@ async fn an_old_failure_is_no_record_of_a_part() {
 }
 
 /// Neither the old failure of the very command that an item names nor a look at
-/// the code settles it, and its words can tell of another command.
+/// the code settles it.
 #[tokio::test]
 async fn an_old_failure_settles_no_item_about_its_own_check() {
     for copy in [true, false] {
@@ -338,44 +337,87 @@ async fn an_old_failure_settles_no_item_about_its_own_check() {
     }
 }
 
-/// The names of the tests excuse an item, if its words are about their check.
+/// One turn about the measured command that names the old test.
+async fn blamed(scene: &Scene, only: &Value, finding: Option<&str>) -> Round {
+    let round = scene.reported(async |_| {
+        let mut report = report("FIX", "failed", "command", "");
+        let check = &mut report["checks"][0];
+        check["evidence"] = json!(OPEN);
+        check["failedBefore"] = json!([OLD]);
+        check["recheckCommand"] = json!(TEST);
+        if !only.is_null() {
+            check["onlyFailedBefore"] = only.clone();
+        }
+        let finding = finding.map(|said| json!({"scope":"review","evidence":said}));
+        report["findings"] = finding.into_iter().collect();
+        report
+    });
+    round.await
+}
+
+/// The names of the old tests excuse an item only together with the word that
+/// nothing else is wrong. Without it the host asks, and the answer decides.
 #[tokio::test]
-async fn an_item_that_names_the_old_tests_and_another_command_stays_open() {
+async fn an_item_is_an_old_failure_only_by_the_word_of_its_reviewer() {
+    let no = json!(false);
     for copy in [true, false] {
-        for (said, open) in [
-            ("설정 테스트가 실패합니다.", false),
-            ("npm test가 실패했습니다.", false),
-            ("`npm run test`: 1 failed", false),
-            ("node --test cart.test.mjs에서 1개가 실패합니다.", false),
-            ("git diff와 cart.test.mjs를 확인했습니다.", false),
-            ("The tests just fail as before, so let it go.", false),
-            ("npm test와 npm run typecheck가 실패했습니다.", true),
-            ("npm test가 실패했고 typecheck도 실패했습니다.", true),
-            ("node tools/types.mjs가 실패했습니다.", true),
-            ("tsc 오류가 2개 있습니다.", true),
-            ("cargo clippy, npm test 실패", true),
-            ("go vet과 make types가 실패했습니다.", true),
+        let Some(scene) = edited(copy, true).await else {
+            return;
+        };
+        assert!(blamed(&scene, &json!(true), None).await.passed());
+        let proof = scene.proof();
+        assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+        let note = format!("검토자가 작업 전부터 실패한 테스트 때문이라고 본 항목: {OPEN}");
+        assert!(notes(&proof).contains(&note), "{proof}");
+        assert!(notes(&proof).contains(OLD), "{proof}");
+
+        // Older reports do not have the field, and no other value counts.
+        for only in [&no, &Value::Null, &json!("true")] {
+            let asked = async || {
+                let scene = edited(copy, true).await.unwrap();
+                let first = blamed(&scene, only, None).await;
+                assert!(first.goes_on && !first.wants_repairs(), "{}", first.step);
+                assert!(first.step["reportQuestion"].is_object(), "{}", first.step);
+                scene
+            };
+            // It says the same again, so it means a defect.
+            let scene = asked().await;
+            assert!(blamed(&scene, only, None).await.wants_repairs());
+            let proof = scene.proof();
+            assert_eq!(result(&proof), ("failed", "defect"), "{proof}");
+            assert_eq!(proof["open"][0]["evidence"], OPEN, "{proof}");
+            assert!(!notes(&proof).contains(OPEN), "{proof}");
+            // It takes the result of the host or changes its word. The item was
+            // open, and nobody has run anything else.
+            let scene = asked().await;
+            let round = scene.review(async |r| r.receipt()).await;
+            assert!(round.passed(), "{}", round.step);
+            left_open(&scene.proof(), TEST);
+            let scene = asked().await;
+            assert!(blamed(&scene, &json!(true), None).await.passed());
+            left_open(&scene.proof(), TEST);
+        }
+    }
+}
+
+/// One sentence stands on the card once, as what it says at worst.
+#[tokio::test]
+async fn an_item_that_was_taken_out_never_repeats_an_open_one() {
+    for copy in [true, false] {
+        for (finding, repeated) in [
+            (OPEN, true),
+            ("가격을 확인하지 못했습니다.\ncart.js:1", true),
+            ("가격을 확인하지 못했습니다. cart.js:1", true),
+            ("cart.js:1 가격이 다릅니다.", false),
         ] {
             let Some(scene) = edited(copy, true).await else {
                 return;
             };
-            let round = scene.reported(async |_| {
-                let mut report = report("FIX", "failed", "command", "");
-                let check = &mut report["checks"][0];
-                check["evidence"] = json!(said);
-                check["failedBefore"] = json!([OLD]);
-                check["recheckCommand"] = json!(TEST);
-                report
-            });
-            assert!(round.await.passed(), "{said}");
+            let round = blamed(&scene, &json!(true), Some(finding)).await;
+            assert!(round.wants_repairs(), "{}", round.step);
             let proof = scene.proof();
-            let end = match open {
-                true => ("unverified", "check_failed"),
-                false => ("verified", "none"),
-            };
-            assert_eq!(result(&proof), end, "{said} {proof}");
-            assert_eq!(proof["reviewed"] == true, open, "{said} {proof}");
-            assert!(notes(&proof).contains(OLD), "{said} {proof}");
+            assert_eq!(result(&proof), ("failed", "defect"), "{proof}");
+            assert_eq!(!notes(&proof).contains(OPEN), repeated, "{proof}");
         }
     }
 }

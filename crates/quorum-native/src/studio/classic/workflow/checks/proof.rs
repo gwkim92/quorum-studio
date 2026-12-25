@@ -22,6 +22,7 @@ mod tests;
 const PROJECT_CHECK: &str = "project-check";
 // What the reviews have left open. No other review speaks for it.
 const LEFT_OPEN: &str = "left-open";
+const TAKEN_OUT: &str = "검토자가 작업 전부터 실패한 테스트 때문이라고 본 항목: ";
 const NO_TESTS_ALONE: &str = "자동으로 시작한 작업이라 테스트를 실행하지 않았습니다. 이 세션에서 직접 요청하면 테스트를 실행할 수 있습니다.";
 const CHANGED: &str = "이번 작업에서 검사에 쓰이는 파일이 바뀌었습니다";
 const RED: &str = "redChecks";
@@ -145,10 +146,17 @@ fn distinct(mut open: Vec<Value>) -> Vec<Value> {
 }
 
 /// Whether an open item says the same. The sentence about a check that nobody
-/// measured can stand in front of the names of its tests.
+/// measured can stand in front of the names of its tests, and an item that one
+/// report took back can be open for another one.
 fn repeats(note: &str, open: &[Value]) -> bool {
-    let mut said = open.iter().filter_map(|item| item["evidence"].as_str());
-    said.any(|said| said == note || note == before::UNMEASURED && said.contains(note))
+    // Three items share one line, so the words of each can end early.
+    let item = note.strip_prefix(TAKEN_OUT);
+    let item = item.and_then(|said| line(said.trim_start().lines().next()?, 60));
+    let item = item.as_deref().map(|said| said.trim_end_matches('…'));
+    let part = item.or(Some(note).filter(|note| *note == before::UNMEASURED));
+    let same = |said: &str| said == note || part.is_some_and(|part| said.contains(part));
+    let mut said = open.iter().flat_map(|v| [&v["label"], &v["evidence"]]);
+    said.any(|said| said.as_str().is_some_and(same))
 }
 
 fn tests(command: &str, tally: &Tally) -> Value {
@@ -312,7 +320,7 @@ fn kept<T: DeserializeOwned + Default>(run: &Value, key: &str) -> T {
 }
 
 /// An item that a report of this run left open.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Doubt {
     id: String,
     /// The first line of its evidence.
@@ -323,6 +331,12 @@ pub(crate) struct Doubt {
     /// another change.
     #[serde(default)]
     edits: usize,
+    /// The same for the steps that left no list, as in a private copy. Then the
+    /// files tell whether it is another change.
+    #[serde(default)]
+    unknown: usize,
+    #[serde(default)]
+    revision: Option<String>,
 }
 
 impl Doubt {
@@ -334,7 +348,7 @@ impl Doubt {
             said: said.and_then(|said| line(said, LABEL)).unwrap_or_default(),
             command: whole(&check.recheck_command),
             cwd: proofs.folder(cwd).unwrap_or(cwd).to_owned(),
-            edits: 0,
+            ..Self::default()
         }
     }
 }
@@ -342,28 +356,36 @@ impl Doubt {
 /// What the reports about this change left open. Only a full pass of the command
 /// that the item named settles it, and never an old failure or a look at the code.
 fn doubts(run: &Value, proofs: &ProofView, judgement: &Judgement) -> Vec<Doubt> {
-    let steps = rows(&run["steps"]).iter().filter(|step| {
-        let changed = !rows(&step["editedFiles"]).is_empty();
-        step["write"] == true && step["status"] != "waiting" && changed
-    });
-    let edits = steps.count();
+    let steps = rows(&run["steps"]).iter();
+    let steps = steps.filter(|step| step["write"] == true && step["status"] != "waiting");
+    let edited: Vec<_> = steps.map(|step| step["editedFiles"].as_array()).collect();
+    let unknown = edited.iter().filter(|files| files.is_none()).count();
+    let edited = edited.into_iter().flatten();
+    let edits = edited.filter(|files| !files.is_empty()).count();
+    let revision = proofs.revision().map(str::to_owned);
     let mut doubts: Vec<Doubt> = kept(run, "reported");
-    doubts.retain(|doubt| doubt.edits == edits);
+    doubts.retain(|doubt| {
+        let both = doubt.revision.is_some() && revision.is_some();
+        let moved = both && doubt.revision != revision && unknown > doubt.unknown;
+        doubt.edits == edits && !moved
+    });
     for new in &judgement.doubts {
         let same =
             |old: &Doubt| (&old.id, &old.command, &old.cwd) == (&new.id, &new.command, &new.cwd);
         if doubts.len() < DOUBTS && !doubts.iter().any(same) {
             doubts.push(Doubt {
                 edits,
+                unknown,
+                revision: revision.clone(),
                 ..new.clone()
             });
         }
     }
-    let passed = |id: &str| {
+    let open = |id: &str| {
         let mut checks = rows(&judgement.report["checks"]).iter();
-        checks.any(|check| check["id"] == id && check["status"] == "passed")
+        checks.any(|check| check["id"] == id && check["status"] != "passed")
     };
-    doubts.retain(|doubt| !passed(&doubt.id) || !proofs.green(&doubt.command, &doubt.cwd));
+    doubts.retain(|doubt| open(&doubt.id) || !proofs.green(&doubt.command, &doubt.cwd));
     doubts
 }
 
@@ -656,11 +678,8 @@ impl Review<'_> {
         // The sentence around them has to fit, too.
         let most = LABEL.min((EVIDENCE - 60) / left.len().max(1));
         let left: Vec<_> = left.iter().filter_map(|said| line(said, most)).collect();
-        let mut old = self.proofs.results().map(|(_, tally)| &tally.compared);
-        let place = old.find(|seen| seen.outcome == Outcome::Old);
         let told = format!(
-            "{}작업 전부터 실패한 테스트가 있어 이 항목을 확인하지 못했습니다: {}{more}",
-            place.map_or("", |seen| seen.place()),
+            "검토에서 확인하지 못한 항목이 있습니다: {}{more}",
             left.join(" · ")
         );
         let mut commands = self.doubts.iter().map(|doubt| &doubt.command);
@@ -892,20 +911,11 @@ impl Review<'_> {
             let text = "검토자가 파일 수정 도구를 썼지만 바뀐 파일을 찾지 못했습니다. Git이 무시하는 파일과 프로젝트 밖은 비교하지 않습니다";
             notes.push(text.into());
         }
-        let words = [
-            (
-                "검토자가 다시 확인하고 철회한 지적",
-                &self.judgement.withdrawn,
-            ),
-            (
-                "작업 전에도 실패하던 검사라서 결함에서 뺀 지적",
-                &self.judgement.overruled,
-            ),
-        ];
-        for (text, said) in words {
-            let said: BTreeSet<_> = said.iter().collect();
-            notes.extend(said.into_iter().map(|said| format!("{text}: {said}")));
-        }
+        let withdrawn = self.judgement.withdrawn.iter();
+        let withdrawn = withdrawn.map(|said| format!("검토자가 다시 확인하고 철회한 지적: {said}"));
+        let overruled = self.judgement.overruled.iter();
+        let overruled = overruled.map(|said| format!("{TAKEN_OUT}{said}"));
+        notes.extend(withdrawn.chain(overruled).collect::<BTreeSet<_>>());
         notes
     }
 
@@ -1161,13 +1171,15 @@ fn combine(run: &mut Value) {
         proof["detail"] = told.map_or(Value::Null, |p| p["detail"].clone());
     }
     let open = parts.iter().flat_map(|p| rows(&p["open"]).to_vec());
-    proof["open"] = json!(distinct(open.collect()));
+    let open = distinct(open.collect());
+    proof["open"] = json!(open);
     let mut left = parts.iter().filter(|part| part["status"] != "verified");
     proof["reviewed"] =
         json!(worst["status"] == "unverified" && left.all(|part| part["reviewed"] == true));
     let mut notes: Vec<Value> = Vec::new();
     for note in parts.iter().flat_map(|p| rows(&p["notes"])) {
-        if let Some(text) = note.as_str().and_then(|s| line(s, LABEL)) {
+        let note = note.as_str().filter(|note| !repeats(note, &open));
+        if let Some(text) = note.and_then(|s| line(s, LABEL)) {
             if !notes.contains(&json!(text)) {
                 notes.push(json!(text));
             }

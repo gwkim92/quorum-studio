@@ -492,7 +492,7 @@ pub(super) fn prompt(run: &Value, prompt: &mut String) {
         "failed":results.failed,"skipped":results.skipped,
         "failedBefore":failing.map_or_else(|| json!([]), shown)});
     prompt.push_str(&format!(
-        "\n[작업 전 검사 · 호스트 기록]\n{known}\n참고 자료입니다. exitCode가 0이 아니면 작업 전에도 통과하지 못한 검사입니다. 검사 결과의 verification.beforeTheRun은 이 기록과 비교한 설명입니다. verification.complete가 true이면 실패하거나 건너뛴 테스트가 남아 있어도 그 id로 통과를 보고할 수 있습니다. 작업 전에도 실패하던 테스트는 이번 요청이 고쳐야 할 때만 findings에 결함으로 적으세요. 명령으로 확인한 검사를 이번 작업과 무관한 기존 실패 때문에 failed로 적을 때는 그 검사의 failedBefore에 위 failedBefore의 테스트 이름을 그대로 넣으세요. 호스트는 설명을 읽지 않고 이 필드로만 구분합니다.",
+        "\n[작업 전 검사 · 호스트 기록]\n{known}\n참고 자료입니다. exitCode가 0이 아니면 작업 전에도 통과하지 못한 검사입니다. 검사 결과의 verification.beforeTheRun은 이 기록과 비교한 설명입니다. verification.complete가 true이면 실패하거나 건너뛴 테스트가 남아 있어도 그 id로 통과를 보고할 수 있습니다. 작업 전에도 실패하던 테스트는 이번 요청이 고쳐야 할 때만 findings에 결함으로 적으세요. 명령으로 확인한 검사를 이번 작업과 무관한 기존 실패 때문에 failed로 적을 때는 그 검사의 failedBefore에 위 failedBefore의 테스트 이름을 그대로 넣고, 그 테스트 때문에만 실패했다면 onlyFailedBefore를 true로 적으세요. 호스트는 설명을 읽지 않고 이 두 필드로만 구분합니다.",
     ));
     if before.lacks() {
         prompt.push_str(COPY);
