@@ -101,6 +101,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   const dialog = $('run-dialog');
   const home = view.parentElement;
   const narrow = globalThis.matchMedia?.(`(max-width: ${panelWidths.changesNarrow}px)`);
+  const isNarrow = () => Boolean(narrow?.matches);
   const parts = new Map();
   let model = { key: '', files: [], actions: [], scopes: [] };
   let drawn = {};
@@ -224,6 +225,13 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     (next || title).focus({ preventScroll: true });
   }
 
+  // 여기 보이는 것보다 커밋에 더 많이 담길 때의 경고입니다. 까닭 옆에서 바로 그 내용을 보러 갑니다.
+  function warningNodes({ text, label, path }) {
+    const look = button('quiet-button', label, () => on.whole(path));
+    look.dataset.action = 'whole';
+    return [icon('warning'), node('p', '', text), look];
+  }
+
   function actionButton({ id, label, primary }) {
     const item = button(primary ? 'primary' : 'quiet-button', label, () => press(item, () => on.act(id, item)));
     item.dataset.action = id;
@@ -231,9 +239,19 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     return item;
   }
 
+  // 휴대폰에서는 되돌리기와 커밋이 엄지가 닿는 아래 띠(changes-foot)에 있고, 나머지 일은 ⋯ 안에 있습니다.
+  const below = ({ id, primary }) => Boolean(primary) || id === 'undo';
+  const besideTitle = () => (isNarrow() ? model.actions.filter(below) : model.actions);
+  function placeActions() {
+    const pieces = [$('changes-actions'), $('changes-state')];
+    if (isNarrow()) $('changes-foot').append(...pieces);
+    else expandButton.before(...pieces);
+  }
+
   // 커밋 버튼이 없어지면 그 까닭(state)이 버튼의 자리를 지킵니다. 그 자리로 되돌리기가 밀려오면 같은 곳을 두 번 누른 사람이 되돌리게 됩니다.
   function drawBar() {
-    title.textContent = model.title;
+    title.textContent = title.title = model.title || '';
+    $('changes-total').textContent = model.count || '';
     redraw('state', [model.state, model.done], $('changes-state'), () => $('changes-state').replaceChildren(...(model.done ? [icon('check')] : []), ...(model.state ? [node('span', '', model.state)] : [])));
     $('changes-state').hidden = !model.state;
     const line = saying || model.line || '';
@@ -241,7 +259,9 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     $('changes-line').hidden = !line;
     $('changes-review').textContent = model.review || '';
     $('changes-review').hidden = !model.review;
-    redraw('actions', [model.key, model.actions], $('changes-actions'), () => $('changes-actions').replaceChildren(...model.actions.map(actionButton)));
+    const actions = besideTitle();
+    redraw('actions', [model.key, isNarrow(), actions], $('changes-actions'), () => $('changes-actions').replaceChildren(...actions.map(actionButton)));
+    $('changes-foot').hidden = !isNarrow() || !actions.length && !model.state;
     redraw('scopes', model.scopes, $('changes-scopes'), () => {
       $('changes-scopes').replaceChildren(...model.scopes.map(({ id, label, pressed }) => {
         const item = button('changes-scope', label, () => on.scope(id));
@@ -251,6 +271,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       }));
     });
     $('changes-scopes').hidden = !model.scopes.length;
+    redraw('warning', model.warning, $('changes-warning'), () => $('changes-warning').replaceChildren(...(model.warning ? warningNodes(model.warning) : [])));
+    $('changes-warning').hidden = !model.warning;
     $('changes-info-toggle').hidden = !model.info;
     $('changes-note').textContent = model.note || '';
     $('changes-note').hidden = !model.note;
@@ -264,13 +286,13 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     drawBar();
   }
 
-  // 휴대폰에서는 되돌리기가 커밋 옆이 아니라 이 목록 안에 있습니다. 줄바꿈과 실행 정보도 여기서 엽니다.
+  // 휴대폰에서는 아래 띠에 없는 일이 이 목록 안에 있습니다. 줄바꿈과 실행 정보도 여기서 엽니다.
   menu.addEventListener('beforetoggle', event => {
     if (event.newState !== 'open') return;
     fillMenu(menu, [
       { label: wrapped() ? '줄바꿈 끄기' : '줄바꿈 켜기', act: () => { closeMenu(menu); setWrap(!wrapped()); } },
       ...(model.info ? [{ label: $('changes-info').hidden ? '실행 정보 보기' : '실행 정보 접기', act: () => { closeMenu(menu); toggleInfo(); } }] : []),
-      ...model.actions.filter(action => !action.primary).map(({ id, label, danger }, at) => ({
+      ...model.actions.filter(action => !below(action)).map(({ id, label, danger }, at) => ({
         label, danger, apart: at === 0, act: () => { closeMenu(menu); press($('changes-more'), () => on.act(id, $('changes-more'))); },
       })),
     ]);
@@ -312,7 +334,13 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     applyWrap();
   }
   $('changes-wrap').addEventListener('click', () => setWrap(!wrapped()));
-  narrow?.addEventListener('change', applyWrap);
+  placeActions();
+  narrow?.addEventListener('change', () => {
+    placeActions();
+    drawBar();
+    applyWrap();
+    keepFocus();
+  });
   if (typeof ResizeObserver === 'function') new ResizeObserver(applyWrap).observe(body);
 
   // -------------------------------------------------------------------------------------------
@@ -713,7 +741,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     loadNext();
   }
 
-  // 모델: { key, title, line, state, review, note, files, totals, partial, actions, scopes, info, undoing, revision }
+  // 모델: { key, title, count, line, state, review, warning, note, files, totals, partial, actions, scopes, info, undoing, revision }
   // files의 줄: { path, paths, from, same, label, added, removed, uncounted, undone, hidden, group, check, stamps }
   // line은 제목 아래 한 줄(글이나 { total, parts }), state는 커밋 버튼 자리에 적는 말(done이면 커밋을 마친 것), undoing은 되돌린 상태를 나타내는 값입니다.
   function render(next) {

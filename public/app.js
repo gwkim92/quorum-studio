@@ -36,7 +36,7 @@ import { createChangesView, joinPairs, openFiles, runFiles } from './changes-ui.
 import { createCitationsController } from './citations-ui.js';
 import {
   branchBlock, byName, changeTotal, checkNote, commitChoices, commitCounts, commitLead, commitLine, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
-  finishedTitles, nameKey, needsCheck, orderFiles, otherName, undoChoices, wholeRunChoice, withinLimit,
+  finishedTitles, nameKey, needsCheck, orderFiles, otherName, requestLine, undoChoices, wholeRunChoice, withinLimit,
 } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
@@ -335,6 +335,7 @@ function svgIcon(kind) {
     close: ['m4 4 8 8', 'M12 4l-8 8'],
     check: ['m3 8.5 3.2 3.2L13 5'],
     pencil: ['M10.5 3.5l2 2L6 12l-2.7.7L4 10z', 'M9 5l2 2'],
+    warning: ['M8 2.5 14 13H2z', 'M8 6.5v3', 'M8 11.25h.01'],
   }[kind] || [];
   for (const d of paths) {
     const p = document.createElementNS(ns, 'path');
@@ -4704,6 +4705,7 @@ const changesUi = createChangesView({
     fileActions: (file, result) => fileActions(changesRun(), file, result),
     act: (id, opener) => changeActs(id, changesRun(), opener),
     scope: id => showScope(id === 'all'),
+    whole: path => showUncommitted(path, changesRun()),
     comments: path => diffReviewUi.getComments(room.id, path),
     addComment: (path, comment) => diffReviewUi.addComment(room.id, { ...comment, path }),
     removeComment: (path, id) => diffReviewUi.removeComment(room.id, id),
@@ -4794,7 +4796,7 @@ function standingOf(run, status = gitInfo) {
   const guessed = run ? (record ? 0 : unnamed(run)) : last.filter(item => !recordOf(item.run)).reduce((sum, { run: item, keys }) => sum + Math.min(unnamed(item), keys.size), 0);
   const unsure = Math.min(guessed, counts.ready);
   return {
-    record, pending, known, own, rows, later: rows.filter(row => row.own && row.why === 'later').length, earlier: rows.filter(row => row.own && row.earlier && !row.why).length,
+    record, pending, known, own, rows, later: rows.filter(row => row.own && row.why === 'later').length, earlier: rows.filter(row => row.own && row.earlier && !row.why).map(({ path }) => path),
     counts: { ...counts, ready: counts.ready - unsure, fits: Math.max(0, counts.fits - unsure), check: counts.check + unsure, left: counts.ready + counts.check + counts.secret + counts.blocked },
   };
 }
@@ -4834,7 +4836,7 @@ function changesSummary(run, { counts, later, pending, known, record }, { total,
   if (!gitInfo?.isGit || run && isElsewhere(run)) return {};
   if (pending) return { line: '커밋할 파일을 확인하는 중입니다.' };
   if (!known) return {};
-  if (later) return { line: `파일 ${later}개가 이 실행이 끝난 뒤 다시 바뀌었습니다. 지금 내용은 ‘커밋 안 한 파일’에서 확인하고 커밋하세요.` };
+  if (later && run) return { line: `파일 ${later}개가 이 실행이 끝난 뒤 다시 바뀌었습니다. 지금 내용은 ‘커밋 안 한 파일’에서 확인하고 커밋하세요.` };
   const { committed = 0, changed = 0, undone = 0 } = groups;
   const parts = commitParts({ total, ready: counts.ready, check: counts.check, secret: Math.max(counts.secret, secret), blocked: counts.blocked, committed, changed, undone });
   const line = parts.length ? { total, parts } : '';
@@ -4890,6 +4892,15 @@ function filesOf(run, standing) {
   return { files: files.length < all.length ? orderFiles(files) : all, missing: missing + all.length - files.length, secret, groups, total: all.length + missing };
 }
 
+// 제목은 이 실행이 끝낸 일이고, 끝낸 작업이 없으면 시킨 말의 첫 줄입니다. 파일의 수는 그 아래 둘째 줄에 적습니다.
+function changesHeading(run, total) {
+  const count = total ? `파일 ${total}개` : run ? '바뀐 파일 없음' : '변경 없음';
+  if (!run) return { title: '커밋 안 한 파일', count };
+  const [first, ...rest] = finishedTitles(room, run);
+  const title = first || requestLine(run.request) || '이 실행이 바꾼 파일';
+  return { title: rest.length ? `${title} 외 ${rest.length}개` : title, count };
+}
+
 function changesModel(run) {
   const standing = standingOf(run);
   const found = filesOf(run, standing);
@@ -4900,16 +4911,18 @@ function changesModel(run) {
   const { undone = 0 } = run?.undo || {};
   const summary = files.length ? changesSummary(run, standing, found) : {};
   const { added, removed } = run?.outcome?.files || {};
+  const warned = files.length && !standing.later && !running() ? standing.earlier : [];
   const notes = files.length ? [
     secret && !summary.line?.parts?.some(({ key }) => key === 'secret') && `비밀 정보가 들어 있을 수 있는 파일 ${secret}개는 목록에 없습니다.`,
     missing > secret && `그 밖의 파일 ${missing - secret}개는 목록에 없습니다.`,
-    standing.earlier && !standing.later && !running() && `파일 ${standing.earlier}개에는 이 실행 전부터 커밋하지 않은 변경이 있어 커밋하면 함께 들어갑니다. 합친 내용은 ‘커밋 안 한 파일’에서 볼 수 있습니다.`,
     studioPage && '파일 내용은 하나씩 열 수 있습니다. 열 때마다 Mac에서 허용해야 합니다.',
     studioPage && undone && !found.groups.undone && `되돌린 파일 ${undone}개는 목록에 없습니다.`,
   ] : [run ? noChangesText(run) : '커밋하지 않은 변경이 없습니다.'];
   return {
     key: room.id + ':' + (run?.id || ''),
-    title: total ? `파일 ${total}개` : run ? '실행 정보' : '변경 없음',
+    ...changesHeading(run, total),
+    // 여기 보이는 내용보다 커밋에 더 많이 담깁니다. 어느 파일인지 말하고, 합친 내용을 보이는 화면의 그 파일로 보냅니다.
+    warning: warned.length && run ? { text: `${warned[0].split('/').at(-1)}${warned.length > 1 ? ` 외 ${warned.length - 1}개` : ''}에 이 실행 전부터 있던 변경이 있습니다. 커밋하면 함께 들어갑니다.`, label: '합친 내용 보기', path: warned[0] } : null,
     state: summary.state || '', done: Boolean(summary.done), line: summary.line || '', review: run && files.length ? reviewCount(run.reviewProgress) : '', actions, info: Boolean(run),
     files, note: [...notes, copy, macText].filter(Boolean).join(' '),
     // 목록이 잘렸으면 보이는 파일의 합은 전체의 합이 아닙니다. 실행의 결과가 센 합을 씁니다.

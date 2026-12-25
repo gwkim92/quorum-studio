@@ -513,7 +513,7 @@ test('실행의 화면, 커밋 안 한 파일, 코드 탭과 브랜치 메뉴가
   await view.close();
   await view.show(true);
   assert.equal(view.button(), '파일 2개 커밋');
-  assert.equal(document.getElementById('changes-title').textContent, '파일 5개', '이름을 바꾼 파일은 하나로 센다');
+  assert.deepEqual(['title', 'total'].map(name => document.getElementById('changes-' + name).textContent), ['커밋 안 한 파일', '파일 5개'], '이름을 바꾼 파일은 하나로 센다');
   assert.equal(document.getElementById('changes-line').textContent, '5개 중 2개 커밋 가능 · 2개 확인 필요 · 1개 비밀 파일');
   assert.deepEqual(sorted(await view.commit()), sorted(same), '커밋 안 한 파일');
   assert.equal(view.picker().querySelectorAll('.pick-title')[0].textContent, '확인이 필요한 파일 2개');
@@ -675,7 +675,7 @@ test('짝지은 기기는 되돌리거나 커밋한 뒤 지난 기록으로 말�
   const left = commits => ({ ...run, undo: { ...run.undo, files: 1, undone: 1 }, changes: { ...run.changes, files: run.changes.files.filter(file => file.path !== 'src/price.js') }, outcome: { ...run.outcome, files: { count: 1 }, commits } });
   view.context.room.history = [left([])];
   await view.show();
-  const said = () => ['title', 'line', 'state'].map(name => document.getElementById('changes-' + name).textContent);
+  const said = () => ['total', 'line', 'state'].map(name => document.getElementById('changes-' + name).textContent);
   assert.deepEqual([said(), view.button()], [['파일 1개', '', ''], '파일 1개 커밋']);
   assert.match(document.getElementById('changes-note').textContent, /되돌린 파일 1개는 목록에 없습니다/u);
   await view.commit();

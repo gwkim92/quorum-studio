@@ -2120,12 +2120,16 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .changes-bar, .changes-scope-row { flex: none; display: flex; align-items: center; min-width: 0; }
 .changes-bar { gap: var(--space-2); min-height: 44px; padding: 0 12px 0 8px; }
-/* 줄 수와 검토한 수는 통째로 들어갈 자리가 있을 때만 보입니다. 모자라면 다음 줄로 내려가 가려지고, 버튼 밑으로 들어가지 않습니다. 제목(80px)은 줄지 않습니다. */
-.changes-heading { flex: 0 99 auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 80px; height: 32px; margin-inline: -4px; padding: 4px; overflow: hidden; }
-.changes-bar h2 { flex: none; font-size: var(--font-md); font-weight: 600; line-height: 24px; white-space: nowrap; }
+/* 첫 줄은 무엇을 한 변경인지, 둘째 줄은 파일과 줄의 수, 검토한 수입니다. 첫 줄이 길면 끝을 줄이고, 둘째 줄은 통째로 들어가지 않는 것부터 다음 줄로 내려가 가려집니다. */
+.changes-heading { flex: 1 1 auto; min-width: 80px; }
+.changes-bar h2 { overflow: hidden; font-size: var(--font-md); font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.changes-facts { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); height: 18px; margin: 0; overflow: hidden; color: var(--body); font-size: var(--font-sm); line-height: 18px; font-variant-numeric: tabular-nums; }
+.changes-facts > span { flex: none; white-space: nowrap; }
 .changes-bar h2:focus-visible { outline-offset: 2px; border-radius: var(--radius-sm); }
-.changes-counts { flex: none; display: inline-flex; gap: 6px; }
-.changes-review { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--font-sm); text-overflow: ellipsis; white-space: nowrap; }
+.changes-counts { display: inline-flex; gap: 6px; }
+.changes-counts:empty { display: none; }
+.changes-counts > .diff-stat { line-height: 18px; }
+.changes-review { color: var(--muted); }
 /* 커밋한 뒤에는 이 글이 커밋 버튼의 자리를 지킵니다. 버튼만큼 넓어 되돌리기가 그 자리로 오지 않습니다. */
 .changes-state { flex: none; display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 116px; min-height: var(--control-h); margin-inline-start: 8px; color: var(--ink); font-size: var(--font-sm); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .changes-line { flex: none; margin: 0; padding: 0 16px 4px; color: var(--body); font-size: var(--font-sm); line-height: 20px; font-variant-numeric: tabular-nums; word-break: keep-all; overflow-wrap: anywhere; }
@@ -2148,6 +2152,12 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-info { display: grid; gap: var(--space-2); padding: var(--space-3) 16px; border-bottom: 1px solid var(--line); }
 .changes-info > :empty { display: none; }
 .changes-note { padding: var(--space-2) 16px; }
+/* 여기 보이는 것보다 커밋에 더 많이 담길 때입니다. 글은 본문 색이고, 주의라는 것은 바탕과 표시가 말합니다. */
+.changes-warning { display: flex; align-items: center; gap: var(--space-2); padding: 6px 12px 6px 16px; border-bottom: 1px solid var(--line); background: var(--amber-wash); color: var(--ink); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
+.changes-warning > svg { flex: none; align-self: flex-start; margin-block-start: 6px; color: var(--amber); }
+.changes-warning > p { flex: 1; min-width: 0; margin: 0; }
+.changes-warning > button { flex: none; }
+.changes-foot { display: none; }
 .studio-run-request { font-size: var(--font-sm); line-height: 20px; color: var(--body); overflow-wrap: anywhere; }
 /* 실행 요청문(C)은 접힌 상태에서 한 줄만 보이고, '더 보기'는 같은 줄 오른쪽에 둡니다. */
 .request-text .is-clamped.studio-run-request { -webkit-line-clamp: 1; }
@@ -4711,18 +4721,21 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
 .changes-dialog .changes-bar { padding-inline-start: 16px; }
 /* 결과 카드에서 지금 패널에 보이는 실행의 버튼입니다. */
 .run-card-actions > [aria-expanded="true"] { border-color: var(--control-line); }
-/* 휴대폰(changesNarrow 640px): 되돌리기, 줄바꿈, 실행 정보는 ⋯ 안에 있고, 파일 목록은 범위와 같은 줄의 버튼으로 폅니다. */
+/* 휴대폰(changesNarrow 640px): 되돌리기와 커밋은 아래 띠에, 줄바꿈과 실행 정보는 ⋯ 안에 있고, 파일 목록은 범위와 같은 줄의 버튼으로 폅니다. */
 @media (max-width: 640px) {
   .changes-bar { min-height: 52px; }
   .changes-scope-row { min-height: 48px; }
   .changes-view :is(.changes-bar, .changes-scope-row) button, .changes-file, #changes-files-rest { min-height: var(--touch-h); }
   .changes-bar .icon-button { width: var(--touch-h); }
-  .changes-state { min-width: 0; margin-inline-start: auto; }
-  .changes-actions:empty, .changes-review { display: none; }
-  .changes-view button.diff-reload { min-height: var(--touch-h); }
-  .changes-actions > .quiet-button, #changes-expand, #changes-wrap { display: none; }
+  .changes-view :is(button.diff-reload, .changes-warning > button) { min-height: var(--touch-h); }
+  #changes-expand, #changes-wrap { display: none; }
   #changes-more { display: inline-grid; }
-  .changes-actions > .primary { min-width: 0; margin-inline-start: 0; }
+  /* 엄지가 닿는 아래 띠(64px)입니다. 되돌리기가 한 몫, 커밋이나 그 자리의 말이 두 몫을 쓰고, 하나뿐이면 다 씁니다. */
+  .changes-foot:not([hidden]) { flex: none; display: grid; grid-template-columns: minmax(max-content, 1fr) 2fr; align-items: center; gap: 16px; padding: 9px 16px max(10px, env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: var(--surface); }
+  .changes-foot > .changes-actions { display: contents; }
+  .changes-foot > .changes-actions > button { min-width: 0; min-height: var(--touch-h); margin: 0; }
+  .changes-foot:has(> .changes-state[hidden]) > .changes-actions > button:only-child, .changes-foot > .changes-actions:empty + .changes-state { grid-column: 1 / -1; }
+  .changes-foot > .changes-state { justify-content: center; min-width: 0; margin: 0; }
   .changes-scope-row > #changes-files-toggle:not([hidden]) { display: flex; padding: 0 var(--space-2); border: 0; background: transparent; color: var(--body); font-size: var(--font-sm); font-weight: 500; white-space: nowrap; }
   .changes-scope-row:has(> #changes-files-toggle:not([hidden])) > #changes-info-toggle { display: none; }
   #changes-files-toggle[aria-expanded="true"]::before { transform: translateY(-2px) rotate(45deg); }

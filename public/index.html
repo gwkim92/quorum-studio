@@ -490,8 +490,7 @@
             <button type="button" class="icon-button" id="studio-run-back" aria-label="실행 기록 목록으로" title="실행 기록 목록으로"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13 8H3.5M7.5 4 3.5 8l4 4"/></svg></button>
             <div class="changes-heading">
               <h2 id="changes-title" tabindex="-1"></h2>
-              <span id="changes-counts" class="changes-counts"></span>
-              <span id="changes-review" class="changes-review" hidden></span>
+              <p class="changes-facts"><span id="changes-total"></span><span id="changes-counts" class="changes-counts"></span><span id="changes-review" class="changes-review" hidden></span></p>
             </div>
             <div id="changes-actions" class="changes-actions"></div>
             <span id="changes-state" class="changes-state" role="status" hidden></span>
@@ -518,6 +517,7 @@
               <div id="studio-run-review" class="review-progress" hidden></div>
               <div id="studio-run-tasks" class="run-tasks"></div>
             </div>
+            <div id="changes-warning" class="changes-warning" role="note" hidden></div>
             <p id="changes-note" class="field-hint changes-note" hidden></p>
             <div class="changes-columns">
               <div id="changes-files" class="changes-files">
@@ -527,6 +527,7 @@
               <div id="changes-diffs" class="changes-diffs"></div>
             </div>
           </div>
+          <div id="changes-foot" class="changes-foot" hidden></div>
         </section>
       </div>
 
