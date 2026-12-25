@@ -13,6 +13,8 @@ const loadsAtOnce = 3;
 const wrapKey = 'quorum:diff-wrap';
 // 코드 80자와 번호·기호 칸이 들어가는 폭(px)입니다. 이보다 좁으면 긴 줄을 스스로 바꿉니다.
 const codeWidth = 631;
+// 파일이 보이는 자리에 이만큼(px) 들어와야 본 것입니다. 코드 한 줄의 높이입니다.
+const seenHeight = 20;
 
 const statusLabels = { A: '새 파일', D: '삭제', R: '이름 바꿈' };
 const plainLabel = label => (label === '변경' ? '' : label);
@@ -433,6 +435,36 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     for (const { isIntersecting, target } of entries) if (isIntersecting && !asks()) want(target.dataset.path);
   }, { root: body, rootMargin: '600px 0px' }) : null;
 
+  // 그린 것을 보았다고 적는 것(on.drawn)은 화면이 앞에 있고(on.front) 그린 뒤에 그 파일의 머리나 줄이 보이는 자리에 있을 때뿐입니다.
+  // 가려지거나 밖에 있는 동안 그린 것은 적지 않고(unsaid) 두었다가 그 파일이 보일 때 적습니다. 그때까지는 지난번에 본 상태가 남아, 커밋 창이 다시 바뀐 파일로 봅니다.
+  const sight = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+    for (const { isIntersecting, target } of entries) {
+      const part = parts.get(target.dataset.path);
+      if (part?.section !== target) continue;
+      const { inside } = part;
+      part.inside = isIntersecting;
+      if (!part.unsaid) continue;
+      if (isIntersecting && on.front()) saw(part);
+      else if (inside) on.behind();
+    }
+  }, { root: body, rootMargin: `-${seenHeight}px 0px` }) : null;
+
+  function saw(part) {
+    const [file, ...told] = part.unsaid;
+    part.unsaid = null;
+    on.drawn({ ...file, check: part.file.check }, ...told);
+  }
+
+  // 새로 지켜보면 지금 보이는지를 다음 프레임에 다시 알려 줍니다. 그리고 난 뒤와 화면이 앞으로 돌아온 뒤에 부릅니다.
+  function look(list = parts.values()) {
+    for (const part of list) {
+      if (!part.unsaid) continue;
+      if (!sight) saw(part);
+      sight?.unobserve(part.section);
+      sight?.observe(part.section);
+    }
+  }
+
   function want(path) {
     const part = parts.get(path);
     if (!part || part.wanted || part.state === 'shown' || still(part.file)) return;
@@ -499,14 +531,14 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   const showFailure = (part, reason) => (asks() ? offer(part, reason || 'Mac에서 허용하지 않아 내용을 열지 못했습니다.', '다시 묻기')
     : offer(part, '이 파일의 변경 내용을 불러오지 못했습니다.', '다시 불러오기'));
   function close(part, text = '') {
-    Object.assign(part, { state: '', wanted: false, result: null, signature: '', content: '', waiting: null });
+    Object.assign(part, { state: '', wanted: false, result: null, signature: '', content: '', waiting: null, unsaid: null });
     part.notice.replaceChildren();
     if (still(part.file)) part.body.replaceChildren();
     else offer(part, text, '내용 보기');
     drawHead(part);
   }
 
-  // 새로 읽은 내용이 같으면 화면을 그대로 둡니다. stamps는 읽기 시작할 때의 상태입니다. 무엇을 그렸는지는 그린 뒤에만 알립니다(on.drawn).
+  // 새로 읽은 내용이 같으면 화면을 그대로 둡니다. stamps는 읽기 시작할 때의 상태입니다.
   // 의견을 쓰는 중에 내용이 달라졌으면 바꾸지 않고 기다립니다(waiting). 보이는 것은 지난 내용이므로 그렇다고 알립니다.
   function show(part, result, stamps) {
     const { path } = part.file;
@@ -554,10 +586,12 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   // 되돌렸거나 실행 뒤에 다시 바뀐 파일의 화면은 실행이 한 일을 보일 뿐, 지금 파일의 내용이 아닙니다. 보았다고 적지 않습니다.
   function settle(part, stamps) {
     const { result, file } = part;
-    Object.assign(part, { stamps, waiting: null });
+    Object.assign(part, { stamps, waiting: null, unsaid: null });
     part.notice.replaceChildren();
     if (file.undone || result?.changedSince || result?.asBefore || result?.undone) return;
-    on.drawn(file, stamps, (result ? noDiffLabel(result) : !file.from) ? 'binary' : result?.truncated ? 'part' : '');
+    const binary = result ? result.kind === 'binary' : !file.from && !file.hidden;
+    part.unsaid = [file, stamps, binary ? 'binary' : result?.truncated ? 'part' : ''];
+    look([part]);
   }
 
   // 내용 위에 적는 말입니다. 실행의 기록을 다시 읽으면 달라질 수 있어 화면을 그릴 때마다 맞춥니다.
@@ -612,6 +646,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       if (triggers().includes(event.target)) for (const item of triggers()) item.tabIndex = item === event.target ? 0 : -1;
     });
     parts.set(file.path, part);
+    sight?.observe(section);
     if (asks() || still(file)) close(part);
     else {
       showText(part, '변경 내용을 불러오는 중입니다.', true);
@@ -632,7 +667,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     const wanted = new Set(model.files.map(file => file.path));
     for (const [path, part] of parts) {
       if (wanted.has(path)) continue;
-      near?.unobserve(part.section);
+      for (const watch of [near, sight]) watch?.unobserve(part.section);
       part.section.remove();
       parts.delete(path);
     }
@@ -689,7 +724,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       alert.textContent = saying = '';
       for (const part of parts.values()) part.section.remove();
       parts.clear();
-      near?.disconnect();
+      for (const watch of [near, sight]) watch?.disconnect();
       openList(false);
       // 볼 변경이 없으면 남는 것은 실행 정보뿐입니다.
       setInfo(model.info && !model.files.length);
@@ -734,8 +769,9 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   dialog.addEventListener('close', collapse);
   expandButton.addEventListener('click', () => (view.parentElement === home ? expand() : collapse()));
 
-  // 지금 내용을 그려 둔 파일들입니다. reading이면 다시 읽고 있는 파일들입니다.
-  const paths = ({ reading = false } = {}) => [...parts.values()].filter(part => (part.result || still(part.file)) && (!reading || part.wanted || part.state === 'loading')).flatMap(part => part.file.paths);
+  // 본 내용을 그대로 보이고 있는 파일들입니다. reading이면 보이는 자리에서 다시 읽고 있어 곧 새 내용을 볼 파일들입니다.
+  const soon = part => part.inside && on.front() && (part.wanted || part.state === 'loading' || part.unsaid);
+  const paths = ({ reading = false } = {}) => [...parts.values()].filter(part => (part.result || still(part.file)) && (reading ? soon(part) : !part.unsaid)).flatMap(part => part.file.paths);
 
-  return { render, say, go, paths, focusTitle, collapse, keepFocus, showInfo: () => setInfo(true), shows: key => model.key === key, hasFiles: () => model.files.length > 0 };
+  return { render, say, go, look, paths, focusTitle, collapse, keepFocus, showInfo: () => setInfo(true), shows: key => model.key === key, hasFiles: () => model.files.length > 0 };
 }

@@ -584,16 +584,20 @@ test('커밋은 이 실행이 바꾼 파일과 요청에서 만든 메시지로 
   assert.deepEqual(plain(calls.slice(-2)), [['/api/rooms/r/git-commit', { message: '할인을 고쳐줘', files: ['src/cart.js'] }], ['git', 'r']]);
 });
 
-test('커밋만 요청한 답변에서는 커밋하지 않은 변경을 모두 골라 두고 메시지는 비워 둔다', async t => {
+// 이 세션이 바꾸지 않은 파일은 어디에서 열어도 골라 두지 않습니다. 커밋만 요청한 답변도 그렇습니다.
+test('커밋만 요청한 답변에서는 커밋하지 않은 변경을 모두 보이고, 고르는 것은 사용자에게 맡기며 메시지는 비워 둔다', async t => {
   const found = { branch: 'main', files: [{ path: 'src/cart.js', after: ' M' }, { path: 'docs/memo.md', after: ' M' }] };
   const outcome = { version: 1, state: 'answered', open: [], notes: [], commits: [], actions: [{ id: 'commit', primary: true }] };
-  const { context, calls } = appWith(t, roomOf({ run: { id: 'a', status: 'done', request: '커밋해줘', outcome } }), { reply: (path, body) => (body ? { committed: true } : found) });
+  const run = { id: 'a', status: 'done', request: '커밋해줘', outcome };
+  const { context, calls } = appWith(t, roomOf({ run, history: [run] }), { reply: (path, body) => (body ? { committed: true } : found) });
   withChanges(context);
   context.gitInfo = { isGit: true, changedCount: 2, files: found.files };
   assert.deepEqual(ids(context.runCardModels().get('a')), ['commit*']);
   await context.runCardAct({ id: 'commit' }, 'a', {});
   const message = picker().querySelector('[name="message"]');
   assert.equal(message.value, '');
+  assert.deepEqual(picker().querySelectorAll('.pick-box').map(box => [box.value, box.checked]), [['docs/memo.md', false], ['src/cart.js', false]]);
+  await picker().querySelectorAll('button').find(item => item.textContent === '모두 고르기').click();
   message.value = '할인 계산 수정';
   await confirmPick();
   assert.deepEqual(plain(calls.slice(-2)), [['/api/rooms/r/git-commit', { message: '할인 계산 수정', files: ['docs/memo.md', 'src/cart.js'] }], ['git', 'r']]);

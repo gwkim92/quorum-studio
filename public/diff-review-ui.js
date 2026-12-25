@@ -223,11 +223,14 @@ const checkNotes = {
 const lockedWhy = ['secret', 'blocked'];
 export const needsCheck = why => Boolean(checkNotes[why]);
 export const checkNote = why => checkNotes[why] || '';
+// Git이 이름을 바꾼 한 파일로 짝지은 다른 이름입니다.
+export const otherName = file => file?.renamedFrom || file?.renamedTo || '';
 
 // 파일마다 지금 커밋할 수 있는지 봅니다. 변경 보기의 제목과 버튼, 코드 탭, 브랜치 표시, 커밋 창이 모두 이 줄을 세므로 서로 어긋나지 않습니다.
 // status는 Git 상태({ files, leftOut })입니다. own은 실행이 바꾼 파일(path, maybeMine, later, earlier, mixed)이고, 있으면 그 실행의 파일만 셉니다.
 // 없으면 커밋하지 않은 파일을 모두 셉니다. claims는 이 세션의 실행들이 바꾼 파일(own과 같은 모양)이고, 있으면 거기 없는 파일은 골라 두지 않습니다.
-// shown.get(경로)는 화면에 그린 내용이 어느 상태(stamp)의 파일이었는지, 보이지 못한 것(unseen)이 있는지입니다. 지금 상태와 다르면 보지 못한 내용이 있습니다.
+// shown.get(경로)는 화면에서 본 내용이 어느 상태(stamp)의 파일이었고 어느 이름과 짝지어 있었는지(other), 보이지 못한 것(unseen)이 있는지입니다.
+// 지금 상태와 다르면 보지 못한 내용이 있습니다. 짝이 바뀌면 이름만 바뀐 것으로 본 파일이 통째로 새 파일이 됩니다.
 // why가 비어 있으면 골라 두고, checkNotes의 까닭이면 사용자가 직접 고르며, secret과 blocked는 고를 수 없습니다.
 export function commitRows({ files = [], leftOut = [] } = {}, { own, claims, shown } = {}) {
   const mine = own && byName(own);
@@ -236,7 +239,7 @@ export function commitRows({ files = [], leftOut = [] } = {}, { own, claims, sho
   const rows = [...files, ...leftOut].map(file => {
     const made = (mine || any)?.get(file.path);
     const seen = shown?.get(file.path);
-    const current = Boolean(seen) && seen.stamp === (file.stamp ?? null);
+    const current = Boolean(seen) && seen.stamp === (file.stamp ?? null) && (seen.other || '') === otherName(file);
     // 실행의 화면은 그 실행이 바꾼 내용만 보입니다. 지금 내용을 보이는 화면에서 다 본 파일은 나중에 바뀌었어도 확인한 것입니다.
     const later = made?.later && (mine || !seen);
     const why = file.hidden ? 'secret' : blockedNotes[file.reason] ? 'blocked' : later ? 'later'
@@ -314,7 +317,8 @@ const commitLabel = file => [
 function commitNote(row) {
   const reason = row.why === 'secret' ? '비밀 정보가 들어 있을 수 있어 여기서는 커밋하지 않습니다.' : row.why === 'blocked' ? blockedNotes[row.reason] : checkNotes[row.why];
   const more = row.earlier ? '이 실행 전부터 있던 변경도 함께 커밋됩니다.' : row.mixed && '직접 고친 내용도 함께 커밋될 수 있습니다.';
-  const { [row.unseen]: unseen } = { part: '화면에는 앞부분만 보였습니다.', binary: '글자 파일이 아니라 내용은 보이지 못했습니다.' };
+  // 고를 수 없는 파일에는 무엇을 보지 못했는지가 상관이 없습니다.
+  const { [lockedWhy.includes(row.why) ? '' : row.unseen]: unseen } = { part: '화면에는 앞부분만 보였습니다.', binary: '글자 파일이 아니라 내용은 보이지 못했습니다.' };
   return [row.from && renameNote(row.from), reason, !reason && more, unseen].filter(Boolean).join(' ');
 }
 

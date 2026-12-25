@@ -26,9 +26,21 @@ function mount(t, { load = async path => patch(path), ...on } = {}) {
   pane.append(fromPage('studio-run-detail'));
   page.body.append(pane, dialog);
   const near = [];
+  // 보이는 자리 밖에 있는 파일의 경로입니다. 화면은 그린 뒤에 다시 물어 답을 받습니다.
+  const outside = new Set();
   const observers = globalThis.IntersectionObserver;
   let seen;
-  globalThis.IntersectionObserver = class { constructor(callback, options) { seen = callback; near.options = options; } observe(target) { near.push(target); } unobserve() {} disconnect() {} };
+  let sight;
+  const place = target => ({ isIntersecting: !outside.has(target.dataset.path), target });
+  globalThis.IntersectionObserver = class {
+    constructor(callback, options) {
+      this.near = options.rootMargin.startsWith('600');
+      if (this.near) [seen, near.options] = [callback, options];
+      else sight = callback;
+    }
+    observe(target) { if (this.near) near.push(target); else sight([place(target)]); }
+    unobserve() {} disconnect() {}
+  };
   t.after(() => { globalThis.IntersectionObserver = observers; });
   const calls = [];
   const $ = id => page.getElementById(id);
@@ -36,14 +48,15 @@ function mount(t, { load = async path => patch(path), ...on } = {}) {
     $, node, button, icon: () => node('svg'),
     openModal(target) { target.open = true; target.focus(); },
     on: {
-      load: file => { calls.push(['load', file.path]); return load(file.path, file); }, note: () => '', fileActions: () => [], comments: () => [], drawn() {}, behind() {},
+      load: file => { calls.push(['load', file.path]); return load(file.path, file); }, note: () => '', fileActions: () => [], comments: () => [], drawn() {}, behind() {}, front: () => true,
       act: async id => { calls.push(['act', id]); }, scope: id => calls.push(['scope', id]), ...on,
     },
   });
   const view = $('studio-run-detail');
   view.hidden = false;
   const heads = () => $('changes-diffs').querySelectorAll('.file-diff');
-  return { ui, $, view, pane, dialog, calls, near, heads, show: (...paths) => seen(paths.map(path => ({ isIntersecting: true, target: near.find(item => item.dataset.path === path) }))) };
+  const scroll = (path, visible) => { outside[visible ? 'delete' : 'add'](path); sight([place(heads().find(head => head.dataset.path === path))]); };
+  return { ui, $, view, pane, dialog, calls, near, heads, outside, scroll, show: (...paths) => seen(paths.map(path => ({ isIntersecting: true, target: near.find(item => item.dataset.path === path) }))) };
 }
 const at = () => document.activeElement;
 
@@ -194,6 +207,38 @@ test('의견을 쓰는 동안 바뀐 파일은 그렇다고 알리고, 새 내�
   assert.deepEqual(drawn.at(-1), ['src/a.js', '3', '']);
 });
 
+// 화면 밖에서 그린 것도 본 것으로 적었습니다.
+test('그린 파일은 화면이 앞에 있고 머리나 줄이 보이는 자리에 들어온 뒤에 한 번만 보았다고 한다', async t => {
+  let front = true;
+  let behind = 0;
+  let text = '@@ -1 +1 @@\n-old\n+new';
+  const drawn = [];
+  const { ui, show, outside, scroll } = mount(t, { load: async path => patch(path, text), front: () => front, behind() { behind += 1; }, drawn: (file, stamps) => drawn.push([file.path, stamps[0]]) });
+  const files = stamp => ['a', 'b'].map(name => row(`src/${name}.js`, { stamps: [stamp, ''] }));
+  outside.add('src/b.js');
+  ui.render(modelOf(files('1')));
+  show('src/a.js', 'src/b.js');
+  await settled();
+  assert.deepEqual(drawn, [['src/a.js', '1']], '아래에 있는 파일은 읽어 두었을 뿐이다');
+  assert.deepEqual(ui.paths(), ['src/a.js']);
+  scroll('src/b.js', true);
+  assert.deepEqual(drawn.at(-1), ['src/b.js', '1']);
+  scroll('src/b.js', false);
+  scroll('src/b.js', true);
+  assert.equal(drawn.length, 2);
+  front = false;
+  text = '@@ -1 +1 @@\n-old\n+newer';
+  ui.render(modelOf(files('2'), { revision: '2' }));
+  assert.deepEqual(ui.paths({ reading: true }), [], '가려진 화면은 곧 보일 것이 없다');
+  await settled();
+  assert.deepEqual([drawn.length, ui.paths()], [2, []]);
+  assert.ok(behind > 0, '보이지 못했으면 수를 다시 센다');
+  front = true;
+  ui.look();
+  assert.deepEqual(drawn.slice(2), [['src/a.js', '2'], ['src/b.js', '2']]);
+  assert.deepEqual(ui.paths(), ['src/a.js', 'src/b.js']);
+});
+
 test('다시 읽지 못한 파일은 지난 내용이라고 알리고, 다시 부르면 지금 것을 그린다', async t => {
   let broken = false;
   const drawn = [];
@@ -230,7 +275,7 @@ test('내용 없이 이름만 바뀐 파일과 내용을 볼 수 없는 파일�
   assert.deepEqual(heads().map(head => head.querySelector('.file-diff-body').children.length), [0, 0, 0]);
   assert.deepEqual(heads().map(head => head.querySelector('.file-diff-facts').querySelectorAll('.file-label').map(label => label.textContent)), [['이름 바꿈 · 내용 같음'], ['새 파일', '볼 수 없는 파일'], ['비밀 파일']]);
   assert.match(heads()[0].querySelector('.file-label').title, /src\/a\.js에서 이름을 바꿨습니다/u);
-  assert.deepEqual(drawn, [['src/b.js', 2, ''], ['.env', 1, 'binary'], ['src/data.bin', 1, 'binary']]);
+  assert.deepEqual(drawn, [['src/b.js', 2, ''], ['.env', 1, ''], ['src/data.bin', 1, 'binary']]);
 });
 
 test('확인이 필요한 파일은 머리와 목록에 그렇게 적고, 제목 아래의 수를 누르면 그 파일로 간다', async t => {

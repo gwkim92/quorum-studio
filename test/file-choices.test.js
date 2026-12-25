@@ -178,6 +178,17 @@ test('화면에 그린 뒤에 바뀐 파일은 골라 두지 않고, 그리지 �
   assert.match(choice.groups[0].files[0].note, /화면에서 본 뒤에 다시 바뀌었습니다/u);
 });
 
+test('본 뒤에 다른 이름과 짝지어졌거나 짝이 없어진 파일은 다시 바뀐 파일이다', () => {
+  const why = (file, other) => commitRows({ files: [{ path: 'new.md', after: '??', stamp: '1', ...file }] }, { shown: drawn({ 'new.md': { stamp: '1', other } }) })[0].why;
+  assert.deepEqual([why({ renamedFrom: 'old.md' }, 'old.md'), why({}, ''), why({}, 'old.md'), why({ renamedFrom: 'other.md' }, 'old.md'), why({ renamedFrom: 'old.md' }, '')], ['', '', 'fresh', 'fresh', 'fresh']);
+});
+
+test('고를 수 없는 파일에는 내용을 보지 못했다고 적지 않는다', () => {
+  const found = { files: [], leftOut: [{ path: '.env', after: ' M', hidden: true, reason: 'secret', label: '비밀 파일', stamp: '1' }] };
+  const [file] = commitChoices(found, { shown: drawn({ '.env': { stamp: '1', unseen: 'binary' } }) }).groups.flatMap(group => group.files);
+  assert.deepEqual([file.path, file.disabled, /글자 파일/u.test(file.note || '')], ['.env', true, false]);
+});
+
 test('화면이 다 보이지 못한 파일은 골라 두되 그렇다고 적는다', () => {
   const found = { files: [{ path: 'src/a.js', after: ' M', stamp: '1' }, { path: 'data.bin', after: ' M', stamp: '2' }] };
   const files = commitChoices(found, { shown: drawn({ 'src/a.js': { stamp: '1', unseen: 'part' }, 'data.bin': { stamp: '2', unseen: 'binary' } }) }).groups[1].files;

@@ -23,12 +23,12 @@ function part(from, to) {
   return app.slice(start, end);
 }
 
-// 파일의 내용을 갖고 있는 호스트입니다. head는 마지막 커밋, disk는 지금 파일이고, 상태(stamp)는 둘의 내용에서 만듭니다.
+// 파일의 내용을 갖고 있는 호스트입니다. head는 마지막 커밋, disk는 지금 파일이고, 상태(stamp)는 둘의 내용과 되돌리기가 쓴 횟수(writes)에서 만듭니다.
 // runs는 실행마다 바꾼 파일의 앞뒤 내용입니다: { 실행: { 경로: { before, after, maybeMine } } }
 // asks는 호스트가 처음 보는 이름이라 확인을 부탁하는 파일입니다.
 function hostWith({ head, disk, runs = {}, renames = {}, asks = [] }) {
-  const host = { head: { ...head }, disk: { ...disk }, runs, commits: [], down: new Set(), asked: [], read: [] };
-  const stamp = path => JSON.stringify([host.disk[path] ?? '', host.head[path] ?? '']);
+  const host = { head: { ...head }, disk: { ...disk }, runs, renames, branch: 'main', writes: {}, commits: [], down: new Set(), asked: [], read: [] };
+  const stamp = path => JSON.stringify([host.disk[path] ?? '', host.head[path] ?? '', host.writes[path] ?? 0]);
   const old = path => (renames[path] && host.disk[path] !== undefined && host.disk[renames[path]] === undefined ? renames[path] : undefined);
   const status = () => {
     const paths = [...new Set([...Object.keys(host.head), ...Object.keys(host.disk)])].filter(path => host.head[path] !== host.disk[path]).sort();
@@ -39,7 +39,7 @@ function hostWith({ head, disk, runs = {}, renames = {}, asks = [] }) {
     const secret = path => path.endsWith('.env');
     const files = paths.filter(path => !secret(path) && !asks.includes(path)).map(row);
     const leftOut = [...paths.filter(secret).map(path => ({ ...row(path), hidden: true, reason: 'secret', label: '비밀 파일' })), ...asks.map(path => ({ ...row(path), reason: 'unfamiliar', label: '새 파일' }))];
-    return { isGit: true, stamped: true, branch: 'main', head: JSON.stringify(host.head), files, leftOut, changedCount: files.length, skippedSensitive: leftOut.length, hasChanges: files.length > 0 };
+    return { isGit: true, stamped: true, branch: host.branch, head: JSON.stringify(host.head), files, leftOut, changedCount: files.length, skippedSensitive: leftOut.length, hasChanges: files.length > 0 };
   };
   const undone = (name, path) => runs[name][path].undone;
   const record = name => ({
@@ -68,6 +68,16 @@ function hostWith({ head, disk, runs = {}, renames = {}, asks = [] }) {
       return { ...patch(path, before, after), runId: name, undone: back, changedSince, asBefore };
     }
     if (action === 'diff') return patch(path, host.head[searchParams.get('from') || path], host.disk[path]);
+    if (action === 'rollback') {
+      for (const file of body.files) {
+        const entry = runs[body.runId][file];
+        const text = body.redo ? entry.after : entry.before;
+        if (text === undefined) delete host.disk[file]; else host.disk[file] = text;
+        host.writes[file] = (host.writes[file] ?? 0) + 1;
+        entry.undone = !body.redo;
+      }
+      return {};
+    }
     if (action !== 'git-commit') throw Error(url);
     if (body.files.some((file, at) => body.stamps[at] !== stamp(file))) throw Object.assign(Error('바뀐 파일이 있습니다.'), { code: 'STALE_RUN' });
     const files = Object.fromEntries(body.files.map(file => [file, host.disk[file]]));
@@ -83,9 +93,16 @@ function hostWith({ head, disk, runs = {}, renames = {}, asks = [] }) {
 function open(t, host, { room = {}, ...extra } = {}) {
   installDom(t);
   const observers = globalThis.IntersectionObserver;
-  // 화면의 모든 파일이 보이는 자리에 있습니다.
-  globalThis.IntersectionObserver = class { constructor(seen) { this.seen = seen; } observe(target) { queueMicrotask(() => this.seen([{ isIntersecting: true, target }])); } unobserve() {} disconnect() {} };
+  // outside에 넣지 않은 파일은 모두 보이는 자리에 있습니다. 가까이 온 파일은 그 밖에 있어도 읽습니다.
+  const outside = new Set();
+  globalThis.IntersectionObserver = class {
+    constructor(seen, { rootMargin }) { Object.assign(this, { seen, near: rootMargin.startsWith('600') }); }
+    observe(target) { queueMicrotask(() => this.seen([{ isIntersecting: this.near || !outside.has(target.dataset.path), target }])); }
+    unobserve() {} disconnect() {}
+  };
   t.after(() => { globalThis.IntersectionObserver = observers; });
+  const heard = {};
+  document.addEventListener = (type, listener) => { heard[type] = listener; };
   const pane = node('div');
   const inspector = node('div');
   inspector.id = 'inspector';
@@ -98,7 +115,7 @@ function open(t, host, { room = {}, ...extra } = {}) {
   const history = Object.entries(host.runs).map(([id, files], at) => ({
     id, mode: 'work', status: 'done', request: `${id} 요청`, startedAt: `2026-12-2${at}T00:00:00Z`, endedAt: '2999-12-31T00:00:00Z', taskIds: [],
     changes: { kind: 'git', files: Object.entries(files).map(([path, { before, after }]) => ({ path, before: '', after: before === undefined ? '??' : after === undefined ? ' D' : ' M' })) },
-    undo: { files: Object.keys(files).length, maybeMine: Object.values(files).filter(file => file.maybeMine).length, undone: 0 },
+    undo: { files: Object.keys(files).length, maybeMine: Object.values(files).filter(file => file.maybeMine).length, get undone() { return Object.values(files).filter(file => file.undone).length; } },
     get outcome() { return { state: 'done', files: { count: Object.keys(files).length }, commits: host.commits.filter(commit => Object.keys(commit.files).some(path => path in files)).map(({ sha, message }) => ({ sha, subject: message })) }; },
   }));
   const context = {
@@ -110,9 +127,11 @@ function open(t, host, { room = {}, ...extra } = {}) {
     diffReviewUi: { getComments: (_, path) => comments.filter(item => !path || item.path === path), addComment: (_, comment) => comments.push({ id: String(comments.length), ...comment }), removeComment() {} },
     ...extra,
   };
+  // hidden이면 패널이 닫혀 있거나 다른 탭이 앞에 있습니다.
+  let hidden = false;
   context.renderHistory = () => {
     const run = context.changesRun();
-    context.readingChanges = run?.id || 'all';
+    context.readingChanges = hidden ? '' : run?.id || 'all';
     context.changesUi.render(context.changesModel(run));
   };
   context.render = context.renderHistory;
@@ -120,7 +139,8 @@ function open(t, host, { room = {}, ...extra } = {}) {
     + part('function showUncommitted(path, run) {', 'function renderStudioRunDetail()') + part('async function fetchGitInfo(id) {', '// 목록을 읽었지만 세션이') + '\nObject.assign(globalThis, { changesUi, changesRun, commitAll });', context);
   const picker = () => document.querySelector('dialog.file-picker');
   const view = {
-    context, host, toasts, picker,
+    context, host, toasts, picker, outside, heard,
+    async hide(on = true) { hidden = on; context.renderHistory(); if (!on) context.changesUi.look(); await settled(); },
     async show(all = false) { context.uncommittedShown = all; await context.fetchGitInfo('r'); await settled(); },
     text: () => $('changes-diffs').textContent,
     head: path => $('changes-diffs').querySelectorAll('.file-diff').find(item => item.dataset.path === path),
@@ -212,6 +232,124 @@ test('화면을 연 채 바뀐 파일은 브랜치 메뉴와 코드 탭에서 �
   }
 });
 
+// 패널을 닫아 둔 동안 다시 읽은 내용을 본 것으로 적어, 어느 화면에도 없던 줄이 골라진 채 커밋에 들어갔습니다.
+test('화면이 가려진 동안 다시 읽은 내용은 본 것이 아니고, 화면이 돌아온 뒤에 보인 것만 본 것이다', async t => {
+  const view = open(t, priced());
+  await view.show(true);
+  await view.hide();
+  view.host.disk['src/price.js'] += '못 본 줄\n';
+  await view.show(true);
+  assert.match(view.text(), /못 본 줄/u, '다시 읽기는 했다');
+  for (const from of ['menu', 'view']) {
+    assert.deepEqual(await view.commit(from), { 'src/price.js': false, 'src/price.test.js': true }, from);
+    assert.match(view.note('src/price.js'), later);
+    await view.close();
+  }
+  await view.hide(false);
+  assert.deepEqual(await view.commit(), { 'src/price.js': true, 'src/price.test.js': true }, '돌아온 화면에 보인다');
+  assert.equal(view.button(), '파일 2개 커밋');
+});
+
+test('다른 창이 덮고 있는 동안 다시 읽은 내용도, 그 창을 닫은 뒤에 본 것이 된다', async t => {
+  const view = open(t, priced());
+  await view.show(true);
+  const cover = node('dialog');
+  document.body.append(cover);
+  cover.setAttribute('open', '');
+  view.host.disk['src/price.js'] += '못 본 줄\n';
+  await view.show(true);
+  assert.equal(view.button(), '파일 1개 커밋');
+  cover.removeAttribute('open');
+  view.heard.close();
+  await settled();
+  assert.equal(view.button(), '파일 2개 커밋');
+});
+
+test('보이는 자리 밖에서 다시 바뀐 파일은 화면과 커밋 창이 함께 확인할 파일로 센다', async t => {
+  const view = open(t, priced());
+  await view.show(true);
+  view.outside.add('src/price.test.js');
+  view.host.disk['src/price.test.js'] += '못 본 줄\n';
+  await view.show(true);
+  assert.equal(view.button(), '파일 1개 커밋');
+  assert.match(view.head('src/price.test.js').textContent, /확인 필요/u);
+  assert.deepEqual(await view.commit(), { 'src/price.js': true, 'src/price.test.js': false });
+  assert.match(view.note('src/price.test.js'), later);
+});
+
+// 이름만 바꾼 파일로 보았는데 짝이 없어지면 통째로 새 파일입니다. 창은 아무 말 없이 골라 두었습니다.
+test('이름을 바꾼 짝이 달라진 파일은 다시 바뀐 파일처럼 다룬다', async t => {
+  const view = open(t, mixed());
+  await view.show(true);
+  assert.equal((await view.commit())['docs/new.md'], true);
+  await view.close();
+  delete view.host.renames['docs/new.md'];
+  assert.equal((await view.commit())['docs/new.md'], false);
+  assert.match(view.note('docs/new.md'), later);
+  await view.close();
+  await view.show(true);
+  assert.equal((await view.commit())['docs/new.md'], true, '새 파일이라고 보인 뒤에는 다시 고른다');
+});
+
+// 실행 전부터 내가 고치던 파일은 되돌린 뒤에도 커밋하지 않은 변경으로 남습니다.
+test('앱이 되돌렸다가 되돌리기를 취소한 파일은 다시 바뀐 파일이 아니다', async t => {
+  const host = priced();
+  host.head['src/price.js'] = lines('처음 합계');
+  const view = open(t, host);
+  const { context } = view;
+  const [run] = context.room.history;
+  await view.show();
+  view.outside.add('src/price.js');
+  for (const redo of [false, true]) {
+    await context.restoreRunFiles(run, ['src/price.js'], { redo });
+    await settled();
+  }
+  assert.equal(view.button(), '파일 2개 커밋');
+  assert.deepEqual(await view.commit(), { 'src/price.js': true, 'src/price.test.js': true });
+});
+
+test('실행의 화면에서도 다시 바뀐 파일이 실행의 결과 그대로이면 보인 뒤에 다시 고른다', async t => {
+  const view = open(t, priced());
+  await view.show();
+  view.outside.add('src/price.js');
+  view.host.writes['src/price.js'] = 1;
+  await view.show();
+  assert.equal(view.button(), '파일 1개 커밋', '다시 저장한 파일을 아직 보지 못했다');
+  view.outside.clear();
+  view.context.changesUi.look();
+  await settled();
+  assert.equal(view.button(), '파일 2개 커밋');
+});
+
+test('이름만 바꾼 파일이 실행 뒤에 바뀌었으면 실행의 화면을 보았어도 확인할 파일로 남는다', async t => {
+  const view = open(t, mixed());
+  view.host.disk['docs/new.md'] += '뒤에 쓴 줄\n';
+  await view.show();
+  assert.equal((await view.commit('menu'))['docs/new.md'], false);
+  assert.match(view.note('docs/new.md'), /다시 바뀌었습니다/u);
+});
+
+// 실행의 파일을 커밋하고 나면, 같은 창이 이 세션과 상관없는 파일을 말없이 모두 골라 두었습니다.
+test('이 세션의 실행이 바꾼 파일이 남아 있지 않으면 다른 파일은 까닭을 적고 골라 두지 않는다', async t => {
+  const host = hostWith({ head: { 'src/a.js': '1\n' }, disk: { 'src/a.js': '2\n', 'memo.md': '메모\n', 'todo.md': '할 일\n' }, runs: { a: { 'src/a.js': { before: '1\n', after: '2\n' } } } });
+  const view = open(t, host);
+  await view.show();
+  assert.deepEqual(await view.commit('menu'), { 'src/a.js': true, 'memo.md': false, 'todo.md': false });
+  await view.send();
+  await view.show(true);
+  assert.equal(document.getElementById('changes-line').textContent, '2개 중 2개 확인 필요');
+  for (const from of ['menu', 'view']) {
+    assert.deepEqual(await view.commit(from), { 'memo.md': false, 'todo.md': false }, from);
+    assert.match(view.note('memo.md'), /이 세션의 실행이 바꾼 파일이 아닙니다\./u);
+    await view.close();
+  }
+  await view.commit('menu');
+  await view.picker().querySelectorAll('button').find(item => item.textContent === '모두 고르기').click();
+  assert.deepEqual(view.ticks(), { 'memo.md': true, 'todo.md': true }, '한 번에 고를 수 있다');
+  const fresh = open(t, hostWith({ head: {}, disk: { 'memo.md': '메모\n' } }));
+  assert.deepEqual(await fresh.commit('menu'), { 'memo.md': true }, '실행한 적이 없는 세션에는 견줄 기록이 없다');
+});
+
 // 화면을 연 적이 없으면 무엇을 보았는지 모릅니다. 창이 파일의 이름을 모두 대므로 그대로 골라 둡니다.
 test('변경 보기를 연 적이 없으면 이 실행이 바꾼 파일을 골라 둔다', async t => {
   const view = open(t, priced());
@@ -243,6 +381,7 @@ test('실행의 화면, 커밋 안 한 파일, 코드 탭과 브랜치 메뉴가
   assert.deepEqual(sorted(await view.commit('menu')), sorted(same), '브랜치 메뉴와 코드 탭');
   assert.match(view.note('memo.md'), /이 세션의 실행이 바꾼 파일이 아닙니다\./u);
   assert.match(view.note('src/gone.js'), /에이전트가 바꿨다는 기록이 없습니다/u);
+  assert.doesNotMatch(view.note('.env'), /글자 파일이 아니라/u, '고를 수 없는 파일에는 무엇을 보지 못했는지 적지 않는다');
   const told = view.context.openChanges(view.host.status());
   assert.deepEqual([told.total, choices.commitText(told.counts), told.line], [5, '파일 2개 커밋', '5개 중 2개 커밋 가능 · 2개 확인 필요 · 1개 비밀 파일'], '두 곳에 적는 말');
   assert.equal(app.match(/onCommit: commitAll,\n  countChanges: openChanges,/gu).length, 2, '코드 탭과 브랜치 메뉴가 같은 창과 같은 수를 쓴다');
@@ -428,9 +567,11 @@ test('패널이 막 열린 뒤 500ms 동안은 그 안의 누름을 받지 않�
   t.mock.method(performance, 'now', () => now);
   const places = Object.fromEntries(['inspector', 'studio-run-detail'].map(id => [id, node('div')]));
   let shown = false;
+  let looks = 0;
   const context = {
-    ...choices, $: id => places[id], studioTab: 'team', inspectorOpen: () => shown, room: null, readingChanges: '', changesUi: { hasFiles: () => true }, document, usePanelWidth() {}, changesWidthKey: '', inspectorWidthKey: '', changesRun: () => null, runCardModels: () => new Map(),
+    ...choices, $: id => places[id], studioTab: 'team', inspectorOpen: () => shown, room: null, readingChanges: '', changesUi: { hasFiles: () => true, look() { looks += 1; } }, document, usePanelWidth() {}, changesWidthKey: '', inspectorWidthKey: '', changesRun: () => null, runCardModels: () => new Map(),
   };
+  context.room = { id: 'r' };
   runInNewContext(part("let panelAt = '';", 'function syncInspectorToggle()') + part('function syncChangesPanel() {', 'function syncRequestToggle('), context);
   const press = async () => {
     let taken = true;
@@ -443,8 +584,10 @@ test('패널이 막 열린 뒤 500ms 동안은 그 안의 누름을 받지 않�
     now += wait;
     assert.equal(await press(), taken, String(now));
   }
+  assert.equal(looks, 1, '화면이 앞에 나오면 그동안 그린 것이 보이는지 다시 본다');
   turn(() => {});
   assert.equal(await press(), true, '다시 그리는 것은 새로 연 것이 아니다');
+  assert.equal(looks, 1);
   turn(() => { context.studioTab = 'code'; });
   assert.equal(await press(), true, '패널 안에서 옮겨 갈 때는 기다리지 않는다');
   turn(() => { shown = false; });

@@ -36,7 +36,7 @@ import { createChangesView, joinPairs, openFiles, runFiles } from './changes-ui.
 import { createCitationsController } from './citations-ui.js';
 import {
   byName, changeTotal, checkNote, commitChoices, commitCounts, commitLine, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
-  finishedTitles, nameKey, needsCheck, orderFiles, restAfterOpening, undoChoices, wholeRunChoice, withinLimit,
+  finishedTitles, nameKey, needsCheck, orderFiles, otherName, restAfterOpening, undoChoices, wholeRunChoice, withinLimit,
 } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
@@ -1508,9 +1508,13 @@ async function redoRun(run) {
 async function restoreRunFiles(run, files, { redo = false, roomId = room.id } = {}) {
   const reply = await api(route(roomId) + '/rollback', { runId: run.id, files, ...(redo && { redo }) });
   takeRoom(reply.room);
-  if (!stillIn(roomId)) return;
-  render();
-  await fetchGitInfo(roomId);
+  if (stillIn(roomId)) {
+    render();
+    await fetchGitInfo(roomId);
+  }
+  // 앱이 쓴 내용은 새로 볼 것이 아닙니다. 지난 상태와 견주면 내용이 같아도 다시 바뀐 파일이 됩니다.
+  for (const path of files) drawnFiles.get(roomId)?.delete(nameKey(path));
+  recount();
 }
 
 // 실행의 기록 없이도 아는, 에이전트가 바꿨다는 기록이 없는 파일의 이름입니다. 예전 호스트는 이름 없이 몇 개인지(undo.maybeMine)만 알려 줍니다.
@@ -1555,20 +1559,20 @@ function lastRuns(status) {
 }
 
 // 실행 없이 볼 때의 own입니다. 어느 화면에서 커밋 창을 열어도 같은 파일을 골라 두도록 마지막으로 바꾼 실행의 기록으로 봅니다.
-// 이 세션의 실행이 바꾼 파일이 하나도 없으면 견줄 기록이 없으므로 undefined입니다.
+// 실행한 적이 없는 세션에는 견줄 기록이 없으므로 undefined입니다. 실행이 있는데 남은 것이 없으면(모두 커밋했거나 질문만 한 세션) 어느 파일도 이 세션의 것이 아닙니다.
 function claimsOf(status, runs = lastRuns(status), recordFor = recordOf) {
-  if (!runs.length) return undefined;
+  if (!room?.history?.length) return undefined;
   return runs.flatMap(({ run, keys }) => ownFiles(run, recordFor(run), status).filter(file => keys.has(nameKey(file.path))));
 }
 
-// 변경 보기가 그린 파일마다 그 내용이 어느 상태(stamp)의 파일이었는지 적어 둡니다. 커밋 창은 지금 상태와 견주어, 보지 못한 내용이 든 파일을 골라 두지 않습니다.
+// 변경 보기에서 본 파일마다 그 내용이 어느 상태(stamp)의 파일이었고 어느 이름과 짝지어 있었는지(other) 적어 둡니다. 커밋 창은 지금 상태와 견주어, 보지 못한 내용이 든 파일을 골라 두지 않습니다.
 // 그 파일을 새 실행이 다시 바꾸면 지난 기록은 이 일과 상관이 없습니다. 그때는 지금 화면에 보이는 것만 견줍니다.
 const drawnFiles = new Map();
 const newestRuns = () => new Map(lastRuns(gitInfo).flatMap(({ run, keys }) => [...keys].map(key => [key, run.id])));
-// stamps는 읽기 시작할 때의 상태입니다. 읽는 사이에 바뀌었으면 지금 상태와 달라 보지 못한 것으로 남습니다. 커밋할 것이 없던 파일('')은 견줄 것이 없습니다.
-function keepDrawn({ paths, check }, stamps, unseen = '') {
-  // 실행의 화면에서 확인이 필요한 파일은 지금 내용이 실행의 결과와 다를 수 있습니다.
-  if (!stamps || check && changesRun()) return;
+// stamps는 읽기 시작할 때의 상태(stampsNow)입니다. 읽는 사이에 바뀌었으면 지금 상태와 달라 보지 못한 것으로 남습니다. 커밋할 것이 없던 파일('')은 견줄 것이 없습니다.
+function keepDrawn({ paths, check, same }, stamps, unseen = '') {
+  // 실행의 화면은 이름만 바꾼 파일의 내용을 읽지 않으므로, 그 뒤에 바뀌었어도 보이지 못합니다. 읽은 파일은 호스트가 실행의 결과 그대로라고 한 것만 옵니다.
+  if (!stamps || check && same && changesRun()) return;
   const kept = drawnFiles.get(room.id) || new Map();
   drawnFiles.set(room.id, kept);
   const runs = newestRuns();
@@ -1576,9 +1580,10 @@ function keepDrawn({ paths, check }, stamps, unseen = '') {
   paths.forEach((path, at) => {
     const key = nameKey(path);
     const last = kept.get(key);
-    if (!stamps[at]) kept.delete(key);
-    else kept.set(key, { stamp: stamps[at], unseen, runId: runs.get(key) || '' });
-    differs ||= Boolean(last) && last.stamp !== kept.get(key)?.stamp;
+    const [stamp, other] = [stamps[at], stamps[paths.length + at]];
+    if (!stamp) kept.delete(key);
+    else kept.set(key, { stamp, other, unseen, runId: runs.get(key) || '' });
+    differs ||= Boolean(last) && (last.stamp !== stamp || last.other !== other);
   });
   if (differs) recount();
 }
@@ -1589,13 +1594,13 @@ function forgetDrawn() {
   const open = new Set([...gitInfo.files || [], ...gitInfo.leftOut || []].map(file => nameKey(file.path)));
   for (const key of kept?.keys() || []) if (!open.has(key)) kept.delete(key);
 }
-// 화면을 그릴 때 아는 파일마다의 상태입니다. 바뀐 것이 없는 파일은 '', 상태를 알려 주지 않는 호스트에서는 undefined입니다.
+// 화면을 그릴 때 아는 파일마다의 상태와, 그 뒤에 같은 차례로 Git이 짝지은 다른 이름입니다. 바뀐 것이 없는 파일은 '', 상태를 알려 주지 않는 호스트에서는 undefined입니다.
 function stampsNow() {
   if (!gitInfo?.stamped || !listsAll(gitInfo)) return () => undefined;
   const now = byName([...gitInfo.files, ...gitInfo.leftOut || []]);
-  return paths => paths.map(path => now.get(path)?.stamp ?? '');
+  return paths => [...paths.map(path => now.get(path)?.stamp ?? ''), ...paths.map(path => otherName(now.get(path)))];
 }
-// 다시 읽는 중인 파일(reading)은 곧 새 내용을 보이므로 수를 셀 때는 뺍니다. 커밋 창을 열 때는 그 파일도 견줍니다.
+// 보이는 자리에서 다시 읽는 중인 파일(reading)은 곧 새 내용을 보이므로 수를 셀 때는 뺍니다. 커밋 창을 열 때는 그 파일도 견줍니다.
 function drawnStamps({ reading = true } = {}) {
   const kept = drawnFiles.get(room?.id) || new Map();
   const runs = newestRuns();
@@ -4643,6 +4648,8 @@ const changesUi = createChangesView({
     drawn: keepDrawn,
     behind: recount,
     asks: () => studioPage,
+    // 패널에서 이 화면이 앞에 있고, 다른 창이 덮지 않았을 때입니다.
+    front: () => Boolean(readingChanges) && !document.hidden && ![...document.querySelectorAll('dialog[open]')].some(item => !item.contains($('studio-run-detail'))),
     note: result => diffNote(changesRun(), result),
     fileActions: (file, result) => fileActions(changesRun(), file, result),
     act: (id, opener) => changeActs(id, changesRun(), opener),
@@ -4652,6 +4659,9 @@ const changesUi = createChangesView({
     removeComment: (path, id) => diffReviewUi.removeComment(room.id, id),
   },
 });
+
+// 화면을 덮던 창이 닫히거나 브라우저 탭으로 돌아오면, 그동안 그린 것이 이제 보이는지 다시 봅니다. dialog의 close는 위로 번지지 않습니다.
+for (const type of ['close', 'visibilitychange']) document.addEventListener(type, () => changesUi.look(), true);
 
 function showScope(all) {
   uncommittedShown = all;
@@ -4877,6 +4887,7 @@ function syncChangesPanel() {
   const reading = !shown ? '' : changesRun()?.id || 'all';
   if (reading === readingChanges) return;
   readingChanges = reading;
+  if (reading) changesUi.look();
   if (room) for (const model of runCardModels().values()) runCards.render(model);
 }
 
