@@ -33,7 +33,7 @@ pub(in super::super) async fn measure(
         return Ok(());
     }
     if run["declaredBefore"].is_null() {
-        let declared = Declared::read(project).await;
+        let declared = Declared::record(project, &run["verifyCommand"]).await;
         update(shared, id, |room| {
             workflow::declare(&mut room["nativeRun"], &declared);
             Ok(())

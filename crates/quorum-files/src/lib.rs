@@ -64,15 +64,15 @@ pub fn read(path: &Path) -> Result<String> {
 }
 
 pub fn read_bounded(path: &Path, limit: u64) -> Result<String> {
-    String::from_utf8(bytes(path, limit)?).map_err(|_| "INVALID_UTF8")
+    String::from_utf8(read_bytes(path, limit)?).map_err(|_| "INVALID_UTF8")
 }
 
 /// The same for a text whose encoding nobody knows. Other bytes are replaced.
 pub fn read_lossy(path: &Path, limit: u64) -> Result<String> {
-    bytes(path, limit).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    read_bytes(path, limit).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
+pub fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let (dir, name) = parent(path)?;
     if regular(&dir, name)? > limit {
         return Err("TOO_LARGE");

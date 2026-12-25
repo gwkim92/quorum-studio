@@ -2,14 +2,15 @@
 //! They are recorded without a permission, because nothing runs for that. The
 //! end of the run compares with them: a check can be gone, or the run changed a
 //! file that decides what the check means.
-use super::changes::{Edits, holds_tests, settles_checks};
-use super::project::{
-    Reader, declared_tests, is_script, plain_name, recipe, recipe_files, script_of,
-};
+use super::changes::Edits;
+use super::project::{Reader, declared_tests, is_script, plain_name, script_of};
 use super::tally::{HIDDEN, holds_secret};
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+mod files;
+mod manifest;
+use files::Texts;
 
 // Nobody has more of them, and the record stays small.
 const SCRIPTS: usize = 200;
@@ -46,6 +47,9 @@ pub(crate) struct Declared {
     unread: Names,
     /// Digests of the settings in the manifests of the project folder.
     settings: Digests,
+    /// Digests of the files that decide what the checks mean, also of those
+    /// that Git ignores.
+    files: Digests,
 }
 
 /// A text of the project as one line of a limited length.
@@ -93,47 +97,40 @@ pub(super) fn runs(command: &str, check: &str) -> bool {
     command == check || bare && !command.contains(" -") && same(command, check)
 }
 
-fn digest(text: &str) -> String {
+fn digest(text: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(text))[..16].to_owned()
-}
-
-/// The lines of a TOML manifest that are neither dependencies nor versions.
-fn settings_of(manifest: &str) -> String {
-    let mut kept = Vec::new();
-    let (mut skipped, mut open) = (false, 0);
-    for line in manifest.lines().map(str::trim) {
-        if open == 0 && line.starts_with('[') {
-            skipped = line.contains("dependenc");
-        }
-        let key = line.split(['=', '.']).next().unwrap_or_default().trim();
-        let free = open > 0 || matches!(key, "version" | "dependencies");
-        if free {
-            // A list can go on in the next lines.
-            let count = |c| line.matches(c).count();
-            open = (open + count('[')).saturating_sub(count(']'));
-        }
-        if !skipped && !free && !line.is_empty() && !line.starts_with('#') {
-            kept.push(line);
-        }
-    }
-    kept.join("\n")
-}
-
-/// The words of a command or a recipe that can be a name or a path.
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    let ends = |c: char| c.is_whitespace() || "'\"`;|&()=<>,".contains(c);
-    let words = text.split(ends).filter(|word| !word.is_empty());
-    words.map(|word| word.strip_prefix("./").unwrap_or(word))
 }
 
 impl Declared {
     pub(crate) async fn read(project: &Path) -> Self {
         let root = project.to_owned();
         let read = super::super::super::project_read(move || Ok(Self::at(&root)));
-        read.await.unwrap_or_else(|_| Self {
+        read.await.unwrap_or_else(|_| Self::nobody_knows())
+    }
+
+    /// The same with the files that its checks depend on. One of the checks can
+    /// be the command from the settings of the room.
+    pub(crate) async fn record(project: &Path, chosen: &Value) -> Self {
+        let (root, chosen) = (project.to_owned(), chosen.as_str().map(str::to_owned));
+        let read = super::super::super::project_read(move || Ok(Self::with_files(&root, &chosen)));
+        read.await.unwrap_or_else(|_| Self::nobody_knows())
+    }
+
+    fn nobody_knows() -> Self {
+        Self {
             unread: Names::from([PROJECT.to_owned()]),
             ..Self::default()
-        })
+        }
+    }
+
+    fn with_files(root: &Path, chosen: &Option<String>) -> Self {
+        let mut found = Self::at(root);
+        let checks = found.checks(chosen);
+        if !checks.is_empty() {
+            let files = Reader::of(root);
+            found.files = Texts::of(&files, &checks).digests(&files, root);
+        }
+        found
     }
 
     fn at(root: &Path) -> Self {
@@ -147,15 +144,16 @@ impl Declared {
         let manifest = files.manifest().unwrap_or_default();
         let scripts = manifest["scripts"].as_object().into_iter().flatten();
         let scripts = scripts.filter(|(name, text)| plain_name(name) && is_script(text));
-        let scripts = scripts.map(|(name, text)| (name.clone(), digest(&text.to_string())));
+        let scripts = scripts.map(|(name, text)| (name.clone(), digest(text.to_string())));
         let fields = SETTINGS.iter().map(|key| &manifest[*key]);
         let mut settings = Digests::from([(
             "package.json".to_owned(),
-            digest(&json!(fields.collect::<Vec<_>>()).to_string()),
+            digest(json!(fields.collect::<Vec<_>>()).to_string()),
         )]);
         for name in MANIFESTS {
             if let Some(text) = files.text(name) {
-                settings.insert(name.to_string(), digest(&settings_of(&text)));
+                let kept = manifest::settings(&text).unwrap_or(text);
+                settings.insert(name.to_string(), digest(kept));
             }
         }
         Self {
@@ -163,7 +161,18 @@ impl Declared {
             scripts: scripts.take(SCRIPTS).collect(),
             unread,
             settings,
+            files: Digests::new(),
         }
+    }
+
+    /// The tests of the project and the command that the user set, if it starts
+    /// something that is there.
+    fn checks<'a>(&'a self, chosen: &'a Option<String>) -> Vec<&'a String> {
+        let there = |command: &&String| script_of(command).is_none() || self.has(command);
+        self.tests
+            .iter()
+            .chain(chosen.iter().filter(there))
+            .collect()
     }
 
     fn blind(&self) -> bool {
@@ -205,6 +214,14 @@ pub(crate) struct Lost {
     pub(super) tests: Vec<String>,
 }
 
+impl Lost {
+    /// Nobody could look at the project, before the run or after it. What its
+    /// checks mean is not known then.
+    pub(super) fn blind(&self) -> bool {
+        self.unread.contains(PROJECT)
+    }
+}
+
 /// The record of a run beside what the run changed.
 #[derive(Clone, Default)]
 pub(crate) struct Expected {
@@ -213,17 +230,13 @@ pub(crate) struct Expected {
     // The check that the user set for the room.
     chosen: Option<String>,
     changed: Names,
-    // An attempt of the run left no list of its changes.
-    partial: bool,
 }
 
 impl Expected {
     pub(super) fn of(run: &Value) -> Self {
         let declared = Declared::before(run);
-        let edits = Edits::of(run);
         Self {
-            changed: edits.files.into_keys().collect(),
-            partial: edits.partial,
+            changed: Edits::of(run).files.into_keys().collect(),
             chosen: run["verifyCommand"].as_str().map(str::to_owned),
             known: declared.is_some(),
             declared: declared.unwrap_or_default(),
@@ -235,22 +248,24 @@ impl Expected {
         checks.any(|check| same(check, command))
     }
 
-    /// The checks that were there before the first edit.
-    fn earlier(&self) -> Vec<&String> {
-        let there = |command: &&String| script_of(command).is_none() || self.declared.has(command);
-        let chosen = self.chosen.iter().filter(there);
-        self.declared.tests.iter().chain(chosen).collect()
+    /// Compare with what the project names now. All of it is read in one step,
+    /// so that nobody takes a failed look for a project without a change.
+    pub(super) async fn look(&self, project: &Path) -> Lost {
+        let (root, before) = (project.to_owned(), self.clone());
+        let read = super::super::super::project_read(move || {
+            let now = Declared::with_files(&root, &before.chosen);
+            let changed = before.check_files(&root, &now);
+            Ok((now, changed))
+        });
+        self.seen(read.await)
     }
 
-    /// Compare with what the project names now.
-    pub(super) async fn look(&self, project: &Path) -> Lost {
-        let now = Declared::read(project).await;
+    fn seen(&self, read: Result<(Declared, Names)>) -> Lost {
+        let (now, changed) = read.unwrap_or_else(|_| (Declared::nobody_knows(), Names::new()));
         let mut lost = self.lost(&now);
-        if self.known && !now.blind() && !self.earlier().is_empty() {
-            let (root, before) = (project.to_owned(), self.clone());
-            let read = move || Ok(before.check_files(&root, &now));
-            let changed = super::super::super::project_read(read).await;
-            lost.changed = changed.unwrap_or_default();
+        lost.changed = changed;
+        if self.known && self.declared.blind() {
+            lost.unread.insert(PROJECT.into());
         }
         lost
     }
@@ -269,70 +284,47 @@ impl Expected {
         }
     }
 
-    /// The files of a closed list that this run changed: the scripts and the
-    /// settings of a check, its recipes, and a file whose path stands in one of
-    /// these texts. Nobody follows them any further.
+    /// The files of a closed list that are not the same as before the run: the
+    /// scripts and the settings of a check, its recipes, and a file whose path
+    /// stands in one of these texts. The digests tell about files at the top of
+    /// the project and the named ones, the list of the run about other folders.
     fn check_files(&self, root: &Path, now: &Declared) -> Names {
-        let files = Reader::of(root);
-        let manifest = files.manifest().unwrap_or_default();
-        let mut texts = Vec::new();
-        let mut scripts = Names::new();
-        for check in self.earlier() {
-            texts.push(check.clone());
-            let Some((_, name)) = script_of(check) else {
-                continue;
-            };
-            let own = [name.to_owned(), format!("pre{name}"), format!("post{name}")];
-            for name in &own {
-                let text = manifest["scripts"][name].as_str().unwrap_or_default();
-                scripts.extend(words(text).map(str::to_owned));
-                texts.push(text.to_owned());
-            }
-            scripts.extend(own);
-        }
         let was = &self.declared;
-        let same_settings = |name: &str| was.settings.get(name) == now.settings.get(name);
+        let checks = was.checks(&self.chosen);
+        if !self.known || checks.is_empty() {
+            return Names::new();
+        }
+        let texts = Texts::of(&Reader::of(root), &checks);
+        let differs = |path: &&str| was.settings.get(*path) != now.settings.get(*path);
         let same_script = |name: &String| was.scripts.get(name) == now.scripts.get(name);
-        let called: Names = texts
-            .iter()
-            .flat_map(|text| words(text))
+        let manifest = |path: &&str| match *path {
+            "package.json" => differs(path) || !texts.scripts.iter().all(same_script),
+            "Cargo.toml" => texts.calls(&["cargo"]) && differs(path),
+            _ => texts.calls(&["pytest", "python", "python3"]) && differs(path),
+        };
+        let manifests = ["package.json"].iter().chain(MANIFESTS);
+        let manifests: Names = manifests
+            .copied()
+            .filter(manifest)
             .map(str::to_owned)
             .collect();
-        let calls = |program: &str| called.contains(program);
-        for program in ["make", "just"]
-            .into_iter()
-            .filter(|program| calls(program))
-        {
-            let rules = files.recipes(program).unwrap_or_default();
-            texts.extend(
-                called
-                    .iter()
-                    .filter_map(|name| recipe(&rules, program, name)),
-            );
-        }
-        let named: BTreeSet<_> = texts.iter().flat_map(|text| words(text)).collect();
-        let counts = |path: &str| match path {
-            "package.json" => !same_settings(path) || !scripts.iter().all(same_script),
-            "Cargo.toml" => calls("cargo") && !same_settings(path),
-            "pyproject.toml" => {
-                ["pytest", "python", "python3"].into_iter().any(calls) && !same_settings(path)
-            }
-            _ => {
-                settles_checks(path)
-                    || ["make", "just"]
-                        .into_iter()
-                        .any(|program| calls(program) && recipe_files(program).contains(&path))
-                    // A new or changed test is no other check.
-                    || named.contains(path) && !holds_tests(path)
-            }
-        };
-        let mut changed: Names = self.changed.iter().cloned().collect();
-        if self.partial {
-            // The digests know about these files without a list.
-            changed.insert("package.json".into());
-            changed.extend(MANIFESTS.iter().map(|name| name.to_string()));
-        }
-        changed.retain(|path| counts(path));
+        let mut changed: Names = files::moved(root, &was.files, &now.files)
+            .cloned()
+            .collect();
+        // With other texts a check can name a file that was always there.
+        let same_texts =
+            !manifests.contains("package.json") && !changed.iter().any(|path| texts.recipes(path));
+        let new = now
+            .files
+            .keys()
+            .filter(|path| texts.settle(path) || same_texts && texts.name(path));
+        let own = self
+            .changed
+            .iter()
+            .filter(|path| texts.settle(path) || texts.name(path));
+        let new = new.chain(own).filter(|path| !was.files.contains_key(*path));
+        changed.extend(new.cloned());
+        changed.extend(manifests);
         changed
     }
 }
@@ -544,7 +536,7 @@ mod tests {
         };
         let package = json!({"version":"1.0.0","dependencies":{"a":"1"},"jest":{"bail":1},
             "scripts":{"pretest":"npm run lint","lint":"eslint .","start":"node app",
-                "test":"node ./tools/run.mjs && make -s verify"}});
+                "test":"node --check src/cart.js && node ./tools/run.mjs && make -s verify"}});
         let with = |change: fn(&mut Value)| {
             let mut package = package.clone();
             change(&mut package);
@@ -558,11 +550,12 @@ mod tests {
         write("package.json", &package.to_string());
         write("Cargo.toml", &cargo("1.0.0", "a = \"1\"", ""));
         write("tools/run.mjs", "");
+        write("src/cart.js", "");
         write(
             "Makefile",
             "verify:\n\tsh ./verify.sh\nbuild:\n\tsh build.sh\n",
         );
-        let was = Declared::at(&root);
+        let was = Declared::with_files(&root, &None);
         assert_eq!(was.tests, ["npm test", "cargo test"]);
         let bare = cargo("2.0.0", "a = { version = \"2\" }\nb = \"1\"", "");
         let harness = cargo("1.0.0", "a = \"1\"", "[lib]\ntest = false\n");
@@ -629,6 +622,9 @@ mod tests {
             ("verify.sh", "true".into(), true),
             // Another recipe starts it, and nobody follows a file any further.
             ("build.sh", "true".into(), false),
+            // The check looks at this one.
+            ("src/cart.js", "export {};".into(), false),
+            ("conftest.py", String::new(), false),
             ("tools/lib.mjs", String::new(), false),
             ("web/package.json", r#"{"scripts":{}}"#.into(), false),
         ] {
@@ -644,48 +640,160 @@ mod tests {
                 counts,
                 "{path}"
             );
-            // What somebody else changed is no change of this run.
-            let lost = Expected::of(&run(edits(&[]))).look(&root).await;
-            assert_eq!(lost.changed, all(&[]), "{path}");
-            // Without a list of its files, the manifests speak for themselves.
+            // The files at the top and the named ones speak for themselves, also
+            // if an attempt left no list or Git ignores them.
             let mut unknown = edits(&[]);
             unknown[0]["editedFiles"] = json!("unknown");
-            let lost = Expected::of(&run(unknown)).look(&root).await;
-            let manifest = counts && matches!(path, "package.json" | "Cargo.toml");
-            assert_eq!(lost.changed.contains(path), manifest, "{path} {text}");
+            for steps in [edits(&[]), unknown] {
+                let lost = Expected::of(&run(steps)).look(&root).await;
+                assert_eq!(lost.changed.contains(path), counts, "{path} {text}");
+            }
             match old {
                 Some(old) => fs::write(root.join(path), old).unwrap(),
                 None => fs::remove_file(root.join(path)).unwrap(),
             }
         }
+        // A file in another folder is only known from the list.
+        write("web/tsconfig.json", "{}");
+        let run =
+            |files: &[&str]| json!({"declaredBefore":was,"recordsEdits":true,"steps":edits(files)});
+        for files in [&["web/tsconfig.json"][..], &[]] {
+            let lost = Expected::of(&run(files)).look(&root).await;
+            assert_eq!(lost.changed, all(files));
+        }
+        // What is as it was before the run has not changed.
+        let lost = Expected::of(&run(&["Makefile", "tools/run.mjs"]))
+            .look(&root)
+            .await;
+        assert_eq!(lost.changed, all(&[]));
         // A project without a check had nothing that could change.
         let run = json!({"declaredBefore":Declared::default(),"recordsEdits":true,
             "steps":edits(&["package.json", ".npmrc"])});
         assert_eq!(Expected::of(&run).look(&root).await.changed, all(&[]));
     }
 
+    /// The files of a project after an edit, without a list of what it changed.
+    fn changed(root: &Path, was: &Declared, chosen: Option<&str>) -> Names {
+        let before = before(was, chosen);
+        let now = Declared::with_files(root, &before.chosen);
+        before.check_files(root, &now)
+    }
+
+    // A file that is gone, one that nobody can read and one that leads out of
+    // the project are no files without a change.
     #[test]
-    fn dependencies_and_versions_are_no_settings_of_a_check() {
-        let base = "[project]\nname = \"cart\"\nversion = \"1\"\ndependencies = [\n  \"a\",\n]\n\n[tool.pytest.ini_options]\naddopts = \"-q\"\n";
-        for (from, to, same) in [
-            ("version = \"1\"", "version = \"2\"", true),
-            ("  \"a\",\n", "  \"a\",\n  \"b[x]\",\n", true),
-            (
-                "[tool.",
-                "[dependency-groups]\ndev = [\"b\"]\n\n[tool.",
-                true,
-            ),
-            (
-                "[tool.",
-                "[tool.poetry.dependencies]\nb = \"1\"\n\n[tool.",
-                true,
-            ),
-            ("-q", "--co", false),
-            ("name = \"cart\"", "name = \"shop\"", false),
+    fn a_digest_tells_what_no_list_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("project");
+        let write = |path: &str, text: &[u8]| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let test = "sh ci/run.sh --config=ci/set.json";
+        write(
+            "package.json",
+            json!({"scripts":{"test":test}}).to_string().as_bytes(),
+        );
+        write("ci/run.sh", b"node --test # \xe9");
+        write(".npmrc", b"");
+        let was = Declared::with_files(&root, &None);
+        let changes = || changed(&root, &was, None);
+        assert_eq!(changes(), all(&[]));
+        // Another byte in an old encoding is another text.
+        write("ci/run.sh", b"node --test # \xe8");
+        assert_eq!(changes(), all(&["ci/run.sh"]));
+        write("ci/run.sh", b"node --test # \xe9");
+        // It was named before it was there.
+        write("ci/set.json", b"{}");
+        assert_eq!(changes(), all(&["ci/set.json"]));
+        fs::remove_file(root.join("ci/set.json")).unwrap();
+        fs::remove_file(root.join(".npmrc")).unwrap();
+        assert_eq!(changes(), all(&[".npmrc"]));
+        std::os::unix::fs::symlink("../npmrc", root.join(".npmrc")).unwrap();
+        assert_eq!(changes(), all(&[".npmrc"]));
+        let linked = Declared::with_files(&root, &None);
+        assert_eq!(changed(&root, &linked, None), all(&[]));
+        // A script that names another file says so itself.
+        write("ci/other.sh", b"");
+        let other = json!({"scripts":{"test":"sh ci/other.sh"}}).to_string();
+        write("package.json", other.as_bytes());
+        assert_eq!(changed(&root, &linked, None), all(&["package.json"]));
+
+        // The command from the settings has files of its own.
+        write("ci/all.sh", b"one");
+        let chosen = "sh ci/all.sh";
+        let was = Declared::with_files(&root, &Some(chosen.into()));
+        write("ci/all.sh", b"two");
+        assert_eq!(changed(&root, &was, Some(chosen)), all(&["ci/all.sh"]));
+
+        // The record stays small and holds no text.
+        for n in 0..300 {
+            write(&format!("rules-{n}.mk"), b"sk-0123456789012345678901");
+        }
+        let was = Declared::with_files(&root, &None);
+        assert_eq!(was.files.len(), 201);
+        assert!(!json!(was).to_string().contains("sk-0"));
+        assert_eq!(changed(&root, &was, None), all(&[]));
+        write("rules-99.mk", b"");
+        assert_eq!(changed(&root, &was, None), all(&[PROJECT]));
+    }
+
+    #[test]
+    fn a_failed_look_is_no_look_without_a_change() {
+        let was = named(&["npm test"], &["test"]);
+        let lost = before(&was, None).seen(Err("PROJECT_ACCESS"));
+        assert!(lost.blind());
+        assert_eq!((lost.missing, lost.changed), (all(&[]), all(&[])));
+        // Nor does anybody know what was there if the first look failed.
+        let now = || Ok((was.clone(), Names::new()));
+        assert!(!before(&was, None).seen(now()).blind());
+        let lost = before(&Declared::nobody_knows(), None).seen(now());
+        assert!(lost.blind());
+    }
+
+    // What these programs read belongs to the checks that start them.
+    #[test]
+    fn the_settings_of_a_program_count_for_its_own_checks() {
+        for (check, own, other) in [
+            ("cargo test", ".cargo/config.toml", "conftest.py"),
+            ("cargo test", ".cargo/config", "pom.xml"),
+            ("python3 -m pytest", "conftest.py", ".cargo/config.toml"),
+            ("pytest", "tests/conftest.py", "noxfile.py"),
+            ("nox", "noxfile.py", "conftest.py"),
+            ("mvn test", "pom.xml", "build.gradle"),
+            ("./gradlew test", "build.gradle", "pom.xml"),
+            ("gradle test", "build.gradle.kts", "Package.swift"),
+            ("gradle test", "settings.gradle", "noxfile.py"),
+            ("gradle test", "settings.gradle.kts", "noxfile.py"),
+            ("gradle test", "gradle.properties", "noxfile.py"),
+            ("swift test", "Package.swift", "build.gradle"),
+            ("npx jest", "jest.setup.js", "src/setup.js"),
         ] {
-            let now = base.replace(from, to);
-            assert_ne!(now, base, "{to}");
-            assert_eq!(settings_of(&now) == settings_of(base), same, "{now}");
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let write = |path: &str, text: &str| {
+                let path = root.join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            };
+            write(
+                "package.json",
+                &json!({"scripts":{"test":check}}).to_string(),
+            );
+            write(own, "one");
+            write(other, "one");
+            // The files of the other program can have a check of their own here.
+            let files = Reader::of(&root);
+            let tests = vec!["npm test".to_owned()];
+            let was = Declared {
+                files: Texts::of(&files, &[&tests[0]]).digests(&files, &root),
+                tests,
+                ..Declared::at(&root)
+            };
+            write(own, "two");
+            write(other, "two");
+            assert_eq!(changed(&root, &was, None), all(&[own]), "{check}");
         }
     }
 

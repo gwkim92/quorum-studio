@@ -306,6 +306,8 @@ impl Review<'_> {
                 checks.push(self.own_check(command));
             }
         }
+        // Nobody knows what a good result means if the project was not read.
+        checks.retain(|check| !self.proofs.lost().blind() || check.outcome == Outcome::New);
         checks
     }
 

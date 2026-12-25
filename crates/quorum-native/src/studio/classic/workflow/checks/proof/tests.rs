@@ -550,6 +550,40 @@ async fn a_manifest_that_nobody_could_read_keeps_the_result_open() {
     assert_eq!(proof["notes"], json!([]));
 }
 
+// A good result says nothing if nobody knows what the check was before.
+#[tokio::test]
+async fn a_project_that_nobody_could_read_confirms_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let manifest = json!({"scripts":{"test":"node --test"}}).to_string();
+    std::fs::write(root.join("package.json"), manifest).unwrap();
+    let mut read = json!(declared::Declared::read(&root).await);
+    for (unread, failed, state) in [
+        (json!([]), &[][..], ("verified", "none")),
+        (
+            json!(["프로젝트 폴더"]),
+            &[],
+            ("unverified", "tests_unread"),
+        ),
+        (
+            json!(["프로젝트 폴더"]),
+            &["할인"],
+            ("failed", "check_failed"),
+        ),
+    ] {
+        let mut room = room();
+        read["unread"] = unread;
+        room["nativeRun"]["declaredBefore"] = read.clone();
+        changes::record_edits(&mut room["nativeRun"]);
+        let proofs = with_tool(&room);
+        ran(&proofs, tap(&["합계"], &[], failed));
+        proofs.miss(&root).await;
+        let report = report("PASS", [passed("a"), passed("b")]);
+        let proof = prove(&mut room, &report, &proofs.view_at("rev"));
+        assert_eq!(result(&proof), state, "{proof}");
+    }
+}
+
 #[test]
 fn another_review_takes_back_only_what_it_has_proven() {
     let mut run = room()["nativeRun"].take();

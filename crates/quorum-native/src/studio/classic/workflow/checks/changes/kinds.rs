@@ -115,6 +115,31 @@ const PROGRAMS: &[&str] = &[
     "stylelint",
 ];
 
+// Files in a programming language. A shell file, a recipe and settings are no
+// product that a check could look at.
+const CODE: &[&str] = &[
+    "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "vue", "svelte", "py", "rb", "php", "pl",
+    "lua", "rs", "go", "c", "h", "cc", "cpp", "cxx", "hh", "hpp", "m", "mm", "swift", "java", "kt",
+    "kts", "scala", "groovy", "cs", "fs", "dart", "ex", "exs", "erl", "hs", "ml", "zig", "jl", "r",
+];
+
+const TOOLS: &[&str] = &[
+    "script",
+    "scripts",
+    "tool",
+    "tools",
+    "tooling",
+    "ci",
+    ".ci",
+    ".github",
+    ".circleci",
+    ".gitlab",
+];
+
+const CHECKS: &[&str] = &[
+    "test", "tests", "spec", "specs", "check", "checks", "checker", "verify", "lint", "linter",
+];
+
 // Agents read these as rules of the project.
 const RULES: &[&str] = &["agents.md", "claude.md", "gemini.md", "skill.md"];
 
@@ -266,7 +291,7 @@ pub(in super::super) fn settles_checks(path: &str) -> bool {
     let name = Name::of(&path);
     let bare = name.file.trim_start_matches('.');
     let settings = |program: &&str| {
-        let marks = ["rc", "ignore", ".config", ".conf", ".workspace"];
+        let marks = ["rc", "ignore", ".config", ".conf", ".setup.", ".workspace"];
         bare.strip_prefix(*program).is_some_and(|rest| {
             marks.iter().any(|mark| rest.starts_with(mark))
                 || [".json", ".jsonc", ".opts", ".xml", ".xml.dist"].contains(&rest)
@@ -281,9 +306,42 @@ pub(in super::super) fn settles_checks(path: &str) -> bool {
         || PROGRAMS.iter().any(settings)
 }
 
+/// Whether a file that stands in the text of a check is a part of the check. A
+/// program in the text can also be what the check looks at, so its folder or
+/// its name has to say that it is a tool. New and changed tests are what a run
+/// should bring.
+pub(in super::super) fn belongs_to_check(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let name = Name::of(&lower);
+    if holds_tests(path) {
+        let marked = TEST_MARKS.iter().any(|mark| name.stem.ends_with(mark));
+        return name.stem.starts_with("run") && !marked;
+    }
+    let file = path.rsplit('/').next().unwrap_or_default();
+    !CODE.contains(&name.kind)
+        || name.inside(TOOLS)
+        || spoken(file).any(|word| CHECKS.contains(&word.as_str()))
+}
+
+/// The words in a name like checkTypes.mjs or run-tests.py.
+fn spoken(name: &str) -> impl Iterator<Item = String> {
+    let mut words = vec![String::new()];
+    let mut small = false;
+    for c in name.chars() {
+        if !c.is_alphanumeric() || small && c.is_uppercase() {
+            words.push(String::new());
+        }
+        small = c.is_lowercase();
+        if let Some(word) = words.last_mut().filter(|_| c.is_alphanumeric()) {
+            word.extend(c.to_lowercase());
+        }
+    }
+    words.into_iter()
+}
+
 /// A file with tests, and neither the data beside them nor a shell file that
 /// starts them.
-pub(in super::super) fn holds_tests(path: &str) -> bool {
+fn holds_tests(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     let name = Name::of(&path);
     let others = [
@@ -439,6 +497,8 @@ mod tests {
             ".prettierignore",
             "stylelint.config.js",
             ".stylelintignore",
+            "jest.setup.js",
+            "web/vitest.setup.ts",
         ] {
             assert!(settles_checks(path), "{path}");
         }
@@ -449,7 +509,7 @@ mod tests {
             "tests/conftest.py",
             "src/vite.ts",
             "src/tsconfig.ts",
-            "jest.setup.js",
+            "src/setup.js",
             "tools/run.sh",
             "go.mod",
             "package-lock.json",
@@ -472,6 +532,45 @@ mod tests {
             "test.sh",
         ] {
             assert!(!holds_tests(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_program_belongs_to_a_check_only_if_its_place_or_its_name_says_so() {
+        for path in [
+            "tools/run.mjs",
+            "scripts/build.ts",
+            ".github/size.js",
+            "ci/all.py",
+            "src/check-types.mjs",
+            "checkTypes.mjs",
+            "run-tests.py",
+            "verify_all.rb",
+            "lint.js",
+            "test/run.mjs",
+            "tests/run-tests.py",
+            // Nobody takes these for a product.
+            "src/run.sh",
+            "verify",
+            "src/rules.json",
+            "test/orders.json",
+        ] {
+            assert!(belongs_to_check(path), "{path}");
+        }
+        for path in [
+            "src/cart.js",
+            "src/checkout.js",
+            "src/latest.ts",
+            "src/inspector.py",
+            "cart.c",
+            "lib/tools.rs",
+            // The tests themselves.
+            "test/cart.test.js",
+            "test/run.test.js",
+            "test/cart.js",
+            "cart_test.go",
+        ] {
+            assert!(!belongs_to_check(path), "{path}");
         }
     }
 
