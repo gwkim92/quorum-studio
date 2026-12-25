@@ -232,8 +232,11 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     return [icon('warning'), node('p', '', text), look];
   }
 
-  function actionButton({ id, label, primary }) {
-    const item = button(primary ? 'primary' : 'quiet-button', label, () => press(item, () => on.act(id, item)));
+  // short는 휴대폰의 좁은 띠에 적는 말입니다. 읽어 주는 이름은 그대로입니다.
+  function actionButton({ id, label, short, primary }) {
+    const brief = isNarrow() && short;
+    const item = button(primary ? 'primary' : 'quiet-button', brief || label, () => press(item, () => on.act(id, item)));
+    if (brief) item.setAttribute('aria-label', label);
     item.dataset.action = id;
     item.dataset.press = 'rest';
     return item;

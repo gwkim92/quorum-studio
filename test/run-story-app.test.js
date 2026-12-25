@@ -599,7 +599,7 @@ test('커밋만 요청한 답변에서는 커밋하지 않은 변경을 모두 �
   const message = picker().querySelector('[name="message"]');
   assert.equal(message.value, '');
   assert.deepEqual(picker().querySelectorAll('.pick-box').map(box => [box.value, box.checked]), [['docs/memo.md', false], ['src/cart.js', false]]);
-  await picker().querySelectorAll('button').find(item => item.textContent === '모두 고르기').click();
+  await picker().querySelectorAll('button').find(item => item.textContent === '모두 선택').click();
   message.value = '할인 계산 수정';
   await confirmPick();
   assert.deepEqual(plain(calls.slice(-2)), [['/api/rooms/r/git-commit', { message: '할인 계산 수정', files: ['docs/memo.md', 'src/cart.js'] }], ['git', 'r']]);
@@ -680,17 +680,17 @@ test('기록과 다른 내용을 보일 때는 되돌리기 없이 무엇과 비
 
 // 커밋 창에서 무엇이 골라져 있는지 열기 전에는 알 수 없었습니다.
 const line = model => (model.line?.parts ? `${model.line.total}개 중 ${model.line.parts.map(({ text }) => text).join(' · ')}` : model.line);
-test('커밋 버튼은 창이 골라 둘 파일 수를 말하고, 커밋한 뒤에는 그 커밋을 적는다', async t => {
+test('변경 보기는 창이 골라 둘 파일 수를 말하고, 커밋한 뒤에는 그 커밋을 적는다', async t => {
   const files = ['src/cart.js', 'src/price.js', 'docs/memo.md'].map(path => ({ path, before: '', after: ' M' }));
   const run = work({ changes: { kind: 'git', files }, undo: { files: 3, maybeMine: 1, undone: 0 } });
   const { context, model } = changesApp(t, run, { reply: () => ({ files: files.map(({ path }) => ({ path, maybeMine: path === 'docs/memo.md' })) }) });
   context.gitInfo = { isGit: true, changedCount: 4, skippedSensitive: 1, files: [...files, { path: 'other.js', after: ' M' }], leftOut: [{ path: '.env', after: ' M', hidden: true, reason: 'secret' }] };
   assert.deepEqual([labels(model()), line(model())], [['되돌리기'], '커밋할 파일을 확인하는 중입니다.'], '기록을 읽기 전에는 무엇을 담을지 모른다');
   await settled();
-  assert.deepEqual([labels(model()), line(model())], [['되돌리기', '파일 2개 커밋*'], '3개 중 2개 커밋 가능 · 1개 확인 필요']);
+  assert.deepEqual([labels(model()), line(model())], [['되돌리기', '커밋할 파일 고르기*'], '3개 중 2개 커밋 가능 · 1개 확인 필요']);
   assert.deepEqual(plain(model().scopes), [{ id: 'run', label: '이 실행 3', pressed: true }, { id: 'all', label: '커밋 안 한 파일 5', pressed: false }]);
   context.uncommittedShown = true;
-  assert.deepEqual([labels(model(null)), model(null).count, line(model(null))], [['파일 2개 커밋*'], '파일 5개', '5개 중 2개 커밋 가능 · 2개 확인 필요 · 1개 비밀 파일'], '다른 보기에서도 같은 파일을 확인하게 하고, 이 세션의 실행이 바꾸지 않은 파일도 그렇다');
+  assert.deepEqual([labels(model(null)), model(null).count, line(model(null))], [['커밋할 파일 고르기*'], '파일 5개', '5개 중 2개 커밋 가능 · 2개 확인 필요 · 1개 비밀 파일'], '다른 보기에서도 같은 파일을 확인하게 하고, 이 세션의 실행이 바꾸지 않은 파일도 그렇다');
   context.uncommittedShown = false;
   context.gitInfo = { isGit: true, changedCount: 0, files: [] };
   run.outcome = { state: 'done', commits: [{ sha: 'a1b2c3d4e5', subject: '할인 수정' }, { sha: '0000000', subject: '먼저 한 커밋' }], files: { count: 3, list: files } };
@@ -702,11 +702,11 @@ test('커밋 버튼은 창이 골라 둘 파일 수를 말하고, 커밋한 뒤�
   context.gitInfo = { isGit: true, changedCount: 1, files: [files[1]] };
   model();
   await settled();
-  assert.deepEqual([labels(model()), model().state, line(model())], [['파일 내용 되돌리기', '파일 1개 커밋*'], '', '3개 중 2개 커밋함 · 1개 커밋 가능'], '남은 것이 있으면 커밋했다고 하지 않고, 한 커밋은 되돌려도 남는다고 말한다');
+  assert.deepEqual([labels(model()), model().state, line(model())], [['파일 내용 되돌리기', '커밋할 파일 고르기*'], '', '3개 중 2개 커밋함 · 1개 커밋 가능'], '남은 것이 있으면 커밋했다고 하지 않고, 한 커밋은 되돌려도 남는다고 말한다');
   context.gitInfo = { isGit: true, changedCount: 60, files: [{ path: 'other.js', after: ' M' }] };
   model();
   await settled();
-  assert.deepEqual([labels(model()), model().state, line(model())], [['파일 내용 되돌리기', '커밋*'], '', ''], '목록이 잘렸으면 세지 않고, 모두 커밋했다고도 하지 않는다');
+  assert.deepEqual([labels(model()), model().state, line(model())], [['파일 내용 되돌리기', '커밋할 파일 고르기*'], '', ''], '목록이 잘렸으면 세지 않고, 모두 커밋했다고도 하지 않는다');
   context.room.run = { id: 'b', status: 'running' };
   assert.deepEqual([labels(model()), model().state, line(model())], [[], '', '실행 중입니다. 끝나면 커밋할 수 있습니다.']);
 });
@@ -742,7 +742,7 @@ test('파일이 50개를 넘어도 모두 보이고 모두 세며, 남은 것이
   context.gitInfo = { isGit: true, changedCount: 60, files };
   model();
   await settled();
-  assert.deepEqual([model().count, model().files.length, labels(model()).at(-1), line(model())], ['파일 60개', 60, '파일 60개 커밋*', '']);
+  assert.deepEqual([model().count, model().files.length, labels(model()).at(-1), line(model())], ['파일 60개', 60, '커밋할 파일 고르기*', '']);
   await context.openCommit(run);
   await confirmPick();
   assert.equal(calls.findLast(([path]) => path.endsWith('/git-commit'))[1].files.length, 60, '창도 모두 담는다');
@@ -750,7 +750,7 @@ test('파일이 50개를 넘어도 모두 보이고 모두 세며, 남은 것이
   context.gitInfo = { isGit: true, changedCount: 10, files: files.slice(50) };
   model();
   await settled();
-  assert.deepEqual([model().state, line(model()), labels(model()).at(-1)], ['', '60개 중 50개 커밋함 · 10개 커밋 가능', '파일 10개 커밋*']);
+  assert.deepEqual([model().state, line(model()), labels(model()).at(-1)], ['', '60개 중 50개 커밋함 · 10개 커밋 가능', '커밋할 파일 고르기*']);
   context.gitInfo = { isGit: true, changedCount: 0, files: [] };
   model();
   await settled();
@@ -905,7 +905,7 @@ test('짝지은 기기는 누르기 전에는 Mac이 물어야 하는 것을 읽
   const { context, calls, on, model } = changesApp(t, run, { context: { studioPage: true }, reply: path => (path.endsWith('/git-workflow') ? { files } : { files: [{ path: 'src/cart.js' }, { path: 'docs/memo.md', maybeMine: true }] }) });
   context.gitInfo = { isGit: true, changedCount: 2, files };
   assert.equal(on.asks(), true);
-  assert.deepEqual([labels(model()), line(model())], [['되돌리기', '파일 1개 커밋*'], '2개 중 1개 커밋 가능 · 1개 확인 필요'], '어느 파일인지는 몰라도 몇 개인지는 안다');
+  assert.deepEqual([labels(model()), line(model())], [['되돌리기', '커밋할 파일 고르기*'], '2개 중 1개 커밋 가능 · 1개 확인 필요'], '어느 파일인지는 몰라도 몇 개인지는 안다');
   await settled();
   assert.deepEqual(calls, []);
   await context.openCommit(run);

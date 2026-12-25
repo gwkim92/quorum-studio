@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  changeTotal, commitChoices, commitCounts, commitLine, commitMax, commitMessage, commitRows, createFilePicker, finishedTitles, undoChoices, wholeRunChoice,
+  changeTotal, commitChoices, commitCounts, commitLine, commitMax, commitMessage, commitRows, commitText, createFilePicker, finishedTitles, undoChoices, wholeRunChoice,
 } from '../public/diff-review-ui.js';
 import { pressGuard } from '../public/press-guard.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
@@ -142,7 +142,7 @@ test('커밋은 이 실행이 바꾼 파일만 골라 두고, 비밀 파일은 �
     ['그 밖의 변경', [['notes.txt', false, false], ['link', false, true]]],
   ], '골라 두지 않은 파일이 긴 목록보다 먼저 보인다');
   assert.equal(choice.message.value, '할인을 고쳐줘');
-  assert.match(choice.lead, /main/u);
+  assert.deepEqual(choice.lead, ['고른 파일만 ', { strong: 'main' }, ' 브랜치에 커밋합니다.'], '브랜치 이름이 눈에 띈다');
   assert.match(choice.notes[0], /예전 변경도 함께/u);
   assert.deepEqual(rows(commitChoices(found)).filter(([, checked]) => checked).map(([path]) => path), ['notes.txt', 'src/cart.js'], '실행 없이 부르면 보통 파일을 모두 고른다');
 });
@@ -164,7 +164,7 @@ test('실행 뒤에 다시 바뀐 파일은 이름과 까닭을 적고 골라 �
   const choice = commitChoices(found, { own: mine });
   assert.deepEqual(shown(choice), [['확인이 필요한 파일', [['src/b.js', false, false]]], ['이 실행이 바꾼 파일', [['src/a.js', true, false]]]]);
   assert.match(choice.groups[0].files[0].note, /끝난 뒤 다시 바뀌었습니다. 나중에 바뀐 내용도 함께 커밋됩니다/u);
-  assert.deepEqual(commitCounts(commitRows(found, { own: mine })), { ready: 1, check: 1, later: 1, secret: 0, blocked: 0, fits: 1 });
+  assert.deepEqual(commitCounts(commitRows(found, { own: mine })), { ready: 1, check: 1, later: 1, secret: 0, blocked: 0 });
 });
 
 const drawn = entries => new Map(Object.entries(entries).map(([path, entry]) => [path, typeof entry === 'string' ? { stamp: entry } : entry]));
@@ -245,7 +245,6 @@ test('한 번에 담는 수를 넘으면 이름을 바꾼 파일을 반으로 �
   assert.equal(paths.length, commitMax - 1, '한 이름만 들어갈 자리에는 넣지 않는다');
   assert.deepEqual(['docs/old.md', 'guide/new.md'].map(path => paths.includes(path)), [false, false]);
   assert.equal(group.rest, 2);
-  assert.equal(commitCounts(commitRows(found)).fits, group.files.length);
   assert.match(choice.notes[0], /한 번에 500개까지/u);
 });
 
@@ -311,11 +310,33 @@ test('고르기 창은 고른 파일만 넘기고, 실패하면 닫지 않고 �
   assert.equal(send.disabled, true, '고른 파일이 없으면 보낼 수 없다');
   await dialog.querySelector('.pick-all').click();
   assert.equal(send.textContent, '파일 2개 되돌리기');
-  assert.equal(box('mine.md').checked, false, '모두 고르기는 그 묶음에만 듣는다');
+  assert.equal(box('mine.md').checked, false, '모두 선택은 그 묶음에만 듣는다');
   fail = false;
   await dialog.querySelector('form').dispatch('submit');
   assert.deepEqual(sent.at(-1), ['a.js', 'b.js']);
   assert.equal(document.querySelector('dialog'), null, '끝나면 창을 치운다');
+});
+
+// 긴 목록 맨 아래에 '모두 빼기'가 있어 무엇을 빼는지 알 수 없었고, 파일마다 얼마나 바뀌었는지도 적지 않았습니다.
+test('묶음의 제목과 같은 줄에서 모두 고르거나 빼고, 줄마다 늘고 준 줄 수를 적는다', async t => {
+  const document = installDom(t);
+  const files = [{ path: 'a.js', after: ' M', added: 12, removed: 3 }, { path: 'b.js', after: ' M', added: 1, removed: 0 }, { path: '.env', after: ' M', hidden: true, reason: 'secret' }];
+  createFilePicker({ node, button, openModal: dialog => { dialog.open = true; } })({ ...commitChoices({ branch: 'main', files }, { tasks: ['할인 고침'] }), act: async () => {} });
+  const [mine, locked] = document.querySelectorAll('.pick-group');
+  const [title, toggle] = mine.querySelector('.pick-head').children;
+  assert.deepEqual([mine.children[0], title.textContent, toggle.textContent, mine.getAttribute('role'), mine.getAttribute('aria-labelledby')], [mine.querySelector('.pick-head'), '커밋하지 않은 변경 2개', '모두 선택 해제', 'group', title.id]);
+  assert.equal(locked.querySelector('.pick-head').children.length, 1, '고를 것이 없으면 제목만 있다');
+  assert.notEqual(locked.getAttribute('aria-labelledby'), title.id);
+  await toggle.click();
+  assert.deepEqual([toggle.textContent, mine.querySelectorAll('.pick-box').map(box => box.checked)], ['모두 선택', [false, false]]);
+  assert.deepEqual(document.querySelectorAll('.pick-counts').map(item => item.textContent), ['+12−3', '+1', '']);
+  assert.equal(document.querySelector('.pick-branch').textContent, 'main');
+});
+
+test('브랜치를 대는 버튼은 긴 이름의 가운데를 줄인다', () => {
+  assert.equal(commitText(3, 'feature/room'), 'feature/room에 파일 3개 커밋');
+  assert.equal(commitText(0, 'feature/checkout-discount-rounding'), 'feature/chec…nt-rounding에 커밋');
+  assert.equal(commitText(3), '파일 3개 커밋');
 });
 
 test('커밋 메시지가 비면 커밋할 수 없다', async t => {

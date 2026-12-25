@@ -295,10 +295,14 @@ export function commitCounts(rows) {
   const count = list => own.filter(({ why }) => list.includes(why)).length;
   return {
     ready: count(['']), check: count(Object.keys(checkNotes)), later: count(['later']), secret: count(['secret']), blocked: count(['blocked']),
-    fits: withinLimit(orderFiles(own.filter(({ why }) => !why))).length,
   };
 }
-export const commitText = ({ ready, fits = ready }) => (fits ? `파일 ${fits}개 커밋` : '커밋');
+
+// 커밋 창을 여는 버튼의 이름입니다. 몇 개를 커밋한다는 말은 정말 커밋하는 마지막 버튼에만 둡니다.
+export const commitOpener = '커밋할 파일 고르기';
+// 창을 연 뒤에 브랜치가 바뀌었으면 마지막 버튼이 브랜치(branch)도 댑니다. 긴 이름은 가운데를 줄입니다.
+const shortBranch = name => { const letters = [...name]; return letters.length > 24 ? letters.slice(0, 12).join('') + '…' + letters.slice(-11).join('') : name; };
+export const commitText = (count, branch) => (branch ? shortBranch(branch) + '에 ' : '') + (count ? `파일 ${count}개 커밋` : '커밋');
 
 // 제목 아래 한 줄의 조각입니다. key는 그 수에 드는 파일을 찾을 때 씁니다. 모두 그대로 커밋할 수 있으면 제목과 버튼이 이미 말하므로 비웁니다.
 export function commitParts({ total, ready = 0, check = 0, secret = 0, blocked = 0, committed = 0, changed = 0, undone = 0 }) {
@@ -330,7 +334,8 @@ function commitNote(row, start) {
 // 선택한 브랜치가 없으면(detached HEAD) 커밋이 어느 브랜치에도 남지 않습니다. 호스트도 거절합니다.
 const noBranch = branch => branch === 'HEAD';
 export const branchBlock = branch => (noBranch(branch) ? '선택한 브랜치가 없어 커밋할 수 없습니다. 브랜치를 만들거나 선택한 뒤 다시 여세요.' : '');
-export const commitLead = branch => branchBlock(branch) || `고른 파일만 ${branch || '지금'} 브랜치에 커밋합니다.`;
+// 브랜치 이름은 눈에 띄게(strong) 적습니다.
+export const commitLead = branch => branchBlock(branch) || (branch ? ['고른 파일만 ', { strong: branch }, ' 브랜치에 커밋합니다.'] : '고른 파일만 지금 브랜치에 커밋합니다.');
 
 // workflow: GET git-workflow의 응답, own·claims·shown: commitRows와 같습니다. earlier: 어느 파일인지는 모르지만 실행 전부터 커밋하지 않은 변경이 있었는지
 // message가 있으면 초안 대신 씁니다. 이미 커밋한 실행(again)의 남은 파일에는 앞 커밋의 초안이 맞지 않으므로 비워 둡니다.
@@ -340,13 +345,13 @@ export function commitChoices(workflow, { own, claims, shown, tasks, request, ea
   const rows = orderFiles(commitRows(workflow, { own, claims, shown }));
   const locked = row => lockedWhy.includes(row.why);
   const row = file => ({
-    path: file.path, paths: file.paths, label: commitLabel(file), checked: file.own && !file.why, disabled: locked(file), note: commitNote(file, start),
+    path: file.path, paths: file.paths, label: commitLabel(file), checked: file.own && !file.why, disabled: locked(file), note: commitNote(file, start), added: file.added, removed: file.removed,
   });
   const listed = match => rows.filter(match).map(row);
   const ready = rows.filter(file => file.own && !file.why);
   const fits = withinLimit(ready);
   return {
-    title: '커밋할 파일 고르기',
+    title: commitOpener,
     lead: commitLead(branch), blocked: branchBlock(branch),
     message: { label: '커밋 메시지', value: message ?? (again ? '' : commitMessage({ tasks, request })), max: messageMax, hint: again ? '남은 파일에서 무엇을 바꿨는지 적으세요' : '무엇을 바꿨는지 적으세요', act: '커밋', missing: '커밋 메시지를 적으면 커밋할 수 있습니다.' },
     busy: '커밋하는 중입니다…', failed: '커밋하지 못했습니다',
@@ -365,14 +370,14 @@ export function commitChoices(workflow, { own, claims, shown, tasks, request, ea
       earlier && `${start} 전부터 커밋하지 않은 변경이 있었습니다. 같은 파일에 있던 예전 변경도 함께 커밋됩니다.`,
       ready.length > fits.length && `한 번에 ${commitMax}개까지 커밋할 수 있습니다. 나머지는 이 커밋이 끝난 뒤 다시 커밋하세요.`,
     ].filter(Boolean),
-    verb: count => (count ? `파일 ${count}개 커밋` : '커밋'),
+    verb: count => commitText(count),
   };
 }
 
 const messageLines = [2, 6];
 
 // 고른 파일로 한 가지 일을 하는 창을 여는 함수를 만듭니다. act({ files, message })가 실패하면 창을 닫지 않고 까닭을 보입니다.
-// 그 오류가 창을 연 뒤에 바뀐 파일(changed)이나 바뀐 것이 없어진 파일(gone)을 알려 주면 그 줄에 적고 선택에서 뺍니다. look은 그 내용을 보러 가는 버튼이고, lead는 창의 첫 줄을 바꿉니다.
+// 그 오류가 창을 연 뒤에 바뀐 파일(changed)이나 바뀐 것이 없어진 파일(gone)을 알려 주면 그 줄에 적고 선택에서 뺍니다. look은 그 내용을 보러 가는 버튼이고, lead는 창의 첫 줄을, verb는 버튼의 말을 바꿉니다.
 // blocked는 지금은 어느 파일도 보낼 수 없는 까닭입니다. 첫 줄(lead)이 그 까닭을 말하고 버튼은 꺼 둡니다. 실패한 뒤의 오류도 blocked를 알려 줄 수 있습니다.
 // 창을 먼저 닫았으면 실패는 lost가 전합니다.
 // 보내는 길은 버튼과 ⌘Enter뿐입니다. 체크 상자에서 누른 Enter는 그 상자를 고르거나 뺄 뿐입니다.
@@ -380,6 +385,9 @@ const messageLines = [2, 6];
 // canType은 글을 쓸 칸에 초점을 두어도 되는지입니다. 휴대폰에서는 자판이 파일 목록을 가리므로 두지 않습니다.
 // pause(창)는 창이 막 열렸거나 막 거절당했을 때 부릅니다. 두 번 누르기의 둘째 누름이 그 안에서 일하지 않게 합니다(press-guard.js의 rest).
 export function createFilePicker({ node, button, openModal, pause = () => {}, canType = () => true, commandKey = '⌘' }) {
+  let groupCount = 0;
+  const leadNodes = lead => [lead].flat().map(piece => (piece.strong ? node('strong', 'pick-branch', piece.strong) : piece));
+
   function counts(file) {
     const element = node('span', 'pick-counts');
     element.append(...countNodes(file));
@@ -402,16 +410,16 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
     return { file, element, box, paths: file.paths || [file.path], locked: Boolean(file.disabled), mark: text => { news.textContent = text; } };
   }
 
-  // 파일 묶음 하나입니다. 고를 파일이 여럿이면 한꺼번에 고르거나 빼는 버튼을 둡니다. rest는 한 번에 담을 수 없어 적지 않은 파일의 수입니다.
+  // 파일 묶음 하나입니다. 고를 파일이 여럿이면 제목과 같은 줄에 한꺼번에 고르거나 빼는 버튼을 둡니다. rest는 한 번에 담을 수 없어 적지 않은 파일의 수입니다.
   function fileGroup({ title, hint, files, rest = 0 }, whole, changed) {
-    const element = node('fieldset', 'pick-group');
+    const element = node('div', 'pick-group');
     element.dataset.press = 'repeat';
+    const name = node('h3', 'pick-title', `${title} ${files.length + rest}개`);
+    name.id = 'pick-group-' + (++groupCount);
+    element.setAttribute('role', 'group');
+    element.setAttribute('aria-labelledby', name.id);
     const rows = files.slice(0, commitMax).map(file => fileRow(file, whole));
     const hidden = files.length - rows.length + rest;
-    element.append(node('legend', 'pick-title', `${title} ${files.length + rest}개`));
-    if (hint) element.append(node('p', 'field-hint', hint));
-    element.append(...rows.map(row => row.element));
-    if (hidden) element.append(node('p', 'field-hint', `목록이 길어 ${hidden}개는 보이지 않습니다.`));
     const open = () => rows.filter(({ box, locked }) => box && !locked);
     const all = () => open().every(({ box }) => box.checked);
     const toggle = button('quiet-button pick-all', '', () => {
@@ -419,8 +427,11 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
       for (const { box } of open()) box.checked = checked;
       changed();
     });
-    if (open().length > 1) element.append(toggle);
-    return { element, open, sync: () => { toggle.textContent = all() ? '모두 빼기' : '모두 고르기'; } };
+    const head = node('div', 'pick-head');
+    head.append(name, ...(open().length > 1 ? [toggle] : []));
+    element.append(head, ...(hint ? [node('p', 'field-hint', hint)] : []), ...rows.map(row => row.element));
+    if (hidden) element.append(node('p', 'field-hint', `목록이 길어 ${hidden}개는 보이지 않습니다.`));
+    return { element, open, sync: () => { toggle.textContent = all() ? '모두 선택 해제' : '모두 선택'; } };
   }
 
   // 첫 줄은 커밋의 이름이고 그 아래가 설명입니다. 쓰는 만큼 늘어나고, 늘릴 줄 모르는 브라우저에서는 초안의 줄 수에 맞춥니다.
@@ -453,7 +464,7 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
     const send = node('button', 'primary' + (choice.danger ? ' is-danger' : ''));
     send.type = 'submit';
     let busy = false;
-    let { blocked = '' } = choice;
+    let { blocked = '', verb } = choice;
     const groups = choice.groups.filter(group => group.files.length).map(group => fileGroup(group, choice.whole, () => sync()));
     const rows = () => groups.flatMap(group => group.open());
     const picked = () => rows().filter(({ box }) => box.checked);
@@ -464,7 +475,7 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
       const count = picked().length;
       const none = !choice.whole && !count;
       const missing = none ? '고른 파일이 없습니다.' : field && !field.input.value.trim() ? choice.message.missing : '';
-      send.textContent = choice.verb(count);
+      send.textContent = verb(count);
       send.disabled = Boolean(blocked || missing);
       chosen.textContent = choice.whole || none ? '' : `${rows().length}개 중 ${count}개 선택`;
       progress.textContent = busy ? choice.busy || '' : blocked ? '' : missing;
@@ -479,7 +490,8 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
       else send.removeAttribute('aria-disabled');
       for (const group of groups) group.sync();
     }
-    const lead = node('p', 'pick-lead', choice.lead);
+    const lead = node('p', 'pick-lead');
+    lead.append(...leadNodes(choice.lead));
     body.append(lead, ...(field ? [field.wrap] : []), ...groups.map(group => group.element), ...choice.notes.map(text => node('p', 'field-hint', text)));
     const warning = node('p', 'pick-warning');
     warning.setAttribute('role', 'status');
@@ -525,8 +537,9 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
           row.mark(gone ? '변경이 없어짐' : '다시 바뀜');
         }
         const { look } = error;
-        if (error.lead) lead.textContent = error.lead;
+        if (error.lead) lead.replaceChildren(...leadNodes(error.lead));
         blocked = error.blocked ?? blocked;
+        verb = error.verb || verb;
         // 두 번 누르기의 둘째 누름이 거절을 읽기도 전에 다시 보내지 않게 합니다.
         pause(dialog);
         alert.replaceChildren(node('strong', '', choice.failed), node('p', '', error.message), ...(look ? [button('quiet-button', look.label, () => {

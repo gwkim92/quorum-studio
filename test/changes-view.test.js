@@ -17,7 +17,7 @@ const settled = () => new Promise(setImmediate);
 
 const patch = (path, lines = '@@ -1,2 +1,2 @@\n keep\n-old\n+new') => ({ path, kind: 'diff', content: lines, truncated: false, runId: 'a', undone: false, changedSince: false });
 const row = (path, extra) => ({ path, paths: [path], label: '', added: 1, removed: 1, ...extra });
-const modelOf = (files, extra) => ({ key: 'r:a', title: '할인 계산 고치기', count: `파일 ${files.length}개`, state: '', note: '', files, scopes: [], info: true, revision: '1', actions: [{ id: 'undo', label: '되돌리기', danger: true }, { id: 'commit', label: '파일 3개 커밋', primary: true }], ...extra });
+const modelOf = (files, extra) => ({ key: 'r:a', title: '할인 계산 고치기', count: `파일 ${files.length}개`, state: '', note: '', files, scopes: [], info: true, revision: '1', actions: [{ id: 'undo', label: '되돌리기', danger: true }, { id: 'commit', label: '커밋할 파일 고르기', short: '커밋…', primary: true }], ...extra });
 
 // phone을 주면 640px보다 좁은 화면으로 시작하고, 넓히거나 좁힐 때 turn(좁은지)을 부릅니다.
 function mount(t, { load = async path => patch(path), phone, ...on } = {}) {
@@ -369,7 +369,7 @@ test('머리 줄은 무엇을 한 변경인지 먼저 말하고, 파일 수와 �
   assert.deepEqual([$('changes-title').textContent, $('changes-title').title, $('changes-total').textContent], ['할인 계산 고치기', '할인 계산 고치기', '파일 3개']);
   assert.ok(!$('changes-title').parentElement.children[1].contains($('changes-title')) && ['changes-total', 'changes-counts', 'changes-review'].every(id => $('changes-title').parentElement.children[1].contains($(id))), '수는 모두 둘째 줄에 있다');
   assert.equal($('changes-counts').textContent, '+12−3', '되돌린 파일은 세지 않는다');
-  assert.deepEqual($('changes-actions').querySelectorAll('button').map(item => [item.textContent, item.className]), [['되돌리기', 'quiet-button'], ['파일 3개 커밋', 'primary']]);
+  assert.deepEqual($('changes-actions').querySelectorAll('button').map(item => [item.textContent, item.className]), [['되돌리기', 'quiet-button'], ['커밋할 파일 고르기', 'primary']]);
   const menu = $('changes-menu');
   await menu.dispatch('beforetoggle', { newState: 'open' });
   const [wrap, info, ...rest] = menu.querySelectorAll('button');
@@ -392,6 +392,8 @@ test('휴대폰에서는 되돌리기와 커밋이 아래 띠에 있고, 나머�
   const buttons = () => $('changes-actions').querySelectorAll('button').map(item => item.dataset.action);
   assert.equal(foot.previousElementSibling ?? view.children.at(-2), $('changes-body'), '파일들 아래에 있다');
   assert.deepEqual([foot.hidden, foot.children, buttons()], [false, [$('changes-actions'), $('changes-state')], ['undo', 'commit']]);
+  const send = () => $('changes-actions').querySelector('.primary');
+  assert.deepEqual([send().textContent, send().getAttribute('aria-label')], ['커밋…', '커밋할 파일 고르기'], '좁은 띠에는 짧게 적고 읽을 때는 다 읽는다');
   assert.deepEqual([$('changes-review').hidden, $('changes-review').textContent], [false, '검토 5/5 통과'], '검토 결과는 제목 아래에 남는다');
   const menu = $('changes-menu');
   await menu.dispatch('beforetoggle', { newState: 'open' });
@@ -403,6 +405,7 @@ test('휴대폰에서는 되돌리기와 커밋이 아래 띠에 있고, 나머�
   $('changes-actions').querySelector('.primary').focus();
   turn(false);
   assert.deepEqual([foot.hidden, foot.children.length, buttons(), at().dataset.action], [true, 0, ['undo', 'redo', 'commit'], 'commit'], '넓히면 머리 줄로 돌아가고 초점도 따라간다');
+  assert.deepEqual([send().textContent, send().getAttribute('aria-label')], ['커밋할 파일 고르기', null]);
   const bar = $('changes-actions').parentElement.children;
   assert.deepEqual(bar.slice(bar.indexOf($('changes-actions'))).slice(0, 3), [$('changes-actions'), $('changes-state'), $('changes-expand')]);
   turn(true);

@@ -4663,12 +4663,15 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .pick-form { display: flex; flex-direction: column; min-height: 0; }
 .pick-form > .dialog-content { display: grid; gap: var(--space-4); min-height: 0; overflow: auto; overscroll-behavior: contain; font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
 .pick-lead { max-width: 66ch; color: var(--body); }
+/* 어느 브랜치에 커밋하는지가 이 줄에서 가장 먼저 보입니다. */
+.pick-branch { color: var(--ink); font: 600 var(--font-sm)/20px var(--mono); }
 .pick-message { display: grid; gap: var(--space-1); color: var(--ink); font-weight: 500; }
 /* 메시지 칸은 두 줄에서 시작해 여섯 줄까지 늘어나고, 그 뒤에는 안에서 굴러갑니다. */
 .pick-message textarea { width: 100%; min-height: calc(2lh + 14px); max-height: calc(6lh + 14px); padding: 6px var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font-size: var(--font-sm); font-weight: 400; line-height: 20px; resize: none; field-sizing: content; }
-.pick-group { display: grid; justify-items: start; min-width: 0; margin: 0; padding: 0; border: 0; }
-.pick-all { margin-top: var(--space-1); }
-.pick-title { padding: 0; color: var(--ink); font-weight: 600; }
+.pick-group { display: grid; justify-items: start; min-width: 0; }
+.pick-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; min-height: var(--control-h); }
+.pick-title { color: var(--ink); font-size: var(--font-sm); font-weight: 600; line-height: 20px; }
+.pick-all { flex: none; white-space: nowrap; }
 .pick-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 var(--space-2); width: 100%; padding-block: 6px; }
 div.pick-row { grid-template-columns: minmax(0, 1fr); }
 label.pick-row { cursor: pointer; }

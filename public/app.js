@@ -35,7 +35,7 @@ import { formatCapabilitiesSummary, recordFault } from './diagnostics-ui.js';
 import { createChangesView, joinPairs, openFiles, runFiles } from './changes-ui.js';
 import { createCitationsController } from './citations-ui.js';
 import {
-  branchBlock, byName, changeTotal, checkNote, commitChoices, commitCounts, commitLead, commitLine, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
+  branchBlock, byName, changeTotal, checkNote, commitChoices, commitCounts, commitLead, commitLine, commitOpener, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
   finishedTitles, nameKey, needsCheck, orderFiles, otherName, requestLine, undoChoices, wholeRunChoice, withinLimit,
 } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
@@ -1724,12 +1724,12 @@ function staleCommit(error, was, is, roomId, run) {
   if (!changed.length && !gone.length && !moved) return error;
   if (stillIn(roomId)) fetchGitInfo(roomId);
   const texts = [
-    moved && (branchBlock(is.branch) ? '창을 연 뒤에 브랜치 선택이 풀렸습니다.' : `창을 연 뒤에 브랜치가 바뀌었습니다. 지금은 ${is.branch} 브랜치입니다.`),
+    moved && (branchBlock(is.branch) ? '창을 연 뒤에 브랜치 선택이 풀렸습니다.' : `창을 연 뒤에 브랜치가 바뀌었습니다. 전에는 ${was.branch}, 지금은 ${is.branch}입니다.`),
     changed.length ? `창을 연 뒤에 파일 ${changed.length}개가 다시 바뀌어 선택에서 뺐습니다.` : gone.length > 0 && `창을 연 뒤에 파일 ${gone.length}개는 커밋할 변경이 없어져 선택에서 뺐습니다.`,
-    moved && !branchBlock(is.branch) && '이 브랜치에 커밋하려면 다시 누르세요.',
+    moved && !branchBlock(is.branch) && '지금 브랜치에 커밋하려면 다시 누르세요.',
   ];
   return Object.assign(Error(texts.filter(Boolean).join(' ')), {
-    changed, gone, ...(moved && { lead: commitLead(is.branch), blocked: branchBlock(is.branch) }), ...(changed.length && { look: { label: '바뀐 내용 보기', act(message) {
+    changed, gone, ...(moved && { lead: commitLead(is.branch), blocked: branchBlock(is.branch), verb: count => commitText(count, is.branch) }), ...(changed.length && { look: { label: '바뀐 내용 보기', act(message) {
       if (message) commitDrafts.set(roomId, message);
       if (stillIn(roomId)) showUncommitted(changed[0], run || (readingChanges ? shownRun() : null));
     } } }),
@@ -4797,17 +4797,17 @@ function standingOf(run, status = gitInfo) {
   const unsure = Math.min(guessed, counts.ready);
   return {
     record, pending, known, own, rows, later: rows.filter(row => row.own && row.why === 'later').length, earlier: rows.filter(row => row.own && row.earlier && !row.why).map(({ path }) => path),
-    counts: { ...counts, ready: counts.ready - unsure, fits: Math.max(0, counts.fits - unsure), check: counts.check + unsure, left: counts.ready + counts.check + counts.secret + counts.blocked },
+    counts: { ...counts, ready: counts.ready - unsure, check: counts.check + unsure, left: counts.ready + counts.check + counts.secret + counts.blocked },
   };
 }
 // 실행과 상관없이 커밋하지 않은 변경을 세는 곳(코드 탭, 브랜치 메뉴)이 함께 쓰는 수와 한 줄입니다.
 function openChanges(status) {
   const { counts, known } = standingOf(null, status);
   const total = changeTotal(status);
-  return { counts: known ? counts : { ...counts, ready: 0, fits: 0 }, total, some: total > counts.secret + counts.blocked, line: known ? commitLine({ total, ...counts }) : '' };
+  return { total, some: total > counts.secret + counts.blocked, line: known ? commitLine({ total, ...counts }) : '' };
 }
 
-const commitAction = counts => ({ id: 'commit', label: counts ? commitText(counts) : RUN_ACTIONS.commit.label, primary: true });
+const commitAction = { id: 'commit', label: commitOpener, short: '커밋…', primary: true };
 
 // 머리 줄의 버튼과, 원격 접속이라 뺀 일의 안내입니다. 실행하는 동안에는 둘 다 없습니다.
 // 이 실행이 끝난 뒤 다시 바뀐 파일이 있으면 커밋은 여기 보이지 않는 내용까지 담습니다. 그때는 지금 내용을 보이는 화면으로 보냅니다.
@@ -4815,7 +4815,7 @@ function changeActions(run, standing) {
   const { counts, later, pending, known, record } = standing;
   if (room.demo || !room.workspace || running() || sending) return { actions: [] };
   const some = known ? counts.ready || counts.check : !pending && (run ? runPaths(run).length && hasUncommitted(run) : changeTotal(gitInfo));
-  const commit = some ? [commitAction(known && counts)] : [];
+  const commit = some ? [commitAction] : [];
   if (!run) return { actions: commit };
   const undoable = run.undo ? run.undo.files > 0 && !record?.files.every(file => file.undone || file.asBefore) : run.checkpoint;
   const { list, macText } = reachable([undoable && { id: 'undo' }, run.undo?.undone && { id: 'redo' }, ...savedActions(savedCopy(run))].filter(Boolean), run, studioPage);

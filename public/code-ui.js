@@ -1,5 +1,4 @@
 // 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·Git 커밋/PR·백그라운드 서버·방 아티팩트 관리.
-import { commitText } from './diff-review-ui.js';
 import { pushBlocker } from './git-quickbar-ui.js';
 import { createCopyIconButton, createSkeletonLines, createTreeIcon } from './uistacks-ui.js';
 import { quoteText } from './ui-format.js';
@@ -384,12 +383,11 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     const section = $('code-git-section');
     section.hidden = !gitState?.isGit;
     if (section.hidden) return;
-    // 커밋은 여기서 따로 고르지 않습니다. 변경 보기와 같은 창을 열고, 버튼에는 그 창이 골라 둘 파일의 수를 적습니다.
-    const { counts, total, some, line } = countChanges(gitState);
+    // 커밋은 여기서 따로 고르지 않습니다. 변경 보기와 같은 창을 열고, 그 창이 골라 둘 파일의 수는 버튼 위에 적습니다.
+    const { total, some, line } = countChanges(gitState);
     const busy = gitBusy || isRunning() || isSending();
     statusText($('code-git-badge'), `${gitState.branch || 'HEAD'} · 변경 ${total}개`);
     const note = !total ? '커밋할 변경이 없습니다.' : busy && !gitBusy ? '실행이 끝나면 커밋할 수 있습니다.' : line;
-    $('code-git-commit-btn').textContent = commitText(counts);
     $('code-git-commit-btn').disabled = busy || !some;
     $('code-git-note').textContent = note;
     $('code-git-note').hidden = !note;
