@@ -375,7 +375,9 @@ fn repository(code: &str) -> Option<&'static str> {
         "GIT_IDENTITY" => {
             "커밋에 쓸 Git 사용자 이름과 이메일이 없습니다. Git에 user.name과 user.email을 설정하세요."
         }
-        "GIT_COMMIT" => "커밋하지 못했습니다. 저장소 상태와 커밋 훅을 확인하세요.",
+        "GIT_COMMIT" => {
+            "커밋하지 못했습니다. 터미널에서 git status를 실행해 저장소 상태를 확인하세요."
+        }
         "NO_CHANGES" => "커밋할 변경 내용이 없습니다. 커밋할 파일을 선택했는지 확인하세요.",
         "GH_ACCOUNT" => {
             "GitHub 계정을 확인하지 못했습니다. GitHub 계정을 연결하거나 다시 로그인하세요."

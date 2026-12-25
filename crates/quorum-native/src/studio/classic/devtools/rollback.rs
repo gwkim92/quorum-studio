@@ -127,6 +127,17 @@ pub(crate) fn notable(r: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// The files nobody says an agent changed, as long as they can go back.
+fn unclaimed(records: &[Value]) -> BTreeSet<&str> {
+    let changes = records.iter().flat_map(|record| {
+        let changes = rows(&record["changes"]).iter();
+        changes.filter(move |change| pending(change) && maybe_mine(record, change))
+    });
+    changes
+        .filter_map(|change| change["path"].as_str())
+        .collect()
+}
+
 fn summary(records: &[Value]) -> Value {
     let count = |wanted: &dyn Fn(&Value, &Value) -> bool| {
         let paths = records.iter().flat_map(|record| {
@@ -142,7 +153,7 @@ fn summary(records: &[Value]) -> Value {
     };
     json!({
         "files":count(&|_, change| pending(change)),
-        "maybeMine":count(&|record, change| pending(change) && maybe_mine(record, change)),
+        "maybeMine":unclaimed(records).len(),
         "undone":count(&|_, change| !pending(change)),
         "partial":records.iter().any(|record| record["skipped"].as_u64().unwrap_or_default() > 0),
     })
@@ -166,11 +177,30 @@ pub(crate) fn undo_state(r: &Value, id: &Value) -> Value {
     }
 }
 
+/// Marks the files of a run that nobody says an agent changed. A paired device
+/// sees no record of the run until the person at the Mac lets it, and it has to
+/// know which files need a second look.
+pub(crate) fn mark_unclaimed(r: &Value, entry: &mut Value) {
+    let records = records_of(r, entry["id"].as_str().unwrap_or_default());
+    let unclaimed = unclaimed(&records);
+    let files = entry.pointer_mut("/changes/files");
+    for file in files.and_then(Value::as_array_mut).into_iter().flatten() {
+        let mine = file["path"].as_str().is_some_and(|p| unclaimed.contains(p));
+        if let Some(fields) = file.as_object_mut() {
+            fields.shift_remove("maybeMine");
+            if mine {
+                fields.insert("maybeMine".into(), json!(true));
+            }
+        }
+    }
+}
+
 pub(crate) fn filter_checkpoints(r: &Value, history: &mut [Value]) {
     for entry in history {
         if entry["checkpoint"].is_null() {
             continue;
         }
+        mark_unclaimed(r, entry);
         let state = undo_state(r, &entry["id"]);
         let offered = state["files"].as_u64().unwrap_or_default() > 0;
         let Some(fields) = entry.as_object_mut() else {
@@ -264,15 +294,16 @@ fn read<T>(c: &Call<'_>, look: impl FnOnce(&Value) -> Result<T>) -> Result<T> {
 /// Every file of the run, before anything is written.
 pub(super) async fn files(c: &Call<'_>, project: &Path, store: &Path) -> Result<Value> {
     let id = c.param("runId");
-    let (records, lost) = read(c, |r| {
+    let (records, lost, known) = read(c, |r| {
         let records = records_of(r, &id);
         let lost = lost(r, &records);
-        Ok((records, lost))
+        Ok((records, lost, commits_of(r, &id)))
     })?;
     if records.is_empty() {
         return Err(NO_RECORD);
     }
     let root = checkout(c, project, store, &records).await?;
+    let held = held(&root, known).await;
     let moved = undo::moved(&root, store, &records[0]).await.unwrap_or(true);
     let undo = undo::plan(store, &records, false).await?;
     let mut redo = undo::plan(store, &records, true).await?;
@@ -280,13 +311,21 @@ pub(super) async fn files(c: &Call<'_>, project: &Path, store: &Path) -> Result<
     let listed = records.clone();
     let files = super::super::project_read(move || {
         let mut lines = Lines::default();
-        let mut found: Vec<_> = undo
-            .iter()
-            .map(|file| (file, false))
-            .chain(redo.iter().map(|file| (file, true)))
-            .filter(|(file, _)| !file.unchanged())
-            .map(|(file, undone)| describe(&listed, file, undone, &root, &mut lines))
-            .collect();
+        let mut found = Vec::new();
+        for (plan, undone) in [(&undo, false), (&redo, true)] {
+            let files = plan.iter().filter(|file| !file.unchanged());
+            let mut rows: Vec<_> = files
+                .map(|file| describe(&listed, file, undone, &root, &mut lines))
+                .collect();
+            name_renamed(plan, &mut rows, &mut lines);
+            found.append(&mut rows);
+        }
+        for row in &mut found {
+            let held = held
+                .iter()
+                .filter(|(_, files)| files.contains(&row["path"]));
+            row["commits"] = held.map(|(sha, _)| json!(sha)).collect();
+        }
         found.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
         Ok(found)
     })
@@ -298,6 +337,74 @@ pub(super) async fn files(c: &Call<'_>, project: &Path, store: &Path) -> Result<
     out["commits"] = gathered(&records, "commits", "sha", &[]);
     out["unrecorded"] = gathered(&records, "unrecorded", "path", lost.rows());
     Ok(out)
+}
+
+/// A file with another name is a deleted one and a new one. Without its other
+/// half, taking back the new one leaves neither. The new one counts the lines
+/// that are different from the old one.
+fn name_renamed(plan: &[Restore], found: &mut [Value], lines: &mut Lines) {
+    let (gone, old): (Vec<_>, Vec<_>) = plan.iter().filter_map(|f| Some((f, f.gone()?))).unzip();
+    let (made, new): (Vec<_>, Vec<_>) = plan.iter().filter_map(|f| Some((f, f.made()?))).unzip();
+    for (i, j, same) in undo::renames(&old, &new) {
+        let (old, new) = (gone[i], made[j]);
+        for row in found.iter_mut() {
+            if row["path"] == old.path {
+                row["renamedTo"] = json!(new.path);
+                row["same"] = json!(same);
+            } else if row["path"] == new.path {
+                row["renamedFrom"] = json!(old.path);
+                row["same"] = json!(same);
+                if let Some((added, removed)) = new.lines_from(old, lines) {
+                    row["added"] = json!(added);
+                    row["removed"] = json!(removed);
+                }
+            }
+        }
+    }
+}
+
+/// The commits that the app knows of for this run, as far as the branch still
+/// has them, each with its files. Somebody can take back a commit in the
+/// terminal, and then nothing holds the work any more.
+async fn held(root: &Path, known: Vec<String>) -> Vec<(String, Vec<Value>)> {
+    const ASKED: usize = 10;
+    let mut held = Vec::new();
+    for sha in known.into_iter().take(ASKED) {
+        let hex = sha.len() >= 7 && sha.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let ancestor = ["merge-base", "--is-ancestor", &sha, "HEAD"];
+        if !hex || git::git(root, &ancestor).await.is_err() {
+            continue;
+        }
+        let args = [
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-only",
+            "--no-renames",
+            "-r",
+            "-z",
+            &sha,
+        ];
+        if let Ok(names) = git::git(root, &args).await {
+            let names = names.split_terminator('\0').map(|name| json!(name));
+            held.push((sha.clone(), names.collect()));
+        }
+    }
+    held
+}
+
+fn commits_of(r: &Value, id: &str) -> Vec<String> {
+    let run = &r["nativeRun"];
+    let commits = if run["id"] == id {
+        &run["facts"]["commits"]
+    } else {
+        let entry = rows(&r["history"]).iter().find(|entry| entry["id"] == id);
+        entry.map_or(&Value::Null, |entry| &entry["outcome"]["commits"])
+    };
+    let commits = rows(commits).iter();
+    commits
+        .filter_map(|commit| commit["sha"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// The lists of all steps and `more` without repetitions.
@@ -337,6 +444,10 @@ fn describe(
         "mixed":(1..cells.len()).contains(&mine),
         "changedSince":file.changed_since(root),
         "committed":any("committed")});
+    // The result of the run is gone without an undo in the app.
+    if !undone && file.done(root) {
+        row["asBefore"] = json!(true);
+    }
     if let Some((added, removed)) = file.lines(lines) {
         row["added"] = json!(added);
         row["removed"] = json!(removed);
@@ -350,22 +461,27 @@ fn describe(
 /// The change of one file as the run left it. Beside a restore button this
 /// is exactly what the button takes back.
 pub(super) async fn diff(c: &Call<'_>, project: &Path, store: &Path, path: &str) -> Result<Value> {
-    if !file_rule::readable(path, true) {
+    let from = c.param("from");
+    let hidden = |path: &str| !path.is_empty() && !file_rule::readable(path, true);
+    if hidden(path) || hidden(&from) {
         return Ok(git::no_diff(path, "denied"));
     }
     let id = c.param("runId");
     let records = read(c, |r| Ok(records_of(r, &id)))?;
     let undone = |redo: bool| {
-        let records = records.clone();
+        let (records, from) = (records.clone(), from.clone());
         async move {
-            let plan = undo::plan(store, &records, redo).await?;
-            Ok::<_, &'static str>(plan.into_iter().find(|file| file.path == path))
+            let mut plan = undo::plan(store, &records, redo).await?;
+            let old = plan.iter().position(|file| file.path == from);
+            let old = old.map(|at| plan.swap_remove(at));
+            let file = plan.into_iter().find(|file| file.path == path);
+            Ok::<_, &'static str>(file.map(|file| (file, old)))
         }
     };
-    let (file, redo) = if let Some(file) = undone(false).await? {
-        (file, false)
-    } else if let Some(file) = undone(true).await? {
-        (file, true)
+    let ((file, old), redo) = if let Some(found) = undone(false).await? {
+        (found, false)
+    } else if let Some(found) = undone(true).await? {
+        (found, true)
     } else {
         // A result that waits in its private copy has no record yet.
         let copy = private_copy(c, project, store, &c.param("worktree")).await?;
@@ -373,18 +489,26 @@ pub(super) async fn diff(c: &Call<'_>, project: &Path, store: &Path, path: &str)
         return git::diff_since(&copy, &base, path).await;
     };
     let root = checkout(c, project, store, &records).await?;
-    let mut out = match file.diff() {
-        _ if !file.readable() => git::no_diff(path, "denied"),
+    let old = old.as_ref().filter(|old| old.gone().is_some());
+    let mut out = match file.diff_from(old.unwrap_or(&file)) {
+        _ if !file.readable() || old.is_some_and(|old| !old.readable()) => {
+            git::no_diff(path, "denied")
+        }
         None => git::no_diff(path, "binary"),
         Some(text) => {
             let content: String = text.chars().take(80_000).collect();
-            let kind = if file.kind() == "add" { "new" } else { "diff" };
+            let new = file.kind() == "add" && old.is_none();
+            let kind = if new { "new" } else { "diff" };
             json!({"path":path,"kind":kind,"truncated":content.len() < text.len(),"content":content})
         }
     };
     out["runId"] = json!(id);
     out["undone"] = json!(redo);
-    out["changedSince"] = json!(file.changed_since(&root));
+    let changed = |file: &Restore| file.changed_since(&root);
+    out["changedSince"] = json!(changed(&file) || old.is_some_and(changed));
+    if !redo && file.done(&root) && old.is_none_or(|old| old.done(&root)) {
+        out["asBefore"] = json!(true);
+    }
     Ok(out)
 }
 
@@ -953,6 +1077,158 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_with_another_name_is_listed_with_its_other_half() {
+        let lab = Lab::new(&[("a.md", "guide\n"), ("b.md", "other\n"), ("c.txt", "")]).await;
+        lab.run(
+            json!({"id":"run","batch":"b","classic":true,"write":true,"status":"done",
+            "steps":[{"role":"work","write":true,"status":"done"}]}),
+        );
+        let work = || {
+            for name in ["a.md", "b.md", "c.txt"] {
+                std::fs::remove_file(lab.project.join(name)).unwrap();
+            }
+            // The text of the second one is a new one, and nothing tells two
+            // empty files apart.
+            lab.write(&[
+                ("new-a.md", "guide\n"),
+                ("new-b.md", "else\n"),
+                ("new-c.txt", ""),
+            ]);
+        };
+        lab.step_by(&["new-a.md"], work).await;
+        let list = lab.get("rollback", "runId=run").await.unwrap();
+        let named = |path: &str| {
+            let row = rows(&list["files"]).iter().find(|row| row["path"] == path);
+            let row = row.unwrap();
+            (row["renamedFrom"].clone(), row["renamedTo"].clone())
+        };
+        assert_eq!(named("a.md"), (Value::Null, json!("new-a.md")));
+        assert_eq!(named("new-a.md"), (json!("a.md"), Value::Null));
+        for path in ["b.md", "new-b.md", "c.txt", "new-c.txt"] {
+            assert_eq!(named(path), (Value::Null, Value::Null), "{path}");
+        }
+
+        // After an undo the two names still belong together.
+        let undo = json!({"runId":"run","files":["a.md","new-a.md"]});
+        lab.post("rollback", undo).await.unwrap();
+        let list = lab.get("rollback", "runId=run").await.unwrap();
+        let undone: Vec<_> = rows(&list["files"])
+            .iter()
+            .filter(|row| row["undone"] == true)
+            .map(|row| (&row["path"], &row["renamedFrom"], &row["same"]))
+            .collect();
+        assert_eq!(
+            undone,
+            [
+                (&json!("a.md"), &Value::Null, &json!(true)),
+                (&json!("new-a.md"), &json!("a.md"), &json!(true)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_with_another_name_and_text_shows_only_what_is_new() {
+        let old = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+        let new = old.replace('5', "five");
+        let lab = Lab::new(&[("a.txt", old)]).await;
+        lab.run(
+            json!({"id":"run","batch":"b","classic":true,"write":true,"status":"done",
+            "steps":[{"role":"work","write":true,"status":"done"}]}),
+        );
+        let work = || {
+            std::fs::remove_file(lab.project.join("a.txt")).unwrap();
+            lab.write(&[("b.txt", &new)]);
+        };
+        lab.step_by(&["b.txt"], work).await;
+        let list = lab.get("rollback", "runId=run").await.unwrap();
+        let row = &rows(&list["files"])[1];
+        assert_eq!(
+            [
+                &row["path"],
+                &row["renamedFrom"],
+                &row["same"],
+                &row["added"],
+                &row["removed"]
+            ],
+            [
+                &json!("b.txt"),
+                &json!("a.txt"),
+                &json!(false),
+                &json!(1),
+                &json!(1)
+            ]
+        );
+        let shown = lab.get("diff", "runId=run&path=b.txt&from=a.txt").await;
+        let shown = shown.unwrap();
+        assert!(shown["content"].as_str().unwrap().contains("\n-5\n+five\n"));
+        assert_eq!(shown["changedSince"], false);
+        // Somebody writes the old name again. That half is another file now.
+        lab.write(&[("a.txt", "mine\n")]);
+        let shown = lab.get("diff", "runId=run&path=b.txt&from=a.txt").await;
+        assert_eq!(shown.unwrap()["changedSince"], true);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_the_terminal_put_back_is_not_the_result_of_the_run_any_more() {
+        let lab = Lab::new(&[("a.txt", "one\n")]).await;
+        lab.run(
+            json!({"id":"run","batch":"b","classic":true,"write":true,"status":"done",
+            "steps":[{"role":"work","write":true,"status":"done"}]}),
+        );
+        lab.step(
+            &[("a.txt", "two\n"), ("b.txt", "new\n")],
+            &["a.txt", "b.txt"],
+        )
+        .await;
+        let told = async || {
+            let list = lab.get("rollback", "runId=run").await.unwrap();
+            let shown = lab.get("diff", "runId=run&path=a.txt").await.unwrap();
+            let mut told: Vec<_> = rows(&list["files"])
+                .iter()
+                .map(|row| row["asBefore"] == true)
+                .collect();
+            told.push(shown["asBefore"] == true);
+            told
+        };
+        assert_eq!(told().await, [false, false, false]);
+        lab.write(&[("a.txt", "one\n")]);
+        assert_eq!(told().await, [true, false, true]);
+        std::fs::remove_file(lab.project.join("b.txt")).unwrap();
+        assert_eq!(told().await, [true, true, true]);
+        lab.write(&[("a.txt", "mine\n")]);
+        assert_eq!(told().await, [false, true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_file_names_the_commits_that_hold_it_until_they_are_gone() {
+        let lab = Lab::new(&[("a.txt", "one\n"), ("b.txt", "one\n")]).await;
+        let run = json!({"id":"run","batch":"b","classic":true,"write":true,"status":"done",
+            "steps":[{"role":"work","write":true,"status":"done"}]});
+        lab.run(run);
+        lab.step(
+            &[("a.txt", "agent\n"), ("b.txt", "agent\n")],
+            &["a.txt", "b.txt"],
+        )
+        .await;
+        git::git(&lab.project, &["commit", "-qm", "work", "--", "a.txt"])
+            .await
+            .unwrap();
+        let sha = git::git(&lab.project, &["rev-parse", "HEAD"])
+            .await
+            .unwrap();
+        lab.committed(sha.trim());
+        let commits = async || {
+            let list = lab.get("rollback", "runId=run").await.unwrap();
+            let files = rows(&list["files"]).iter();
+            files.map(|row| row["commits"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(commits().await, [json!([sha.trim()]), json!([])]);
+        let back = ["reset", "-q", "--hard", "HEAD~1"];
+        git::git(&lab.project, &back).await.unwrap();
+        assert_eq!(commits().await, [json!([]), json!([])]);
+    }
+
+    #[tokio::test]
     async fn files_saved_during_an_undo_are_named_and_nothing_else_is_left_behind() {
         let names = ["a.txt", "b.txt", "c.txt"];
         let lab = Lab::new(&names.map(|path| (path, "one\n"))).await;
@@ -1184,6 +1460,25 @@ mod tests {
         let mut silent = old;
         silent["attributed"] = json!(false);
         assert_eq!(summary(&[silent])["maybeMine"], 1);
+    }
+
+    #[test]
+    fn a_list_of_files_tells_which_ones_nobody_claims() {
+        let changes = json!([
+            {"path":"a.js","undone":false,"touched":true},
+            {"path":"mine.md","undone":false,"touched":false},
+            {"path":"back.md","undone":true,"touched":false}
+        ]);
+        let one = record("run", "b", changes);
+        let run = json!({"id":"run","batch":"b","steps":[{}]});
+        let room = json!({"nativeRun":run,"nativeCheckpoints":[one]});
+        let files = json!([{"path":"a.js","maybeMine":true},{"path":"mine.md"},{"path":"back.md"}]);
+        let mut view = vec![json!({"id":"run","checkpoint":{"id":"b"},"changes":{"files":files}})];
+        filter_checkpoints(&room, &mut view);
+        assert_eq!(
+            view[0]["changes"]["files"],
+            json!([{"path":"a.js"},{"path":"mine.md","maybeMine":true},{"path":"back.md"}])
+        );
     }
 
     #[test]

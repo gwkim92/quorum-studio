@@ -804,17 +804,15 @@ fn state_of<'a>(r: &Value, current: &'a Value, open: &'a Value) -> &'a str {
         .unwrap_or("idle")
 }
 
-/// When the limit ends that made the list call this session failed. From then
-/// on the work can go on, and the page says that instead.
-fn limit_ends<'a>(current: &'a Value, open: &'a Value, state: &str) -> Option<&'a str> {
+/// The result of the run that made the list call this session failed, if only
+/// a usage limit stopped it. The page then says so instead, and once the limit
+/// has ended (`resetAt`), that the work can go on.
+fn limit<'a>(current: &'a Value, open: &'a Value, state: &str) -> Option<&'a Value> {
     let failed = [current, open]
         .into_iter()
         .find(|run| ended_state(run).is_some_and(workflow::needs_user))
         .filter(|_| state == "failed")?;
-    let outcome = &failed["outcome"];
-    outcome["resetAt"]
-        .as_str()
-        .filter(|_| outcome["cause"] == "quota")
+    Some(&failed["outcome"]).filter(|outcome| outcome["cause"] == "quota")
 }
 
 /// When the user last asked for something here. What starts by itself, a note
@@ -854,6 +852,12 @@ fn settled(r: &Value, current: &Value, open: &Value, state: &str) -> bool {
                 .any(|key| r[*key] == open["id"]))
 }
 
+/// What the page gets after the user took a result off the list or put it back.
+/// `canUndo` tells it that this host can put the result back.
+fn acknowledged(s: &Studio, id: &str) -> Result<Value> {
+    Ok(json!({"room":view(s, id)?,"summary":summary(s, room(s, id)?),"canUndo":true}))
+}
+
 pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     let path = workspace(s, r);
     let mut current = run(r);
@@ -881,7 +885,7 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     };
     let state = state(r, &current, &open);
     let settled = settled(r, &current, &open, &state);
-    let limit = limit_ends(&current, &open, &state).map(|at| json!(at));
+    let limit = limit(&current, &open, &state).map(|outcome| outcome["resetAt"].clone());
     let mut out = json!({"id":r["id"],"name":r["name"],"workspace":path,"demo":r["demo"]==true,
         "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
         "pendingPlan":pending_plan(r),"attention":attention,"state":state,"seen":seen,"settled":settled,
@@ -889,8 +893,11 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     if open.is_object() {
         out["openRun"] = open;
     }
-    if let Some(at) = limit {
-        out["resetAt"] = at;
+    if let Some(end) = limit {
+        out["limited"] = json!(true);
+        if end.is_string() {
+            out["resetAt"] = end;
+        }
     }
     if held > 0 {
         out["held"] = json!(held);
@@ -2517,8 +2524,8 @@ pub(super) fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) ->
         let latest = run(r)["id"].take();
         let named = c.body["runId"].is_null() || c.body["runId"] == latest;
         let done = r["acknowledgedFailureRunId"] == latest.as_str().unwrap_or("legacy");
-        if r["demo"] == true || named && done {
-            return Ok(json!({"room":view(s,id)?,"summary":summary(s,r)}));
+        if r["demo"] == true || named && done != (c.body["undo"] == true) {
+            return acknowledged(s, id);
         }
     }
     if r["demo"] == true {
@@ -2573,14 +2580,27 @@ pub(super) fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) ->
         }
         "reset-session" => reset(r, input)?,
         "ack-failure" => {
-            let current = run(r);
-            let id = &input["runId"];
-            if id.is_null() || *id == current["id"] {
-                r["acknowledgedFailureRunId"] = json!(current["id"].as_str().unwrap_or("legacy"));
-            } else if *id == workflow::open_run(s, r)["id"] {
-                r["acknowledgedOpenRunId"] = id.clone();
-            } else {
+            let latest = run(r)["id"].take();
+            let open = workflow::open_run(s, r)["id"].take();
+            let last = input["runId"].is_null() || input["runId"] == latest;
+            if !last && input["runId"] != open {
                 return Err("STALE_RUN");
+            }
+            let named = if last {
+                json!(latest.as_str().unwrap_or("legacy"))
+            } else {
+                open.clone()
+            };
+            let marks = ["acknowledgedFailureRunId", "acknowledgedOpenRunId"];
+            if input["undo"] == true {
+                let r = r.as_object_mut().ok_or("INVALID_STORE")?;
+                r.retain(|key, id| !marks.contains(&key.as_str()) || *id != named);
+            } else {
+                // Work that is still open keeps its own mark.
+                if last && !open.is_null() && r[marks[0]] == open {
+                    r[marks[1]] = open;
+                }
+                r[marks[usize::from(!last)]] = named;
             }
             ack = true;
         }
@@ -2627,10 +2647,10 @@ pub(super) fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) ->
         _ => return Err("UNKNOWN_ROUTE"),
     }
     s.commit_room(id, draft)?;
-    let mut output = view(s, id)?;
     if ack {
-        return Ok(json!({"room":output,"summary":summary(s,room(s,id)?)}));
+        return acknowledged(s, id);
     }
+    let mut output = view(s, id)?;
     if let Some(mut result) = details {
         result["room"] = output;
         return Ok(result);
@@ -3283,10 +3303,17 @@ mod tests {
                 "outcome":{"state":state,"cause":cause,"resetAt":end}})
         };
         let listed = |current: Value, open: Value| {
-            limit_ends(&current, &open, state_of(&json!({}), &current, &open)).map(str::to_owned)
+            limit(&current, &open, state_of(&json!({}), &current, &open))
+                .map(|outcome| outcome["resetAt"].as_str().unwrap_or("unknown").to_owned())
         };
         let limit = run("a", "failed", "quota");
         assert_eq!(listed(limit.clone(), Value::Null).as_deref(), Some(end));
+        let mut endless = limit.clone();
+        endless["outcome"]["resetAt"] = Value::Null;
+        assert_eq!(
+            listed(endless.clone(), Value::Null).as_deref(),
+            Some("unknown")
+        );
         // A question that was answered later does not hide it.
         let answered = run("b", "answered", "");
         assert_eq!(listed(answered, limit.clone()).as_deref(), Some(end));
@@ -3295,9 +3322,19 @@ mod tests {
         assert_eq!(listed(run("a", "unverified", "quota"), Value::Null), None);
         assert_eq!(listed(json!({"status":"running"}), limit.clone()), None);
         let mut room = json!({"id":"r","name":"R","messages":[],"tasks":[],"run":limit});
-        assert_eq!(summary(&s, &room)["resetAt"], end);
+        let row = summary(&s, &room);
+        assert_eq!(
+            (&row["limited"], &row["resetAt"]),
+            (&json!(true), &json!(end))
+        );
+        // It is no failure either when nobody knows the end of the limit.
+        room["run"] = endless;
+        let row = summary(&s, &room);
+        assert_eq!(row["limited"], true);
+        assert!(row.get("resetAt").is_none());
         room["run"] = run("a", "failed", "timeout");
-        assert!(summary(&s, &room).get("resetAt").is_none());
+        let row = summary(&s, &room);
+        assert!(row.get("limited").is_none() && row.get("resetAt").is_none());
     }
 
     #[test]
@@ -3727,6 +3764,26 @@ mod tests {
                 r["messages"][4]["text"].as_str(),
             ]
         );
+    }
+
+    #[test]
+    fn a_run_names_its_files_that_had_changes_before_it() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut s = entries[1].app.lock().unwrap();
+        let mut earlier = |start: Value| {
+            s.data["rooms"] = json!([{"id":"r","name":"방","messages":[],"tasks":[],"history":[],
+                "nativeCheckpoints":[{"batch":"b","index":0,"changes":[
+                    {"path":"src/cart.js","kind":"modify"},{"path":"src/coupon.js","kind":"add"}]}],
+                "nativeRun":{"id":"last","classic":true,"batch":"b","status":"done","text":"요청",
+                    "steps":[],"startFiles":start}}]);
+            view(&s, "r").unwrap()["run"]["changes"]["earlier"].clone()
+        };
+        let start = json!(["docs/memo.md", "src/cart.js"]);
+        assert_eq!(earlier(start), json!(["src/cart.js"]));
+        assert_eq!(earlier(json!([])), json!([]));
+        // Nobody looked, or there were too many.
+        assert!(earlier(Value::Null).is_null());
     }
 
     #[test]

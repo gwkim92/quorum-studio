@@ -88,6 +88,7 @@ export function createCitationsController({
         renderChips();
         onChipChange?.({ focusDraft: false });
       });
+      remove.dataset.press = 'repeat';
       remove.setAttribute('aria-label', `${prefix} 첨부 제거`);
       chip.append(remove);
       return chip;

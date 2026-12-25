@@ -17,6 +17,44 @@ pub(super) struct Entry<'a> {
     pub reason: Option<Reason>,
     /// A new file that the user has to decide about.
     pub unfamiliar: bool,
+    /// What is on the disk now, once somebody looked.
+    pub disk: Option<Disk>,
+    /// The start of the name that Git gave to the content in the last commit.
+    pub base: Option<u64>,
+    /// The other name of a file that got a new one.
+    pub other: Option<Other<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Other<'a> {
+    pub path: &'a str,
+    /// The content is the same under both names.
+    pub same: bool,
+}
+
+/// One state of a file. Another text, or another file in its place, has
+/// another one.
+#[derive(Clone, Copy)]
+pub(super) struct Disk {
+    file: u64,
+    size: u64,
+    /// In nanoseconds.
+    modified: i128,
+}
+
+impl Disk {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            file: meta.ino(),
+            size: meta.size(),
+            modified: i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+        }
+    }
+
+    fn stamp(&self) -> String {
+        format!("{:x}-{:x}-{:x}", self.file, self.size, self.modified)
+    }
 }
 
 /// The status and the path of each row.
@@ -35,6 +73,9 @@ pub(super) fn entries<'a>(raw: &'a str, known: &Known) -> impl Iterator<Item = E
             status,
             reason: file_rule::reason(path, known),
             unfamiliar: file_rule::unfamiliar(path, known),
+            disk: None,
+            base: None,
+            other: None,
         }
     })
 }
@@ -48,6 +89,15 @@ impl Entry<'_> {
         self.status.ends_with('D') || self.status == "D "
     }
 
+    /// Two empty files have nothing in common.
+    pub(super) fn has_text(&self) -> bool {
+        self.size() > 0
+    }
+
+    pub(super) fn size(&self) -> u64 {
+        self.disk.map_or(0, |disk| disk.size)
+    }
+
     fn unmerged(&self) -> bool {
         self.status.contains('U') || matches!(self.status, "AA" | "DD")
     }
@@ -59,6 +109,7 @@ impl Entry<'_> {
     pub(super) fn inspect(mut self, root: &Path) -> Self {
         use std::os::unix::fs::MetadataExt;
         let found = root.join(self.path).symlink_metadata();
+        let disk = found.as_ref().ok().map(Disk::of);
         let linked = |meta: std::fs::Metadata| meta.is_file() && meta.nlink() != 1;
         let only_staged = self.status.ends_with('D') && !self.status.starts_with([' ', 'D']);
         let staged = found.is_ok() && self.deleted() || only_staged;
@@ -67,10 +118,21 @@ impl Entry<'_> {
         } else if self.plain() && found.is_ok_and(linked) {
             self.reason = Some(Reason::Special);
         }
+        self.disk = disk;
         self
     }
 
-    fn plain(&self) -> bool {
+    /// The state that a page can send back with a commit. What a commit adds
+    /// depends on both sides: on the file, and on what the last commit has.
+    pub(super) fn stamp(&self) -> Value {
+        let disk = self.disk.map(|disk| disk.stamp());
+        json!(match (disk, self.base) {
+            (disk, None) => disk,
+            (disk, Some(base)) => Some(format!("{}-{base:x}", disk.unwrap_or_default())),
+        })
+    }
+
+    pub(super) fn plain(&self) -> bool {
         matches!(self.reason, None | Some(Reason::Automation))
     }
 
@@ -92,6 +154,20 @@ impl Entry<'_> {
             "unstaged":!other && !self.status.ends_with(' '),"untracked":other});
         if let Some(reason) = self.label() {
             reason.mark(&mut row);
+        }
+        if self.disk.is_some() || self.base.is_some() {
+            row["stamp"] = self.stamp();
+        }
+        if let Some(disk) = self.disk {
+            row["modified"] = json!((disk.modified / 1_000_000) as i64);
+        }
+        if let Some(other) = self.other {
+            row[if self.deleted() {
+                "renamedTo"
+            } else {
+                "renamedFrom"
+            }] = json!(other.path);
+            row["same"] = json!(other.same);
         }
         row
     }
@@ -138,7 +214,8 @@ pub(super) fn selection<'a>(
     };
     let files = files.as_array().ok_or("INVALID_INPUT")?;
     let mut taken: Vec<Entry<'_>> = Vec::new();
-    for file in files.iter().take(LISTED) {
+    let mut newer = Vec::new();
+    for (at, file) in files.iter().take(LISTED).enumerate() {
         let path = file.as_str().ok_or("INVALID_INPUT")?;
         let entry = entries
             .iter()
@@ -149,9 +226,21 @@ pub(super) fn selection<'a>(
                 );
                 refusal::explain(refusal::file("STALE_RUN", path), text)
             })?;
+        // Whoever picked the file saw another text.
+        if body["stamps"].is_array() && body["stamps"][at] != entry.stamp() {
+            newer.push(json!({"path":path}));
+        }
         if taken.iter().all(|other| other.path != path) {
             taken.push(*entry);
         }
+    }
+    if !newer.is_empty() {
+        let text = format!(
+            "창을 연 뒤에 다시 바뀐 파일이 있어 커밋하지 않았습니다. 바뀐 내용을 확인한 뒤 다시 고르세요. 해당 파일: {}",
+            refusal::names(&newer)
+        );
+        refusal::explain("STALE_RUN", text);
+        return Err(refusal::files("STALE_RUN", newer));
     }
     if let Some(entry) = taken
         .iter()

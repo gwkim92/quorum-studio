@@ -371,7 +371,6 @@ test('목록과 카드가 초점 테두리를 자르지 않고, 창 아래에 �
   assert.match(rule('#rooms button:focus-visible'), /outline-offset: -2px;/, '세션 줄은 목록의 폭을 다 쓴다');
   assert.doesNotMatch(rule('.member-card'), /overflow/);
   assert.match(rule('.member-list, .task-list'), /grid-template-columns: minmax\(0, 1fr\);/, '카드는 패널보다 넓어지지 않는다');
-  assert.match(rule('.code-git-files'), /margin: 0 -4px; padding: 0 4px;/);
   for (const scroller of ['.dialog-content', '.studio-pane', '.settings-pane']) assert.match(rule(scroller), /scroll-padding-block: 8px;/, scroller);
   assert.match(rule('.dialog-content:has(> .dialog-actions:last-child)'), /scroll-padding-bottom: 72px;/);
 });

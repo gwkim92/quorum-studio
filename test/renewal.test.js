@@ -57,14 +57,10 @@ test('리뉴얼: 스플릿 보기 전송 버튼은 콤팩트 원형 아이콘 �
   assert.match(css, /\.split-task-actions \.split-send \{ margin-left: auto; width: 30px; height: 30px;/);
 });
 
-test('리뉴얼: 기록 · Diff 탭은 목록-상세 드릴다운과 의미별 변경 상태 배지를 쓴다', () => {
-  assert.match(html, /id="studio-run-back"/);
+test('리뉴얼: 실행 기록 탭은 목록에서 변경 보기로 들어갔다가 돌아온다', () => {
+  assert.match(html, /id="studio-run-back"[^>]*aria-label="실행 기록 목록으로"/);
   assert.match(app, /\$\('studio-run-back'\)\.onclick =/);
-  assert.match(app, /\$\('history-section'\)\.hidden = !detail\.hidden;/, '실행 하나든 커밋하지 않은 변경이든 상세를 열면 목록 자리에 보인다');
-  for (const cls of ['is-add', 'is-del', 'is-mod', 'is-cleared']) {
-    assert.match(app, new RegExp("change-badge " + cls));
-    assert.match(css, new RegExp('\\.changes-list \\.change-badge\\.' + cls));
-  }
+  assert.match(app, /\$\('history-section'\)\.hidden = opened;/, '실행 하나든 커밋하지 않은 변경이든 상세를 열면 목록 자리에 보인다');
 });
 
 test('리뉴얼: 커맨드 팔레트(#run-search-dialog)는 인풋 일체형 상단 바와 하단 힌트 바 구조다', () => {

@@ -181,6 +181,11 @@ export function renderGenerationRail(container, state = {}) {
   container.replaceChildren(list);
 }
 
+// 변경 보기의 제목 옆에 적는 검토 결과입니다. 끝까지 센 것만 말합니다.
+export function reviewCount({ passed, total } = {}) {
+  return Number.isSafeInteger(passed) && total > 0 && passed <= total ? `검토 ${passed}/${total} 통과` : '';
+}
+
 // 완료된 검토 단계의 집계입니다. 전체 실행 시간이나 토큰 수로 검토 시간·비용을 추정하지 않습니다.
 function reviewParts(p) {
   if (!p) return null;
@@ -213,7 +218,7 @@ function reviewParts(p) {
     if (reason) more.push(reason);
   }
   if (p.browser === 'observed') more.push('브라우저 실행 확인');
-  if (positive(p.elapsedMs)) usage.push('누적 ' + (p.elapsedMs < 1000 ? '1초 미만' : elapsedLabel(p.elapsedMs)));
+  if (positive(p.elapsedMs)) usage.push('에이전트 실행 합계 ' + (p.elapsedMs < 1000 ? '1초 미만' : elapsedLabel(p.elapsedMs)));
   const tokens = [];
   if (count(p.inputTokens)) tokens.push('입력 ' + p.inputTokens.toLocaleString('ko-KR'));
   if (count(p.outputTokens)) tokens.push('출력 ' + p.outputTokens.toLocaleString('ko-KR'));

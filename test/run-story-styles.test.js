@@ -23,13 +23,13 @@ const over = (top, below, share = top[3] ?? 1) => below.map((value, at) => top[a
 const light = color => { const [r, g, b] = color.map(value => { const v = value / 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
 const contrast = (a, b) => { const [low, high] = [light(a), light(b)].sort((x, y) => x - y); return (high + .05) / (low + .05); };
 
-// 라이트 테마에서 되돌리기 3.75:1, 중단 4.1:1, 입력창 아래의 '실패' 4.46:1이었습니다.
+// 라이트 테마에서 중단 4.1:1, 입력창 아래의 '실패' 4.46:1이었습니다.
 test('빨강 글자는 두 테마 모두 놓이는 바탕에서 4.5:1을 넘는다', () => {
   for (const theme of [':root {', ':root[data-theme="dark"] {']) {
     const token = tokens(theme);
     const ink = value => { const mixed = /^color-mix\(in srgb, var\(--red\) (\d+)%, var\(--ink\)\)$/u.exec(value); return mixed ? over(rgb(token('red')), rgb(token('ink')), mixed[1] / 100) : rgb(token(/^var\(--([a-z-]+)\)$/u.exec(value)[1])); };
     for (const [selector, grounds, wash] of [
-      ['.diff-restore-btn', ['surface-code-head'], true], ['.secondary.stop:not(:disabled)', ['paper', 'surface', 'surface-2'], true],
+      ['.secondary.stop:not(:disabled)', ['paper', 'surface', 'surface-2'], true],
       ['.status-line.error', ['paper', 'surface', 'surface-2']], ['.status-line .status-failure', ['paper', 'surface', 'surface-2']],
       ['.run-doing[data-tone="danger"] > .run-doing-age', ['surface-2']], ['.state-mark[data-tone="danger"]', ['paper', 'surface', 'surface-2', 'sidebar-bg']], ['.system-message.error', ['paper'], true],
     ]) {
@@ -45,7 +45,7 @@ test('빨강 글자는 두 테마 모두 놓이는 바탕에서 4.5:1을 넘는�
 
 // 투명도로 흐리면 초점이 남은 버튼의 글자를 읽기 어렵고, 바탕에 따라 대비가 달라집니다.
 test('일하는 동안 잠긴 버튼의 글자도 두 테마에서 4.5:1을 넘는다', () => {
-  const { color, background, opacity = '1' } = style(story, ':is(.run-card-actions, .checkpoint-actions, .file-picker, .mcp-permission > .mcp-permission-actions) button[aria-disabled="true"]:is(*, :hover)');
+  const { color, background, opacity = '1' } = style(story, ':is(.run-card-actions, .changes-actions, .file-picker, .automation-actions, .mcp-permission > .mcp-permission-actions) button[aria-disabled="true"]:is(*, :hover)');
   assert.equal(opacity, '1');
   for (const theme of [':root {', ':root[data-theme="dark"] {']) {
     const token = tokens(theme), value = name => rgb(token(/^var\(--([a-z-]+)\)$/u.exec(name)[1]));
@@ -64,7 +64,34 @@ test('카드 안에 나란히 선 버튼은 높이가 같다', () => {
   const size = name => parseFloat(tokens(':root {')(/^var\(--([a-z\d-]+)\)$/u.exec(name)[1]));
   const text = parseFloat(style(story, '.run-card')['line-height']);
   assert.ok(text + 2 * size(row['padding-block']) + 2 <= size(row['min-height']), '글과 여백이 그 높이를 넘지 않아야 버튼마다 달라지지 않는다');
-  assert.equal(style(phone, '.run-card-actions:has(> .primary) > button')['min-height'], 'var(--touch-h)');
+  // 휴대폰에서는 기본 버튼이 한 줄을 다 쓰고 나머지가 그 아래 줄을 똑같이 나눕니다.
+  const each = style(phone, '.run-card > .run-card-actions > button');
+  assert.deepEqual([each.flex, each['min-width'], each['min-height']], ['1 1 0', 'max-content', 'var(--touch-h)']);
+  assert.equal(style(phone, '.run-card > .run-card-actions > .primary')['flex-basis'], '100%');
+});
+
+// 브라우저가 그리는 막대는 통과가 하나도 없어도 다 찬 것처럼 진했습니다.
+test('검토 막대는 빈 자리와 채운 자리의 색이 다르다', () => {
+  assert.equal(style(css, '.review-head progress').appearance, 'none');
+  const bar = part => style(css, `:is(.execution-progress progress, .review-head progress, .pb-progress)::${part}`).background;
+  assert.deepEqual([bar('-webkit-progress-bar'), bar('-webkit-progress-value')], ['transparent', 'var(--accent)'], '빈 자리의 색은 한 겹만 칠한다');
+  assert.equal(style(css, '.review-head progress').background, 'var(--line-strong)');
+});
+
+test('휴대폰의 맨 아래로는 오른쪽의 44px 화살표이고, 이름은 화면 읽기 프로그램에 남는다', () => {
+  const jump = style(phone, '.chat-jump-latest');
+  assert.deepEqual([jump.width, jump.height, jump.right, jump.left, jump.transform], ['var(--touch-h)', 'var(--touch-h)', '14px', 'auto', 'none']);
+  const name = style(phone, '.chat-jump-latest > span');
+  assert.deepEqual([name['clip-path'], name.display], ['inset(50%)', undefined]);
+});
+
+test('찾아간 메시지는 요약 띠와 떠 있는 알림 아래에 놓인다', () => {
+  assert.equal(style(css.slice(0, css.indexOf('@media (max-width: 620px)')), '.conversation-stage > .conversation-scroll')['scroll-padding-top'], 'calc(var(--touch-h-sub) + 16px)');
+  assert.ok(parseFloat(style(phone, '.conversation-stage > .conversation-scroll')['scroll-padding-top']) >= 80);
+  assert.equal(style(css, ':is(.show-inspector, .show-rooms) .app-toast-place').visibility, 'hidden', '덮은 목록 위로 나오지 않는다');
+  const top = parseFloat(style(phone, '.conversation-inner').padding) + parseFloat(style(phone, '.messages:not(:empty)')['padding-top']);
+  assert.ok(top >= 64, '굴릴 곳이 없는 짧은 대화의 날짜와 첫 메시지도 알림 아래에서 시작한다');
+  assert.doesNotMatch(css, /\.app-toast[^{]*~[^{]*\{/u, '알림이 뜨고 사라질 때 대화를 밀지 않는다');
 });
 
 test('결과 카드의 파일 줄에서 바뀐 줄 수는 긴 경로 옆에서도 꺾이지 않는다', () => {

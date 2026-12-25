@@ -97,6 +97,7 @@ export function connectSessionMail({ $, node, button, openModal, api, authUrl, o
     const add = (url,name,remove) => {
       const card = node('div','mail-photo');
       const clear = button('mail-clear','×',() => { remove(); previews(); });
+      clear.dataset.press = 'repeat';
       clear.setAttribute('aria-label',name + ' 첨부 제거');
       card.append(thumbnail(url,name,'mail-thumb'),clear);
       strip.append(card);

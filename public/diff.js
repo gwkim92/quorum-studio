@@ -7,18 +7,6 @@ function el(tag, className, text) {
   return node;
 }
 
-function popoutIcon() {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  for (const [k, v] of [['viewBox', '0 0 16 16'], ['width', '16'], ['height', '16'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.5'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']]) {
-    svg.setAttribute(k, v);
-  }
-  const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', 'M9.5 2.75h3.75V6.5M13.25 2.75 7.75 8.25M7 3.5H4.25A1.5 1.5 0 0 0 2.75 5v6.75a1.5 1.5 0 0 0 1.5 1.5H11a1.5 1.5 0 0 0 1.5-1.5V9');
-  svg.append(path);
-  return svg;
-}
-
 // 화면에 보일 변경 내용 줄입니다(D1). 파일마다 첫 @@ 앞의 머리 줄(diff --git, index, ---, +++, mode 등)은
 // 사람이 읽을 내용이 아니라서 빼고, 더한 줄·뺀 줄 수도 그 밖에서만 셉니다. 복사와 되돌리기는 원문(result.content)을 그대로 씁니다.
 export function diffDisplayLines(content) {
@@ -54,14 +42,12 @@ export function parseHunkHeader(line) {
 
 const lineSpan = (start, count) => (count === 1 ? start + '행' : start + '–' + (start + count - 1) + '행');
 
-// 구간 머리를 읽을 수 있는 말로 바꿉니다(5C): '1–48행 → 1–49행', 새 파일은 '1–3행 추가', 지운 파일은 '1–4행 삭제'.
+// 구간 머리를 읽을 수 있는 말로 바꿉니다: '14–19행'. 번호는 늘 바뀐 뒤의 파일에서 셉니다. 지운 파일에는 그런 줄이 없어 '1–4행 삭제'입니다.
 // 머리 뒤에 Git이 붙인 문맥(함수 이름 등)이 있으면 ' · ' 뒤에 둡니다. 읽지 못하면 원문을 그대로 돌려줍니다.
 export function hunkLabel(line) {
   const hunk = parseHunkHeader(line);
   if (!hunk || (!hunk.oldCount && !hunk.newCount)) return String(line || '');
-  const range = !hunk.oldCount ? lineSpan(hunk.newStart, hunk.newCount) + ' 추가'
-    : !hunk.newCount ? lineSpan(hunk.oldStart, hunk.oldCount) + ' 삭제'
-      : lineSpan(hunk.oldStart, hunk.oldCount) + ' → ' + lineSpan(hunk.newStart, hunk.newCount);
+  const range = hunk.newCount ? lineSpan(hunk.newStart, hunk.newCount) : lineSpan(hunk.oldStart, hunk.oldCount) + ' 삭제';
   return hunk.context ? range + ' · ' + hunk.context : range;
 }
 
@@ -124,15 +110,28 @@ export function pathNode(path, className = '') {
   return code;
 }
 
-// 가로로 넘치는 Diff는 오른쪽 끝을, 아래로 더 있는 Diff는 아래 끝을 흐려 더 있음을 보이고, 끝까지 밀면 흐림을 없앱니다.
-function watchOverflow(scroller, frame) {
+// 더한 줄과 뺀 줄의 수입니다. 없는 쪽은 0이라고 적지 않습니다.
+export function countNodes({ added = 0, removed = 0 } = {}) {
+  return [
+    ...(added ? [el('span', 'diff-stat is-add', '+' + added)] : []),
+    ...(removed ? [el('span', 'diff-stat is-del', '−' + removed)] : []),
+  ];
+}
+
+// 가로로 넘치는 Diff는 오른쪽 끝을 흐려 더 있음을 보이고, 끝까지 밀면 흐림을 없앱니다. 넘치는 동안에는 키보드로도 밀 수 있게 초점을 받습니다.
+function watchOverflow(scroller, frame, name) {
   const update = () => {
     frame.classList.toggle('has-more-right', scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1);
-    frame.classList.toggle('has-more-below', scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1);
+    const wide = scroller.scrollWidth > scroller.clientWidth + 1;
+    if (wide === (scroller.getAttribute('role') === 'region')) return;
+    for (const [key, value] of [['role', 'region'], ['tabindex', '0'], ['aria-label', name + ' 변경 내용']]) {
+      if (wide) scroller.setAttribute(key, value);
+      else scroller.removeAttribute(key);
+    }
   };
   scroller.addEventListener('scroll', update, { passive: true });
   if (typeof ResizeObserver === 'function') new ResizeObserver(update).observe(scroller);
-  requestAnimationFrame(update);
+  globalThis.requestAnimationFrame?.(update);
 }
 
 const noDiffTexts = {
@@ -141,28 +140,25 @@ const noDiffTexts = {
   empty: '마지막 커밋과 다른 점이 없습니다. 이미 커밋했거나 되돌린 파일일 수 있습니다.',
   missing: '비교할 원본이 더는 없습니다. 커밋했다면 Git 기록에서 볼 수 있습니다.',
   unavailable: '변경 내용을 불러오지 못했습니다.',
+  mode: '내용은 그대로이고 실행 권한만 바뀌었습니다.',
+  blank: '빈 파일이라 보일 내용이 없습니다.',
 };
+// 줄이 하나도 바뀌지 않은 Diff입니다. 호스트는 머리 줄로만 까닭을 알려 줍니다.
+function kindOf({ kind, content = '' }) {
+  if (noDiffTexts[kind] || /^(?:@@| |\+(?!\+\+ )|-(?!-- ))/mu.test(content)) return kind;
+  return /^new mode /mu.test(content) ? 'mode' : /^(?:---|\+\+\+) \/dev\/null$|^(?:new|deleted) file mode /mu.test(content) ? 'blank' : kind;
+}
+export const hasDiff = result => !noDiffTexts[kindOf(result)];
 
-function copyButton(result) {
-  const item = el('button', 'quiet-button diff-copy', '복사');
-  item.type = 'button';
-  item.title = '변경 내용을 그대로 복사합니다';
-  let timer;
-  item.addEventListener('click', async () => {
-    if (!await copyDiff(result)) return;
-    item.textContent = '복사됨 ✓';
-    item.classList.add('copied');
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      item.textContent = '복사';
-      item.classList.remove('copied');
-    }, 1500);
-  });
-  return item;
+// 내용을 볼 수 없는 파일은 이름 옆에 짧게 적고 긴 까닭은 설명(title)에 둡니다. 다시 읽거나 커밋을 찾아보면 되는 경우는 본문에 적으므로 null입니다.
+const noDiffLabels = { denied: '내용 숨김', binary: '볼 수 없는 파일', mode: '실행 권한만 바뀜', blank: '빈 파일' };
+export function noDiffLabel(result) {
+  const kind = kindOf(result);
+  return noDiffLabels[kind] ? { text: noDiffLabels[kind], title: result.message || noDiffTexts[kind] } : null;
 }
 
 // 화면 줄이 아니라 원문을 그대로 복사합니다.
-async function copyDiff(result) {
+export async function copyDiff(result) {
   try {
     await navigator.clipboard.writeText(result.content || '');
     return true;
@@ -177,153 +173,130 @@ async function copyDiff(result) {
   }
 }
 
-function expandButton(open) {
-  const item = el('button', 'quiet-button has-icon diff-expand');
-  item.type = 'button';
-  item.title = '실행 기록 창에서 넓게 봅니다';
-  item.append(el('span', '', '크게 보기'), popoutIcon());
-  item.addEventListener('click', open);
-  return item;
-}
-
-// restore: { label, title, undo }. undo가 참이면 파일을 되돌리는 동작이라 위험 색을 씁니다. 실패하면 까닭을 버튼 아래에 적습니다.
-function restoreButton({ label, title, undo }, press, alert) {
-  const item = el('button', undo ? 'diff-restore-btn' : 'quiet-button diff-redo-btn', label);
-  item.type = 'button';
-  if (title) item.title = title;
-  item.addEventListener('click', async () => {
-    item.disabled = true;
-    alert.textContent = '';
-    try { await press(); } catch (error) { alert.textContent = error.message; } finally { item.disabled = false; }
+// 줄 하나에 의견을 적는 칸입니다. 한 번에 하나만 엽니다.
+function commentForm({ lineNo, kind }, add, cancelled) {
+  const form = el('form', 'diff-comment-form');
+  Object.assign(form.dataset, { line: String(lineNo), kind });
+  const input = el('input', 'diff-comment-input');
+  input.type = 'text';
+  input.maxLength = 400;
+  input.placeholder = `${lineNo}행에 남길 의견을 적으세요`;
+  input.setAttribute('aria-label', `${lineNo}행에 남길 의견`);
+  input.required = true;
+  const submit = el('button', 'primary diff-comment-submit', '추가');
+  submit.type = 'submit';
+  const cancel = el('button', 'quiet-button', '취소');
+  cancel.type = 'button';
+  cancel.addEventListener('click', () => {
+    form.remove();
+    cancelled?.();
   });
-  return item;
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const note = input.value.trim();
+    if (!note) return;
+    form.remove();
+    add(note);
+  });
+  form.append(input, submit, cancel);
+  return { form, input };
 }
 
-export function renderDiff(container, result, { onRestore, restore, note = '', onExpand, comments = [], onAddComment, onRemoveComment } = {}) {
-  if (!container) return;
-  if (!result) {
-    container.replaceChildren();
-    return;
-  }
+// 쓰던 의견입니다. 파일을 새로 그린 뒤 같은 줄에서 이어 씁니다. 그 줄이 없어졌으면 가장 가까운 앞줄에서 엽니다.
+export function commentDraft(body) {
+  const form = body.querySelector('.diff-comment-form');
+  return form && { line: Number(form.dataset.line), kind: form.dataset.kind, note: form.querySelector('.diff-comment-input').value };
+}
+export function openComment(body, draft) {
+  if (!draft) return;
+  const adds = [...body.querySelectorAll('.diff-comment-trigger')];
+  const at = add => Number(add.dataset.line);
+  const same = adds.filter(add => at(add) === draft.line);
+  const add = same.find(item => item.dataset.kind === draft.kind) || same[0] || adds.filter(item => at(item) < draft.line).at(-1) || adds[0];
+  add?.click();
+  const input = body.querySelector('.diff-comment-input');
+  if (input) input.value = draft.note;
+}
 
-  const head = el('div', 'diff-header');
-  const titleWrap = el('div', 'diff-title-wrap');
-  titleWrap.append(pathNode(result.path || '파일', 'diff-path'));
-  const right = el('div', 'diff-header-actions');
-  const alert = el('p', 'form-error diff-error');
-  alert.setAttribute('role', 'alert');
-  const noDiff = noDiffTexts[result.kind];
-  const { lines, added, removed } = noDiff ? { lines: [] } : diffDisplayLines(result.content);
-  if (!noDiff) {
-    const stats = el('div', 'diff-stats');
-    if (result.kind === 'new') stats.append(el('span', 'diff-badge is-new', '새 파일'));
-    stats.append(el('span', 'diff-stat is-add', '+' + added), el('span', 'diff-stat is-del', '-' + removed));
-    right.append(stats, copyButton(result));
-    if (typeof onExpand === 'function') right.append(expandButton(() => onExpand(result.path)));
+// 의견이 어느 줄의 것인지 말할 때만 두 번호를 다 적습니다. 화면에는 번호 하나만 보입니다.
+function commentCard(comment, { oldNo, newNo }, remove) {
+  const card = el('div', 'diff-inline-comment');
+  const both = oldNo !== null && newNo !== null && oldNo !== newNo;
+  card.append(el('span', 'diff-inline-comment-loc', `${comment.lineNo}행 의견`),
+    ...(both ? [el('span', 'sr-only', `바꾸기 전 ${oldNo}행`)] : []),
+    el('span', 'diff-inline-comment-note', comment.note));
+  if (remove) {
+    const del = el('button', 'quiet-button', '삭제');
+    del.type = 'button';
+    del.setAttribute('aria-label', `${comment.lineNo}행 의견 삭제`);
+    del.addEventListener('click', () => remove(comment.id));
+    card.append(del);
   }
-  if (restore && typeof onRestore === 'function') right.append(restoreButton(restore, () => onRestore(result.path), alert));
-  head.append(titleWrap, right);
-  const top = [head, alert, ...(note ? [el('p', 'field-hint diff-note', note)] : [])];
-  if (noDiff) {
-    container.replaceChildren(...top, el('p', 'diff-empty field-hint', result.message || noDiff));
-    return;
-  }
+  return card;
+}
 
-  // 줄마다 [옛 번호][새 번호][+/- 기호][내용] 칸입니다(5C). 번호 칸 폭은 가장 큰 번호의 자릿수(2~6)에 맞춥니다.
-  // 번호·기호 칸은 선택·복사되지 않습니다(styles.css).
-  const numbered = numberDiffLines(lines);
-  const widest = Math.max(0, ...numbered.map(line => Math.max(line.oldNo || 0, line.newNo || 0)));
-  const body = el('div', 'diff-lines digits-' + Math.min(6, Math.max(2, String(widest).length)));
-  const fragment = document.createDocumentFragment();
-  const commentList = Array.isArray(comments) ? comments : [];
-  let activeCommentForm = null;
+// 화면에 보일 글입니다. 구간 머리는 줄 번호로, Git의 안내(\ No newline…)는 읽을 수 있는 말로 바꿉니다.
+function lineParts({ kind, text, label }) {
+  if (kind === 'is-hunk') return { sign: '', content: label, original: text };
+  if (kind === 'is-meta') return { sign: '', content: text === '\\ No newline at end of file' ? '파일 끝 줄바꿈 없음' : text.replace(/^\\\s*/u, ''), original: text };
+  return kind !== 'is-ctx' || text.startsWith(' ') ? { sign: { '+': '+', '-': '−' }[text[0]] || '', content: text.slice(1) } : { sign: '', content: text };
+}
 
-  function openInlineForm(anchorRow, { lineNo, kind, code }) {
-    if (activeCommentForm) {
-      activeCommentForm.remove();
-      activeCommentForm = null;
-    }
-    const form = el('form', 'diff-comment-form');
-    const input = el('input', 'diff-comment-input');
-    input.type = 'text';
-    input.maxLength = 400;
-    input.placeholder = `${lineNo || ''}행에 남길 의견을 적으세요`;
-    input.required = true;
-    const submit = el('button', 'primary diff-comment-submit', '추가');
-    submit.type = 'submit';
-    const cancel = el('button', 'quiet-button', '취소');
-    cancel.type = 'button';
-    cancel.addEventListener('click', () => {
-      form.remove();
-      activeCommentForm = null;
-    });
-    form.addEventListener('submit', event => {
-      event.preventDefault();
-      const note = input.value.trim();
-      if (!note) return;
-      onAddComment?.({ path: result.path || '파일', lineNo, kind, code, note });
-      form.remove();
-      activeCommentForm = null;
-    });
-    form.append(input, submit, cancel);
-    anchorRow.after(form);
-    activeCommentForm = form;
-    input.focus();
-  }
-
-  for (const { kind, text, oldNo, newNo, label } of numbered) {
-    const row = el('div', 'diff-line ' + kind);
-    let sign = '';
-    let content = text;
-    if (kind === 'is-hunk') {
-      content = label;
-      row.title = text;
-    } else if (kind === 'is-meta') {
-      content = text === '\\ No newline at end of file' ? '파일 끝 줄바꿈 없음' : text.replace(/^\\\s*/u, '');
-      row.title = text;
-    } else if (kind !== 'is-ctx' || text.startsWith(' ')) {
-      sign = text.slice(0, 1).trim();
-      content = text.slice(1);
-    }
-    const oldCell = el('span', 'diff-no is-old', oldNo === null ? '' : String(oldNo));
-    const newCell = el('span', 'diff-no is-new', newNo === null ? '' : String(newNo));
-    oldCell.setAttribute('aria-hidden', 'true');
-    newCell.setAttribute('aria-hidden', 'true');
+// 파일 하나의 변경 내용입니다. 줄마다 [번호][+/− 기호][내용] 칸이고, 번호는 바뀐 뒤의 번호(뺀 줄만 바꾸기 전의 번호)입니다.
+// 번호와 기호 칸은 선택·복사되지 않습니다(styles.css). 보일 내용이 없는 파일은 까닭을 적습니다.
+// 의견을 남기는 +는 번호와 내용을 가리지 않게 기호 칸에 뜹니다. 손가락으로는 줄을 누르면(is-picked) 나타납니다.
+export function diffBody(result, { comments = [], onAddComment, onRemoveComment, onCancelComment } = {}) {
+  if (!hasDiff(result)) return [el('p', 'diff-empty field-hint', result.message || noDiffTexts[kindOf(result)])];
+  const lines = numberDiffLines(diffDisplayLines(result.content).lines);
+  const widest = Math.max(0, ...lines.map(line => line.newNo ?? line.oldNo ?? 0));
+  const body = el('div', 'diff-lines digits-' + Math.min(6, Math.max(3, String(widest).length)));
+  let open;
+  let adds = 0;
+  body.addEventListener('click', event => {
+    const row = event.target.closest?.('.diff-line');
+    for (const picked of body.querySelectorAll('.is-picked')) if (picked !== row) picked.classList.remove('is-picked');
+    row?.classList.add('is-picked');
+  });
+  for (const line of lines) {
+    const { kind, newNo, oldNo } = line;
+    const { sign, content, original } = lineParts(line);
     const lineNo = newNo ?? oldNo;
-    row.append(oldCell, newCell, el('span', 'diff-sign', sign), el('span', 'diff-text', content === '' ? ' ' : content));
-    if (typeof onAddComment === 'function' && lineNo && ['is-add', 'is-del', 'is-ctx'].includes(kind)) {
-      const addBtn = el('button', 'diff-comment-trigger', '+');
-      addBtn.type = 'button';
-      addBtn.title = `${lineNo}행에 의견 남기기`;
-      addBtn.setAttribute('aria-label', `${lineNo}행에 의견 남기기`);
-      addBtn.addEventListener('click', () => openInlineForm(row, { lineNo, kind, code: content }));
-      row.append(addBtn);
+    const row = el('div', 'diff-line ' + kind);
+    if (original) row.title = original;
+    const number = el('span', 'diff-no', lineNo === null ? '' : String(lineNo));
+    number.setAttribute('aria-hidden', 'true');
+    row.append(number, el('span', 'diff-sign', sign), el('span', 'diff-text', content === '' ? ' ' : content));
+    body.append(row);
+    if (!lineNo) continue;
+    if (onAddComment) {
+      const add = el('button', 'diff-comment-trigger', '+');
+      add.type = 'button';
+      add.tabIndex = adds++ ? -1 : 0;
+      Object.assign(add.dataset, { line: String(lineNo), kind });
+      add.title = `${lineNo}행에 의견 남기기`;
+      add.setAttribute('aria-label', add.title);
+      add.addEventListener('click', () => {
+        open?.remove();
+        const { form, input } = commentForm({ lineNo, kind }, note => onAddComment({ path: result.path, lineNo, kind, code: content, note }), onCancelComment);
+        open = form;
+        row.after(form);
+        input.focus();
+      });
+      row.append(add);
     }
-    fragment.append(row);
-
-    if (lineNo && commentList.length) {
-      const matched = commentList.filter(c => c.lineNo === lineNo && (!c.kind || c.kind === kind));
-      for (const comment of matched) {
-        const card = el('div', 'diff-inline-comment');
-        card.append(
-          el('span', 'diff-inline-comment-loc', `${comment.lineNo}행 의견`),
-          el('span', 'diff-inline-comment-note', comment.note),
-        );
-        if (typeof onRemoveComment === 'function') {
-          const del = el('button', 'quiet-button', '삭제');
-          del.type = 'button';
-          del.addEventListener('click', () => onRemoveComment(comment.id));
-          card.append(del);
-        }
-        fragment.append(card);
-      }
-    }
+    body.append(...comments.filter(item => item.lineNo === lineNo && (!item.kind || item.kind === kind)).map(item => commentCard(item, line, onRemoveComment)));
   }
-  body.append(fragment);
   const frame = el('div', 'diff-scroll');
   frame.append(body);
-  watchOverflow(body, frame);
+  watchOverflow(body, frame, String(result.path || '파일').split('/').at(-1));
+  return [frame, ...(result.truncated ? [el('p', 'field-hint diff-truncated', '파일이 커서 앞부분만 보입니다.')] : [])];
+}
 
-  container.replaceChildren(...top, frame,
-    ...(result.truncated ? [el('p', 'field-hint diff-truncated', '파일이 커서 앞부분만 보입니다.')] : []));
+// 파일 하나만 따로 보이는 화면(작업 도구 창)에서 씁니다. 변경 보기는 changes-ui.js가 그립니다.
+export function renderDiff(container, result) {
+  if (!container) return;
+  if (!result) return container.replaceChildren();
+  const head = el('div', 'diff-header');
+  head.append(pathNode(result.path || '파일', 'diff-path'), ...(hasDiff(result) ? countNodes(diffDisplayLines(result.content)) : []));
+  container.replaceChildren(head, ...diffBody(result));
 }

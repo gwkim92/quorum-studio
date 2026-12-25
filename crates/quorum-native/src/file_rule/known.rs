@@ -46,12 +46,20 @@ impl Known {
             .filter_map(|path| path.strip_prefix(&start))
             .collect();
         let found = present(&project.join(folder), commit, &asked).await?;
-        let paths = found
+        let found = found
             .into_iter()
-            .map(|(name, link)| (format!("{start}{name}"), link))
+            .map(|(name, kept)| (format!("{start}{name}"), kept))
+            .collect();
+        Ok(Self::among(&found))
+    }
+
+    /// The same once somebody read what the commit has.
+    pub(crate) fn among(found: &BTreeMap<String, Kept>) -> Self {
+        let known = found.iter().filter(|(path, kept)| {
             // The history of a link says nothing about a file in its place.
-            .filter(|(path, link)| !link || readable(path, false));
-        Ok(Self(paths.map(|(path, _)| path).collect()))
+            depends(path) && (!kept.link || readable(path, false))
+        });
+        Self(known.map(|(path, _)| path.clone()).collect())
     }
 
     pub(crate) fn has(&self, path: &str) -> bool {
@@ -69,12 +77,20 @@ pub(crate) fn depends(path: &str) -> bool {
     unfamiliar(path, false) || reason(path, false) != reason(path, true)
 }
 
-/// The files among these that a commit has, and whether each is a link there.
+/// What a commit has under one name.
+#[derive(Clone)]
+pub(crate) struct Kept {
+    pub(crate) link: bool,
+    /// The name that Git gave to this content.
+    pub(crate) blob: String,
+}
+
+/// The files among these that a commit has.
 pub(crate) async fn present(
     root: &Path,
     commit: &str,
     names: &BTreeSet<&str>,
-) -> Result<BTreeMap<String, bool>> {
+) -> Result<BTreeMap<String, Kept>> {
     if names.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -103,7 +119,11 @@ pub(crate) async fn present(
     Ok(rows
         .filter_map(|row| std::str::from_utf8(row).ok()?.split_once('\t'))
         .filter(|(entry, name)| !entry.starts_with("160000 ") && names.contains(name))
-        .map(|(entry, name)| (name.to_owned(), entry.starts_with("120000 ")))
+        .map(|(entry, name)| {
+            let link = entry.starts_with("120000 ");
+            let blob = entry.rsplit(' ').next().unwrap_or_default().to_owned();
+            (name.to_owned(), Kept { link, blob })
+        })
         .collect())
 }
 

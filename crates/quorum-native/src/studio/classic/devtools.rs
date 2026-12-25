@@ -54,7 +54,7 @@ use crate::{
 };
 pub(crate) use ci::{GhRead, ci};
 pub(crate) use git::fingerprint;
-pub(crate) use rollback::{filter_checkpoints, notable, settle, undo_state};
+pub(crate) use rollback::{filter_checkpoints, mark_unclaimed, notable, settle, undo_state};
 use serde_json::{Value, json};
 
 fn rows(v: &Value) -> &[Value] {
@@ -484,7 +484,7 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
         }
         ("GET", "diff") => {
             let target = recovery::target(c, &project, &store, &c.param("worktree")).await?;
-            git::diff(&target, &c.param("path")).await
+            git::diff(&target, &c.param("path"), &c.param("from")).await
         }
         ("GET", "rollback") => rollback::files(c, &project, &store).await,
         ("GET", "worktree-merge") => recovery::worktree(c, &project, &store, ()).await,

@@ -278,7 +278,7 @@ export function mountInspector({node,label,getState,current,savePreferences,api,
 
   // These endpoints inspect the shared project, never the draft worktree.
   // Read only on an explicit tab open or refresh. Drop stale async results.
-  const history=$('history-section'), viewer=$('studio-diff-viewer');
+  const history=$('history-section'), viewer=node('div','','diff-viewer');
   const reload=button('새로고침',()=>loadHistory());
   const restore=button('변경 복구',()=>recover(),'secondary');
   const paths=node('select'), status=node('pre','','native-git-status');

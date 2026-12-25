@@ -11,13 +11,16 @@ const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({ selecto
 const dialogs = [...html.matchAll(/<dialog id="([\w-]+)"[\s\S]*?<\/dialog>/g)].map(match => ({ id: match[1], source: match[0], open: match[0].slice(0, match[0].indexOf('>') + 1) }));
 const dialogOf = id => dialogs.find(dialog => dialog.id === id)?.source || '';
 
+// 변경 보기를 크게 볼 때 쓰는 창(#run-dialog)은 패널의 화면을 옮겨 담는 자리라 창 크기를 다 쓰고, 닫기도 그 화면의 '작게 보기'입니다.
+const shells = dialogs.filter(({ id }) => id !== 'run-dialog');
+
 test('창의 폭은 세 가지이고 위쪽 자리는 하나다', () => {
   const widths = new Set(rules.flatMap(({ body }) => [...body.matchAll(/--dialog-w:\s*([^;]+);/g)].map(match => match[1].trim())));
   assert.deepEqual([...widths].sort(), ['480px', '640px', '880px']);
   const shell = rules.find(rule => rule.selector === 'dialog');
   assert.match(shell.body, /width: min\(var\(--dialog-w\), calc\(100vw - 32px\)\);/);
   assert.match(shell.body, /margin: var\(--dialog-top\) auto auto;/, '내용 길이가 바뀌어도 창 머리는 움직이지 않는다');
-  for (const { open } of dialogs) {
+  for (const { open } of shells) {
     const names = [...open.matchAll(/(?:id|class)="([^"]+)"/g)].flatMap(([whole, value]) => value.split(' ').map(name => (whole.startsWith('id') ? '#' : '.') + name));
     for (const name of names) {
       const own = rules.filter(rule => rule.selector.split(',').some(one => one.trim() === name || one.trim() === name + '[open]'));
@@ -27,7 +30,7 @@ test('창의 폭은 세 가지이고 위쪽 자리는 하나다', () => {
 });
 
 test('창마다 닫기는 머리의 ✕ 하나이고, 아래 줄은 저장하거나 실행할 것이 있을 때만 있다', () => {
-  for (const { id, source } of dialogs) {
+  for (const { id, source } of shells) {
     const icons = [...source.matchAll(/<button[^>]*data-close="([\w-]+)"[^>]*aria-label="닫기"[^>]*>/g)];
     assert.equal(icons.length, 1, id + ': 닫기 버튼은 하나');
     assert.equal(icons[0][1], id, id + ': 자기 창을 닫는다');
