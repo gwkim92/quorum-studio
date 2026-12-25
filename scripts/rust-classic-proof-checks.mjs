@@ -173,7 +173,8 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
   };
   return {
     workspace, set, put,
-    say: async text => settled((await classic(path + '/message',{body:{mode:'auto',text},status:202})).runId),
+    say: async (text,extra) =>
+      settled((await classic(path + '/message',{body:{mode:'auto',text,...extra},status:202})).runId),
     act: async (run,action) => settled((await classic(path + '/run-action',{body:{runId:run.id,action},status:202})).runId),
     calls: () => readFileSync(join(home,'calls'),'utf8').trim().split('\n').map(line => JSON.parse(line)),
     room: () => classic(path),
@@ -339,10 +340,12 @@ for (const [what,scripts,before,after] of [
   ['the shell of npm',{test:CHECK},{},{'.npmrc':'script-shell=/usr/bin/true\n'}],
 ]) test('a good end proves nothing after a change of ' + what,async t => {
   const files = {'package.json':scripts && manifest(scripts),'check.mjs':loads,...before};
-  const s = await shop(t,{write:[{files:{'src/cart.js':'export const total = ;\n',...after}}]},{allowed:true,files});
-  const run = await s.say(FIX);
-  unproven(run,what);
-  assert.equal(run.outcome.cause,'check_changed',told(run));
+  for (const isolate of [false,true]) {
+    const s = await shop(t,{write:[{files:{'src/cart.js':'export const total = ;\n',...after}}]},{allowed:true,files});
+    const run = await s.say(FIX,{isolate});
+    unproven(run,what);
+    assert.equal(run.outcome.cause,'check_changed',told(run));
+  }
   // The same check proves the usual work, unless nobody can follow it.
   const usual = await (await shop(t,{},{allowed:true,files})).say(FIX);
   assert.equal(usual.outcome.state,what.endsWith('include') ? 'unverified' : 'done',told(usual));
