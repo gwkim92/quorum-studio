@@ -109,6 +109,15 @@ test('키보드가 올라온 휴대폰에서는 모든 창의 제목과 버튼�
   assert.deepEqual([...html.matchAll(/<dialog id="([\w-]+)"[^>]*>\s*(?=<)(?!<(?:div|header) class="dialog-header")/g)].map(([, id]) => id), ['run-dialog', 'run-search-dialog']);
 });
 
+test('키보드가 올라온 휴대폰에서는 내용 위에서 민 손가락과 휠도 창을 굴려 버튼까지 닿는다', () => {
+  const when = '(max-height: 240px), (max-width: 620px) and (max-height: 480px)', inner = 'dialog[open]:has(> .dialog-header) :is(.dialog-content, .settings-pane)';
+  assert.equal(style(when, inner), 'overscroll-behavior: auto;');
+  assert.equal(last(inner).trim(), 'overscroll-behavior: auto;', '뒤의 규칙이 되돌리지 않는다');
+  // 창 안에서 굴리는 곳이 새로 contain을 쓰면 위 규칙에도 넣어야 합니다. 나머지 셋은 창(dialog) 밖에 있거나 제목 줄이 없는 창에 있습니다.
+  const kept = rulesOf('').filter(([, body]) => /overscroll-behavior: contain/.test(body)).map(([selector]) => selector);
+  assert.deepEqual(kept.sort(), ['.changes-body', '.dialog-content', '.pick-form > .dialog-content', '.project-mcp-scroll', '.room-brief-body', '.settings-pane']);
+});
+
 test('창이 줄어 굴린 자리가 맨 위로 돌아가도 쓰던 칸은 보이는 곳에 있고, 마우스로 줄인 창은 옮기지 않는다', () => {
   const calls = [], watched = [];
   let resize;
