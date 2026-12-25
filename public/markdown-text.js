@@ -39,9 +39,16 @@ export function fileReference(href) {
   return { path, line, title: line ? path + ':' + line : path };
 }
 
-// markdown-it 인스턴스에 파일 링크와 CJK 강조 규칙을 더합니다.
+// 이만큼(칸)까지는 한 덩어리로 두는 코드입니다. 휴대폰의 한 줄에도 통째로 들어갑니다. 한글과 한자는 두 칸입니다.
+const shortCode = 24;
+const isShort = code => code.length <= shortCode && [...code].reduce((sum, letter) => sum + (isCjkCode(letter.codePointAt(0)) ? 2 : 1), 0) <= shortCode;
+
+// markdown-it 인스턴스에 파일 링크와 CJK 강조, 짧은 코드의 규칙을 더합니다.
 export function configureMarkdown(md) {
   const { escapeHtml, isMdAsciiPunct, isPunctChar, isWhiteSpace } = md.utils;
+
+  // `npm test` 같은 짧은 코드는 띄어 쓴 곳에서 두 줄로 갈라지지 않습니다(styles.css의 is-short). 긴 코드는 줄이 바뀝니다.
+  md.renderer.rules.code_inline = (tokens, index) => '<code' + (isShort(tokens[index].content) ? ' class="is-short"' : '') + '>' + escapeHtml(tokens[index].content) + '</code>';
 
   // file: 주소는 링크로 인정하되 아래 렌더러에서 이동할 수 없는 span으로만 그립니다.
   // javascript:·vbscript:·data: 판정은 markdown-it 기본 규칙을 그대로 씁니다.

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createChangesView, joinPairs, openFiles, runFiles } from '../public/changes-ui.js';
 import { commitRows, orderFiles } from '../public/diff-review-ui.js';
-import { diffBody } from '../public/diff.js';
+import { changedPart, diffBody } from '../public/diff.js';
 import { panelWidths } from '../public/layout-rules.js';
 import { pressGuard } from '../public/press-guard.js';
 import { MiniElement, button, installDom, node } from './fixtures/mini-dom.js';
@@ -17,10 +17,15 @@ const settled = () => new Promise(setImmediate);
 
 const patch = (path, lines = '@@ -1,2 +1,2 @@\n keep\n-old\n+new') => ({ path, kind: 'diff', content: lines, truncated: false, runId: 'a', undone: false, changedSince: false });
 const row = (path, extra) => ({ path, paths: [path], label: '', added: 1, removed: 1, ...extra });
-const modelOf = (files, extra) => ({ key: 'r:a', title: `파일 ${files.length}개`, state: '', note: '', files, scopes: [], info: true, revision: '1', actions: [{ id: 'undo', label: '되돌리기', danger: true }, { id: 'commit', label: '파일 3개 커밋', primary: true }], ...extra });
+const modelOf = (files, extra) => ({ key: 'r:a', title: '할인 계산 고치기', count: `파일 ${files.length}개`, state: '', note: '', files, scopes: [], info: true, revision: '1', actions: [{ id: 'undo', label: '되돌리기', danger: true }, { id: 'commit', label: '커밋할 파일 고르기', short: '커밋…', primary: true }], ...extra });
 
-function mount(t, { load = async path => patch(path), ...on } = {}) {
+// phone을 주면 640px보다 좁은 화면으로 시작하고, 넓히거나 좁힐 때 turn(좁은지)을 부릅니다.
+function mount(t, { load = async path => patch(path), phone, ...on } = {}) {
   installDom(t);
+  const media = globalThis.matchMedia;
+  const narrow = { matches: Boolean(phone), addEventListener: (type, heard) => { narrow.heard = heard; } };
+  globalThis.matchMedia = query => (query === `(max-width: ${panelWidths.changesNarrow}px)` ? narrow : { matches: false, addEventListener() {} });
+  t.after(() => { globalThis.matchMedia = media; });
   const page = globalThis.document;
   const pane = node('div');
   const dialog = fromPage('run-dialog');
@@ -57,7 +62,8 @@ function mount(t, { load = async path => patch(path), ...on } = {}) {
   view.hidden = false;
   const heads = () => $('changes-diffs').querySelectorAll('.file-diff');
   const scroll = (path, visible) => { outside[visible ? 'delete' : 'add'](path); sight([place(heads().find(head => head.dataset.path === path))]); };
-  return { ui, $, view, pane, dialog, calls, near, heads, outside, scroll, show: (...paths) => seen(paths.map(path => ({ isIntersecting: true, target: near.find(item => item.dataset.path === path) }))) };
+  const turn = matches => { narrow.matches = matches; narrow.heard(); };
+  return { ui, $, view, pane, dialog, calls, near, heads, outside, scroll, turn, show: (...paths) => seen(paths.map(path => ({ isIntersecting: true, target: near.find(item => item.dataset.path === path) }))) };
 }
 const at = () => document.activeElement;
 
@@ -252,7 +258,7 @@ test('권한만 바뀐 파일과 빈 파일은 머리의 한 마디가 전부이
   show(...Object.keys(texts));
   await settled();
   const told = heads().map(head => [head.querySelector('.file-diff-facts').textContent, head.querySelector('.file-diff-body').children.length > 0]);
-  assert.deepEqual(told, [['실행 권한만 바뀜', false], ['빈 파일', false], ['빈 파일', false], ['+1−1', true]]);
+  assert.deepEqual(told, [['실행 권한만 바뀜', false], ['빈 파일', false], ['빈 파일', false], ['실행 권한 바뀜+1−1', true]]);
   assert.equal(heads()[0].querySelector('.file-label').title, '내용은 그대로이고 실행 권한만 바뀌었습니다.');
   assert.deepEqual(drawn, ['', '', '', '']);
 });
@@ -357,24 +363,79 @@ test('의견을 남기는 +는 줄 번호와 내용을 가리지 않고, 손가�
   assert.match(css, /@media \(hover: none\) \{\n  \.diff-line:not\(\.is-picked\) \.diff-comment-trigger:not\(:focus-visible\) \{ opacity: 0; pointer-events: none; \}/);
 });
 
-test('머리 줄은 파일 수와 줄 수, 커밋할 수를 말하고, 휴대폰에서는 되돌리기가 ⋯ 안에 따로 있다', async t => {
+test('머리 줄은 무엇을 한 변경인지 먼저 말하고, 파일 수와 줄 수, 검토한 수는 그 아래에 적는다', async t => {
   const { ui, $, calls } = mount(t);
   ui.render(modelOf([row('src/a.js', { added: 3, removed: 2 }), row('src/b.js', { added: 9, removed: 1 }), row('src/c.js', { added: 5, removed: 5, undone: true })]));
-  assert.equal($('changes-title').textContent, '파일 3개');
+  assert.deepEqual([$('changes-title').textContent, $('changes-title').title, $('changes-total').textContent], ['할인 계산 고치기', '할인 계산 고치기', '파일 3개']);
+  assert.ok(!$('changes-title').parentElement.children[1].contains($('changes-title')) && ['changes-total', 'changes-counts', 'changes-review'].every(id => $('changes-title').parentElement.children[1].contains($(id))), '수는 모두 둘째 줄에 있다');
   assert.equal($('changes-counts').textContent, '+12−3', '되돌린 파일은 세지 않는다');
-  assert.deepEqual($('changes-actions').querySelectorAll('button').map(item => [item.textContent, item.className]), [['되돌리기', 'quiet-button'], ['파일 3개 커밋', 'primary']]);
+  assert.deepEqual($('changes-actions').querySelectorAll('button').map(item => [item.textContent, item.className]), [['되돌리기', 'quiet-button'], ['커밋할 파일 고르기', 'primary']]);
   const menu = $('changes-menu');
   await menu.dispatch('beforetoggle', { newState: 'open' });
-  const [wrap, info, undo, ...rest] = menu.querySelectorAll('button');
-  assert.deepEqual([wrap.textContent, info.textContent, undo.textContent, undo.className, rest.length], ['줄바꿈 켜기', '실행 정보 보기', '되돌리기', 'msg-action-btn is-apart is-danger', 0], '커밋은 목록에 되풀이하지 않는다');
-  await undo.click();
-  assert.deepEqual(calls, [['act', 'undo']]);
+  const [wrap, info, ...rest] = menu.querySelectorAll('button');
+  assert.deepEqual([wrap.textContent, info.textContent, rest.length], ['줄바꿈 켜기', '실행 정보 보기', 0], '보이는 버튼은 목록에 되풀이하지 않는다');
   await info.click();
   assert.equal($('changes-info').hidden, false, '실행 정보는 메뉴에서 편다');
   await menu.dispatch('beforetoggle', { newState: 'open' });
   assert.equal(menu.querySelectorAll('button')[1].textContent, '실행 정보 접기');
   ui.render(modelOf([row('src/a.js', { added: 0, removed: 4 })]));
   assert.equal($('changes-counts').textContent, '−4', '0줄은 적지 않는다');
+});
+
+// 휴대폰에서 되돌리기가 ⋯ 안에 숨어 있었고, 커밋은 엄지가 닿지 않는 맨 위에 있었습니다.
+test('휴대폰에서는 되돌리기와 커밋이 아래 띠에 있고, 나머지 일은 ⋯ 안에 있다', async t => {
+  const { ui, $, view, calls, turn } = mount(t, { phone: true });
+  const redo = { id: 'redo', label: '되돌리기 취소' };
+  const model = modelOf([row('src/a.js')], { review: '검토 5/5 통과' });
+  ui.render({ ...model, actions: [model.actions[0], redo, model.actions[1]] });
+  const foot = $('changes-foot');
+  const buttons = () => $('changes-actions').querySelectorAll('button').map(item => item.dataset.action);
+  assert.equal(foot.previousElementSibling ?? view.children.at(-2), $('changes-body'), '파일들 아래에 있다');
+  assert.deepEqual([foot.hidden, foot.children, buttons()], [false, [$('changes-actions'), $('changes-state')], ['undo', 'commit']]);
+  const send = () => $('changes-actions').querySelector('.primary');
+  assert.deepEqual([send().textContent, send().getAttribute('aria-label')], ['커밋…', '커밋할 파일 고르기'], '좁은 띠에는 짧게 적고 읽을 때는 다 읽는다');
+  assert.deepEqual([$('changes-review').hidden, $('changes-review').textContent], [false, '검토 5/5 통과'], '검토 결과는 제목 아래에 남는다');
+  const menu = $('changes-menu');
+  await menu.dispatch('beforetoggle', { newState: 'open' });
+  const [, , other, ...rest] = menu.querySelectorAll('button');
+  assert.deepEqual([other.textContent, other.className, rest.length], ['되돌리기 취소', 'msg-action-btn is-apart', 0]);
+  await other.click();
+  await $('changes-actions').querySelectorAll('button')[0].click();
+  assert.deepEqual(calls, [['act', 'redo'], ['act', 'undo']]);
+  $('changes-actions').querySelector('.primary').focus();
+  turn(false);
+  assert.deepEqual([foot.hidden, foot.children.length, buttons(), at().dataset.action], [true, 0, ['undo', 'redo', 'commit'], 'commit'], '넓히면 머리 줄로 돌아가고 초점도 따라간다');
+  assert.deepEqual([send().textContent, send().getAttribute('aria-label')], ['커밋할 파일 고르기', null]);
+  const bar = $('changes-actions').parentElement.children;
+  assert.deepEqual(bar.slice(bar.indexOf($('changes-actions'))).slice(0, 3), [$('changes-actions'), $('changes-state'), $('changes-expand')]);
+  turn(true);
+  for (const id of ['commit', 'all']) {
+    ui.render({ ...model, actions: [model.actions[0], redo, { ...model.actions[1], id, primary: false }] });
+    assert.deepEqual([buttons(), $('changes-actions').querySelector('.primary')], [['undo', id], null], '통과하지 못한 결과에서는 보통 버튼이지만 자리는 그대로다');
+  }
+  ui.render({ ...model, actions: [], state: '커밋함 a1b2c3d', done: true });
+  assert.equal(foot.hidden, false, '커밋한 말이 버튼의 자리를 지킨다');
+  ui.render({ ...model, actions: [], state: '' });
+  assert.equal(foot.hidden, true, '할 일이 없으면 자리를 비운다');
+  const rules = css.slice(css.indexOf(`@media (max-width: ${panelWidths.changesNarrow}px) {\n  .changes-bar`));
+  assert.match(rules, /\.changes-foot:not\(\[hidden\]\) \{[^}]*grid-template-columns: minmax\(max-content, 1fr\) 2fr;[^}]*gap: 16px;[^}]*safe-area-inset-bottom/u);
+  assert.match(rules, /\.changes-foot > \.changes-actions > button \{[^}]*min-height: var\(--touch-h\);/u);
+});
+
+// 회색 작은 글씨로 '커밋 안 한 파일에서 볼 수 있다'고만 적혀 있어, 읽지도 찾아가지도 못했습니다.
+test('실행 전부터 있던 변경이 함께 커밋되면 파일 이름을 대고, 그 자리에서 합친 내용을 보러 간다', async t => {
+  const { ui, $, calls } = mount(t, { whole: path => calls.push(['whole', path]) });
+  const warning = { text: 'a.js에 이 실행 전부터 있던 변경이 있습니다. 커밋하면 함께 들어갑니다.', label: '합친 내용 보기', path: 'src/a.js' };
+  ui.render(modelOf([row('src/a.js')]));
+  const box = $('changes-warning');
+  assert.equal(box.hidden, true);
+  ui.render(modelOf([row('src/a.js')], { warning }));
+  assert.deepEqual([box.hidden, box.getAttribute('role'), box.children.map(item => item.tagName), box.querySelector('p').textContent, box.querySelector('button').textContent], [false, 'note', ['SVG', 'P', 'BUTTON'], warning.text, warning.label]);
+  await box.querySelector('button').click();
+  assert.deepEqual(calls.filter(([name]) => name === 'whole'), [['whole', 'src/a.js']]);
+  ui.render(modelOf([row('src/a.js')], { key: 'r:b' }));
+  assert.equal(box.hidden, true);
+  assert.match(css, /\n\.changes-warning \{[^}]*background: var\(--amber-wash\); color: var\(--ink\); font-size: var\(--font-sm\);/u, '글은 13px 본문 색이다');
 });
 
 test('누른 일이 Mac의 답을 기다리는 동안에는 제목 아래에 그렇게 적고, 끝나면 원래 글로 돌아간다', t => {
@@ -404,7 +465,7 @@ test('제목 아래 한 줄과 검토 결과는 할 말이 있을 때만 있고,
   assert.equal(bar[bar.indexOf($('changes-actions')) + 1], $('changes-state'), '되돌리기가 그 자리로 밀려오지 않는다');
   assert.equal($('changes-state').children[0].tagName, 'SVG', '색이 아니라 표시로 끝났다고 말한다');
   assert.match(css, /\.changes-state \{[^}]*min-width: 116px;[^}]*color: var\(--ink\);/);
-  assert.match(css, /\.changes-actions > \.primary \{[^}]*min-width: 116px;/, '일부만 커밋해 버튼의 말이 짧아져도 자리는 그대로다');
+  assert.match(css, /\.changes-actions > :is\(\.primary, \[data-action="commit"\], \[data-action="all"\]\) \{[^}]*min-width: 116px;/, '일부만 커밋해 버튼의 말이 짧아져도, 커밋이 보통 버튼이어도 자리는 그대로다');
   ui.render(modelOf([row('src/a.js')], { state: '커밋할 변경 없음', actions: undo }));
   assert.deepEqual([$('changes-state').children.length, $('changes-state').textContent], [1, '커밋할 변경 없음'], '커밋한 것을 모르면 끝났다는 표시를 하지 않는다');
 });
@@ -464,6 +525,33 @@ test('접은 목록에는 가장 많이 바뀐 파일이 꼭 보인다', async t
   assert.match(at().textContent, /^b\.js/u, '펼치면 새로 보인 첫 줄로');
 });
 
+test('휴대폰에서 아래로 읽는 동안에는 탭 줄이 자리를 내주고, 위로 올리거나 다른 실행을 열면 돌아온다', async t => {
+  const frame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = run => run();
+  t.after(() => { globalThis.requestAnimationFrame = frame; });
+  const { ui, $, view } = mount(t, { phone: true });
+  ui.render(modelOf([row('src/a.js')]));
+  const body = $('changes-body');
+  Object.assign(body, { scrollHeight: 1600, clientHeight: 600 });
+  const at = async (...tops) => { for (const top of tops) { body.scrollTop = top; await body.dispatch('scroll'); } return view.classList.contains('is-reading-down'); };
+  assert.deepEqual([await at(100), await at(119), await at(120)], [false, false, true], '조금 내린 것으로는 바뀌지 않는다');
+  assert.deepEqual([await at(400), await at(377), await at(376)], [true, true, false], '24px을 올려야 돌아온다');
+  assert.deepEqual([await at(399), await at(400)], [false, true]);
+  assert.equal(await at(1000, 1040, 1000), true, '끝에서 튕겨 돌아온 것은 올린 것이 아니다');
+  assert.equal(await at(0), false);
+  assert.equal(await at(890), false, '아래에 남은 것이 적으면 비키지 않는다');
+  await at(0, 500);
+  ui.render(modelOf([row('src/b.js')], { key: 'r:b' }));
+  assert.deepEqual([view.classList.contains('is-reading-down'), body.scrollTop], [false, 0]);
+  const rules = css.slice(css.indexOf(`@media (max-width: ${panelWidths.changesNarrow}px) {\n  .changes-bar`));
+  assert.match(rules, /\.changes-view\.is-reading-down:not\(\[hidden\]\)\) > \.studio-head:not\(:has\(:focus-visible\)\) \{ margin-block-start: calc\(-1px - var\(--head-h\)\); \}/u, '키보드로 탭에 가면 보인다');
+});
+
+// 의견 버튼의 누르는 자리가 줄 밖으로 4px 나와 코드 칸이 세로로도 굴렀고, 휴대폰의 첫 스와이프는 그 4px에 쓰였습니다.
+test('코드 칸은 옆으로만 굴러 세로 스와이프를 가로채지 않는다', () => {
+  assert.match(css, /\n\.diff-lines \{[^}]*overflow: auto hidden;/u);
+});
+
 test('줄마다 있는 의견 버튼은 Tab 한 번에 지나가고 화살표로 움직인다', async t => {
   const { ui, show, heads } = mount(t, { addComment() {}, removeComment() {} });
   ui.render(modelOf([row('src/a.js')]));
@@ -480,14 +568,17 @@ test('줄마다 있는 의견 버튼은 Tab 한 번에 지나가고 화살표로
 });
 
 // 80자가 들어가지 않는 폭에서는 줄마다 옆으로 밀어야 읽을 수 있었습니다.
-test('코드 80자가 들어가지 않으면 스스로 줄을 바꾸고, 사용자가 정한 것은 지킨다', async t => {
+test('코드 80자가 들어가지 않으면(700px 아래) 스스로 줄을 바꾸고, 사용자가 정한 것은 지키며, 버튼이 켰는지를 말한다', async t => {
   const { ui, $, view } = mount(t);
   const files = Array.from({ length: 5 }, (_, i) => row(`src/${i}.js`));
   const wide = (width, model) => { $('changes-body').offsetWidth = width; $('changes-files').offsetWidth = 240; ui.render(model); return view.classList.contains('is-wrapped'); };
+  const told = () => [$('changes-wrap-state').textContent, $('changes-wrap').getAttribute('aria-pressed')];
   assert.equal(wide(700, modelOf(files.slice(0, 2))), false);
-  assert.equal(wide(600, modelOf(files.slice(0, 2))), true);
+  assert.deepEqual(told(), ['끔', 'false']);
+  assert.equal(wide(699, modelOf(files.slice(0, 2))), true);
+  assert.deepEqual(told(), ['켬', 'true']);
   assert.equal(wide(860, modelOf(files.slice(0, 2))), false);
-  assert.equal(wide(860, modelOf(files)), true, '파일 목록이 옆에 있으면 그만큼 좁다');
+  assert.equal(wide(930, modelOf(files)), true, '파일 목록이 옆에 있으면 그만큼 좁다');
   assert.equal(wide(1080, modelOf(files)), false);
   await $('changes-wrap').click();
   assert.equal(view.classList.contains('is-wrapped'), true);
@@ -567,7 +658,7 @@ for (const [name, leave] of [
 
 test('바뀐 파일이 없으면 버튼 없이 실행 정보를 펼쳐 보인다', t => {
   const { ui, $ } = mount(t);
-  ui.render(modelOf([], { title: '실행 정보', actions: [], note: '이 실행은 파일을 바꾸지 않았습니다.' }));
+  ui.render(modelOf([], { count: '바뀐 파일 없음', actions: [], note: '이 실행은 파일을 바꾸지 않았습니다.' }));
   assert.equal($('changes-info').hidden, false);
   assert.equal($('changes-note').textContent, '이 실행은 파일을 바꾸지 않았습니다.');
   for (const id of ['changes-wrap', 'changes-more', 'changes-expand', 'changes-files']) assert.equal($(id).hidden, true, id);
@@ -586,6 +677,42 @@ test('글자가 아니거나 비밀이 든 파일은 까닭을 말하고, 줄 �
   assert.match(note.textContent, /앞부분만/u);
 });
 
+// 한 글자만 달라진 줄도 줄 전체가 같은 색이라 무엇이 바뀌었는지 눈으로 견주어야 했습니다.
+test('뺀 줄과 더한 줄이 짝을 이루면 달라진 낱말만 더 진하게 하고, 거의 다 다르거나 긴 줄은 그대로 둔다', t => {
+  installDom(t);
+  const marked = (before, after) => (changedPart(before, after) || []).map(([from, to], side) => [before, after][side].slice(from, to));
+  assert.deepEqual(marked('const rate = 0.1;', 'const rate = 0.15;'), ['1', '15'], '낱말을 가르지 않는다');
+  assert.deepEqual(marked('쿠폰을 쓰면 할인', '쿠폰이 쓰면 할인'), ['쿠폰을', '쿠폰이']);
+  assert.deepEqual(marked('total(cart)', 'total(cart, coupon)'), ['', ', coupon'], '더하기만 했으면 한쪽만 표시한다');
+  assert.deepEqual(marked('  label: "👩‍💻 일"', '  label: "👨‍💻 일"'), ['👩‍💻', '👨‍💻'], '그림 글자를 반으로 나누지 않는다');
+  assert.deepEqual([marked('return a;', 'throw new Error("없음");'), marked('같은 줄', '같은 줄'), marked('a'.repeat(300) + ' b' + ' c'.repeat(60), 'a'.repeat(300) + ' d' + ' c'.repeat(60))], [[], [], []]);
+  const marks = (...rows) => diffBody(patch('src/a.js', ['@@ -1,9 +1,9 @@', ...rows].join('\n')))[0].querySelectorAll('.diff-line').flatMap(line => line.querySelectorAll('.diff-mark').map(mark => [line.className.split(' ')[1], mark.tagName, mark.textContent]));
+  assert.deepEqual(marks(' keep', '-price = 10', '-count = 1', '+price = 12', '+count = 2', ' keep'), [['is-del', 'MARK', '10'], ['is-del', 'MARK', '1'], ['is-add', 'MARK', '12'], ['is-add', 'MARK', '2']]);
+  assert.deepEqual(marks('-price = 10', '+price = 12', '+count = 2'), [], '수가 다르면 어느 줄이 짝인지 모른다');
+  const many = Array.from({ length: 300 }, (_, i) => [`-price = ${i}0`, `+price = ${i}5`, ' keep']).flat();
+  assert.equal(marks(...many).length, 400, '파일 하나에서 200쌍까지만 견준다');
+  const [frame] = diffBody(patch('src/a.js', '@@ -1 +1 @@\n-price = 10\n+price = 12'));
+  assert.deepEqual(frame.querySelectorAll('.diff-text').map(text => text.textContent), ['1행', 'price = 10', 'price = 12'], '글은 그대로다');
+  for (const [side, token] of [['', 'add'], ['.is-del > .diff-text > ', 'del']]) assert.ok(css.includes(`${side}.diff-mark { ${side ? '' : 'border-radius: 2px; '}background: var(--diff-${token}-mark);`), token);
+  assert.equal(css.match(/--diff-(?:add|del)-mark: rgba/gu).length, 6, '밝은 화면과 두 어두운 화면에 모두 있다');
+});
+
+test('코드는 13px에 줄 높이 21px이고, 한 줄이 들어와야 본 것이다', () => {
+  assert.match(css, /\n\.diff-lines \{[^}]*font: 13px\/21px var\(--mono\);/u);
+  assert.match(readFileSync(new URL('../public/changes-ui.js', import.meta.url), 'utf8'), /const seenHeight = 21;/u);
+});
+
+// 바꾼 줄의 나머지가 왼쪽 끝에서 시작해 다른 줄로 읽혔습니다.
+test('바꾼 줄의 둘째 줄은 그 줄이 들여 쓴 자리에서 14px 더 들어가고, 구간 머리는 한 줄이다', t => {
+  installDom(t);
+  const texts = ['keep', '  two', '   three', '\ttab', '\t\t\t\tdeep', '    '];
+  const [frame] = diffBody(patch('src/a.js', ['@@ -1,6 +1,6 @@ function total() {', ...texts.map(text => ' ' + text)].join('\n')));
+  assert.deepEqual(frame.querySelectorAll('.diff-text').map(item => item.className.replace('diff-text', '').trim()), ['', '', 'in-2', 'in-2', 'in-4', 'in-12', 'in-4']);
+  assert.match(css, /\n\.is-wrapped \.diff-text \{ --in: 0ch; padding-inline-start: calc\(var\(--in\) \+ 14px\); text-indent: calc\(-1 \* var\(--in\) - 14px\);/u);
+  for (const step of [2, 4, 6, 8, 10, 12]) assert.ok(css.includes(`.is-wrapped .diff-text.in-${step} { --in: ${step}ch; }`), String(step));
+  assert.match(css, /\.is-wrapped \.is-hunk > \.diff-text \{[^}]*text-overflow: ellipsis; white-space: nowrap; \}/u);
+});
+
 // 줄인 이름이 칸의 가운데에서 시작하고, 끝이 다른 비슷한 이름들이 같아 보였습니다.
 test('긴 이름은 왼쪽 끝에서 시작하고 가운데가 줄며, 휴대폰에서는 폴더가 둘째 줄로 내려간다', t => {
   const { ui, heads } = mount(t);
@@ -599,17 +726,45 @@ test('긴 이름은 왼쪽 끝에서 시작하고 가운데가 줄며, 휴대폰
 });
 
 test('폭과 접는 기준은 스크립트와 styles.css가 같은 값을 쓴다', () => {
-  const { panelMax, filesBeside, changesNarrow } = panelWidths;
+  const { panelMax, filesBeside, changesNarrow, shortBar } = panelWidths;
+  assert.ok(css.includes(`끌어서 좁힌 패널(shortBar ${shortBar}px 미만)`));
   assert.ok(css.includes(`body.reads-changes:not([data-inspector-w]) .layout { --inspector-width: ${panelMax}px; }`));
   assert.ok(css.includes(`@container changes (min-width: ${filesBeside}px) {`));
   assert.match(css.slice(css.indexOf(`@media (max-width: ${changesNarrow}px) {\n  .changes-bar`)), /#changes-files-toggle:not\(\[hidden\]\) \{ display: flex;/);
 });
 
+// 1440px 창에서 패널을 368px로 좁히면 '크게 보기'가 패널 밖으로 나갔습니다.
+test('좁힌 패널에서는 커밋을 짧게 적고, 그래도 모자라면 버튼들이 한꺼번에 아랫줄로 내려간다', t => {
+  let resized;
+  const before = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { constructor(run) { resized = run; } observe() {} disconnect() {} };
+  t.after(() => { globalThis.ResizeObserver = before; });
+  const { ui, $, view } = mount(t);
+  ui.render(modelOf([row('src/a.js')]));
+  const commit = () => $('changes-actions').querySelector('.primary');
+  const widths = [[panelWidths.shortBar, '커밋할 파일 고르기'], [panelWidths.shortBar - 1, '커밋…'], [368, '커밋…'], [631, '커밋할 파일 고르기']];
+  for (const [width, text] of widths) {
+    $('changes-body').offsetWidth = width;
+    resized();
+    assert.deepEqual([commit().textContent, view.classList.contains('is-tight')], [text, width < panelWidths.shortBar], String(width));
+    assert.equal(commit().getAttribute('aria-label') || commit().textContent, '커밋할 파일 고르기', '읽어 주는 이름은 그대로다');
+  }
+  const tools = $('changes-actions').parentElement;
+  assert.equal(tools.className, 'changes-tools');
+  assert.deepEqual(['changes-actions', 'changes-state', 'changes-expand', 'changes-more'].map(id => $(id).parentElement === tools), [true, true, true, true]);
+  assert.match(css, /\n\.changes-bar \{ flex-wrap: wrap;/u);
+  assert.match(css, /\n\.changes-tools \{ flex: none;[^}]*max-width: 100%;/u);
+  assert.match(css, /\n\.changes-actions \{[^}]*flex-wrap: wrap;/u);
+  assert.match(css, /\n\.is-tight \.changes-tools > \.changes-state, \.is-tight \.changes-actions > :is\(\.primary, \[data-action="commit"\], \[data-action="all"\]\) \{ min-width: 72px; \}/u, '커밋한 말이 버튼과 같은 폭이다');
+});
+
 // 390px에서는 줄 수가 커밋 버튼 밑으로 들어가 '−3007'의 끝이 가려졌습니다.
-test('제목 옆의 줄 수는 자리가 모자라면 통째로 비키고, 줄어드는 것은 버튼이 아니라 제목 칸이다', () => {
-  const rule = css.match(/\n\.changes-heading \{([^}]*)\}/u)[1];
-  for (const part of ['flex: 0 99 auto', 'flex-wrap: wrap', 'overflow: hidden', 'height: 32px', 'padding: 4px', 'gap: var(--space-2)']) assert.ok(rule.includes(part), part);
-  assert.match(css, /\.changes-bar h2 \{ flex: none;[^}]*line-height: 24px;/u, '첫 줄이 칸을 채워 다음 줄은 보이지 않는다');
+test('제목은 한 줄로 줄고, 그 아래의 수는 자리가 모자라면 통째로 비킨다', () => {
+  const rule = name => css.match(new RegExp(`\\n\\.${name} \\{([^}]*)\\}`, 'u'))[1];
+  assert.ok(rule('changes-heading').includes('flex: 1 1 88px; min-width: 0;'), '줄어드는 것은 버튼이 아니라 제목 칸이다');
+  for (const part of ['font-size: var(--font-md)', 'text-overflow: ellipsis', 'white-space: nowrap', 'overflow: hidden']) assert.ok(rule('changes-bar h2').includes(part), part);
+  for (const part of ['flex-wrap: wrap', 'height: 18px', 'line-height: 18px', 'overflow: hidden']) assert.ok(rule('changes-facts').includes(part), part);
+  assert.match(css, /\.changes-facts > span \{ flex: none; white-space: nowrap; \}/u);
 });
 
 test('패널이 대화를 덮으면 대화의 변경 표시가 그 위로 비치지 않는다', () => {

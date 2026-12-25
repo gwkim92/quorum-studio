@@ -502,6 +502,9 @@ pub(super) async fn diff(c: &Call<'_>, project: &Path, store: &Path, path: &str)
             json!({"path":path,"kind":kind,"truncated":content.len() < text.len(),"content":content})
         }
     };
+    if old.is_none() && file.new_program() && git::keeps_modes(&root).await {
+        out["program"] = json!(true);
+    }
     out["runId"] = json!(id);
     out["undone"] = json!(redo);
     let changed = |file: &Restore| file.changed_since(&root);
@@ -1166,6 +1169,39 @@ mod tests {
         lab.write(&[("a.txt", "mine\n")]);
         let shown = lab.get("diff", "runId=run&path=b.txt&from=a.txt").await;
         assert_eq!(shown.unwrap()["changedSince"], true);
+    }
+
+    #[tokio::test]
+    async fn a_new_file_of_a_run_that_can_be_run_says_so() {
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+        let lab = Lab::new(&[("old.sh", "one\n")]).await;
+        lab.run(
+            json!({"id":"run","batch":"b","classic":true,"write":true,"status":"done",
+            "steps":[{"role":"work","write":true,"status":"done"}]}),
+        );
+        let names = ["new.sh", "data.bin", "old.sh", "plain.txt"];
+        let work = || {
+            lab.write(&names.map(|name| (name, if name == "data.bin" { "\0" } else { "two\n" })));
+            for name in &names[..3] {
+                let path = lab.project.join(name);
+                std::fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        lab.step_by(&names, work).await;
+        let told = async || {
+            let mut told = Vec::new();
+            for name in names {
+                let query = format!("runId=run&path={name}");
+                let shown = lab.get("diff", &query).await.unwrap();
+                told.push(shown["program"] == true);
+            }
+            told
+        };
+        // For a file that was there before, the text of the change says it.
+        assert_eq!(told().await, [true, true, false, false]);
+        let off = ["config", "core.fileMode", "false"];
+        git::git(&lab.project, &off).await.unwrap();
+        assert_eq!(told().await, [false; 4]);
     }
 
     #[tokio::test]

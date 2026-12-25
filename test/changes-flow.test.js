@@ -27,15 +27,16 @@ function part(from, to) {
 // 파일의 내용을 갖고 있는 호스트입니다. head는 마지막 커밋, disk는 지금 파일이고, 상태(stamp)는 둘의 내용과 되돌리기가 쓴 횟수(writes)에서 만듭니다.
 // runs는 실행마다 바꾼 파일의 앞뒤 내용입니다: { 실행: { 경로: { before, after, maybeMine } } }
 // asks는 호스트가 처음 보는 이름이라 확인을 부탁하는 파일입니다.
+// modes는 실행 권한이 마지막 커밋과 다른 파일입니다: { 경로: 지금 실행할 수 있는지 }
 function hostWith({ head, disk, runs = {}, renames = {}, asks = [] }) {
-  const host = { head: { ...head }, disk: { ...disk }, runs, renames, branch: 'main', writes: {}, commits: [], down: new Set(), asked: [], read: [] };
-  const stamp = path => JSON.stringify([host.disk[path] ?? '', host.head[path] ?? '', host.writes[path] ?? 0]);
+  const host = { modes: {}, counts: {}, times: {}, programs: new Set(), head: { ...head }, disk: { ...disk }, runs, renames, branch: 'main', writes: {}, commits: [], down: new Set(), asked: [], read: [] };
+  const stamp = path => JSON.stringify([host.disk[path] ?? '', host.head[path] ?? '', host.writes[path] ?? 0, host.modes[path] ?? '']);
   const old = path => (renames[path] && host.disk[path] !== undefined && host.disk[renames[path]] === undefined ? renames[path] : undefined);
   const status = () => {
     const paths = [...new Set([...Object.keys(host.head), ...Object.keys(host.disk)])].filter(path => host.head[path] !== host.disk[path]).sort();
     const row = path => {
       const to = Object.keys(renames).find(name => old(name) === path);
-      return { path, after: host.disk[path] === undefined ? ' D' : host.head[path] === undefined ? '??' : ' M', stamp: stamp(path), ...(old(path) && { renamedFrom: old(path), same: host.disk[path] === host.head[old(path)] }), ...(to && { renamedTo: to }) };
+      return { path, after: host.disk[path] === undefined ? ' D' : host.head[path] === undefined ? '??' : ' M', stamp: stamp(path), ...(path in host.modes && { executable: host.modes[path] }), ...(host.programs.has(path) && { program: true }), ...(host.counts[path] && { added: host.counts[path][0], removed: host.counts[path][1] }), ...(host.times[path] && { modified: host.times[path] }), ...(old(path) && { renamedFrom: old(path), same: host.disk[path] === host.head[old(path)] }), ...(to && { renamedTo: to }) };
     };
     const secret = path => path.endsWith('.env');
     const files = paths.filter(path => !secret(path) && !asks.includes(path)).map(row);
@@ -80,6 +81,7 @@ function hostWith({ head, disk, runs = {}, renames = {}, asks = [] }) {
       return {};
     }
     if (action !== 'git-commit') throw Error(url);
+    if (host.branch === 'HEAD') throw Object.assign(Error('선택된 브랜치가 없어 커밋하지 않았습니다.'), { code: 'GIT' });
     if (body.branch !== host.branch) throw Object.assign(Error('브랜치가 바뀌었습니다.'), { code: 'BRANCH_CHANGED' });
     if (body.files.some((file, at) => body.stamps[at] !== stamp(file))) throw Object.assign(Error('바뀐 파일이 있습니다.'), { code: 'STALE_RUN' });
     const files = Object.fromEntries(body.files.map(file => [file, host.disk[file]]));
@@ -146,7 +148,12 @@ function open(t, host, { room = {}, ...extra } = {}) {
     async show(all = false) { context.uncommittedShown = all; await context.fetchGitInfo('r'); await settled(); },
     text: () => $('changes-diffs').textContent,
     head: path => $('changes-diffs').querySelectorAll('.file-diff').find(item => item.dataset.path === path),
-    button: () => $('changes-actions').querySelectorAll('button').at(-1)?.textContent,
+    // 화면이 커밋할 수 있다고 말하는 파일의 수입니다. 모두 그대로 커밋할 수 있으면 제목 아래의 파일 수가 그 수입니다.
+    ready() {
+      if (!$('changes-actions').querySelectorAll('button').some(item => item.textContent === choices.commitOpener)) return 0;
+      const line = $('changes-line').hidden ? $('changes-total').textContent.match(/\d+/u) : $('changes-line').textContent.match(/(\d+)개 커밋 가능/u) || [0, 0];
+      return Number(line.at(-1));
+    },
     // 커밋 창을 여는 길입니다: 변경 보기의 버튼, 브랜치 메뉴와 코드 탭의 버튼
     async commit(from = 'view') {
       await (from === 'view' ? context.openCommit(context.changesRun(), $('changes-actions').querySelectorAll('button').at(-1)) : context.commitAll());
@@ -210,7 +217,7 @@ test('파일을 다시 읽지 못해 지난 내용이 보이는 동안에는 그
     await view.close();
   }
   assert.match(view.head('src/price.js').textContent, /확인 필요/u);
-  assert.equal(view.button(), '파일 1개 커밋', '화면의 수도 같다');
+  assert.equal(view.ready(), 1, '화면의 수도 같다');
   view.host.down.clear();
   await view.head('src/price.js').querySelector('.file-diff-notice button').click();
   await settled();
@@ -249,7 +256,7 @@ test('화면이 가려진 동안 다시 읽은 내용은 본 것이 아니고, �
   }
   await view.hide(false);
   assert.deepEqual(await view.commit(), { 'src/price.js': true, 'src/price.test.js': true }, '돌아온 화면에 보인다');
-  assert.equal(view.button(), '파일 2개 커밋');
+  assert.equal(view.ready(), 2);
 });
 
 test('다른 창이 덮고 있는 동안 다시 읽은 내용도, 그 창을 닫은 뒤에 본 것이 된다', async t => {
@@ -260,11 +267,11 @@ test('다른 창이 덮고 있는 동안 다시 읽은 내용도, 그 창을 닫
   cover.setAttribute('open', '');
   view.host.disk['src/price.js'] += '못 본 줄\n';
   await view.show(true);
-  assert.equal(view.button(), '파일 1개 커밋');
+  assert.equal(view.ready(), 1);
   cover.removeAttribute('open');
   view.heard.close();
   await settled();
-  assert.equal(view.button(), '파일 2개 커밋');
+  assert.equal(view.ready(), 2);
 });
 
 test('보이는 자리 밖에서 다시 바뀐 파일은 화면과 커밋 창이 함께 확인할 파일로 센다', async t => {
@@ -273,7 +280,7 @@ test('보이는 자리 밖에서 다시 바뀐 파일은 화면과 커밋 창이
   view.outside.add('src/price.test.js');
   view.host.disk['src/price.test.js'] += '못 본 줄\n';
   await view.show(true);
-  assert.equal(view.button(), '파일 1개 커밋');
+  assert.equal(view.ready(), 1);
   assert.match(view.head('src/price.test.js').textContent, /확인 필요/u);
   assert.deepEqual(await view.commit(), { 'src/price.js': true, 'src/price.test.js': false });
   assert.match(view.note('src/price.test.js'), later);
@@ -306,7 +313,7 @@ test('앱이 되돌렸다가 되돌리기를 취소한 파일은 다시 바뀐 �
     await context.restoreRunFiles(run, ['src/price.js'], { redo });
     await settled();
   }
-  assert.equal(view.button(), '파일 2개 커밋');
+  assert.equal(view.ready(), 2);
   assert.deepEqual(await view.commit(), { 'src/price.js': true, 'src/price.test.js': true });
 });
 
@@ -316,11 +323,11 @@ test('실행의 화면에서도 다시 바뀐 파일이 실행의 결과 그대�
   view.outside.add('src/price.js');
   view.host.writes['src/price.js'] = 1;
   await view.show();
-  assert.equal(view.button(), '파일 1개 커밋', '다시 저장한 파일을 아직 보지 못했다');
+  assert.equal(view.ready(), 1, '다시 저장한 파일을 아직 보지 못했다');
   view.outside.clear();
   view.context.changesUi.look();
   await settled();
-  assert.equal(view.button(), '파일 2개 커밋');
+  assert.equal(view.ready(), 2);
 });
 
 test('이름만 바꾼 파일이 실행 뒤에 바뀌었으면 실행의 화면을 보았어도 확인할 파일로 남는다', async t => {
@@ -346,10 +353,148 @@ test('이 세션의 실행이 바꾼 파일이 남아 있지 않으면 다른 �
     await view.close();
   }
   await view.commit('menu');
-  await view.picker().querySelectorAll('button').find(item => item.textContent === '모두 고르기').click();
+  await view.picker().querySelectorAll('button').find(item => item.textContent === '모두 선택').click();
   assert.deepEqual(view.ticks(), { 'memo.md': true, 'todo.md': true }, '한 번에 고를 수 있다');
   const fresh = open(t, hostWith({ head: {}, disk: { 'memo.md': '메모\n' } }));
   assert.deepEqual(await fresh.commit('menu'), { 'memo.md': true }, '실행한 적이 없는 세션에는 견줄 기록이 없다');
+});
+
+// 실행의 화면은 실행 전부터 있던 변경을 보이지 못하는데, 브랜치 메뉴와 코드 탭의 창은 그 변경을 말없이 담았습니다.
+test('실행 전부터 있던 변경은 어느 창에서나 말하고, 합친 내용을 본 파일이면 브랜치 메뉴의 창은 되풀이하지 않는다', async t => {
+  const host = hostWith({ head: { 'src/a.js': '1\n', 'src/b.js': '1\n' }, disk: { 'src/a.js': '1\n내가 쓴 줄\n2\n', 'src/b.js': '2\n' }, runs: { a: { 'src/a.js': { before: '1\n내가 쓴 줄\n', after: '1\n내가 쓴 줄\n2\n' }, 'src/b.js': { before: '1\n', after: '2\n' } } } });
+  const view = open(t, host);
+  const [run] = view.context.room.history;
+  run.changes.earlier = ['src/a.js'];
+  const told = async from => {
+    await view.commit(from);
+    const notes = ['src/a.js', 'src/b.js'].map(path => /전부터 있던 변경도 함께 커밋됩니다\./u.exec(view.note(path))?.input.match(/(?:이|마지막) 실행 전부터/u)[0] || '');
+    await view.close();
+    return notes;
+  };
+  await view.show();
+  assert.deepEqual([await told('view'), await told('menu')], [['이 실행 전부터', ''], ['마지막 실행 전부터', '']]);
+  await view.show(true);
+  assert.match(view.text(), /내가 쓴 줄/u);
+  assert.deepEqual(await told('menu'), ['', '']);
+  await view.show();
+  assert.deepEqual([await told('view'), await told('menu')], [['이 실행 전부터', ''], ['', '']], '한 번 본 것은 실행의 화면으로 돌아와도 본 것이다');
+  host.disk['src/a.js'] = '1\n내가 다시 쓴 줄\n2\n';
+  await view.show();
+  assert.deepEqual(await told('menu'), ['마지막 실행 전부터', ''], '다시 바뀌었으면 아직 보지 못했다');
+  // 이름을 알려 주지 않는 호스트에서는 어느 파일인지 모른다고 한다.
+  delete run.changes.earlier;
+  run.changes.preexisting = 1;
+  await view.commit('menu');
+  assert.match(view.picker().textContent, /마지막 실행 전부터 커밋하지 않은 변경이 있었습니다/u);
+});
+
+// 확인이 필요한 까닭이 있으면 실행 전부터 있던 변경은 적지 않았습니다.
+test('확인이 필요한 파일에도 실행 전부터 있던 변경이 있으면 함께 적는다', async t => {
+  const host = priced();
+  host.runs.a['src/price.js'].maybeMine = true;
+  const view = open(t, host);
+  view.context.room.history[0].changes.earlier = ['src/price.js'];
+  await view.show();
+  await view.commit();
+  assert.match(view.note('src/price.js'), /내가 바꿨을 수 있습니다\. 이 실행 전부터 있던 변경도 함께 커밋됩니다\./u);
+});
+
+// 화면에서 본 뒤에 chmod를 해도 아무 말 없이 커밋됐습니다.
+test('내용과 함께 실행 권한도 바뀐 파일은 화면과 커밋 창이 그렇다고 적고, 본 뒤에 바뀌었으면 골라 두지 않는다', async t => {
+  const view = open(t, priced());
+  await view.show(true);
+  view.host.modes['src/price.js'] = true;
+  assert.equal((await view.commit('menu'))['src/price.js'], false);
+  assert.match(view.note('src/price.js'), later);
+  assert.match(view.note('src/price.js'), /변경 · 실행 권한 바뀜/u);
+  assert.doesNotMatch(view.note('src/price.test.js'), /권한/u);
+  await view.close();
+  await view.show(true);
+  assert.match(view.head('src/price.js').querySelector('.file-diff-facts').textContent, /실행 권한 바뀜/u);
+  assert.doesNotMatch(view.head('src/price.test.js').querySelector('.file-diff-facts').textContent, /권한/u);
+  assert.equal((await view.commit('menu'))['src/price.js'], true, '화면이 말한 뒤에는 본 것이다');
+});
+
+// 되돌리기 기록을 읽을 수 없으면 저장한 시각만 보아, 지웠거나 이미 커밋한 뒤 다시 고친 파일을 실행의 결과로 골라 두었습니다.
+test('기록 없이도 실행이 남긴 것과 달라진 파일은 골라 두지 않는다', async t => {
+  const host = hostWith({
+    head: { 'src/gone.js': '1\n', 'src/back.js': '1\n', 'src/made.js': '1\n', 'src/same.js': '1\n', 'src/new.js': undefined }, disk: { 'src/back.js': '2\n', 'src/made.js': '3\n', 'src/same.js': '2\n', 'src/new.js': '1\n' },
+    runs: { a: { 'src/gone.js': { before: '1\n', after: '2\n' }, 'src/back.js': { before: '1\n' }, 'src/made.js': { after: '1\n' }, 'src/same.js': { before: '1\n', after: '2\n' }, 'src/new.js': { after: '1\n' } } },
+  });
+  const view = open(t, host, { studioPage: true });
+  await view.show(true);
+  const { reply } = host;
+  let staged = false;
+  view.context.api = async (url, body) => {
+    const answer = await reply(url, body);
+    if (staged) for (const file of answer.files || []) file.after = { ' M': 'M ', '??': 'A ', ' D': 'D ' }[file.after];
+    return answer;
+  };
+  for (staged of [false, true]) {
+    assert.deepEqual(await view.commit('menu'), { 'src/gone.js': false, 'src/back.js': false, 'src/made.js': false, 'src/same.js': true, 'src/new.js': true }, String(staged));
+    assert.match(view.note('src/gone.js'), /실행이 끝난 뒤 다시 바뀌었습니다/u);
+    await view.close();
+  }
+});
+
+// 호스트가 오래된 실행의 기록을 버린 뒤에도, 전에 읽어 둔 기록으로 '실행의 결과 그대로'라고 하고 골라 두었습니다.
+test('되돌리기 기록이 없어진 실행은 전에 읽은 기록으로 말하지 않고, 시각과 상태로 짐작한다', async t => {
+  const view = open(t, priced());
+  const [run] = view.context.room.history;
+  run.endedAt = '2026-12-20T01:00:00Z';
+  // 기록만 읽고 아직 보지 않은 파일입니다.
+  view.outside.add('src/price.js');
+  await view.show();
+  assert.deepEqual(await view.commit(), { 'src/price.js': true, 'src/price.test.js': true });
+  await view.close();
+  delete run.undo;
+  view.host.disk['src/price.js'] += '실행 뒤에 직접 고친 줄\n';
+  view.host.times['src/price.js'] = Date.parse(run.endedAt) + 60_000;
+  await view.show();
+  assert.equal((await view.commit())['src/price.js'], false);
+  assert.match(view.note('src/price.js'), /이 실행이 끝난 뒤 다시 바뀌었습니다/u);
+  await view.close();
+  // 브랜치 메뉴의 창은 마지막으로 바꾼 실행을 찾아 같은 말을 합니다.
+  view.context.room.history.push({ id: 'z', status: 'done', endedAt: run.endedAt, taskIds: [] });
+  await view.commit('menu');
+  assert.match(view.note('src/price.js'), /마지막 실행이 끝난 뒤 다시 바뀌었습니다/u);
+});
+
+// 브랜치 메뉴에서 연 창이 어느 실행인지 모르는 채 '이 실행이 끝난 뒤'라고 했습니다.
+test('실행에서 열지 않은 창과 커밋 안 한 파일은 이 실행이 아니라 마지막 실행이라고 한다', async t => {
+  const view = open(t, priced());
+  view.host.disk['src/price.js'] += '실행 뒤에 직접 고친 줄\n';
+  await view.show();
+  await view.commit();
+  assert.match(view.note('src/price.js'), /이 실행이 끝난 뒤 다시 바뀌었습니다/u);
+  await view.close();
+  await view.commit('menu');
+  assert.match(view.note('src/price.js'), /마지막 실행이 끝난 뒤 다시 바뀌었습니다/u);
+  assert.doesNotMatch(view.picker().textContent, /이 실행/u);
+  await view.close();
+  view.outside.add('src/price.js');
+  await view.show(true);
+  const told = view.head('src/price.js').querySelectorAll('.file-label').map(label => label.title).join();
+  assert.match(told, /마지막 실행이 끝난 뒤 다시 바뀌었습니다/u);
+  assert.doesNotMatch(told, /이 실행/u);
+});
+
+// 새 파일에 실행 권한이 있어도 '새 파일'이라고만 적혀 있었습니다.
+test('실행할 수 있는 새 파일은 화면과 커밋 창이 그렇다고 적는다', async t => {
+  const host = hostWith({ head: {}, disk: { 'bin/run.sh': 'echo\n', 'src/new.js': '1\n' }, runs: { a: { 'bin/run.sh': { after: 'echo\n' }, 'src/new.js': { after: '1\n' } } } });
+  const { reply } = host;
+  host.programs.add('bin/run.sh');
+  // 실행의 화면은 읽은 내용에서, 커밋 안 한 파일은 상태의 줄에서 압니다.
+  const view = open(t, host, { api: async (url, body) => ({ ...await reply(url, body), ...(url.includes('runId=') && url.includes('run.sh') && { program: true }) }) });
+  const facts = path => view.head(path).querySelector('.file-diff-facts').textContent;
+  for (const all of [false, true]) {
+    await view.show(all);
+    assert.match(facts('bin/run.sh'), /새 파일실행 파일/u, String(all));
+    assert.doesNotMatch(facts('src/new.js'), /실행 파일/u);
+  }
+  await view.commit();
+  assert.match(view.note('bin/run.sh'), /새 파일 · 실행 파일/u);
+  assert.doesNotMatch(view.note('src/new.js'), /실행 파일/u);
 });
 
 // 창을 연 Enter에 이어진 Enter가, 골라 둔 첫 줄을 지우고 빈 줄로 바꿨습니다.
@@ -380,12 +525,51 @@ test('창을 연 뒤에 브랜치가 바뀌면 커밋하지 않고 새 브랜치
   assert.equal(press(), false, '두 번 누르기의 둘째 누름은 새 브랜치에 커밋하지 않는다');
   now += 500;
   assert.equal(press(), true);
-  assert.equal(view.picker().querySelector('.pick-failure').textContent, '커밋하지 못했습니다창을 연 뒤에 브랜치가 바뀌었습니다. 지금은 feature 브랜치입니다. 이 브랜치에 커밋하려면 다시 누르세요.');
-  assert.equal(view.picker().querySelector('.pick-lead').textContent, '고른 파일만 feature 브랜치에 커밋합니다.');
+  assert.equal(view.picker().querySelector('.pick-failure').textContent, '커밋하지 못했습니다창을 연 뒤에 브랜치가 바뀌었습니다. 전에는 main, 지금은 feature입니다. 지금 브랜치에 커밋하려면 다시 누르세요.');
+  assert.equal(view.picker().querySelector('.primary').textContent, 'feature에 파일 2개 커밋', '누를 버튼도 브랜치를 댄다');
+  assert.deepEqual([view.picker().querySelector('.pick-lead').textContent, view.picker().querySelector('.pick-branch').textContent], ['고른 파일만 feature 브랜치에 커밋합니다.', 'feature']);
   assert.deepEqual(view.ticks(), { 'src/price.js': true, 'src/price.test.js': true }, '고른 것은 그대로다');
   await view.send('');
   assert.deepEqual(view.host.asked.filter(([action, body]) => action === 'git-commit' && body).map(([, body]) => body.branch), ['main', 'feature']);
   assert.equal(view.host.commits.length, 1);
+});
+
+// 창은 'HEAD 브랜치에 커밋합니다'라고 적고 누르게 한 뒤에야 거절했습니다.
+test('선택한 브랜치가 없으면 창의 첫 줄이 그렇다고 하고 버튼을 꺼 두며, 창을 연 뒤에 없어져도 같다', async t => {
+  const none = '선택한 브랜치가 없어 커밋할 수 없습니다. 브랜치를 만들거나 선택한 뒤 다시 여세요.';
+  const view = open(t, priced());
+  const said = () => [view.picker().querySelector('.pick-lead').textContent, view.picker().querySelector('.primary').disabled];
+  view.host.branch = 'HEAD';
+  await view.show();
+  await view.commit();
+  assert.deepEqual([said(), view.picker().querySelector('.pick-progress').textContent], [[none, true], ''], '까닭은 한 번만 말한다');
+  await view.close();
+  view.host.branch = 'main';
+  await view.commit();
+  assert.deepEqual(said(), ['고른 파일만 main 브랜치에 커밋합니다.', false]);
+  view.host.branch = 'HEAD';
+  await view.send();
+  assert.deepEqual([said(), view.host.commits.length], [[none, true], 0]);
+  assert.equal(view.picker().querySelector('.pick-failure').textContent, '커밋하지 못했습니다창을 연 뒤에 브랜치 선택이 풀렸습니다.');
+  assert.equal(view.picker().querySelector('.primary').textContent, '파일 2개 커밋', "'HEAD에 커밋'이라고 하지 않는다");
+});
+
+// '다시 바뀜'이라고 하면서 줄 수는 창을 열 때의 것이었습니다.
+test('커밋이 거절되면 창의 줄마다 줄 수와 바뀐 것을 다시 읽은 상태로 고쳐 적는다', async t => {
+  const view = open(t, priced());
+  view.host.counts = { 'src/price.js': [1, 1], 'src/price.test.js': [3, 0] };
+  await view.show();
+  await view.commit();
+  const told = path => view.picker().querySelectorAll('.pick-row').find(row => row.querySelector('.pick-box').value === path).querySelector('.pick-line').textContent;
+  assert.match(told('src/price.js'), /변경\+1−1$/u);
+  view.host.disk['src/price.js'] += '뒤에 고친 줄\n';
+  view.host.modes['src/price.js'] = true;
+  view.host.counts['src/price.js'] = [2, 2];
+  view.host.disk['src/price.test.js'] = view.host.head['src/price.test.js'];
+  await view.send();
+  assert.equal(view.host.commits.length, 0);
+  assert.match(told('src/price.js'), /변경 · 실행 권한 바뀜다시 바뀜\+2−2$/u);
+  assert.match(told('src/price.test.js'), /price\.test\.js변경이 없어짐$/u, '없어진 변경에는 줄 수도 없다');
 });
 
 test('브랜치를 견주지 않는 예전 호스트에는 브랜치를 보내지 않는다', async t => {
@@ -422,12 +606,12 @@ test('실행의 화면, 커밋 안 한 파일, 코드 탭과 브랜치 메뉴가
   await view.show();
   const same = { 'src/gone.js': false, 'src/a.js': true, 'docs/new.md': true, '.env': false, 'memo.md': false };
   const sorted = ticks => Object.entries(ticks).sort();
-  assert.equal(view.button(), '파일 2개 커밋');
+  assert.equal(view.ready(), 2);
   assert.deepEqual(sorted(await view.commit()), sorted(same), '실행의 화면');
   await view.close();
   await view.show(true);
-  assert.equal(view.button(), '파일 2개 커밋');
-  assert.equal(document.getElementById('changes-title').textContent, '파일 5개', '이름을 바꾼 파일은 하나로 센다');
+  assert.equal(view.ready(), 2);
+  assert.deepEqual(['title', 'total'].map(name => document.getElementById('changes-' + name).textContent), ['커밋 안 한 파일', '파일 5개'], '이름을 바꾼 파일은 하나로 센다');
   assert.equal(document.getElementById('changes-line').textContent, '5개 중 2개 커밋 가능 · 2개 확인 필요 · 1개 비밀 파일');
   assert.deepEqual(sorted(await view.commit()), sorted(same), '커밋 안 한 파일');
   assert.equal(view.picker().querySelectorAll('.pick-title')[0].textContent, '확인이 필요한 파일 2개');
@@ -437,7 +621,7 @@ test('실행의 화면, 커밋 안 한 파일, 코드 탭과 브랜치 메뉴가
   assert.match(view.note('src/gone.js'), /에이전트가 바꿨다는 기록이 없습니다/u);
   assert.doesNotMatch(view.note('.env'), /글자 파일이 아니라/u, '고를 수 없는 파일에는 무엇을 보지 못했는지 적지 않는다');
   const told = view.context.openChanges(view.host.status());
-  assert.deepEqual([told.total, choices.commitText(told.counts), told.line], [5, '파일 2개 커밋', '5개 중 2개 커밋 가능 · 2개 확인 필요 · 1개 비밀 파일'], '두 곳에 적는 말');
+  assert.deepEqual([told.total, told.line], [5, '5개 중 2개 커밋 가능 · 2개 확인 필요 · 1개 비밀 파일'], '두 곳에 적는 말');
   assert.equal(app.match(/onCommit: commitAll,\n  countChanges: openChanges,/gu).length, 2, '코드 탭과 브랜치 메뉴가 같은 창과 같은 수를 쓴다');
   await view.send();
   assert.deepEqual(Object.keys(view.host.commits[0].files).sort(), ['docs/new.md', 'docs/old.md', 'src/a.js'], '이름을 바꾼 파일은 두 이름을 함께 커밋한다');
@@ -544,13 +728,13 @@ test('짝지은 기기는 기록을 읽기 전에는 짐작한 수를 적고, �
   host.runs.a['src/price.js'].maybeMine = true;
   const view = open(t, host, { studioPage: true });
   await view.show();
-  assert.equal(view.button(), '파일 1개 커밋');
+  assert.equal(view.ready(), 1);
   assert.equal(host.asked.filter(([action]) => ['rollback', 'diff'].includes(action)).length, 0, '스스로 묻지 않는다');
   host.runs.a['src/price.js'].maybeMine = false;
   const ticks = await view.commit();
   assert.deepEqual(ticks, { 'src/price.js': true, 'src/price.test.js': true });
   await view.close();
-  assert.equal(view.button(), '파일 2개 커밋');
+  assert.equal(view.ready(), 2);
 });
 
 // 이름을 바꾼 파일은 이름이 둘이고, 처음 보는 파일은 다른 까닭으로도 확인이 필요합니다. 수만 알면 겹쳐 셉니다.
@@ -567,12 +751,12 @@ test('호스트가 누가 바꿨는지 모르는 파일의 이름을 알려 주�
     host.asked.length = 0;
     await view.show();
     if (studioPage) assert.equal(host.asked.filter(([action]) => action === 'rollback').length, 0);
-    lines.push([document.getElementById('changes-line').textContent, view.button()]);
+    lines.push([document.getElementById('changes-line').textContent, view.ready()]);
     ticks.push(await view.commit());
     if (studioPage) assert.equal(host.asked.filter(([action]) => action === 'rollback').length, 0, '창을 열 때도 Mac에 묻지 않는다');
     await view.close();
   }
-  assert.deepEqual(lines, Array(2).fill(['3개 중 1개 커밋 가능 · 2개 확인 필요', '파일 1개 커밋']));
+  assert.deepEqual(lines, Array(2).fill(['3개 중 1개 커밋 가능 · 2개 확인 필요', 1]));
   assert.deepEqual(ticks, Array(2).fill({ 'docs/new.md': false, 'src/gone.js': false, 'src/a.js': true }));
 });
 
@@ -589,8 +773,8 @@ test('짝지은 기기는 되돌리거나 커밋한 뒤 지난 기록으로 말�
   const left = commits => ({ ...run, undo: { ...run.undo, files: 1, undone: 1 }, changes: { ...run.changes, files: run.changes.files.filter(file => file.path !== 'src/price.js') }, outcome: { ...run.outcome, files: { count: 1 }, commits } });
   view.context.room.history = [left([])];
   await view.show();
-  const said = () => ['title', 'line', 'state'].map(name => document.getElementById('changes-' + name).textContent);
-  assert.deepEqual([said(), view.button()], [['파일 1개', '', ''], '파일 1개 커밋']);
+  const said = () => ['total', 'line', 'state'].map(name => document.getElementById('changes-' + name).textContent);
+  assert.deepEqual([said(), view.ready()], [['파일 1개', '', ''], 1]);
   assert.match(document.getElementById('changes-note').textContent, /되돌린 파일 1개는 목록에 없습니다/u);
   await view.commit();
   await view.send('할인');

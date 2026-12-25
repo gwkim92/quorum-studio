@@ -139,6 +139,7 @@ test('D1: Diff 화면은 파일 머리 줄(diff --git, index, ---, +++)을 빼�
   assert.equal(added, 2);
   assert.equal(removed, 2, '@@ 뒤의 --- 로 시작하는 줄은 지운 줄로 센다');
   assert.deepEqual(diffDisplayLines('--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b').lines.map(line => line.text), ['@@ -1 +1 @@', '-a', '+b'], 'diff --git 없는 형식도 머리를 뺀다');
+  assert.deepEqual(diffDisplayLines('old mode 100644\nnew mode 100755\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b'), { lines: [{ kind: 'is-hunk', text: '@@ -1 +1 @@' }, { kind: 'is-del', text: '-a' }, { kind: 'is-add', text: '+b' }], added: 1, removed: 1 }, '실행 권한도 바뀐 파일의 머리도 뺀다');
   assert.deepEqual(diffDisplayLines('').lines, []);
 });
 
@@ -155,7 +156,7 @@ test('D1: 가로로 넘치는 Diff는 오른쪽 끝을 흐리고, 끝까지 밀�
   assert.match(css, /\.diff-scroll\.has-more-right::after \{ opacity: 1; \}/);
   // 되돌리기는 파일 머리에서 빠져 메뉴로 갔습니다. 머리 줄에서는 커밋과 16px(간격 8px + 8px) 떨어집니다.
   assert.match(rule(css, '.changes-actions'), /gap: var\(--space-2\);/);
-  assert.match(rule(css, '.changes-actions > * + .primary'), /margin-inline-start: 8px;/);
+  assert.match(rule(css, '.changes-actions > * + :is(.primary, [data-action="commit"], [data-action="all"])'), /margin-inline-start: 8px;/);
 });
 
 test('D1: 파일 경로는 폴더·이름·확장자로 나눠 이름과 확장자는 늘 보이고 두 줄 이내다', () => {

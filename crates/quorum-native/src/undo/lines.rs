@@ -26,6 +26,10 @@ impl Lines {
     ) -> Option<(usize, usize)> {
         let old = old.map_or(&[][..], |i| &i.bytes);
         let new = new.map_or(&[][..], |i| &i.bytes);
+        self.between(old, new)
+    }
+
+    pub(crate) fn between(&mut self, old: &[u8], new: &[u8]) -> Option<(usize, usize)> {
         if old.contains(&0) || new.contains(&0) {
             return None;
         }
