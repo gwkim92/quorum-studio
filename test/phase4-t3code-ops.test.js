@@ -294,7 +294,7 @@ test('public/billing-ui.js & public/ui-format.js pass logic checks and strict CS
   assert.equal(alert.daysLeft, 1);
   assert.equal(elapsedLabel(125_000), '2분 5초');
   assert.equal(runLabel({ status: 'done' }), '완료');
-  assert.equal(taskStateLabel('done', 'running'), '실행 당시 진행 중 · 현재 완료');
+  assert.equal(taskStateLabel('done', 'running'), '실행 당시 진행 중 · 현재 작업 끝남');
   assert.equal(modelText({ id: 'gpt-6.2-sol', basis: 'reported' }, false), 'gpt-6.2-sol · 응답 기록');
   assert.ok(snapInspectorWidth(500, 1280) >= 320);
 });

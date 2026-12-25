@@ -204,10 +204,10 @@ esac
     const review=item('#studio-run-review');
     await until(review+'?.getClientRects().length');
     assert.equal(await run(item('#review-progress')+'.hidden'),true);
-    assert.match(await run(review+'.innerText'),/검토 2\/4 통과 · 실패 1건 · 검증 안 됨 1건 · 요구사항 1\/3 확인 · 브라우저 확인 필요/);
+    assert.match(await run(review+'.innerText'),/검토 2\/4 통과 · 브라우저 확인 필요/);
     assert.match(await run(review+'.innerText'),/에이전트 실행 합계 1분 1초 .*0\.000041 USD/);
     await click('#studio-run-review summary');
-    assert.match(await run(review+'.innerText'),/토큰 입력 15,000 · 출력 740 .*테스트 결과 1건 재사용 · 수정 전에도 실패한 검사 1건/);
+    assert.match(await run(review+'.innerText'),/실패 1건 · 검증 안 됨 1건 · 요구사항 1\/3 확인 · .*토큰 입력 15,000 · 출력 740 .*테스트 결과 1건 재사용 · 수정 전에도 실패한 검사 1건/);
     for(const width of [320,1350]){
       await viewport(width);
       assert.ok(await run(review+'.scrollWidth<='+review+'.clientWidth'),'review overflows '+width);

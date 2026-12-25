@@ -12,7 +12,7 @@ const activities = {
   idle: '시작 전', thinking: '생각 중', executing: '명령 실행 중', waiting: '응답 대기',
   replying: '답하는 중', tool: '도구 사용 중', preparing: '준비 중', permission: '권한 대기',
 };
-export const boardLabel = key => activities[key] || stateInfo(taskStateKey(key)).word || (key ? '알 수 없음' : '');
+export const boardLabel = key => activities[key] || stateInfo(key).word || stateInfo(taskStateKey(key)).word || (key ? '알 수 없음' : '');
 // 현황 자료에는 실행의 결과(outcome)가 없습니다. 사이드바와 같은 말이 되게 세션 목록의 같은 세션을 함께 봅니다.
 export const boardState = (row, listed) => sessionStateKey({ ...row, ...listed.find(item => item.id === row.id) });
 export const stepLabel = status => taskStates[status] || boardLabel(status);

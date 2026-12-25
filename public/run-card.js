@@ -187,10 +187,25 @@ function haltedText(run, agent, files) {
   return `${withGa(agentName(agent))} ${task ? `‘${task.title}’ 작업을 ` : '요청을 처리'}하다 멈췄습니다.${task && !files ? ' 바뀐 파일은 없습니다.' : ''}`;
 }
 
+// 끝난 결과에서는 무엇이 바뀌었는지 보는 것이 먼저입니다. 커밋은 그 화면에도 있고, 되돌리기는 배경 없이 떼어 둡니다.
+// 이어서 진행뿐인 카드에는 견줄 버튼이 없으므로 그것을 채웁니다.
+const finished = new Set(['done', 'accepted']);
+function withStrong(list, state) {
+  if (finished.has(state)) {
+    const views = list.some(({ id }) => id === 'view_changes');
+    return list.map(action => ({ ...action, primary: views ? action.id === 'view_changes' : action.primary, ...(action.id === 'undo' && { apart: true }) })).sort((a, b) => b.primary - a.primary);
+  }
+  const [only, ...others] = list.filter(({ aside }) => !aside);
+  return only?.id === 'resume' && !others.length ? list.map(action => (action === only ? { ...action, primary: true } : action)) : list;
+}
+// 커밋이 다음에 할 일인 결과입니다. 통과하지 못한 결과는 카드의 버튼(고치고 다시 검토 등)이 먼저이므로 변경 보기의 커밋을 채우지 않습니다.
+export const commitsNext = run => !needsUser(runStateKey(run)) || causeInfo(run.outcome, run) === PAGE_CAUSES.commit_left;
+
 // 작업 패널이 변경 보기를 보이는 동안에는 커밋과 되돌리기가 그 머리 줄에 있습니다. 같은 버튼을 두 곳에 두지 않습니다.
+// 채운 버튼도 카드와 패널을 통틀어 하나입니다. 끝난 결과에서는 패널의 커밋이, 통과하지 못한 결과에서는 카드의 버튼이 그것입니다.
 const inPanel = { this: new Set(['commit', 'undo', 'redo']), other: new Set(['commit']) };
-const besidePanel = (list, reading) => list.filter(({ id }) => !inPanel[reading]?.has(id))
-  .map(action => (reading === 'this' ? { ...action, primary: false, ...(action.id === 'view_changes' && { expanded: true }) } : action));
+const besidePanel = (list, reading) => (reading ? list.filter(({ id }) => !inPanel[reading].has(id))
+  .map(action => (action.id === 'view_changes' ? { ...action, primary: false, ...(reading === 'this' && { expanded: true }) } : action)) : list);
 
 // 결과가 아니라 진행 과정을 말하는 안내입니다. 카드에는 두지 않고 자세히 안에 적습니다.
 const wayNotes = new Set(['작업을 나누지 못해 요청 전체를 한 번에 진행했습니다.']);
@@ -235,13 +250,34 @@ function repeatsRequest(items, request) {
   return items.length > 0 && !/[\p{L}\p{N}]/u.test(left);
 }
 
+// 지적과 요구사항이 같은 까닭을 말하는지 봅니다. 같은 명령이거나, 같은 파일을 대며 같은 낱말로 적었을 때만 그렇게 봅니다. 뜻이 비슷한지는 짐작하지 않습니다.
+const filePath = /[\w@.-]*[/.][\w@/.-]*\w/gu;
+function saidOf(text) {
+  const files = new Set(String(text || '').match(filePath) || []);
+  return { files, words: new Set(String(text || '').replace(filePath, ' ').split(/[^\p{L}\p{N}]+/u).filter(Boolean)) };
+}
+const within = (some, all) => some.size > 0 && [...some].every(item => all.has(item));
+function sameCause(requirement, defect, alone) {
+  if (alone && requirement.command && requirement.command === defect.command) return true;
+  const [mine, other] = [saidOf(requirement.evidence), saidOf([defect.label, defect.evidence].join(' '))];
+  return within(mine.files, other.files) && within(mine.words, other.words);
+}
+
 // 확인하지 못한 항목입니다. 이름이 말하는 것이 없으면 까닭이나 명령으로 부르고, 그것도 없으면 뺍니다.
+// 고칠 것이 있는 결과의 요구사항은 '키보드로 닫을 수 있다'처럼 바라던 모습이라, 그대로 두면 된 것으로 읽힙니다. 그때는 충족하지 않았다고(unmet) 표시합니다.
+// 그런 결과를 사용자가 이대로 완료했으면 누가 무엇을 확인했는지 알 수 없으므로, 확인하지 않았다고만 적습니다.
+const unmetWords = { needs_fix: '충족 안 됨', accepted: '확인 안 됨' };
 export function openList({ outcome, request } = {}) {
-  const items = (outcome?.open || []).filter(item => item.label);
+  const listed = (outcome?.open || []).filter(item => item.label);
+  const defects = listed.filter(({ kind }) => kind === 'defect');
+  // 명령이 같은 요구사항이 여럿이면 지적 하나가 그 모두를 말하는지 알 수 없습니다.
+  const alone = ({ command }) => listed.filter(item => item.kind === 'requirement' && item.command === command).length === 1;
+  const items = listed.filter(item => item.kind !== 'requirement' || !defects.some(defect => sameCause(item, defect, alone(item))));
   const asked = items.filter(({ label }) => label.startsWith(askedLabel));
   const nameless = new Set([...items.filter(({ label }) => namelessItems.has(label)), ...(repeatsRequest(asked, request) ? asked : [])]);
   const seen = new Set();
-  return items.map(item => (nameless.has(item) ? { label: item.evidence || '', evidence: '', command: item.command } : openText(item))).filter(item => {
+  const unmet = ({ kind }) => kind === 'requirement' && unmetWords[outcome.state] && { unmet: unmetWords[outcome.state] };
+  return items.map(item => (nameless.has(item) ? { label: item.evidence || '', evidence: '', command: item.command } : { ...openText(item), ...unmet(item) })).filter(item => {
     const key = JSON.stringify([item.label, item.evidence, item.command || '']);
     return (item.label || item.command) && !seen.has(key) && seen.add(key);
   });
@@ -352,7 +388,7 @@ export function runCard(run, { current = false, actions, committable = true, age
       ...told, ...undoNotes(run, state, files, { current, list, told }),
     ].filter(Boolean),
     // 뺀 카드는 급한 일이 아니므로 기본 버튼을 두지 않습니다. 말과 자리는 빼기 전과 같습니다.
-    actions: besidePanel(dropped ? list.map(action => ({ ...action, primary: false })) : list, reading), agents: agents.map(id => ({ id, name: agentName(id) })),
+    actions: besidePanel(dropped ? list.map(action => ({ ...action, primary: false })) : current ? withStrong(list, state) : list, reading), agents: agents.map(id => ({ id, name: agentName(id) })),
     refused: stuck ? [] : refusedItems,
     provider, code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
     way: (outcome.notes || []).filter(text => wayNotes.has(text)).join(' '),
@@ -397,7 +433,12 @@ export function createRunCards({ node, button, act }) {
 
   function openItem(item) {
     const li = node('li', 'run-card-item');
-    if (item.label) li.append(node('span', 'run-card-item-label', item.label));
+    if (item.label) {
+      const label = node('span', 'run-card-item-label');
+      if (item.unmet) label.append(node('strong', 'run-card-unmet', item.unmet), ' ');
+      label.append(item.label);
+      li.append(label);
+    }
     if (item.evidence) li.append(node('span', 'run-card-evidence', item.evidence));
     if (item.command) li.append(node('code', 'run-card-command', item.command));
     return li;
@@ -536,7 +577,7 @@ export function createRunCards({ node, button, act }) {
   const viewOnly = new Set(['view_changes', 'environment', 'login', 'log']);
   function actionButton(model, action) {
     const waiting = model.busy && !viewOnly.has(action.id);
-    const item = button(action.primary ? 'primary' : 'quiet-button', actionLabel(action, model.agents), () => { if (!waiting) choose(model, action); });
+    const item = button(action.primary ? 'primary' : action.apart ? 'text-button' : 'quiet-button', actionLabel(action, model.agents), () => { if (!waiting) choose(model, action); });
     item.dataset.action = action.id;
     if (action.expanded) item.setAttribute('aria-expanded', 'true');
     if (!viewOnly.has(action.id)) item.dataset.press = 'rest';

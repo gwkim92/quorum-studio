@@ -56,7 +56,7 @@ test('멈춘 실행을 이어가거나 다시 시도할 때도 지금 고른 작
     const scope = {
       room: { id: 'a', plan }, inlinePlanId: 'p1', inlinePlanSelection, RUN_ACTIONS,
       inlinePlanDrafts: new Map(tasks.map(task => [task.id, { checked: task.id === 't2', instruction: task.instruction }])),
-      running: () => false, sending: false, awaitingRun: () => false, route: id => '/api/rooms/' + id, noteAccepted() {}, takeRoom() {}, render() {},
+      running: () => false, sending: false, awaitingRun: () => false, route: id => '/api/rooms/' + id, noteAccepted() {}, takeRoom() {}, render() {}, restChat() {},
       api: async (path, body) => { sent.push({ action: path.split('/').at(-1), body: plain(body) }); return { runId: 'r2' }; },
     };
     runInNewContext(part('function planTasksNow(', '\n}\n') + part('const restartActions =', '\n') + part('async function requestRunAction(', '\n}\n')

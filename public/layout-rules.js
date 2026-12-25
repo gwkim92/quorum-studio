@@ -197,7 +197,7 @@ export function taskCount(list = [], shown = list.find(task => task.status === '
   return '작업 ' + current + '/' + list.length;
 }
 
-// 작업 결과 메시지의 머리줄 표시입니다: { order: '작업 1/3' | '', badge: '완료 · 15초', state }.
+// 작업 결과 메시지의 머리줄 표시입니다: { order: '작업 1/3' | '', badge: '작업 끝남 · 15초', state }.
 // entry: 공용 대화의 결과 메시지, task: 그 작업(없을 수 있음), order·total: 그 실행에서의 차례(모르면 0), duration: 걸린 시간 글자.
 export function resultBadge({ entry, task, taskStatus, order = 0, total = 0, duration = '' }) {
   const effectiveStatus = isBlockedFailure(entry) ? 'blocked' : entry?.taskStatus || taskStatus || task?.status;
@@ -205,7 +205,7 @@ export function resultBadge({ entry, task, taskStatus, order = 0, total = 0, dur
     : entry?.error
       ? (effectiveStatus === 'unverified' ? 'unverified' : effectiveStatus === 'blocked' ? 'blocked' : 'failed')
       : effectiveStatus === 'unverified' ? 'unverified'
-      : effectiveStatus === 'blocked' ? 'blocked' : 'done';
+      : effectiveStatus === 'blocked' ? 'blocked' : 'step_done';
   const status = stateInfo(state).word;
   return { order: order && total > 1 ? '작업 ' + order + '/' + total : '', badge: duration ? status + ' · ' + duration : status, state };
 }
@@ -229,17 +229,23 @@ export function deliveryText({ state, agents }, nameOf) {
 }
 
 // 승인 카드가 바뀐 뒤 답하는 버튼이 쉬는 시간(ms)입니다. 두 번 누른 손이 그 자리에 새로 온 명령까지 답하지 않게 합니다.
+// 쉬는 버튼을 누르면 이만큼 다시 쉽니다. 이어 누르던 손이 한 번은 멈춰야 다음 명령에 답할 수 있습니다. 카드가 바뀐 때부터 answerRestLimit을 넘기지는 않습니다.
 export const answerRestTime = 700;
+export const answerRestLimit = 2000;
 
 // 자리(area)마다 지금 묻는 것을 기억해, 버튼이 앞으로 얼마나 더 쉬어야 하는지 알려 줍니다.
-// 묻는 것이 그대로면 카드를 다시 그려도 처음부터 다시 쉬지 않습니다.
+// 묻는 것이 그대로면 카드를 다시 그려도 처음부터 다시 쉬지 않습니다. again은 쉬는 버튼을 눌렀을 때 부릅니다.
 export function answerRest(now = () => performance.now()) {
   const asked = new WeakMap();
-  return (area, requests) => {
+  const left = area => Math.max(0, asked.get(area).until - now());
+  function ask(area, requests) {
     const what = JSON.stringify(requests.map(request => [request.id, request.tool, request.command, request.access]));
-    const before = asked.get(area);
-    const until = before?.what === what ? before.until : now() + answerRestTime;
-    asked.set(area, { what, until });
-    return Math.max(0, until - now());
-  };
+    if (asked.get(area)?.what !== what) asked.set(area, { what, until: now() + answerRestTime, end: now() + answerRestLimit });
+    return left(area);
+  }
+  function again(area) {
+    const span = asked.get(area);
+    if (left(area)) span.until = Math.max(span.until, Math.min(now() + answerRestTime, span.end));
+  }
+  return { ask, again, left };
 }

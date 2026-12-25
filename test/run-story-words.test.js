@@ -58,7 +58,7 @@ test('단계 id는 어느 화면에도 영어로 나오지 않는다', () => {
 });
 
 test('작업 상태도 같은 이름표에서 읽는다', () => {
-  assert.equal(taskStates.done, RUN_STATES.done.word);
+  assert.equal(taskStates.done, RUN_STATES.step_done.word);
   assert.equal(taskStates.error, RUN_STATES.failed.word);
   assert.equal(taskStates.blocked, RUN_STATES.blocked.word);
   assert.equal(taskStates.stopped, RUN_STATES.stopped.word);
@@ -104,7 +104,8 @@ test('프로젝트 현황은 단계 id와 에이전트 id를 이름으로 적는
   assert.equal(boardLabel('a_new_state'), '알 수 없음');
   assert.equal(boardLabel(undefined), '');
   assert.equal(stepLabel('waiting'), RUN_STATES.queued.word, '계획의 작업');
-  assert.equal(stepLabel('done'), RUN_STATES.done.word);
+  assert.equal(stepLabel('done'), RUN_STATES.step_done.word);
+  assert.equal(boardLabel('done'), RUN_STATES.done.word, '세션의 결과');
   // 현황 자료에는 결과가 없어 같은 세션의 목록 줄을 함께 봅니다. 목록에 없으면 현황 자료만으로 정합니다.
   const row = { id: 'r', status: 'blocked', attention: 'blocked' };
   assert.equal(boardState(row, [{ id: 'other', state: 'done' }, { id: 'r', status: 'blocked', state: 'needs_fix' }]), 'needs_fix');
