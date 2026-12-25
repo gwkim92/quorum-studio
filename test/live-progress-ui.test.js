@@ -168,13 +168,13 @@ test('머리줄의 전체 진행은 과제가 둘 이상일 때 도는 과제의
 });
 
 test('결과 메시지 표시: 과제 차례와 상태 · 걸린 시간, 실행 기록이 없으면 상태만', () => {
-  assert.deepEqual(resultBadge({ entry: { taskId: 'a' }, order: 1, total: 3, duration: '15초' }), { order: '작업 1/3', badge: '완료 · 15초', state: 'done' });
+  assert.deepEqual(resultBadge({ entry: { taskId: 'a' }, order: 1, total: 3, duration: '15초' }), { order: '작업 1/3', badge: '작업 끝남 · 15초', state: 'step_done' });
   assert.deepEqual(resultBadge({ entry: { error: true }, task: { status: 'error' }, order: 3, total: 3, duration: '40초' }), { order: '작업 3/3', badge: '실패 · 40초', state: 'failed' });
   assert.equal(resultBadge({ entry: { failure: { kind: 'stopped' } } }).state, 'stopped');
   assert.equal(resultBadge({ entry: { error: true }, task: { status: 'unverified' }, order: 2, total: 3 }).badge, '완료 · 검증 안 됨');
   assert.equal(resultBadge({ entry: { failure: { kind: 'stopped' } }, order: 2, total: 3, duration: '5초' }).badge, '중단함 · 5초');
   // 예전 기록(실행을 찾지 못함)과 과제 하나뿐인 실행에는 차례를 쓰지 않는다.
-  assert.deepEqual(resultBadge({ entry: {}, order: 0, total: 0 }), { order: '', badge: '완료', state: 'done' });
+  assert.deepEqual(resultBadge({ entry: {}, order: 0, total: 0 }), { order: '', badge: '작업 끝남', state: 'step_done' });
   assert.equal(resultBadge({ entry: {}, order: 1, total: 1, duration: '3초' }).order, '');
 });
 

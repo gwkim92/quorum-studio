@@ -437,6 +437,19 @@ test('기록 없이도 실행이 남긴 것과 달라진 파일은 골라 두지
   }
 });
 
+// 창을 연 Enter에 이어진 Enter가, 골라 둔 첫 줄을 지우고 빈 줄로 바꿨습니다.
+test('커밋 창은 추천한 첫 줄의 끝에 커서를 두고 아무것도 고르지 않으며, 취소는 창이 쉬는 동안에도 받는다', async t => {
+  const view = open(t, priced());
+  await view.show();
+  await view.commit();
+  const field = view.picker().querySelector('[name="message"]');
+  const [subject] = field.value.split('\n');
+  assert.ok(subject.length > 0);
+  assert.deepEqual(field.selection, [subject.length, subject.length]);
+  const cancel = view.picker().querySelectorAll('button').find(item => item.textContent === '취소');
+  assert.equal(cancel.dataset.press, 'leave');
+});
+
 // 창은 main이라고 적고 다른 브랜치에 커밋했습니다.
 test('창을 연 뒤에 브랜치가 바뀌면 커밋하지 않고 새 브랜치를 말한 뒤, 다시 눌러야 그 브랜치에 커밋한다', async t => {
   let now = 1000;

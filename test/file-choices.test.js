@@ -493,7 +493,7 @@ test('보내는 동안에는 고른 것과 쓴 글을 바꿀 수 없고, 창을 
   assert.deepEqual(lost, ['커밋 훅이 거절했습니다.']);
 });
 
-test('커밋 창은 첫 줄을 골라 둔 채 열리고, ⌘Enter로 커밋하며, 실패하면 쓴 글과 까닭이 남는다', async t => {
+test('커밋 창은 첫 줄의 끝에 커서를 두고 열리고, ⌘Enter로 커밋하며, 실패하면 쓴 글과 까닭이 남는다', async t => {
   const document = installDom(t);
   const sent = [];
   let answer;
@@ -504,7 +504,7 @@ test('커밋 창은 첫 줄을 골라 둔 채 열리고, ⌘Enter로 커밋하�
   show(true);
   const dialog = document.querySelector('dialog');
   const field = dialog.querySelector('textarea');
-  assert.deepEqual([document.activeElement, field.selection], [field, [0, 11]]);
+  assert.deepEqual([document.activeElement, field.selection], [field, [11, 11]]);
   assert.equal(field.value, '할인 계산 순서 수정\n\n테스트 추가');
   assert.equal(dialog.querySelector('.pick-keys').textContent, 'Ctrl+Enter로 커밋');
   const press = extra => dialog.querySelector('form').dispatch('keydown', { key: 'Enter', target: field, ...extra });

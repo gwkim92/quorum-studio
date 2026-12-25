@@ -356,13 +356,17 @@ test('등록한 목록을 받지 못하는 기기는 프로젝트를 첫 세션�
 test('서랍에서 이미 보던 세션을 골라도 서랍이 닫힌다', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const start = app.indexOf('selectRoom(id) {', app.indexOf('sidebarUi = createSidebarController({')), calls = [];
+  let drawer = 'rooms';
   const pick = runPart('function pick' + app.slice(start + 'selectRoom'.length, app.indexOf('\n  },', start) + 4), {
-    room: { id: 'a' }, togglePanel: panel => calls.push(panel), selectRoom: id => calls.push(id),
+    room: { id: 'a' }, drawers: { current: () => drawer }, togglePanel: panel => calls.push(panel), restChat: () => calls.push('rest'), selectRoom: id => calls.push(id),
   });
   pick('b');
   assert.deepEqual(calls, ['b'], '다른 세션은 다 읽은 뒤에 닫는다');
   pick('a');
-  assert.deepEqual(calls, ['b', null, 'a']);
+  assert.deepEqual(calls, ['b', null, 'rest', 'a'], '서랍이 닫힌 자리의 대화는 잠깐 쉰다');
+  drawer = null;
+  pick('a');
+  assert.deepEqual(calls.slice(4), ['a'], '넓은 화면에서는 대화가 그대로다');
 });
 
 test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메뉴는 같은 줄 모양이다', () => {

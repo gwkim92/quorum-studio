@@ -3,6 +3,7 @@
 use super::{Shared, interrupted, update, workflow};
 use serde_json::Value;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 const CHECKPOINT: Duration = Duration::from_secs(5);
 
@@ -88,7 +89,10 @@ impl<'a> StepOutput<'a> {
     /// something nobody can read, so its turn must not be sent again. A
     /// decision changes nothing: it can be asked again, and what was shown of
     /// it only stays when the person stops the run.
-    pub(super) fn finish(self, stopped: bool) -> Option<String> {
+    pub(super) fn finish(self, stop: &watch::Receiver<bool>) -> Option<String> {
+        // Somebody who stops the run has the room and waits for this channel.
+        // So nobody may keep the channel and wait for the room.
+        let stopped = *stop.borrow();
         let text = partial(self.shared, self.id, self.index, "");
         match self.visibility {
             Visibility::Internal => text,
@@ -147,7 +151,7 @@ mod tests {
     use super::*;
     use crate::studio::{Live, Studio};
     use serde_json::json;
-    use tokio::sync::watch;
+    use std::{sync::mpsc, thread};
 
     fn open(run: &Value) -> ([tempfile::TempDir; 2], Shared) {
         let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -160,6 +164,10 @@ mod tests {
                 .insert("r".into(), Live::new(watch::channel(false).0));
         }
         (dirs, app)
+    }
+
+    fn asked(to_stop: bool) -> watch::Receiver<bool> {
+        watch::channel(to_stop).1
     }
 
     fn pending(app: &Shared) -> Value {
@@ -197,8 +205,11 @@ mod tests {
                 json!({"0":{"batch":"b","text":"first"}})
             );
         }
-        assert_eq!(remote.finish(false).as_deref(), Some("second"));
-        assert_eq!(local.finish(false).as_deref(), Some("first updated"));
+        assert_eq!(remote.finish(&asked(false)).as_deref(), Some("second"));
+        assert_eq!(
+            local.finish(&asked(false)).as_deref(),
+            Some("first updated")
+        );
         assert!(app.lock().unwrap().active["r"].streams.is_empty());
         assert_eq!(updates.stream_revision(), 5);
     }
@@ -233,12 +244,18 @@ mod tests {
             app.lock().unwrap().data["rooms"][0]["nativeTurnPartials"]["0"]["text"],
             "고쳤습니다.\n확인"
         );
-        assert_eq!(output.finish(false).as_deref(), Some("고쳤습니다.\n확인"));
+        assert_eq!(
+            output.finish(&asked(false)).as_deref(),
+            Some("고쳤습니다.\n확인")
+        );
 
         let mut output = StepOutput::new(&app, "r", 0, &run);
         output.receive(r#"{"status":"done","#);
-        assert_eq!(output.finish(false).as_deref(), Some(""));
-        assert_eq!(StepOutput::new(&app, "r", 0, &run).finish(false), None);
+        assert_eq!(output.finish(&asked(false)).as_deref(), Some(""));
+        assert_eq!(
+            StepOutput::new(&app, "r", 0, &run).finish(&asked(false)),
+            None
+        );
     }
 
     #[test]
@@ -254,7 +271,7 @@ mod tests {
             app.lock().unwrap().data["rooms"][0]["nativeTurnPartials"]["0"]["text"],
             text
         );
-        assert_eq!(output.finish(true).as_deref(), Some(text));
+        assert_eq!(output.finish(&asked(true)).as_deref(), Some(text));
     }
 
     #[test]
@@ -274,7 +291,7 @@ mod tests {
                 (&message["draft"], &message["coordinator"]),
                 (&json!(true), &json!(true))
             );
-            assert_eq!(output.finish(stopped).as_deref(), kept);
+            assert_eq!(output.finish(&asked(stopped)).as_deref(), kept);
             assert!(pending(&app).is_null());
             // A decision can be asked again, so nothing marks it as written.
             assert!(app.lock().unwrap().data["rooms"][0]["nativeTurnPartials"].is_null());
@@ -284,5 +301,34 @@ mod tests {
         second_reading["directEligible"] = json!(true);
         StepOutput::new(&app, "r", 0, &second_reading).receive(reply);
         assert!(pending(&app).is_null());
+    }
+
+    #[test]
+    fn a_stop_at_the_end_of_a_step_does_not_lock_the_room() {
+        let run = json!({"id":"run","batch":"b","steps":[{"role":"work"}]});
+        let (_dirs, app) = open(&run);
+        let room = app.lock().unwrap();
+        let stop = room.active["r"].stop.clone();
+        let (at_the_end, told) = mpsc::channel();
+        let step = thread::spawn({
+            let (app, rx) = (app.clone(), stop.subscribe());
+            move || {
+                let output = StepOutput::new(&app, "r", 0, &run);
+                at_the_end.send(()).unwrap();
+                output.finish(&rx)
+            }
+        });
+        told.recv().unwrap();
+        // The step waits for the room by now.
+        thread::sleep(Duration::from_millis(100));
+        let (sent, stopped) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = stop.send(true);
+            sent.send(())
+        });
+        let in_time = stopped.recv_timeout(Duration::from_secs(5));
+        drop(room);
+        assert!(in_time.is_ok(), "the stop waits for the step");
+        step.join().unwrap();
     }
 }

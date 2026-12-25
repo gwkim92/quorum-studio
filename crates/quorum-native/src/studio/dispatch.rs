@@ -1746,7 +1746,7 @@ async fn execute_attempt(
     };
     drop(browser_scope);
     let elapsed = started.elapsed();
-    let latest = output.finish(*rx.borrow());
+    let latest = output.finish(&rx);
     attempt.note_failure(&result, failure.get())?;
 
     let resolution = attempt

@@ -156,7 +156,7 @@ test('D1: 가로로 넘치는 Diff는 오른쪽 끝을 흐리고, 끝까지 밀�
   assert.match(css, /\.diff-scroll\.has-more-right::after \{ opacity: 1; \}/);
   // 되돌리기는 파일 머리에서 빠져 메뉴로 갔습니다. 머리 줄에서는 커밋과 16px(간격 8px + 8px) 떨어집니다.
   assert.match(rule(css, '.changes-actions'), /gap: var\(--space-2\);/);
-  assert.match(rule(css, '.changes-actions > * + .primary'), /margin-inline-start: 8px;/);
+  assert.match(rule(css, '.changes-actions > * + :is(.primary, [data-action="commit"], [data-action="all"])'), /margin-inline-start: 8px;/);
 });
 
 test('D1: 파일 경로는 폴더·이름·확장자로 나눠 이름과 확장자는 늘 보이고 두 줄 이내다', () => {

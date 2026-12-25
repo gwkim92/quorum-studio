@@ -503,6 +503,7 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
     progress.setAttribute('role', 'status');
     const chosen = node('span', 'pick-chosen');
     const cancel = button('quiet-button', '취소', () => dialog.close());
+    cancel.dataset.press = 'leave';
     const keys = node('span', 'pick-keys', typing ? `${commandKey}Enter로 ${choice.message.act}` : '');
     actions.append(progress, keys, chosen, cancel, send);
     form.append(body, alert, warning, actions);
@@ -562,8 +563,9 @@ export function createFilePicker({ node, button, openModal, pause = () => {}, ca
     openModal(dialog);
     pause(dialog);
     if (!typing) return;
-    // 초안이 마음에 들지 않으면 바로 쳐서 첫 줄을 바꿉니다.
+    // 첫 줄의 끝에서 이어 씁니다. 줄을 골라 두면 버튼을 연 Enter에 이어진 Enter가 초안을 지웁니다.
     field.input.focus();
-    field.input.setSelectionRange(0, field.input.value.split('\n')[0].length);
+    const [subject] = field.input.value.split('\n');
+    field.input.setSelectionRange(subject.length, subject.length);
   };
 }

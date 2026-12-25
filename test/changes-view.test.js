@@ -409,6 +409,10 @@ test('휴대폰에서는 되돌리기와 커밋이 아래 띠에 있고, 나머�
   const bar = $('changes-actions').parentElement.children;
   assert.deepEqual(bar.slice(bar.indexOf($('changes-actions'))).slice(0, 3), [$('changes-actions'), $('changes-state'), $('changes-expand')]);
   turn(true);
+  for (const id of ['commit', 'all']) {
+    ui.render({ ...model, actions: [model.actions[0], redo, { ...model.actions[1], id, primary: false }] });
+    assert.deepEqual([buttons(), $('changes-actions').querySelector('.primary')], [['undo', id], null], '통과하지 못한 결과에서는 보통 버튼이지만 자리는 그대로다');
+  }
   ui.render({ ...model, actions: [], state: '커밋함 a1b2c3d', done: true });
   assert.equal(foot.hidden, false, '커밋한 말이 버튼의 자리를 지킨다');
   ui.render({ ...model, actions: [], state: '' });
@@ -461,7 +465,7 @@ test('제목 아래 한 줄과 검토 결과는 할 말이 있을 때만 있고,
   assert.equal(bar[bar.indexOf($('changes-actions')) + 1], $('changes-state'), '되돌리기가 그 자리로 밀려오지 않는다');
   assert.equal($('changes-state').children[0].tagName, 'SVG', '색이 아니라 표시로 끝났다고 말한다');
   assert.match(css, /\.changes-state \{[^}]*min-width: 116px;[^}]*color: var\(--ink\);/);
-  assert.match(css, /\.changes-actions > \.primary \{[^}]*min-width: 116px;/, '일부만 커밋해 버튼의 말이 짧아져도 자리는 그대로다');
+  assert.match(css, /\.changes-actions > :is\(\.primary, \[data-action="commit"\], \[data-action="all"\]\) \{[^}]*min-width: 116px;/, '일부만 커밋해 버튼의 말이 짧아져도, 커밋이 보통 버튼이어도 자리는 그대로다');
   ui.render(modelOf([row('src/a.js')], { state: '커밋할 변경 없음', actions: undo }));
   assert.deepEqual([$('changes-state').children.length, $('changes-state').textContent], [1, '커밋할 변경 없음'], '커밋한 것을 모르면 끝났다는 표시를 하지 않는다');
 });

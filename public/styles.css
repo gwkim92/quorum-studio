@@ -2149,9 +2149,9 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .is-check:is(.changes-line > *, .file-label, .pick-label) { color: var(--amber); font-weight: 500; }
 .changes-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); margin-inline-start: auto; }
 /* 커밋을 누르려다 되돌리기를 누르지 않게 16px을 띄웁니다. */
-/* 커밋하고 나서 버튼의 말이 짧아져도 되돌리기가 그 자리로 밀려오지 않습니다. .changes-state와 같은 폭입니다. */
-.changes-actions > .primary { flex: none; min-width: 116px; min-height: var(--control-h); padding-block: 0; }
-.changes-actions > * + .primary { margin-inline-start: 8px; }
+/* 커밋하고 나서 버튼의 말이 짧아져도 되돌리기가 그 자리로 밀려오지 않습니다. .changes-state와 같은 폭입니다. 통과하지 못한 결과의 커밋은 보통 버튼이지만 자리는 같습니다. */
+.changes-actions > :is(.primary, [data-action="commit"], [data-action="all"]) { flex: none; min-width: 116px; min-height: var(--control-h); padding-block: 0; }
+.changes-actions > * + :is(.primary, [data-action="commit"], [data-action="all"]) { margin-inline-start: 8px; }
 #changes-more { display: none; }
 .changes-error { flex: none; margin: 0; padding: 0 16px 8px; }
 .changes-scope-row { gap: var(--space-1); min-height: 36px; padding: 4px 12px 4px 8px; border-bottom: 1px solid var(--line); }
@@ -4623,6 +4623,7 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .run-card-item { display: grid; justify-items: start; gap: 2px; padding-inline-start: 14px; position: relative; }
 .run-card-item::before { content: ""; position: absolute; inset: 8px auto auto 2px; width: 4px; height: 4px; border-radius: var(--radius-full); background: var(--muted); }
 .run-card-item-label { color: var(--ink); font-weight: 500; }
+.run-card-unmet { color: var(--amber); font-size: var(--font-xs); font-weight: 600; white-space: nowrap; }
 .run-card-evidence, .run-card-facts, .run-card-meta, .run-card-ask { color: var(--muted); }
 .run-card-command { max-width: 100%; padding: 0 6px; border-radius: var(--radius-sm); background: var(--quiet-fill); color: var(--ink); font: 13px/20px var(--mono); overflow-wrap: anywhere; }
 .run-card-rest[open] > .run-card-open { margin-top: var(--space-2); }
@@ -4637,6 +4638,8 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .run-card-facts > li { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
 .run-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .run-card-actions:empty { display: none; }
+/* 끝난 결과의 되돌리기입니다. 배경이 없고 옆 버튼과 16px 떨어집니다. */
+.run-card-actions > * + .text-button { margin-inline-start: var(--space-2); }
 /* 카드 안에 나란히 선 버튼은 높이가 같습니다. 조용한 버튼은 주·보조 버튼과 한 줄에 설 때만 그 높이를 따르고, 좁은 화면의 높이는 아래에서 정합니다. */
 @media (min-width: 621px) {
   :is(.run-card-actions, .inline-plan-actions, .task-recovery-actions):has(> :is(.primary, .secondary)) > button, .run-card.is-dropped > .run-card-actions > button { min-height: var(--field-h); padding-block: var(--space-1); }

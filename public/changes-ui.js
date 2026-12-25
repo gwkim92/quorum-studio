@@ -242,8 +242,9 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     return item;
   }
 
-  // 휴대폰에서는 되돌리기와 커밋이 엄지가 닿는 아래 띠(changes-foot)에 있고, 나머지 일은 ⋯ 안에 있습니다.
-  const below = ({ id, primary }) => Boolean(primary) || id === 'undo';
+  // 휴대폰에서는 되돌리기와 커밋(또는 그 자리의 'all')이 엄지가 닿는 아래 띠(changes-foot)에 있고, 나머지 일은 ⋯ 안에 있습니다.
+  // 통과하지 못한 결과에서는 커밋이 보통 버튼이지만 자리는 그대로입니다.
+  const below = ({ id, primary }) => Boolean(primary) || ['undo', 'commit', 'all'].includes(id);
   const besideTitle = () => (isNarrow() ? model.actions.filter(below) : model.actions);
   function placeActions() {
     const pieces = [$('changes-actions'), $('changes-state')];

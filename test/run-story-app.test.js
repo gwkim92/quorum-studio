@@ -13,7 +13,7 @@ import * as icons from '../public/uistacks-ui.js';
 import * as rules from '../public/layout-rules.js';
 import * as states from '../public/run-state.js';
 import * as attention from '../public/page-title.js';
-import { pressGuard } from '../public/press-guard.js';
+import { pressGuard, startedTime } from '../public/press-guard.js';
 import { inlinePlanSelection } from '../public/composer-extras.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
@@ -40,7 +40,7 @@ function appWith(t, room, extra = {}) {
     sendRequest: async (path, body) => { calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path, body) ?? { ok: true, runId: 'next' }; }, stream: undefined,
     saveRoomSettings: async patch => { calls.push(['settings', patch]); Object.assign(context.room, patch); return { ok: true }; },
     openModal: dialog => { dialog.open = true; }, fetchGitInfo: async id => calls.push(['git', id]),
-    render() {}, renderComposer() {}, showAppToast: toast => calls.push(['toast', toast]), hideAppToast: () => calls.push(['toast', null]),
+    render() {}, restChat: () => { context.rested = (context.rested || 0) + 1; }, renderComposer() {}, showAppToast: toast => calls.push(['toast', toast]), hideAppToast: () => calls.push(['toast', null]),
     draw(part, paint) { try { paint(); } catch { calls.push(['fault', part]); } },
     ...extra.context,
   };
@@ -164,7 +164,7 @@ test('켤 권한이 없거나 켤 수 없는 화면에서는 허용 버튼을 �
   assert.deepEqual(shown({ ...past, run: next, history: [past.run] }), [], '지난 실행');
   // 원격 접속에서는 권한을 바꿀 수 없으므로 눌러도 거절될 버튼 대신 어디에서 허용하는지 알린다.
   context.studioPage = true;
-  assert.deepEqual(shown(heldRoom(heldTask())), ['resume']);
+  assert.deepEqual(shown(heldRoom(heldTask())), ['resume*']);
   assert.match(context.runCardModels().get('a').next, /Mac에서 허용/u);
   const tests = heldRoom(heldTask(), {});
   tests.run.outcome = heldOutcome({ state: 'unverified', cause: 'permission_tests', actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }] });
@@ -383,7 +383,7 @@ test('작업 대화의 이어가기 버튼은 막은 권한을 허용하는 버�
   const $ = id => nodes.get(id) || nodes.set(id, node('button')).get(id);
   const task = { id: 't', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' };
   const context = {
-    $, ...cards, ...states, room: { workspace: '/tmp/shop' }, retryable: new Set(['blocked']), taskRetrying: false, sending: false, enablingTaskId: '',
+    $, ...cards, ...states, room: { workspace: '/tmp/shop' }, retryable: new Set(['blocked']), taskRetrying: false, startedTasks: new Set(), sending: false, enablingTaskId: '',
     running: () => false, canEnableRetry: value => value.blockedNeed === 'testShell', enableLabel: () => cards.permissionAction('testShell'),
   };
   runInNewContext(part('function renderTaskRecovery(', 'function renderSplitTask('), context);
@@ -398,7 +398,7 @@ test('계획 상자는 실행과 작업의 상태를 공용 이름으로 적는�
   installDom(t);
   const make = name => node('p', name);
   const context = {
-    ...rules, ...format, ...states, retryable: new Set(['stopped', 'error', 'blocked']), taskRetrying: false, sending: false, enablingTaskId: '', planScope: 'w',
+    ...rules, ...format, ...states, retryable: new Set(['stopped', 'error', 'blocked']), taskRetrying: false, startedTasks: new Set(), sending: false, enablingTaskId: '', planScope: 'w',
     planDetail: make('detail'), planFocus: button('focus', ''), planNote: make('note'), planResume: button('resume', ''), planError: make('error'),
     statusText: (element, text) => { element.textContent = text; }, blockedReasonLine: () => '', running: () => false, awaitingRun: () => false,
     canEnableRetry: () => false, room: { workspace: '/tmp/shop', run: { id: 'r', workflowId: 'w', status: 'done', outcome: { state: 'needs_fix' } } },
@@ -607,6 +607,51 @@ test('커밋만 요청한 답변에서는 커밋하지 않은 변경을 모두 �
   assert.equal(context.runCardModels().get('a'), undefined, '커밋한 뒤에는 남은 일이 없다');
 });
 
+// 통과하지 못한 결과 옆에서 패널의 커밋이 유일하게 채운 버튼이었습니다.
+test('통과하지 못한 결과를 보는 동안 패널의 커밋은 보통 버튼이고, 끝난 결과에서만 채운다', async t => {
+  const files = [{ path: 'src/cart.js', before: '', after: ' M' }];
+  for (const [state, shown] of [['needs_fix', '커밋할 파일 고르기'], ['unverified', '커밋할 파일 고르기'], ['done', '커밋할 파일 고르기*']]) {
+    const run = work({ changes: { kind: 'git', files }, undo: { files: 1, maybeMine: 0, undone: 0 }, outcome: { state, cause: null, files: { count: 1, list: files } } });
+    const { context, model } = changesApp(t, run, { reply: () => ({ files: files.map(({ path }) => ({ path })) }) });
+    context.gitInfo = { isGit: true, changedCount: 1, files };
+    model();
+    await settled();
+    assert.deepEqual(labels(model()), ['되돌리기', shown], state);
+    // 커밋 안 한 파일을 모두 보는 화면에서도 마지막 실행의 결과가 먼저입니다.
+    context.room.run = run;
+    assert.deepEqual(labels(model(null)), [shown], state);
+  }
+});
+
+// ‘남은 작업 이어서 진행’은 답을 받는 즉시 다시 켜져, 실행이 바로 실패하면 이어 누른 손이 같은 작업을 두 번 시작했습니다.
+test('남은 작업을 이어서 진행한 버튼은 답이 온 뒤 2초 동안 꺼 두고, 다른 작업의 버튼은 그대로 둔다', async t => {
+  installDom(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const nodes = new Map();
+  const $ = id => nodes.get(id) || nodes.set(id, node('button')).get(id);
+  const task = { id: 't', status: 'error', workflowId: 'w' }, other = { id: 'u', status: 'error', workflowId: 'w' };
+  const sent = [];
+  const context = {
+    $, ...cards, ...states, setTimeout, room: { id: 'r', workspace: '/tmp/shop' }, retryable: new Set(['error']), taskRetrying: false, startedTasks: new Set(), startedTime, sending: false, enablingTaskId: '',
+    running: () => false, awaitingRun: () => false, canEnableRetry: () => false, taskById: () => task, route: () => '', planResume: node('button'), planError: node('p'), renderTasks() {},
+    api: async (path, body) => { sent.push(body.taskId); if (sent.length === 1) throw Error('시작하지 못했습니다.'); },
+  };
+  context.renderTask = () => context.renderTaskRecovery('split-', task);
+  runInNewContext(part('function renderTaskRecovery(', 'function renderSplitTask(') + part('async function retryActiveTask(', 'async function resolveActiveTask('), context);
+  const error = node('p');
+  const press = () => context.retryActiveTask('t', error);
+  for (let i = 0; i < 5; i++) { await press(); t.mock.timers.tick(390); }
+  assert.deepEqual(sent, ['t']);
+  assert.equal($('split-retry-task').disabled, true);
+  assert.equal(error.textContent, '시작하지 못했습니다.');
+  context.renderTaskRecovery('', other);
+  assert.equal($('retry-task').disabled, false, '다른 작업');
+  t.mock.timers.tick(startedTime);
+  assert.equal($('split-retry-task').disabled, false);
+  await press();
+  assert.deepEqual(sent, ['t', 't'], '기다렸다가 누르면 다시 시작한다');
+});
+
 // 커밋은 프로젝트 폴더의 파일을 기록합니다. 결과가 다른 폴더에 있으면 같은 이름의 다른 변경을 커밋하게 됩니다.
 test('결과가 따로 둔 작업 사본에 있으면 커밋 버튼을 두지 않는다', t => {
   const changes = { kind: 'git', files: [{ path: 'src/cart.js', after: ' M' }] };
@@ -615,8 +660,8 @@ test('결과가 따로 둔 작업 사본에 있으면 커밋 버튼을 두지 �
   const offered = run => { context.room = roomOf({ run }); return ids(context.runCardModels().get('a')); };
   assert.ok(offered(ended({ changes })).includes('commit'), '프로젝트에서 바꾼 파일은 커밋할 수 있다');
   assert.ok(!offered(ended({ changes, worktree: '/tmp/data/worktrees/w' })).includes('commit'));
-  assert.deepEqual(offered({ id: 'a', status: 'done', outcome, worktree: '/tmp/shop-other' }), ['view_changes'], '동작을 알려 주는 호스트에서도 같다');
-  assert.deepEqual(offered({ id: 'a', status: 'done', outcome, worktree: '/tmp/shop' }), ['view_changes', 'commit'], '이 세션의 프로젝트 폴더에서 작업했으면 그대로 둔다');
+  assert.deepEqual(offered({ id: 'a', status: 'done', outcome, worktree: '/tmp/shop-other' }), ['view_changes*'], '동작을 알려 주는 호스트에서도 같다');
+  assert.deepEqual(offered({ id: 'a', status: 'done', outcome, worktree: '/tmp/shop' }), ['view_changes*', 'commit'], '이 세션의 프로젝트 폴더에서 작업했으면 그대로 둔다');
 });
 
 test('바꾼 파일을 모두 커밋한 실행에는 커밋 버튼을 두지 않는다', t => {
@@ -1134,7 +1179,7 @@ test('작업 대화 안에서는 그 대화를 여는 버튼과 작업 제목을
   for (const actions of [false, true]) assert.doesNotMatch(context.messageNode(reply, actions, 't1').textContent, /원인 조사|작업 대화 열기|이어서 지시/u);
 });
 
-// VIS-20: 끝난 작업마다 '완료 · 0초'로 보였습니다.
+// VIS-20: 끝난 작업마다 걸린 시간이 '0초'로 보였습니다.
 test('작업에 걸린 시간은 작업의 시각으로 세고, 이 실행의 것이 아니거나 모르면 적지 않는다', t => {
   const room = liveRoom();
   Object.assign(room.tasks[0], { startedAt: '2026-12-23T01:00:00Z', endedAt: '2026-12-23T01:02:13Z' });
@@ -1142,12 +1187,12 @@ test('작업에 걸린 시간은 작업의 시각으로 세고, 이 실행의 �
   room.tasks[0].messages[0].at = same;
   const context = feedOf(t, room);
   const badge = extra => context.taskResultBadge({ id: 'x', author: 'codex', runId: 'a', taskId: 't1', at: same, ...extra });
-  assert.deepEqual({ ...badge() }, { order: '작업 1/3', badge: '완료 · 2분 13초', state: 'done' });
+  assert.deepEqual({ ...badge() }, { order: '작업 1/3', badge: '작업 끝남 · 2분 13초', state: 'step_done' });
   room.tasks[0].runId = 'later';
-  assert.equal(badge().badge, '완료', '다시 실행한 작업의 시각을 지난 실행에 쓰지 않는다');
+  assert.equal(badge().badge, '작업 끝남', '다시 실행한 작업의 시각을 지난 실행에 쓰지 않는다');
   // 작업 시각을 남기지 않는 호스트는 요청과 결과의 시각이 다르면 그 차이로 센다.
   Object.assign(room.tasks[0], { runId: 'a', startedAt: undefined, endedAt: undefined });
-  assert.equal(badge({ at: '2026-12-23T01:02:28Z' }).badge, '완료 · 15초');
+  assert.equal(badge({ at: '2026-12-23T01:02:28Z' }).badge, '작업 끝남 · 15초');
 });
 
 // 입력창 위 표시줄과, 에이전트가 지금 하는 일을 묻는 함수를 함께 실행합니다.
@@ -1576,6 +1621,7 @@ test('질문 뒤에 남은 실패도 그 카드에서 뺄 수 있고, 뺀 뒤에
   context.updateRoomSummary = () => {};
   assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*', 'settle']);
   await context.runCardAct({ id: 'settle' }, 'a', {});
+  assert.equal(context.rested, 1, '버튼이 바뀐 자리를 이어 누른 손이 실행을 시작하지 않게 대화가 쉰다');
   assert.deepEqual(plain(calls[0]), ['/api/rooms/r/ack-failure', { runId: 'a' }]);
   assert.deepEqual(plain(calls[1]), ['toast', { title: '확인 필요에서 뺐습니다', body: '계속하려면 결과에서 ‘이어서 진행’ 버튼을 누르세요.', action: null }], '다시 넣지 못하는 호스트에는 버튼을 두지 않는다');
   assert.deepEqual(ids(context.runCardModels().get('a')), ['resume']);
@@ -1689,7 +1735,8 @@ test('승인 카드가 바뀌면 답하는 버튼이 잠깐 쉬어, 두 번 눌�
   await press(-1);
   assert.deepEqual(answers(), [['1', true]]);
   ask(next);
-  for (const pause of [50, 150, 150, 150, 150]) {
+  // 쉬는 버튼을 이어 누르는 동안에는 더 쉽니다. 0.39초마다 다섯 번 누르면 셋째 누름이 다음 명령을 허용했습니다.
+  for (const pause of [390, 390, 390, 390]) {
     wait(pause);
     await press(-1);
     await press(0);
@@ -1697,10 +1744,23 @@ test('승인 카드가 바뀌면 답하는 버튼이 잠깐 쉬어, 두 번 눌�
   assert.deepEqual(answers(), [['1', true]], '허용도 거절도 보내지 않는다');
   assert.equal(area.querySelector('button').getAttribute('aria-disabled'), 'true', '쉬는 동안 버튼이 그렇게 보인다');
   ask({ ...next, checks: ['npm test'] });
-  wait(50);
-  assert.equal(area.querySelector('button').getAttribute('aria-disabled'), null, '같은 요청을 다시 그려도 처음부터 다시 쉬지 않는다');
+  wait(rules.answerRestLimit - 4 * 390 - 1);
+  assert.equal(area.querySelector('button').getAttribute('aria-disabled'), 'true', '마지막 누름부터 0.7초가 지나지 않았다');
+  wait(1);
+  assert.equal(area.querySelector('button').getAttribute('aria-disabled'), null, '바뀐 때부터 2초를 넘기지 않고, 같은 요청을 다시 그려도 처음부터 다시 쉬지 않는다');
   await press(-1);
   assert.deepEqual(answers(), [['1', true], ['2', true]]);
+  // 같은 자리에서 이어진 누름은 press-guard.js가 버려 버튼까지 오지 않습니다. 누르기 시작한 것만으로도 다시 쉽니다.
+  ask({ ...first, id: '2b' });
+  wait(600);
+  await area.querySelector('.mcp-permission-actions').dispatch('pointerdown');
+  wait(200);
+  await press(-1);
+  assert.equal(answers().length, 2);
+  wait(rules.answerRestTime);
+  await press(-1);
+  assert.deepEqual(answers().splice(2), [['2b', true]]);
+  calls.pop();
 
   // 함께 보이던 카드도 앞의 카드가 사라지면 그 자리로 올라온다.
   ask({ ...first, id: '3' }, { ...next, id: '4' });

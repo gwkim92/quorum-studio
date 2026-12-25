@@ -49,16 +49,16 @@ import {
   keepFocus, moveFocus, panelRoom, sessionName, watchPanelPlace,
 } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
-import { pressGuard } from './press-guard.js';
+import { pressGuard, redrawn, startedTime } from './press-guard.js';
 import { createGitQuickbarController, readGitInfo } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
-  dayTime, draftAnswer, elapsedLabel, quoteText, relativeAge as formatRelativeAge,
+  countedStates, dayTime, draftAnswer, elapsedLabel, quoteText, relativeAge as formatRelativeAge,
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
 import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
-import { changedCount, createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
+import { changedCount, commitsNext, createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress, reviewCount,
 } from './uistacks-ui.js';
@@ -67,6 +67,8 @@ const $ = id => document.getElementById(id);
 // 누르는 동안 화면이 바뀌어도 한 손짓은 한 가지 일만 합니다. 다른 처리보다 먼저 보도록 맨 앞에서 겁니다.
 const guard = pressGuard();
 guard.watch();
+// 대화를 새로 그렸을 때 부릅니다. 세션의 줄이나 카드의 버튼을 천천히 두 번 누른 손가락이 그 자리에 새로 온 버튼으로 실행을 시작하지 않게 합니다.
+const restChat = () => { for (const id of ['scroll', 'room-project-mcp', 'room-project-cli']) guard.rest($(id), redrawn); };
 // 이 Mac의 화면이 아직 연결되지 않았으면 공용 요청 함수가 401을 받는 순간 연결 창을 엽니다.
 if (!studioPage) createLocalAuthGate();
 // ⌘는 Apple 자판에만 있습니다. 다른 컴퓨터에서는 같은 일을 하는 Ctrl로 적습니다.
@@ -244,6 +246,8 @@ let inlinePlanId = '';
 let inlinePlanEditing = false;
 let inlinePlanDrafts = new Map();
 let taskRetrying = false;
+// 이어서 진행한 작업입니다. 실행이 곧바로 실패해도 누르고 있던 손이 다시 시작하지 않게, 답이 온 뒤에도 잠깐 버튼을 꺼 둡니다.
+const startedTasks = new Set();
 let composerError = '';
 let knownServerVersion = '';
 let lastStreamBeat = 0;
@@ -1385,6 +1389,7 @@ async function acknowledgeRun(roomId, body) {
   takeRoom(reply.room);
   if (reply.summary) updateRoomSummary(reply.summary);
   render();
+  restChat();
   return reply;
 }
 
@@ -1429,6 +1434,7 @@ async function requestRunAction({ id }, run, { agent } = {}) {
     throw error.code === 'STALE_RUN' ? Error(staleRunText) : error;
   } finally {
     render();
+    restChat();
   }
 }
 
@@ -3042,7 +3048,7 @@ function renderPlanDetail(plan) {
   planResume.dataset.workflowId = task.workflowId;
   planResume.dataset.taskId = task.id;
   planResume.hidden = plan.steps.some(item => item.task.pendingIntegration && item.task.worktree) || running() || !retryable.has(task.status) || !room.demo && !room.workspace || canEnableRetry(task);
-  planResume.disabled = taskRetrying || sending || awaitingRun() || Boolean(enablingTaskId);
+  planResume.disabled = taskRetrying || startedTasks.has(task.id) || sending || awaitingRun() || Boolean(enablingTaskId);
 }
 
 const handoffPanel = node('details', 'workflow-handoff');
@@ -3393,7 +3399,7 @@ function requestHistory(history) {
 }
 
 // 어느 작업의 요청인지는 아래 표시줄이나 작업 패널이 말하므로, 요청이 여럿일 때만(named) 카드에 적습니다.
-function requestCard(request, named, rest) {
+function requestCard(request, named, area) {
   const roomId = room.id;
   const agent = people[request.agent]?.name || '에이전트';
   const task = taskById(request.taskId);
@@ -3412,7 +3418,7 @@ function requestCard(request, named, rest) {
   const actions = node('div', 'mcp-permission-actions');
   // 보내는 동안 꺼 버리면(disabled) 초점이 사라져, 실패했을 때 누르던 자리로 돌아올 수 없습니다.
   async function decide({ allow = false, remember = false }) {
-    if (actions.firstElementChild.getAttribute('aria-disabled') === 'true') return;
+    if (actions.firstElementChild.getAttribute('aria-disabled') === 'true') return restOfAnswers.again(area);
     for (const control of actions.children) control.setAttribute('aria-disabled', 'true');
     error.textContent = '';
     try {
@@ -3429,9 +3435,15 @@ function requestCard(request, named, rest) {
     if (choice.title) item.title = choice.title;
     return item;
   }));
-  if (rest) {
+  if (restOfAnswers.left(area)) {
     for (const control of actions.children) control.setAttribute('aria-disabled', 'true');
-    setTimeout(() => { for (const control of actions.children) control.removeAttribute('aria-disabled'); }, rest);
+    // 앞 카드를 누른 자리에서 이어진 누름은 press-guard.js가 버려 버튼까지 오지 않으므로, 누르기 시작할 때 봅니다.
+    actions.addEventListener('pointerdown', () => restOfAnswers.again(area));
+    (function wake() {
+      const left = restOfAnswers.left(area);
+      if (left) setTimeout(wake, left);
+      else for (const control of actions.children) control.removeAttribute('aria-disabled');
+    })();
   }
   card.append(info, actions);
   return card;
@@ -3447,8 +3459,8 @@ function renderMcpPermissions(container, taskId) {
   const signature = JSON.stringify(requests.map(request => [request.id, request.checks, request.access, request.command, approvalTraceHistory(request, taskById(request.taskId)).length]));
   if (area.dataset.signature === signature) return;
   area.dataset.signature = signature;
-  const rest = restOfAnswers(area, requests);
-  area.replaceChildren(...requests.map(request => requestCard(request, !taskId && requests.length > 1, rest)));
+  restOfAnswers.ask(area, requests);
+  area.replaceChildren(...requests.map(request => requestCard(request, !taskId && requests.length > 1, area)));
 }
 
 // 계속 허용 목록의 표시 이름입니다. 명령은 키 앞의 구분자(run:, bg:)를 떼고 명령 전체를 보입니다.
@@ -3715,7 +3727,7 @@ function renderTaskRecovery(prefix, task) {
   const resolve = $(prefix + 'resolve-task');
   $(prefix + 'task-recovery').hidden = !retryable.has(task.status);
   retry.hidden = !room.demo && !room.workspace;
-  retry.disabled = busy || Boolean(task.pendingIntegration);
+  retry.disabled = busy || startedTasks.has(task.id) || Boolean(task.pendingIntegration);
   retry.textContent = canEnableRetry(task) ? enableLabel(task) : task.workflowId ? '남은 작업 이어서 진행' : '다시 시도';
   resolve.hidden = Boolean(room.demo || task.commandGate || (task.workflowId && task.phase === 'verify') || task.pendingIntegration);
   resolve.disabled = busy;
@@ -4583,14 +4595,14 @@ function watchScrollFade(scroller) {
   for (const child of scroller.children) observer.observe(child);
 }
 
-// 실행 상세의 작업 목록은 '작업 N개 · 완료 N · 확인 필요 N' 한 줄로 접어 두고 펼쳐 봅니다(C).
+// 실행 상세의 작업 목록은 '작업 N개 · 끝남 N · 확인 필요 N' 한 줄로 접어 두고 펼쳐 봅니다(C).
 // 다시 그려도 펼친 상태는 그대로 둡니다(실행 id로 기억합니다).
 const runTasksOpen = new Set();
 
 function runTasksSummary(run) {
   return runTasksSummaryText((run.taskIds || []).map(id => {
     const task = byId(room.tasks || [], id);
-    return task ? taskStates[task.status] || task.status : '기록 없음';
+    return task ? countedStates[task.status] || task.status : '기록 없음';
   }));
 }
 
@@ -4807,7 +4819,7 @@ function openChanges(status) {
   return { total, some: total > counts.secret + counts.blocked, line: known ? commitLine({ total, ...counts }) : '' };
 }
 
-const commitAction = { id: 'commit', label: commitOpener, short: '커밋…', primary: true };
+const commitAction = primary => ({ id: 'commit', label: commitOpener, short: '커밋…', primary });
 
 // 머리 줄의 버튼과, 원격 접속이라 뺀 일의 안내입니다. 실행하는 동안에는 둘 다 없습니다.
 // 이 실행이 끝난 뒤 다시 바뀐 파일이 있으면 커밋은 여기 보이지 않는 내용까지 담습니다. 그때는 지금 내용을 보이는 화면으로 보냅니다.
@@ -4815,7 +4827,8 @@ function changeActions(run, standing) {
   const { counts, later, pending, known, record } = standing;
   if (room.demo || !room.workspace || running() || sending) return { actions: [] };
   const some = known ? counts.ready || counts.check : !pending && (run ? runPaths(run).length && hasUncommitted(run) : changeTotal(gitInfo));
-  const commit = some ? [commitAction] : [];
+  const primary = commitsNext(run || room.run);
+  const commit = some ? [commitAction(primary)] : [];
   if (!run) return { actions: commit };
   const undoable = run.undo ? run.undo.files > 0 && !record?.files.every(file => file.undone || file.asBefore) : run.checkpoint;
   const { list, macText } = reachable([undoable && { id: 'undo' }, run.undo?.undone && { id: 'redo' }, ...savedActions(savedCopy(run))].filter(Boolean), run, studioPage);
@@ -4825,7 +4838,7 @@ function changeActions(run, standing) {
     actions: [
       ...list.map(({ id }) => ({ id, label: id === 'undo' ? undoLabel : RUN_ACTIONS[id].label, ...(id === 'undo' && { danger: true }) })),
       ...(!run.copy && isElsewhere(run) ? [{ id: 'merge', label: '작업 사본 병합' }] : []),
-      ...(later ? [{ id: 'all', label: '커밋 안 한 파일 보기', primary: true }] : commit),
+      ...(later ? [{ id: 'all', label: '커밋 안 한 파일 보기', primary }] : commit),
     ],
   };
 }
@@ -5849,6 +5862,7 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
     composerError = runId && !run ? missingRun : '';
     renderRooms();
     render(switchingRoom);
+    if (switchingRoom) restChat();
     markSeen();
     if (switchingRoom) previewUi?.onRoomChanged(selected);
     if (switchingRoom && !staticPreview) {
@@ -6082,13 +6096,19 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   }
 }
 
+// 중단을 알리고 답을 기다리는 세션입니다. 그사이 다시 눌러도 또 보내지 않습니다.
+const stopsSent = new Set();
 async function stopMessage() {
-  if (!running()) return;
+  const path = route() + '/stop';
+  if (!running() || stopsSent.has(path)) return;
+  stopsSent.add(path);
   try {
-    await api(route() + '/stop', {});
+    await api(path, {});
   } catch (error) {
     composerError = error.message;
     renderComposer();
+  } finally {
+    stopsSent.delete(path);
   }
 }
 
@@ -6794,7 +6814,10 @@ sidebarUi = createSidebarController({
   getRoom: () => room,
   // 서랍으로 열린 목록은 이미 보던 세션을 골라도 닫힙니다.
   selectRoom(id) {
-    if (id === room?.id) togglePanel(null);
+    if (id === room?.id && drawers.current()) {
+      togglePanel(null);
+      restChat();
+    }
     return selectRoom(id);
   },
   renderCreateCoordinatorHealth,
@@ -7574,9 +7597,10 @@ $('plan-form').onsubmit = event => {
 };
 
 async function retryActiveTask(taskId, errorEl) {
-  if (taskRetrying || sending || running() || awaitingRun() || !taskId) return;
+  if (taskRetrying || startedTasks.has(taskId) || sending || running() || awaitingRun() || !taskId) return;
   const roomId = room.id;
   taskRetrying = true;
+  startedTasks.add(taskId);
   planResume.disabled = true;
   errorEl.textContent = '';
   renderTask();
@@ -7590,6 +7614,12 @@ async function retryActiveTask(taskId, errorEl) {
     taskRetrying = false;
     renderTasks();
     renderTask();
+    setTimeout(() => {
+      startedTasks.delete(taskId);
+      if (!room) return;
+      renderTasks();
+      renderTask();
+    }, startedTime);
   }
 }
 
