@@ -5863,8 +5863,15 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
   const current = () => transition === switched && (!fromSearch || searchUi.isCurrent(searchRevision));
   // 검색은 찾은 것이 있을 때만 엽니다. 그 밖에는 답을 기다리지 않고 누른 세션으로 옮깁니다.
   clearTimeout(followTimer);
+  // 여는 중인 세션을 또 누르면 하던 요청을 그대로 기다립니다. 새로 물으면 처음부터 다시 기다리게 됩니다.
+  // 실행이나 메시지를 찾아 여는 것은 그 요청 뒤에 생긴 것일 수 있어 새로 묻습니다.
+  const waiting = !fromSearch && !again && !runId && !messageId && opening?.id === id && opening.answer;
+  const answer = waiting || api(route(id)).finally(() => { if (opening?.answer === answer) opening.answer = undefined; });
   if (!fromSearch && (opening || id !== room?.id)) {
-    const follow = () => showOpening(id, { write: !starting && !runId && !messageId && !again });
+    const follow = () => {
+      showOpening(id, { write: !starting && !runId && !messageId && !again, chosen: !again, waiting });
+      if (opening) opening.answer = answer;
+    };
     if (opening) follow();
     else followTimer = setTimeout(follow, followAfter);
   }
@@ -5874,7 +5881,7 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
     return false;
   };
   try {
-    const selected = await api(route(id));
+    const selected = await answer;
     if (!current()) return stay();
     const run = runId && byId(selected.history || [], runId);
     const missingRun = '이 실행 기록을 찾을 수 없습니다.';
@@ -5962,11 +5969,21 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
 // ---------------------------------------------------------------------------------------------
 // 기다리는 동안: 누른 세션을 여는 동안, 열지 못했을 때, Quorum에 닿지 않을 때
 
-// opening은 { id, taskId: 앞 세션에서 쓰던 받는 곳, at: 물은 때, shown: 앞 대화를 가렸는지, slow: 오래 걸리는 중, error, start: 화면을 처음 여는 데 실패함 }입니다.
+// opening은 { id, taskId: 앞 세션에서 쓰던 받는 곳, at: 물은 때, shown: 앞 대화를 가렸는지, slow: 오래 걸리는 중, error, start: 화면을 처음 여는 데 실패함, answer: 기다리는 답 }입니다.
 const openingName = () => byId(rooms, opening.id)?.name || 'Quorum';
 // 줄과 이름, 입력란이 먼저 따라가고 앞 대화는 busyAfter까지 그대로 둡니다.
-function showOpening(id, { write = false } = {}) {
+function showOpening(id, { write = false, chosen = false, waiting = false } = {}) {
   if (id && id === room?.id) return backToRoom();
+  if (!waiting) beginOpening(id);
+  // 여는 화면이 이미 나와 있으면 고른 목록을 더 두지 않습니다.
+  if (chosen && opening.shown) leaveDrawer();
+  // 답을 기다리지 않고 바로 이어 쓰게 합니다. 서랍 뒤의 입력란에는 서랍이 닫힌 뒤에 둡니다.
+  if (write && !drawers.current()) {
+    opening.wrote = true;
+    startWriting();
+  }
+}
+function beginOpening(id) {
   if (!opening && room) keepDraft(draftPlace(), $('draft').value);
   if (opening?.id !== id) {
     const { taskId = composerTaskId, shown = false } = opening || {};
@@ -5989,19 +6006,16 @@ function showOpening(id, { write = false } = {}) {
     renderComposer();
     watchSlow();
   }
-  // 답을 기다리지 않고 바로 이어 쓰게 합니다. 서랍 뒤의 입력란에는 서랍이 닫힌 뒤에 둡니다.
-  if (write && !drawers.current()) {
-    opening.wrote = true;
-    startWriting();
-  }
+}
+function leaveDrawer() {
+  if (!drawers.current()) return;
+  togglePanel(null);
+  opening.wrote = true;
+  startWriting();
 }
 function coverRoom() {
   opening.shown = true;
-  if (drawers.current()) {
-    togglePanel(null);
-    opening.wrote = true;
-    startWriting();
-  }
+  leaveDrawer();
   renderOpening();
   renderComposer();
   if (!opening.error) watchSlow();
@@ -6079,7 +6093,7 @@ function failReason({ code, message }, start) {
   if (code !== 'OFFLINE' && /[가-힣]/u.test(message)) return message;
   if (start) return 'Quorum이 실행 중인지 확인한 뒤 다시 불러오세요.';
   if (code !== 'OFFLINE') return '';
-  return hostLink.offline() ? '연결되면 자동으로 다시 불러옵니다.' : $('connection-title').textContent;
+  return hostLink.offline() ? '연결되면 자동으로 다시 불러옵니다.' : $('connection-lost').textContent;
 }
 function renderOpening() {
   const { shown = false, slow, error, start } = opening || {};
@@ -6127,7 +6141,7 @@ function showConnection(offline) {
     codeUi.reread();
     for (const line of document.querySelectorAll('[role="status"], [role="alert"], .form-error')) if (line.textContent === awayText) line.textContent = '';
   }
-  speak(offline ? $('connection-title').textContent : '다시 연결했습니다.');
+  speak(offline ? $('connection-lost').textContent : '다시 연결했습니다.');
   renderAgentStates();
   renderComposer();
 }
@@ -6148,7 +6162,7 @@ function reopenPage() {
   } catch { return; }
   location.reload();
 }
-if (studioPage) $('connection-title').textContent = 'Mac의 Quorum과 연결이 끊겼습니다.';
+if (studioPage) $('connection-lost').textContent = 'Mac의 Quorum과 연결이 끊겼습니다.';
 $('connection-retry').onclick = async event => {
   const press = event.currentTarget;
   if (press.getAttribute('aria-disabled')) return;

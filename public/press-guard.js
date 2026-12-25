@@ -54,7 +54,7 @@ export function pressGuard(now = () => performance.now()) {
   let dialog = null;
   // 바로 앞의 손짓이 초점을 옮기는 것(Tab, 누름)이면 그 초점은 사용자가 옮긴 것입니다.
   let steered = false;
-  // 바로 앞의 손짓이 Enter나 스페이스였는지입니다.
+  // 바로 앞의 손짓이 Enter나 스페이스, 또는 포인터 없이 온 click(화면 읽기 프로그램, 음성)이었는지입니다.
   let byEnter = false;
   // Enter나 스페이스를 누른 뒤 화면이 초점을 준 메시지 칸입니다. 사용자가 그 칸을 누르거나 글을 적거나 커서를 옮기면 비웁니다.
   let given = null;
@@ -178,7 +178,7 @@ export function pressGuard(now = () => performance.now()) {
       if (target === dialog) dialog = null;
     } else if (type !== 'scroll') {
       steered = type === 'pointerdown' || key === 'Tab';
-      if (type !== 'click') byEnter = ['Enter', ' '].includes(key);
+      byEnter = type === 'click' ? byEnter || !event.detail : ['Enter', ' '].includes(key);
       return type === 'click' ? ignoreClick(event) : type === 'keydown' && ignoreKey(event);
     }
     return false;

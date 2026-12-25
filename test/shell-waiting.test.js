@@ -339,11 +339,12 @@ function page(t, { room = 'a', offline = false, studioPage = false } = {}) {
   boxes['conversation-stage'].append(doc.element('div', { id: 'messages' }), doc.element('div', { id: 'opening' }));
   boxes['composer-area'].append(doc.element('textarea', { id: 'draft' }), doc.element('button', { id: 'permission' }));
   boxes.sidebar.append(doc.element('button', { id: 'row' }));
-  doc.body.append(...Object.values(boxes), ...['connection-banner', 'connection-title', 'connection-kept', 'connection-retry', 'worktree-select', 'computer-use'].map(id => doc.element('div', { id })));
-  doc.getElementById('connection-title').textContent = 'Quorum과 연결이 끊겼습니다.';
+  doc.body.append(...Object.values(boxes), ...['connection-banner', 'connection-lost', 'connection-kept', 'connection-retry', 'worktree-select', 'computer-use'].map(id => doc.element('div', { id })));
+  doc.getElementById('connection-lost').textContent = 'Quorum과 연결이 끊겼습니다.';
   doc.body.append(doc.element('p', { id: 'rooms-failed' }), doc.element('p', { id: 'code-status', role: 'status' }));
   doc.getElementById('opening').append(...['opening-spinner', 'opening-text', 'opening-reason'].map(id => doc.element('p', { id })), doc.element('button', { id: 'opening-retry' }));
   const names = { a: '결제 오류', b: '배송비 계산', c: '환불 화면' };
+  let drawer = '';
   const log = { asked: [], drawn: [], rested: [], composer: 0, seen: 0, reloads: 0, said: [], agents: 0, next: 0 };
   const asked = new Map(), clicks = [];
   const scope = {
@@ -354,12 +355,12 @@ function page(t, { room = 'a', offline = false, studioPage = false } = {}) {
     opening: null, followTimer: 0, switched: 0, composerTaskId: '', composerError: '', acceptedRun: undefined, drafts: new Map(), collapsedProjects: new Set(),
     byId: (list, id) => list.find(item => item.id === id), route: id => '/api/rooms/' + id, draftScope: (id, task) => (task ? id + ':' + task : id), taskById: id => (id ? { id } : undefined),
     keepDraft: (key, text) => { if (key) scope.drafts.set(key, text); }, savedDraft: key => scope.drafts.get(key) || '',
-    statusText: (element, text) => { element.textContent = text; }, createStatusIcon: () => doc.createElement('i'), drawers: { current: () => '' },
+    statusText: (element, text) => { element.textContent = text; }, createStatusIcon: () => doc.createElement('i'), drawers: { current: () => drawer },
     hostLink: { offline: () => offline, retry: async () => !offline, rest() {} }, replaceRooms: list => { scope.rooms = list; }, projectKeyForRoom: () => '', planScope: '', readHidden: undefined,
     api: path => { const id = path.split('/').at(-1); log.asked.push(id); return new Promise((resolve, reject) => asked.set(id, { resolve, reject })); },
     renderRooms: () => { log.row = (scope.opening || scope.room)?.id; }, render: () => { if (!scope.opening) { log.drawn.push(scope.room?.id); doc.getElementById('room-title').textContent = scope.room?.name; } },
     markSeen: () => { log.seen += 1; }, speak: text => log.said.push(text), renderAgentStates: () => { log.agents += 1; }, openNextRoom: () => { log.next += 1; }, startWriting: () => doc.getElementById('draft').focus(),
-    renderAttention() {}, renderComposer: () => { log.composer += 1; }, restChat() {}, fitDraft() {}, togglePanel() {}, closeRoomDialogs() {}, clearContinuation() {}, connectRoom() {}, fetchGitInfo() {}, refreshConnections() {}, recoverLiveConnection() {}, codeUi: { reread: () => log.said.push('코드 다시 읽기') },
+    renderAttention() {}, renderComposer: () => { log.composer += 1; }, restChat() {}, fitDraft() {}, togglePanel: panel => { drawer = panel || ''; }, closeRoomDialogs() {}, clearContinuation() {}, connectRoom() {}, fetchGitInfo() {}, refreshConnections() {}, recoverLiveConnection() {}, codeUi: { reread: () => log.said.push('코드 다시 읽기') },
   };
   scope.draftPlace = runPart(app.match(/\nconst draftPlace = (.*);\n/)[1], scope);
   const waiting = part('\n// opening은 { id,', '// 기다리는 동안 끝');
@@ -472,6 +473,53 @@ test('8초가 지나도 여는 중이면 평소보다 오래 걸린다고 한 �
   await clock.run(20_000);
   assert.deepEqual([second(), log.said.length], ['', 2]);
   assert.match(css, /\n\.opening-reason \{[^}]*min-height: 20px;/u, '늦게 적혀도 첫 줄이 움직이지 않는다');
+});
+
+test('여는 중인 세션을 또 누르면 다시 묻지 않고 하던 요청을 기다리며, 걸린 시간도 이어서 센다', async t => {
+  const view = page(t);
+  const { $, clock, log, scope } = view;
+  scope.selectRoom('b');
+  await clock.run(5000);
+  $('row').focus();
+  scope.selectRoom('b');
+  await clock.run(followAfter);
+  assert.deepEqual([log.asked, view.doc.activeElement === view.draft], [['b'], true]);
+  await clock.run(slowAfter - 5000);
+  assert.equal($('opening-reason').textContent, '평소보다 오래 걸립니다.', '처음 누른 때부터 센다');
+  await view.answer('b');
+  assert.deepEqual([log.drawn, view.shown(), log.rested], [['b'], false, ['draft']], '한 번만 연다');
+
+  // 실패한 뒤에 누른 것과 실행을 찾아 여는 것은 새로 묻습니다.
+  scope.selectRoom('c');
+  await clock.run(1000);
+  await view.refuse('c', { status: 500, message: '기록을 읽지 못했습니다.' });
+  scope.selectRoom('c');
+  await view.answer('c');
+  assert.deepEqual([log.asked, log.drawn], [['b', 'c', 'c'], ['b', 'c']]);
+  scope.selectRoom('a');
+  await clock.run(1000);
+  scope.selectRoom('a', { runId: 'new' });
+  assert.deepEqual(log.asked, ['b', 'c', 'c', 'a', 'a']);
+});
+
+test('여는 화면이 이미 나왔으면 목록에서 고른 뒤 답을 기다리지 않고 목록을 닫는다', async t => {
+  for (const second of ['c', 'b']) {
+    const view = page(t);
+    const { clock, scope } = view;
+    scope.togglePanel('sidebar');
+    scope.selectRoom('b');
+    await clock.run(busyAfter);
+    assert.deepEqual([scope.drawers.current(), view.shown()], ['', true]);
+    scope.togglePanel('sidebar');
+    scope.selectRoom(second);
+    await clock.run(followAfter);
+    assert.deepEqual([scope.drawers.current(), view.shown(), view.doc.activeElement === view.draft], ['', true, true], second);
+    // 사용자가 목록을 보는 동안 스스로 다시 여는 것은 목록을 닫지 않습니다.
+    scope.togglePanel('sidebar');
+    scope.selectRoom(second, { again: true });
+    await clock.run(followAfter);
+    assert.equal(scope.drawers.current(), 'sidebar');
+  }
 });
 
 test('여는 중에 앞 세션을 누르면 답을 기다리지 않고 바로 돌아가고, 다른 세션을 누르면 그 세션만 열린다', async t => {
@@ -631,7 +679,7 @@ test('띠가 나오기 전에 닿지 못한 세션도 띠와 같은 말로 까�
 test('짝지은 기기에서는 어느 컴퓨터에 닿지 않는지 말한다', t => {
   const view = page(t, { studioPage: true });
   view.setOffline(true);
-  assert.deepEqual([view.$('connection-title').textContent, view.log.said.at(-1)], ['Mac의 Quorum과 연결이 끊겼습니다.', 'Mac의 Quorum과 연결이 끊겼습니다.']);
+  assert.deepEqual([view.$('connection-lost').textContent, view.log.said.at(-1)], ['Mac의 Quorum과 연결이 끊겼습니다.', 'Mac의 Quorum과 연결이 끊겼습니다.']);
 });
 
 test('여는 중에 연결이 끊기면 멈춘 호스트의 늦은 답을 기다리지 않는다', async t => {
@@ -774,6 +822,11 @@ test('연결 띠는 머리 줄 아래에 겹쳐 놓여 대화를 밀지 않고, 
   const banner = html.slice(html.indexOf('class="connection-place"'), html.indexOf('class="app-toast-place"'));
   assert.ok(html.indexOf('</header>') < html.indexOf('class="connection-place"') && banner.length > 0);
   assert.match(banner, /<div id="connection-banner"[^>]* hidden>[\s\S]*Quorum과 연결이 끊겼습니다\.[\s\S]*보던 내용은 그대로 있습니다\.[\s\S]*<button type="button" id="connection-retry"[^>]*>다시 연결<\/button>/u);
+});
+
+test('같은 id가 두 곳에 있지 않다', () => {
+  const ids = [...html.matchAll(/\sid="([^"]+)"/gu)].map(match => match[1]);
+  assert.deepEqual(ids.filter((id, index) => ids.indexOf(id) !== index), []);
 });
 
 test('여는 동안의 말은 대화 자리 위에 놓이고, 앞 세션에 관한 것은 모두 가려진다', () => {

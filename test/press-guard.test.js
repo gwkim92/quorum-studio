@@ -211,6 +211,24 @@ test('대화가 늦게 오면 화면이 초점을 준 입력창은 온 때부터
   }
 });
 
+// 화면 읽기 프로그램이나 음성으로 고르면 키도 포인터도 없이 click(detail 0)만 옵니다.
+test('키 없이 고른 세션도 대화가 늦게 오면 온 때부터 다시 1초를 쉰다', t => {
+  for (const load of [1000, 2000]) for (const gap of [60, 300]) {
+    const s = screen(t);
+    const row = s.add('button', '배송비 계산'), draft = s.add('textarea');
+    s.press(row, [50, 50], 'mouse');
+    s.wait(2000);
+    s.send('click', row, { detail: 0 });
+    s.focus(draft);
+    s.wait(load);
+    s.guard.again(draft);
+    s.wait(gap);
+    assert.equal(s.key(), null, `${load}ms, ${gap}ms`);
+    s.wait(1001);
+    assert.equal(s.key(), draft, '기다린 뒤');
+  }
+});
+
 test('그동안 글을 적었거나 누르거나 커서를 옮긴 입력창은 대화가 와도 다시 쉬지 않는다', t => {
   const uses = { 글: (s, draft) => s.send('input', draft, { data: '가', inputType: 'insertText' }), 방향키: s => s.key('ArrowLeft'), 누름: (s, draft) => s.press(draft), '다른 곳에 다녀옴': (s, draft) => { s.key('Tab'); s.focus(s.add('button', '보내기')); s.key('Tab'); s.focus(draft); } };
   for (const [name, use] of Object.entries(uses)) {
