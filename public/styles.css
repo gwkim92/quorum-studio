@@ -4542,6 +4542,8 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
   .app-toast { width: calc(100% - 24px); }
   /* 알림이 두 줄이므로 옮겨 간 메시지가 그 아래에 놓이게 더 비웁니다. */
   .conversation-stage > .conversation-scroll { scroll-padding-top: 80px; }
+  /* 짧은 대화는 굴릴 곳이 없으므로 날짜와 첫 메시지를 처음부터 알림 아래에 둡니다. 알림이 뜰 때 밀면 누르려던 답이나 버튼이 손가락 밑에서 옮겨집니다. */
+  .messages:not(:empty) { padding-top: 48px; }
 }
 /* 결과 카드: 실행이 끝난 자리에 하나만 둡니다. 테두리는 사용자가 할 일이 남은 카드에만 있습니다. 왼쪽 끝은 답변 본문과 맞춥니다. */
 .run-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); margin-inline-start: 43px; color: var(--body); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }

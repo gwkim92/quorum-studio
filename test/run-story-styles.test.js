@@ -89,6 +89,9 @@ test('찾아간 메시지는 요약 띠와 떠 있는 알림 아래에 놓인다
   assert.equal(style(css.slice(0, css.indexOf('@media (max-width: 620px)')), '.conversation-stage > .conversation-scroll')['scroll-padding-top'], 'calc(var(--touch-h-sub) + 16px)');
   assert.ok(parseFloat(style(phone, '.conversation-stage > .conversation-scroll')['scroll-padding-top']) >= 80);
   assert.equal(style(css, ':is(.show-inspector, .show-rooms) .app-toast-place').visibility, 'hidden', '덮은 목록 위로 나오지 않는다');
+  const top = parseFloat(style(phone, '.conversation-inner').padding) + parseFloat(style(phone, '.messages:not(:empty)')['padding-top']);
+  assert.ok(top >= 64, '굴릴 곳이 없는 짧은 대화의 날짜와 첫 메시지도 알림 아래에서 시작한다');
+  assert.doesNotMatch(css, /\.app-toast[^{]*~[^{]*\{/u, '알림이 뜨고 사라질 때 대화를 밀지 않는다');
 });
 
 test('결과 카드의 파일 줄에서 바뀐 줄 수는 긴 경로 옆에서도 꺾이지 않는다', () => {
