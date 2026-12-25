@@ -83,9 +83,17 @@ fn plain(word: &str) -> String {
 /// value is a place to write.
 fn names_a_place(name: &str) -> bool {
     let name = name.to_lowercase();
-    let last = name.rsplit(|c: char| !c.is_alphanumeric()).next();
-    PLACES.split(' ').any(|place| Some(place) == last)
-        && !OTHERS.split(' ').any(|other| name.contains(other))
+    let words: Vec<_> = name.split(|c: char| !c.is_alphanumeric()).collect();
+    match words.as_slice() {
+        // For example `--outputFile.json` and `JEST_JUNIT_OUTPUT_NAME`.
+        ["", "", "outputfile", "json" | "html" | "blob"] => true,
+        [.., "output", "file" | "name" | "dir"] => true,
+        [.., last] => {
+            PLACES.split(' ').any(|place| place == *last)
+                && !OTHERS.split(' ').any(|other| name.contains(other))
+        }
+        [] => false,
+    }
 }
 
 /// The words in the texts of some checks: in the commands, in the scripts that
@@ -216,8 +224,7 @@ impl<'a> Texts<'a> {
         let Some((folder, name)) = path.rsplit_once('/') else {
             return false;
         };
-        let mut folders = folder.split('/');
-        !folders.any(|folder| ["node_modules", "vendor", "target"].contains(&folder))
+        folder.split('/').all(|folder| folder != "node_modules")
             && match name {
                 "package.json" => self.calls(&["npm", "npx", "pnpm", "yarn", "bun", "node"]),
                 "Cargo.toml" => self.calls(&["cargo"]),
@@ -247,16 +254,9 @@ impl<'a> Texts<'a> {
         else {
             return Some(whole);
         };
-        // Its own test script starts others by their names.
-        let script = |name: &String| manifest["scripts"][name].as_str().map(str::to_owned);
-        let own: Vec<_> = self.scripts.iter().filter_map(script).collect();
-        let names = own.iter().flat_map(|text| words(text));
-        let names: Names = names.chain(self.scripts.clone()).collect();
-        let known: Digests = names
-            .into_iter()
-            .filter_map(|name| Some((name.clone(), script(&name)?)))
-            .collect();
-        Some(digest(json!([known, fields(&manifest)]).to_string()))
+        // Nobody knows which of its scripts a check starts.
+        let known = json!([manifest["scripts"], fields(&manifest)]);
+        Some(digest(known.to_string()))
     }
 
     /// The digests of all of these files that are there.
@@ -404,6 +404,15 @@ mod tests {
             ("pytest --log-file a.json b.ini", &["a.json"]),
             ("eslint --cache-location a.json b.js", &["a.json"]),
             ("JEST_JUNIT_OUTPUT=a.xml jest -c b.json", &["a.xml"]),
+            ("JEST_JUNIT_OUTPUT_NAME=a.xml jest -c b.json", &["a.xml"]),
+            (
+                "OUTPUT_FILE=a.xml OUTPUT_FILE_SCHEMA=b.json node a.mjs",
+                &["a.xml"],
+            ),
+            (
+                "vitest --outputFile.json=a.json --config=b.json",
+                &["a.json"],
+            ),
             ("node a.mjs --report-dest=a.xml", &["a.xml"]),
             ("node --test-reporter-destination a.xml b.js", &["a.xml"]),
             ("node a.mjs>a.json && cat b.json", &["a.json"]),
@@ -417,7 +426,7 @@ mod tests {
             ("CONFIG_OUT=b.json jest --input-dest=b.json", &[]),
             ("jest --threshold-output=b.json --eslintrc-out=b.json", &[]),
             (
-                "jest --start-output=b.json --filename-out=b.json --output-name=b.json",
+                "jest --start-output=b.json --filename-out=b.json --output-config=b.json",
                 &[],
             ),
             // Only a known option takes the next word.

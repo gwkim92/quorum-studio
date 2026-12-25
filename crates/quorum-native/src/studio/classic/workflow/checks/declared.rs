@@ -320,19 +320,20 @@ impl Expected {
         let manifests = ["package.json"].iter().chain(MANIFESTS);
         let manifests = manifests.copied().filter(manifest);
         let manifests: Names = manifests.map(str::to_owned).collect();
-        let members = match (&was.members, &now.members) {
+        let today = |rest: Option<&Digests>, path: &str| match path {
+            PROJECT => rest?.get(path).cloned(),
+            path => texts.digest(&reader, path),
+        };
+        let members = match &was.members {
             // A new one changes no check that was there.
-            (Some(was), Some(now)) => files::moved(was, |path| now.get(path).cloned()),
+            Some(was) => files::moved(was, |path| today(now.members.as_ref(), path)),
             // Only the run itself can tell.
-            _ => self.changed.clone(),
+            None => self.changed.clone(),
         };
         let members = members
             .into_iter()
             .filter(|path| path == PROJECT || texts.reads(path));
-        let mut changed = files::moved(&was.files, |path| match path {
-            PROJECT => now.files.get(path).cloned(),
-            path => texts.digest(&reader, path),
-        });
+        let mut changed = files::moved(&was.files, |path| today(Some(&now.files), path));
         // With other texts a check can name a file that was always there.
         let same_texts =
             !manifests.contains("package.json") && !changed.iter().any(|path| texts.recipes(path));
@@ -769,10 +770,11 @@ mod tests {
             (web, with(|p| p["jest"] = json!({"bail":0})), true),
             (web, "{".into(), true),
             (web, with(|p| p["dependencies"] = json!({"b":"1"})), false),
+            // Other files and programs start scripts by names that nobody follows.
             (
                 web,
                 with(|p| p["scripts"]["start"] = json!("node app")),
-                false,
+                true,
             ),
             // Nobody can tell whether a workspace holds it.
             (fixture, broken.clone(), true),
@@ -783,7 +785,7 @@ mod tests {
             // A new one changes no check that was there.
             ("crates/new/Cargo.toml", harness.clone(), false),
             (strange[0], broken.clone(), false),
-            (strange[1], harness.clone(), false),
+            (strange[1], harness.clone(), true),
             (strange[2], broken.clone(), false),
         ] {
             let old = fs::read_to_string(root.join(path)).ok();
@@ -801,6 +803,10 @@ mod tests {
         fs::remove_file(root.join(web)).unwrap();
         assert_eq!(seen(&root, &was, &[]).await, all(&[web]));
         save(&root, web, &npm.to_string());
+        // Another text at the top changes none of the others.
+        let more = "npm test --workspaces && npm run start && cargo test";
+        save(&root, "package.json", &top(more));
+        assert_eq!(seen(&root, &was, &[]).await, all(&["package.json"]));
 
         // Each counts for its own programs.
         save(&root, "package.json", &top("npm test --workspaces"));
@@ -892,8 +898,12 @@ mod tests {
             }
             let was = Declared::record(&root, &Value::Null).await;
             if known_before {
-                assert_eq!(seen(&root, &was, &own).await, all(&[]));
+                // The record tells more than any list, also without Git.
                 fs::rename(root.join(".git"), root.join("gone")).unwrap();
+                assert_eq!(seen(&root, &was, &own).await, all(&[]));
+                save(&root, web, r#"{"scripts":{"test":"true"}}"#);
+                assert_eq!(seen(&root, &was, &[]).await, all(&[web]));
+                continue;
             }
             assert_eq!(seen(&root, &was, &own).await, all(&[web]));
             assert_eq!(seen(&root, &was, &[]).await, all(&[]));
