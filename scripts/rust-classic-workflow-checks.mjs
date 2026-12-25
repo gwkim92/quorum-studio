@@ -1043,6 +1043,7 @@ test('ship retries a failed check and an explicit FIX, runs approved hooks and r
   const workspace = projects[0].root;
   const name = 'Ship 검증';
   mkdirSync(join(workspace,'.quorum'));
+  writeFileSync(join(workspace,'package.json'), JSON.stringify({scripts:{test:'node --test'}}));
   writeFileSync(join(workspace,'.quorum','hooks.json'), JSON.stringify({
     postEdit:['npm run lint','npm run lint && exit 1'], preVerify:['npm run typecheck'], postRun:['npm run check']
   }));

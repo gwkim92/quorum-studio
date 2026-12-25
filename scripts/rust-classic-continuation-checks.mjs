@@ -582,10 +582,14 @@ test('words around a decision never start an edit',async t => {
   assert.equal(second.tasks.length,room.tasks.length);
 });
 
+// Without its script a check has not failed.
+const TESTED = JSON.stringify({scripts:{test:'node --test'}});
+
 test('a retry uses the project check that is configured now',async t => {
   const s = await studio(t,{},{npm:'echo "$@" >> ../npm-calls; [ "$1" != test ] || ! /usr/bin/grep -q edited cart.js'});
   const check = verifyCommand => s.classic(s.path+'/settings',{body:{name:'장바구니',verifyCommand}});
   const calls = () => readFileSync(join(s.workspace,'../npm-calls'),'utf8').trim().split('\n');
+  writeFileSync(join(s.workspace,'package.json'),TESTED);
   await check('npm test');
   const failed = await s.ended((await s.post('message',{mode:'auto',text:'합계를 고쳐줘'})).runId);
   assert.equal(failed.run.outcome.cause,'check_failed');
@@ -611,6 +615,7 @@ echo 'token=q8Zk2LmN4pRt' >&2
 exit 1`;
   for (const text of ['합계를 고쳐줘','@클로드 합계를 고쳐줘']) {
     const s = await studio(t,{},{npm});
+    writeFileSync(join(s.workspace,'package.json'),TESTED);
     await s.classic(s.path+'/settings',{body:{name:'장바구니',verifyCommand:'npm test'}});
     const seen = (prompt,say) => {
       assert.match(prompt,/not ok 401 - 할인 합계/u,say);
