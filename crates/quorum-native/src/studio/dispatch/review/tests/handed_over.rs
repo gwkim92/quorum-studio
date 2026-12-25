@@ -466,14 +466,18 @@ async fn a_chosen_check_without_its_script_did_not_fail() {
             .contains("스크립트")
     );
 
-    // It passed before the first edit, so the run has broken it.
+    // It passed before the first edit. Now it is gone, and nothing has failed.
     let scene = Scene::with_project_check(PASSES).unwrap();
     scene.wait_for_the_writer();
     scene.measure().await.unwrap();
     scene.write("two");
     scene.save("package.json", r#"{"scripts":{"build":"true"}}"#);
     let stored = scene.check().await.unwrap().unwrap();
-    assert_eq!(stored["status"], "failed", "{stored}");
+    assert_eq!(stored["status"], "not_run", "{stored}");
+    scene.change(|room| workflow::prove_project_check(&mut room["nativeRun"]));
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert_eq!(proof["open"][0]["command"], "npm test");
 }
 
 #[tokio::test]

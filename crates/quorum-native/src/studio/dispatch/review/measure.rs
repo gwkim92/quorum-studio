@@ -148,12 +148,8 @@ impl<'a> OwnCheck<'a> {
             let _ = stage(self.shared, self.id, &text);
         })
         .await?;
-        // A script that never was there has not failed.
-        let earlier = Before::of(self.run);
-        if checked.exit != Some(0)
-            && !earlier.is_some_and(|earlier| earlier.passed(&self.command))
-            && workflow::lacks_script(self.project, &self.command).await
-        {
+        // A script that is not there has not failed.
+        if checked.exit != Some(0) && workflow::lacks_script(self.project, &self.command).await {
             return Err(workflow::NO_SCRIPT);
         }
         Ok(checked)

@@ -116,10 +116,6 @@ impl Before {
         self.command == command
     }
 
-    pub(crate) fn passed(&self, command: &str) -> bool {
-        self.measures(command) && self.results.green()
-    }
-
     /// The record of this run.
     pub(crate) fn of(run: &Value) -> Option<Self> {
         let mut before: Self = serde_json::from_value(run["testsBefore"].clone()).ok()?;

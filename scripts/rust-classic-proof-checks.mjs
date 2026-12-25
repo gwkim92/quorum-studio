@@ -329,6 +329,16 @@ for (const text of ['중복된 테스트를 삭제하고 할인을 고쳐 줘','
   assert.equal(taken.outcome.state,'accepted',told(taken));
 });
 
+test('a check of the room is gone without its script and has not failed',async t => {
+  const files = {'package.json':manifest({build:TESTS.build})};
+  const s = await shop(t,{write:[{files}]},{allowed:true,verify:'npm test'});
+  const run = await s.say(FIX);
+  unproven(run,'npm test');
+  assert.equal(run.outcome.cause,'tests_unavailable');
+  assert.ok(run.outcome.open.some(item => item.command === 'npm test'),told(run));
+  assert.equal(kinds(s).filter(kind => kind === 'write').length,1);
+});
+
 // The check says nothing about single tests. It fails if the file of the shop
 // is broken, as long as nobody changes what it starts.
 const key = 'sk-' + '0123456789'.repeat(3);
