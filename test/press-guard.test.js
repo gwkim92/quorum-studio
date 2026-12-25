@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { pressGuard } from '../public/press-guard.js';
-import { installDom, node } from './fixtures/mini-dom.js';
+import { pressGuard, startButtons } from '../public/press-guard.js';
+import { button, installDom, node } from './fixtures/mini-dom.js';
 
 const read = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8');
 
@@ -242,4 +242,35 @@ test('첨부 빼기, 쪽 넘기기, 펼치기는 잇따라 누를 수 있고, �
   for (const label of ['이전 200줄', '다음 200줄']) assert.ok(read('code-ui.js').includes(`pageButton('${label}'`), label);
   assert.ok(read('app.js').includes("release.dataset.press = 'rest';"), '계속 허용 해제');
   for (const id of ['inline-approve-plan', 'settings-attach-save']) assert.match(read('index.html'), new RegExp(`id="${id}" data-press="rest"`), id);
+});
+
+// ‘지금 실행’을 두 번 누르면 답이 온 뒤 다시 그려진 줄의 새 버튼이 눌려 예약이 두 번 실행됐습니다.
+test('목록에서 실행을 시작하는 버튼은 답이 오고 2초가 지날 때까지, 줄을 다시 그려도 눌린 채로 있다', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  let answer;
+  const make = startButtons(button);
+  const draw = id => make('quiet-button', '지금 실행', id, () => new Promise((resolve, reject) => { calls.push(id); answer = { resolve, reject }; }));
+  const held = item => item.getAttribute('aria-disabled');
+  const first = draw('a');
+  assert.equal(held(first), null);
+  const pressed = first.click();
+  first.click();
+  assert.deepEqual([calls, held(first), first.disabled], [['a'], 'true', undefined], '끄지 않아 초점이 남는다');
+  const again = draw('a'), other = draw('b');
+  assert.deepEqual([held(again), held(other)], ['true', null], '다른 예약은 바로 누를 수 있다');
+  answer.resolve();
+  await pressed;
+  again.click();
+  t.mock.timers.tick(1999);
+  again.click();
+  assert.deepEqual([calls, held(again)], [['a'], 'true']);
+  t.mock.timers.tick(1);
+  assert.equal(held(again), null);
+  const failed = again.click();
+  assert.deepEqual(calls, ['a', 'a']);
+  answer.reject(Error('다른 실행이 진행 중입니다.'));
+  await assert.rejects(failed);
+  t.mock.timers.tick(2000);
+  assert.equal(held(again), null, '실패해도 풀린다');
 });

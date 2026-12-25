@@ -102,3 +102,25 @@ export function pressGuard() {
 
   return { ignore, watch };
 }
+
+// 목록에서 실행을 시작하는 버튼을 만듭니다. 누른 때부터 답이 오고 2초가 지날 때까지 눌린 채로 둡니다.
+// 그사이 줄을 다시 그려도 같은 key의 새 버튼이 눌린 채로 이어받으므로, 두 번 눌러도 한 번만 시작합니다.
+const startedTime = 2000;
+export function startButtons(button) {
+  const held = new Map();
+  return (klass, text, key, start) => {
+    const hold = () => { held.set(key, item); item.setAttribute('aria-disabled', 'true'); };
+    const item = button(klass, text, async () => {
+      if (held.has(key)) return;
+      hold();
+      try { await start(); } finally {
+        setTimeout(() => {
+          held.get(key).removeAttribute('aria-disabled');
+          held.delete(key);
+        }, startedTime);
+      }
+    });
+    if (held.has(key)) hold();
+    return item;
+  };
+}

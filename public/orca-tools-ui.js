@@ -1,4 +1,5 @@
 // 연결 점검(#connection-dialog), 외부 CLI 세션 가져오기(#adopt-session-dialog), 지침 · 기억 파일과 예약 실행(#workspace-hub-dialog)입니다.
+import { startButtons } from './press-guard.js';
 import { moveFocus } from './sidebar-ui.js';
 
 const periods = { weekdays: '평일', daily: '매일', hourly: '매시간 정각', manual: '직접 실행할 때만' };
@@ -26,6 +27,7 @@ export function createOrcaToolsController({
   onReloadRoom,
   showAppToast,
 }) {
+  const startButton = startButtons(button);
   const hubTabs = [...document.querySelectorAll('#workspace-hub-tabs .workspace-hub-tab')];
   let activeHubTab = 'memory';
   let activeDocKind = 'soul';
@@ -223,9 +225,9 @@ export function createOrcaToolsController({
     syncClock();
     return added;
   }
-  // 목록의 버튼 하나를 처리합니다. 실패하면 왜 바뀌지 않았는지 창 안에 남깁니다.
+  // 목록의 버튼 하나(control)를 처리합니다. 실패하면 왜 바뀌지 않았는지 창 안에 남깁니다.
   async function changeSchedules(control, request, failed) {
-    control.disabled = true;
+    if (control) control.disabled = true;
     scheduleError('');
     try {
       const res = await request();
@@ -234,7 +236,7 @@ export function createOrcaToolsController({
     } catch (error) {
       scheduleError(error.message || failed);
     } finally {
-      control.disabled = false;
+      if (control) control.disabled = false;
     }
   }
   let review = null;
@@ -372,7 +374,7 @@ export function createOrcaToolsController({
         const base = route(current.id) + '/automations/';
         const toggleBtn = button('quiet-button', paused ? '재개' : '일시정지', () => changeSchedules(toggleBtn,
           () => api(base + 'toggle', { id: item.id, enabled: paused }), '예약을 바꾸지 못했습니다. 다시 시도하세요.'));
-        const runBtn = button('quiet-button', '지금 실행', () => changeSchedules(runBtn,
+        const runBtn = startButton('quiet-button', '지금 실행', item.id, () => changeSchedules(null,
           () => api(base + encodeURIComponent(item.id) + '/trigger', {}), '예약을 실행하지 못했습니다. 다시 시도하세요.'));
         const delBtn = button('quiet-button stop', '삭제', () => {
           if (!window.confirm(`‘${item.name}’ 예약을 삭제할까요? 삭제하면 되돌릴 수 없습니다.`)) return;
