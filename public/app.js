@@ -9,7 +9,7 @@ import { highlightParts } from './markdown-text.js';
 import { cardPlaces, headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, withRetryGroups } from './feed-groups.js';
 import { pageTitle, replyNews, sessionNotice, waitingCount } from './page-title.js';
 import {
-  currentActivity, deliveryText, doneText, draftPlaceholder, draftRows, followReply, isTaskRunning, noteDelivery, resultBadge, runStrip, runTasks, shortPath, stateLine, stepWaits,
+  answerRest, currentActivity, deliveryText, doneText, draftPlaceholder, draftRows, followReply, isTaskRunning, noteDelivery, resultBadge, runStrip, runTasks, shortPath, stateLine, stepWaits,
   workflowGroups, workflowProgress,
 } from './layout-rules.js';
 import { contextSummary, formatTokens, formatRemaining, renderQuota } from './quota-ui.js';
@@ -3131,7 +3131,7 @@ function requestHistory(history) {
 }
 
 // 어느 작업의 요청인지는 아래 표시줄이나 작업 패널이 말하므로, 요청이 여럿일 때만(named) 카드에 적습니다.
-function requestCard(request, named) {
+function requestCard(request, named, rest) {
   const roomId = room.id;
   const agent = people[request.agent]?.name || '에이전트';
   const task = taskById(request.taskId);
@@ -3167,9 +3167,15 @@ function requestCard(request, named) {
     if (choice.title) item.title = choice.title;
     return item;
   }));
+  if (rest) {
+    for (const control of actions.children) control.setAttribute('aria-disabled', 'true');
+    setTimeout(() => { for (const control of actions.children) control.removeAttribute('aria-disabled'); }, rest);
+  }
   card.append(info, actions);
   return card;
 }
+
+const restOfAnswers = answerRest();
 
 // 실행이 멈춰 답을 기다리는 요청입니다. 입력창 바로 위에 답할 때까지 남습니다.
 function renderMcpPermissions(container, taskId) {
@@ -3179,7 +3185,8 @@ function renderMcpPermissions(container, taskId) {
   const signature = JSON.stringify(requests.map(request => [request.id, request.checks, request.access, request.command, approvalTraceHistory(request, taskById(request.taskId)).length]));
   if (area.dataset.signature === signature) return;
   area.dataset.signature = signature;
-  area.replaceChildren(...requests.map(request => requestCard(request, !taskId && requests.length > 1)));
+  const rest = restOfAnswers(area, requests);
+  area.replaceChildren(...requests.map(request => requestCard(request, !taskId && requests.length > 1, rest)));
 }
 
 // 계속 허용 목록의 표시 이름입니다. 명령은 키 앞의 구분자(run:, bg:)를 떼고 명령 전체를 보입니다.

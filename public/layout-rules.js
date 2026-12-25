@@ -222,3 +222,19 @@ export function deliveryText({ state, agents }, nameOf) {
   if (state === 'delivered') return names.length ? names.join(', ') + '에게 전달됨' : '전달됨';
   return { queued: '다음 단계에 전달 예정', missed: '전달하지 못함' }[state] || '';
 }
+
+// 승인 카드가 바뀐 뒤 답하는 버튼이 쉬는 시간(ms)입니다. 두 번 누른 손이 그 자리에 새로 온 명령까지 답하지 않게 합니다.
+export const answerRestTime = 700;
+
+// 자리(area)마다 지금 묻는 것을 기억해, 버튼이 앞으로 얼마나 더 쉬어야 하는지 알려 줍니다.
+// 묻는 것이 그대로면 카드를 다시 그려도 처음부터 다시 쉬지 않습니다.
+export function answerRest(now = () => performance.now()) {
+  const asked = new WeakMap();
+  return (area, requests) => {
+    const what = JSON.stringify(requests.map(request => [request.id, request.tool, request.command, request.access]));
+    const before = asked.get(area);
+    const until = before?.what === what ? before.until : now() + answerRestTime;
+    asked.set(area, { what, until });
+    return Math.max(0, until - now());
+  };
+}
