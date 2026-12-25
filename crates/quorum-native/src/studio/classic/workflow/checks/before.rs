@@ -206,13 +206,10 @@ impl Compared {
         if unavailable_check(&json!({"command":command,"exitCode":exit})) {
             let (outcome, reason) = match exit {
                 // pytest found no test.
-                Some(5) => (Outcome::Empty, EMPTY),
-                _ => (
-                    Outcome::Unusable,
-                    "검사에 필요한 프로그램을 찾을 수 없습니다.",
-                ),
+                Some(5) => (Outcome::Empty, EMPTY.into()),
+                _ => (Outcome::Unusable, crate::terminal::no_program(&[])),
             };
-            return Self::default().with(outcome, Some(reason.into()));
+            return Self::default().with(outcome, Some(reason));
         }
         let before = before.filter(|before| match origin {
             Origin::Reviewer => true,

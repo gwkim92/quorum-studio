@@ -655,6 +655,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     }
     let untested = claims::only_lacks_tests(&report, proofs);
     claims::set_aside(&mut report, proofs);
+    claims::take_records(&mut report, proofs);
     let overruled = claims::take_out_old_failures(&mut report, proofs);
     let claims = claims::about_old_failures(&report, proofs);
     let mut unnamed = Vec::new();
@@ -765,9 +766,7 @@ fn project_check_open(run: &Value, index: usize) -> bool {
     run["classic"] == true
         && index + 1 == rows(&run["steps"]).len()
         && (run["quality"]["ok"] == false
-            || run["verifyCommand"].is_string()
-                && !only_documents(run)
-                && !project_check_passed(run, &run["steps"][index]))
+            || run["verifyCommand"].is_string() && !project_check_passed(run, &run["steps"][index]))
 }
 
 /// The correction in this run that has to bring results of its own.

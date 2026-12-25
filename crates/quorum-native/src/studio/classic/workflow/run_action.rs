@@ -305,6 +305,9 @@ fn choices(room: &Value, n: &Value, result: &Value) -> Vec<&'static str> {
     if state == "unverified" && gained_tests(room, n) {
         ids.insert(0, "retry_review");
     }
+    if cause == "tests_unavailable" && checks::started_by_itself(n) {
+        ids.retain(|id| *id != "retry_review");
+    }
     if unproven(n, state) {
         let place = |id: &str| ids.iter().position(|other| *other == id);
         let at = place("accept").or_else(|| place("view_changes"));

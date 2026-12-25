@@ -68,6 +68,31 @@ async fn a_finished_result_without_proof_can_be_checked_again_or_committed_at_on
     }
 }
 
+/// Another review of such a run gets no tests either.
+#[tokio::test]
+async fn work_that_started_by_itself_offers_no_review_that_changes_nothing() {
+    for started in [Value::Null, json!("followupId"), json!("automationId")] {
+        let lab = Lab::unproven();
+        lab.permits_tests(true);
+        lab.edit(|room, _| {
+            let run = &mut room["nativeRun"];
+            let proof = json!({"status":"unverified","cause":"tests_unavailable","detail":null,
+                "open":[],"notes":[],"checks":null});
+            run["steps"][1]["proof"] = proof.clone();
+            run["proof"] = proof;
+            if let Some(field) = started.as_str() {
+                run[field] = json!("job");
+                run["nativeAccess"]["allowTestShell"] = json!(false);
+            }
+        });
+        lab.show();
+        let offers = lab.actions();
+        let again = offers.contains(&"retry_review".to_owned());
+        assert_eq!(again, started.is_null(), "{started} {offers:?}");
+        assert!(offers.contains(&"accept".to_owned()), "{offers:?}");
+    }
+}
+
 /// Both reviewers say that the work is right. One of them also says that a
 /// command passed that nobody has seen, so its review did not end well.
 #[tokio::test]

@@ -7,9 +7,10 @@ mod coverage;
 mod handover;
 mod progress;
 use super::before::{Before, Compared};
-use super::declared::{Expected, Lost};
+use super::declared::{Expected, Lost, runs};
 use super::table::Outcome;
 use super::tally::Tally;
+use super::verdict::Check;
 use super::*;
 use crate::{
     terminal::{checksum_digest, review_checksum},
@@ -757,6 +758,16 @@ impl ProofView {
         counting
             .map(|r| (r.suite.command.as_str(), r.id.as_str()))
             .collect()
+    }
+
+    /// The last of them for the command that this check names.
+    pub(super) fn record(&self, check: &Check) -> Option<&str> {
+        let same = |r: &&Receipt| {
+            runs(&check.recheck_command, &r.suite.command) && r.suite.cwd == check.recheck_cwd
+        };
+        let mut known = self.receipts.iter().rev().filter(same);
+        let known = known.find(|r| self.confirms(&check.id, &r.id, false));
+        known.map(|r| r.id.as_str())
     }
 
     /// A complete result on the current files exists for this check.

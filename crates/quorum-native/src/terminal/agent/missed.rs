@@ -20,8 +20,31 @@ const ABSENT: [&str; 7] = [
     "없",
     "필요",
 ];
+// A project installs none of these.
+const TOOLS: &[&str] = &[
+    "bun", "cargo", "cc", "clang", "cmake", "composer", "deno", "docker", "dotnet", "gcc", "git",
+    "go", "gradle", "java", "just", "make", "mvn", "node", "npm", "npx", "php", "pip", "pip3",
+    "pnpm", "python", "python3", "ruby", "rustc", "swift", "uv", "yarn",
+];
 const SHOWN: usize = 3;
 const NAME_CHARS: usize = 60;
+
+/// What everybody reads about programs that are not there. Without a name nobody
+/// knows who should have brought them.
+pub(crate) fn no_program(names: &[String]) -> String {
+    let tool = |name: &String| TOOLS.contains(&name.as_str());
+    let place = match names {
+        [] => "컴퓨터나 프로젝트에",
+        names if names.iter().all(tool) => "컴퓨터에",
+        names if names.iter().any(tool) => "컴퓨터와 프로젝트에",
+        _ => "프로젝트에",
+    };
+    let which = match names {
+        [] => "필요한".to_owned(),
+        names => listed(names.to_vec()),
+    };
+    format!("{which} 프로그램을 찾을 수 없습니다. {place} 설치되어 있는지 확인해 주세요.")
+}
 
 /// What a failed check looked for in vain, or None. A file or a program is
 /// only named if it is really not there.
@@ -47,10 +70,7 @@ pub(super) fn missed(home: &Path, printed: [&str; 2]) -> Option<String> {
     }
     let mut told = Vec::new();
     if !programs.is_empty() {
-        let names = listed(programs);
-        told.push(format!(
-            "{names} 프로그램을 찾을 수 없습니다. 프로젝트에 설치되어 있는지 확인해 주세요."
-        ));
+        told.push(no_program(&programs));
     }
     if !missing.is_empty() {
         let items = listed(missing);
@@ -214,6 +234,38 @@ mod tests {
             "exec: \"shop-tool-x\": executable file not found in $PATH",
         ] {
             assert_eq!(whole(printed).as_deref(), Some(text), "{printed}");
+        }
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        for (missing, told) in [
+            (
+                &["cargo"][..],
+                "cargo 프로그램을 찾을 수 없습니다. 컴퓨터에 설치",
+            ),
+            (
+                &["python3", "make"],
+                "python3, make 프로그램을 찾을 수 없습니다. 컴퓨터에 설치",
+            ),
+            (
+                &["jest"],
+                "jest 프로그램을 찾을 수 없습니다. 프로젝트에 설치",
+            ),
+            (
+                &["go", "jest"],
+                "go, jest 프로그램을 찾을 수 없습니다. 컴퓨터와 프로젝트에 설치",
+            ),
+            (
+                &[],
+                "필요한 프로그램을 찾을 수 없습니다. 컴퓨터나 프로젝트에 설치",
+            ),
+        ] {
+            let text = no_program(&names(missing));
+            assert!(text.starts_with(told), "{text}");
+            assert!(text.ends_with("설치되어 있는지 확인해 주세요."), "{text}");
         }
         let both = whole("sh: shop-tool-x: command not found\nDATABASE_URL is not set");
         let both = both.unwrap();

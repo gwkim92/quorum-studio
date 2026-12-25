@@ -161,12 +161,12 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
   const set = extra => classic(path + '/settings',{body:{name:'장바구니',workspace,...agents,
     nativeConfirmAccess:id,...(verify && {verifyCommand:verify}),...extra}});
   if (allowed || verify) await set({allowTestShell:allowed});
-  const settled = async runId => {
+  const settled = async (runId,room = path) => {
     for (let i = 0; i < 1500; i++) {
-      const {run} = await classic(path);
-      if (run?.id === runId && !['running','stopping'].includes(run.status)) {
+      const {run} = await classic(room);
+      if (run && [run.id,undefined].includes(runId) && !['running','stopping'].includes(run.status)) {
         await delay(50);
-        return (await classic(path)).run;
+        return (await classic(room)).run;
       }
       await delay(40);
     }
@@ -180,6 +180,16 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
     calls: () => readFileSync(join(home,'calls'),'utf8').trim().split('\n').map(line => JSON.parse(line)),
     room: () => classic(path),
     list: () => classic('rooms'),
+    // Another session with the same permissions that starts by itself after this one.
+    follow: async text => {
+      const next = (await classic('rooms',{body:{name:'다음',workspace,...agents},status:201})).id;
+      await classic(`rooms/${next}/settings`,{body:{name:'다음',workspace,...agents,nativeConfirmAccess:next,allowTestShell:allowed}});
+      const {coordination:{version}} = await classic('projects/board?roomId=' + next);
+      await classic('projects/coordination',{body:{workspace,roomId:next,prerequisites:[id],protectOutputs:false,version}});
+      const {key} = await classic('projects/followup-preview',{body:{roomId:next}});
+      await classic('projects/followup-schedule',{body:{roomId:next,key,trigger:'ready',text},status:201});
+      return () => settled(undefined,'rooms/' + next);
+    },
   };
 }
 
@@ -557,18 +567,30 @@ test('a run that only changed documents says nothing about tests',async t => {
   }
 });
 
-test('the command from the settings does not run for documents',async t => {
-  // It would fail, before the edit and after it.
-  const lint = 'import {appendFileSync} from "node:fs";\nappendFileSync("runs.log","x");\nprocess.exit(1);\n';
+test('the command from the settings runs for documents as well and decides',async t => {
+  const lint = `import {appendFileSync,existsSync,readFileSync} from "node:fs";
+appendFileSync("runs.log","x");
+process.exitCode = existsSync("docs/guide.md") && readFileSync("docs/guide.md","utf8").includes("TODO") ? 1 : 0;\n`;
   const files = {'lint.mjs':lint,'.gitignore':'runs.log\n','package.json':manifest({...TESTS,lint:'node lint.mjs'})};
-  for (const [only,state] of [[{'docs/guide.md':'# 할인\n'},'done'],[{'src/fee.js':'export const fee = 1;\n'},'unverified']]) {
-    const s = await shop(t,{write:[{only:true,files:only}]},{allowed:true,verify:'npm run lint',files});
+  for (const [text,state] of [['# 할인\n','done'],['# TODO\n','needs_fix']]) {
+    const s = await shop(t,{write:[{only:true,files:{'docs/guide.md':text}}]},{allowed:true,verify:'npm run lint',files});
     const run = await s.say('할인 안내를 써 줘');
     assert.equal(run.outcome.state,state,told(run));
-    const runs = existsSync(join(s.workspace,'runs.log')) ? readFileSync(join(s.workspace,'runs.log'),'utf8').length : 0;
-    assert.equal(runs,state === 'done' ? 1 : 2,'only before the edit');
-    if (state === 'done') assert.doesNotMatch(told(run),/검사|npm/u);
+    assert.ok(readFileSync(join(s.workspace,'runs.log'),'utf8').length >= 2,'before the edit and after it');
+    assert.match(told(run),/npm run lint/u);
+    // Nobody asked for the tests that the project declares.
+    assert.doesNotMatch(told(run),/npm test/u);
   }
+});
+
+test('a follow-up says why no test ran and offers no button that cannot help',async t => {
+  const s = await shop(t,{},{allowed:true});
+  const next = await s.follow('배송비도 고쳐 줘');
+  assert.equal((await s.say(FIX)).outcome.state,'done');
+  const run = await next();
+  assert.deepEqual([run.outcome.state,run.outcome.cause],['unverified','tests_unavailable'],told(run));
+  assert.match(open(run),/자동으로 시작한 작업이라 테스트를 실행하지 않았습니다\. 이 세션에서 직접 요청하면/u);
+  assert.ok(!actions(run).includes('retry_review') && actions(run).includes('accept'),actions(run).join());
 });
 
 test('a failure that only the host saw is told once and can be repaired',async t => {

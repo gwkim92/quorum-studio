@@ -15,6 +15,7 @@ mod tests;
 
 // The project's own check, wherever it is named as open.
 const PROJECT_CHECK: &str = "project-check";
+const NO_TESTS_ALONE: &str = "자동으로 시작한 작업이라 테스트를 실행하지 않았습니다. 이 세션에서 직접 요청하면 테스트를 실행할 수 있습니다.";
 const CHANGED: &str = "이번 작업에서 검사에 쓰이는 파일이 바뀌었습니다";
 const OPEN: usize = 8;
 const NOTES: usize = 5;
@@ -194,10 +195,18 @@ impl Due {
     }
 }
 
-/// The command of the settings and the tests that the project names.
+/// A follow-up or a schedule started this run, and nobody was there to let it run
+/// tests. No repetition changes that.
+pub(in super::super) fn started_by_itself(run: &Value) -> bool {
+    run["followupId"].is_string() || run["automationId"].is_string()
+}
+
+/// The command of the settings and the tests that the project names. Those have
+/// nothing to say about documents.
 fn own_checks(run: &Value, proofs: &ProofView) -> Vec<OwnCheck> {
     let chosen = run["verifyCommand"].as_str().into_iter();
     let named = proofs.lost().tests.iter().map(String::as_str);
+    let named = named.filter(|_| !only_documents(run));
     let mut checks: Vec<OwnCheck> = Vec::new();
     for command in chosen.chain(named) {
         if !checks
@@ -229,11 +238,14 @@ fn own_check(run: &Value, proofs: &ProofView, command: &str) -> OwnCheck {
         Some(missed) if outcome == Outcome::Unusable => Some(missed.clone()),
         _ => tally.compared.reason(),
     });
-    let reason = reason.or(known);
+    let alone = outcome == Outcome::Unusable && started_by_itself(run);
+    let reason = reason.or(known).or(said.map(str::to_owned));
     OwnCheck {
         command: command.to_owned(),
         outcome,
-        reason: reason.or(said.map(str::to_owned)).unwrap_or_default(),
+        reason: reason
+            .or(alone.then(|| NO_TESTS_ALONE.into()))
+            .unwrap_or_default(),
     }
 }
 
@@ -243,9 +255,12 @@ fn row(run: &Value, proofs: &ProofView, checks: &[OwnCheck]) -> Option<Row> {
     let lost = proofs.lost();
     let edits = Edits::of(run);
     let edited = run["requiresEdit"] == true || edits.partial || !edits.files.is_empty();
+    // The user wants the command from the settings after every edit.
+    let good = [Outcome::Empty, Outcome::Passed, Outcome::Old];
+    let good = checks.iter().all(|check| good.contains(&check.outcome));
     (lost.looked && edited).then(|| {
         decide(&Facts {
-            documents: only_documents(run),
+            documents: only_documents(run) && good,
             missing: !lost.missing.is_empty(),
             changed: !lost.changed.is_empty(),
             unread: !lost.unread.is_empty(),
@@ -886,8 +901,7 @@ fn combine(run: &mut Value) {
             part["open"] = json!(left);
         }
     }
-    // Tests say nothing about documents.
-    parts.extend(project_check(run).filter(|_| !only_documents(run)));
+    parts.extend(project_check(run));
     let Some(worst) = parts.iter().max_by_key(|part| rank(part)) else {
         return;
     };

@@ -97,6 +97,50 @@ async fn a_run_that_changed_only_documents_needs_no_test() {
     }
 }
 
+/// The user chose this command, so it decides about a text like about code.
+#[tokio::test]
+async fn the_command_from_the_settings_looks_at_documents_as_well() {
+    const LINT: &str = "npm run lint";
+    for (lint, state) in [
+        ("process.exit(0);", ("verified", "none")),
+        ("process.exit(1);", ("failed", "check_failed")),
+    ] {
+        let Some(scene) = allowed(MARKS) else {
+            return;
+        };
+        scene.save("lint.mjs", lint);
+        scene.save(
+            "package.json",
+            r#"{"scripts":{"test":"node --test cart.test.mjs","lint":"node lint.mjs"}}"#,
+        );
+        scene.change(|room| {
+            let run = &mut room["nativeRun"];
+            run["verifyCommand"] = json!(LINT);
+            run["steps"][0]["editedFiles"] = json!([{"path":"README.md","status":"M"}]);
+        });
+        scene.save("README.md", "two");
+        let stored = scene.check().await.unwrap().unwrap();
+        scene.change(|room| {
+            room["nativeRun"]["nativeAccess"]["allowTestShell"] = json!(false);
+            room["nativeClassicAccess"]["allowTestShell"] = json!(false);
+            room["nativeRun"]["verification"] = stored.clone();
+            workflow::prove_project_check(&mut room["nativeRun"]);
+        });
+        assert_eq!(result(&scene.proof()), state, "{}", scene.proof());
+        let mut misses = not_run();
+        misses["checks"][0]["recheckCommand"] = json!(TEST);
+        let round = scene.reported(async |_| misses.clone()).await;
+        let good = state.0 == "verified";
+        assert_eq!(round.passed(), good, "{}", round.step);
+        let proof = scene.proof();
+        assert_eq!(result(&proof), state, "{proof}");
+        // Nobody asked for the tests that the project declares.
+        assert!(!notes(&proof).contains("결과를 확인하지 못한"), "{proof}");
+        let told = "실행하지 않음: npm test (문서만 바뀐 작업)";
+        assert_eq!(notes(&proof).contains(told), good, "{proof}");
+    }
+}
+
 /// A test has nothing to say about a text. The run is done without it, and
 /// everybody reads that it did not run.
 #[tokio::test]
@@ -677,7 +721,13 @@ async fn a_check_whose_program_is_missing_is_no_failure() {
     let Some((program, file, text, command)) = known.into_iter().find(|v| missing(v.0)) else {
         return;
     };
-    let reason = format!("실행에 필요한 프로그램을 찾을 수 없습니다: {program}");
+    let place = if program == "pytest" {
+        "프로젝트"
+    } else {
+        "컴퓨터"
+    };
+    let reason =
+        format!("{program} 프로그램을 찾을 수 없습니다. {place}에 설치되어 있는지 확인해 주세요.");
 
     let Some(scene) = Scene::with_project_check(PASSES) else {
         return;
@@ -724,6 +774,66 @@ async fn a_check_whose_program_is_missing_is_no_failure() {
     assert!(proof["detail"].as_str().unwrap().contains(&reason));
 }
 
+/// The result of the host is the record of a claim that names its command. It is
+/// none for another command, and none for the files from before a later edit.
+#[tokio::test]
+async fn a_claim_without_an_id_rests_on_the_result_of_the_same_command() {
+    for (named, later, proven) in [
+        (TEST, false, true),
+        ("npm run test", false, true),
+        (CHECK, false, false),
+        ("", false, false),
+        (TEST, true, false),
+    ] {
+        let Some(scene) = allowed(PASSES) else {
+            return;
+        };
+        let claims = async |r: &Reviewer<'_>| {
+            if later {
+                r.scene.save("cart.js", "three");
+            }
+            let mut claim = report("PASS", "passed", "command", "");
+            claim["checks"][0]["recheckCommand"] = json!(named);
+            claim
+        };
+        let mut round = scene.reported(claims).await;
+        assert_eq!(round.passed(), proven, "{named} {later} {}", round.step);
+        if proven {
+            assert_eq!(result(&scene.proof()), ("verified", "none"));
+            assert_eq!(notes(&scene.proof()), "[]", "{}", scene.proof());
+        } else if !later {
+            assert!(round.goes_on, "{}", round.step);
+            round = scene.reported(claims).await;
+            assert!(!round.passed(), "{named} {}", round.step);
+            let told = scene.proof()["open"].to_string();
+            assert!(told.contains("실행 기록이 없습니다"), "{told}");
+        }
+    }
+}
+
+/// Nobody was there to allow tests, so the card says who can start them.
+#[tokio::test]
+async fn work_that_started_by_itself_says_why_no_test_ran() {
+    for started in ["followupId", "automationId"] {
+        let Some(scene) = allowed(MARKS) else {
+            return;
+        };
+        scene.change(|room| {
+            room["nativeRun"][started] = json!("job");
+            room["nativeRun"]["nativeAccess"]["allowTestShell"] = json!(false);
+            room["nativeClassicAccess"]["allowTestShell"] = json!(false);
+        });
+        assert!(scene.review(async |_| None).await.passed());
+        assert_eq!(scene.runs(), 0);
+        let proof = scene.proof();
+        assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+        let told = "자동으로 시작한 작업이라 테스트를 실행하지 않았습니다. 이 세션에서 직접 요청하면 테스트를 실행할 수 있습니다.";
+        assert_eq!(proof["open"][0]["command"], TEST, "{proof}");
+        assert_eq!(proof["open"][0]["evidence"], told, "{proof}");
+        assert!(scene.told().ends_with(told), "{proof}");
+    }
+}
+
 /// npm is there, and the package that the script starts is not.
 #[tokio::test]
 async fn a_package_that_is_not_installed_is_named_once() {
@@ -737,6 +847,27 @@ async fn a_package_that_is_not_installed_is_named_once() {
     let told = "shop-tool-x 프로그램을 찾을 수 없습니다. 프로젝트에 설치되어 있는지 확인해 주세요.";
     assert_eq!(proof["open"][0]["evidence"], told, "{proof}");
     assert_eq!(notes(&proof), "[]");
+
+    // The same for the command from the settings, whoever tells about it.
+    let scene = allowed(PASSES).unwrap();
+    scene.save(
+        "package.json",
+        r#"{"scripts":{"test":"node --test cart.test.mjs","check":"shop-tool-x"}}"#,
+    );
+    scene.change(|room| room["nativeRun"]["verifyCommand"] = json!("npm run check"));
+    let stored = scene.check().await.unwrap().unwrap();
+    assert_eq!(stored["detail"], told, "{stored}");
+    scene.change(|room| {
+        room["nativeRun"]["verification"] = stored.clone();
+        workflow::prove_project_check(&mut room["nativeRun"]);
+    });
+    let alone = scene.proof();
+    scene.reported(async |_| not_run()).await;
+    for proof in [alone, scene.proof()] {
+        let shown = format!("{}{}", proof["open"], proof["notes"]);
+        assert_eq!(shown.matches(told).count(), 1, "{proof}");
+        assert_eq!(shown.matches("찾을 수 없습니다").count(), 1, "{proof}");
+    }
 }
 
 /// The field for the folder is empty for the project itself. Agents also write

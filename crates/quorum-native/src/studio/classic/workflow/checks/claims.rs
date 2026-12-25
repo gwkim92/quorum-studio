@@ -157,6 +157,16 @@ pub(super) fn about_open_results(report: &Review, proofs: &ProofView) -> Vec<Str
     .collect()
 }
 
+/// The host has the result of the very command that a claim names.
+pub(super) fn take_records(report: &mut Review, proofs: &ProofView) {
+    let claimed = report.checks.iter_mut();
+    for check in claimed.filter(|check| check.only_claimed(proofs, &Value::Null)) {
+        if let Some(id) = proofs.record(check) {
+            check.verification_id = id.to_owned();
+        }
+    }
+}
+
 /// The checks that a result is said to have proven, without its ID or with a
 /// wrong one, each with a question. The host names the results that count, so
 /// that nobody has to run the same command again.

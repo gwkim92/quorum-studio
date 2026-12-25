@@ -167,7 +167,6 @@ fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
     if !accepted
         && (run["verification"]["ok"] == false
             || (!command.is_empty()
-                && super::super::workflow::needs_check(run)
                 && (super::super::workflow::verification_status(&run["verification"])
                     != Some("passed")
                     || run["verification"]["command"] != command
@@ -490,20 +489,16 @@ mod tests {
             invalid(&earlier, last_write(&earlier), 0),
             "검증 명령 확인 필요"
         );
-        // It does not run for documents, so nobody waits for it either.
-        earlier["history"][0]["outcome"] = json!({"state":"done","documents":true});
-        assert_eq!(invalid(&earlier, last_write(&earlier), 0), "");
+        // It runs for documents as well.
         room["verifyCommand"] = json!("npm test");
         room["nativeClassicVerify"] = json!("npm test");
         room["nativeRun"]["proof"] = Value::Null;
         room["nativeRun"]["accepted"] = Value::Null;
         room["nativeRun"]["outputPolicy"] = json!(policy(&room));
         room["nativeRun"]["recordsEdits"] = json!(true);
-        for (path, why) in [("README.md", ""), ("cart.js", "검증 명령 확인 필요")] {
-            room["nativeRun"]["steps"] = json!([{"role":"work","write":true,"status":"done",
-                "editedFiles":[{"path":path,"status":"M"}]}]);
-            assert_eq!(invalid(&room, last_write(&room), 0), why, "{path}");
-        }
+        room["nativeRun"]["steps"] = json!([{"role":"work","write":true,"status":"done",
+            "editedFiles":[{"path":"README.md","status":"M"}]}]);
+        assert_eq!(invalid(&room, last_write(&room), 0), "검증 명령 확인 필요");
     }
 
     #[test]

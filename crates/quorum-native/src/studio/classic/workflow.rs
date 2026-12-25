@@ -245,12 +245,6 @@ pub(super) fn holds_others(room: &Value, n: &Value) -> bool {
         }
 }
 
-/// Whether the command from the settings has something to say about this run.
-/// The entry of an ended run keeps no list of its own edits.
-pub(super) fn needs_check(n: &Value) -> bool {
-    n["outcome"]["documents"] != true && !only_documents(n)
-}
-
 /// The work exists, but it is not proven, not right, or not merged or
 /// committed yet. A run that was stopped is no news for the user.
 pub(super) fn needs_review(room: &Value) -> bool {

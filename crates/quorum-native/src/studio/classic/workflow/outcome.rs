@@ -1096,12 +1096,7 @@ pub(super) fn attach(room: &Value, n: &Value, back: &Undone, out: &mut Value) {
         "resetAt":n["quotaResetAt"].as_str().filter(|_| verdict.cause == Some("quota")),
         "actions":[],
     });
-    let told = [
-        ("reviewed", verdict.reviewed),
-        ("quiet", verdict.quiet),
-        ("documents", only_documents(n)),
-    ];
-    for (key, applies) in told {
+    for (key, applies) in [("reviewed", verdict.reviewed), ("quiet", verdict.quiet)] {
         if applies {
             out["outcome"][key] = json!(true);
         }

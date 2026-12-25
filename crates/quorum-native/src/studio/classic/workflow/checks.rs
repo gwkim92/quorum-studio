@@ -166,6 +166,7 @@ pub(crate) use project::{
     Hindrance, NO_SCRIPT, check_result, current_test, known_check, lacks_script,
 };
 mod proof;
+pub(super) use proof::started_by_itself;
 pub(crate) use proof::{outdate_proof, prove_project_check, prove_review};
 mod question;
 pub(crate) use question::{

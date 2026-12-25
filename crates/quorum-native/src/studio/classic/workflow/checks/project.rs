@@ -40,11 +40,14 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
     };
     result["ok"] = json!(status == "passed");
     result["status"] = json!(status);
-    if let Some(reason) = tally.reason() {
+    let mut missed = checked.missed.clone();
+    // The name of a missing program says more than a result without one.
+    let named = missed.take_if(|_| tally.compared.outcome == Outcome::Unusable);
+    if let Some(reason) = named.or_else(|| tally.reason()) {
         result["detail"] = json!(reason);
     }
     let mut notes = compared.map(Compared::notes).unwrap_or_default();
-    notes.extend(checked.missed.clone());
+    notes.extend(missed);
     if !notes.is_empty() {
         result["notes"] = json!(notes);
     }
@@ -78,7 +81,7 @@ impl Hindrance {
             }
             "CLI_MISSING" => (
                 "tests_unavailable",
-                format!("실행에 필요한 프로그램을 찾을 수 없습니다: {program}"),
+                crate::terminal::no_program(&[program.to_owned()]),
             ),
             "CLI_START" | "CLI_EXIT" | "WRONG_PROJECT" => {
                 ("tests_unavailable", "검사를 시작하지 못했습니다.".into())
