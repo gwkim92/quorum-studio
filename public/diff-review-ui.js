@@ -193,11 +193,11 @@ export function finishedTitles(room, run) {
   return !titles.length && brief && brief.runId === run?.id ? brief.done || [] : titles;
 }
 
-// 커밋 메시지 초안입니다. 끝낸 작업(tasks)의 제목이 있으면 첫 제목을 첫 줄에, 나머지를 한 줄씩 적고, 없으면 시킨 말의 첫 줄을 씁니다.
-// 부른 이름(@클로)과 명령(/work)은 무엇을 바꿨는지 말하지 않으므로 뺍니다. 보내기 전에 고칠 수 있습니다.
 // 시킨 말을 한 줄로 적습니다. 앞에 붙인 @이름과 /명령은 뺍니다.
 export const requestLine = (request = '') => oneLine(ownWords(request).replace(/^(?:\s*(?:@\S+|\/[a-z][\w-]*(?=\s|$)))+/iu, ''));
 
+// 커밋 메시지 초안입니다. 끝낸 작업(tasks)의 제목이 있으면 첫 제목을 첫 줄에, 나머지를 한 줄씩 적고, 없으면 시킨 말의 첫 줄을 씁니다.
+// 부른 이름(@클로)과 명령(/work)은 무엇을 바꿨는지 말하지 않으므로 뺍니다. 보내기 전에 고칠 수 있습니다.
 export function commitMessage({ tasks = [], request = '' } = {}) {
   const [first, ...rest] = new Set(tasks.map(oneLine).filter(Boolean));
   const subject = first || requestLine(request);

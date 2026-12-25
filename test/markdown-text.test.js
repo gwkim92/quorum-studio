@@ -37,6 +37,8 @@ test('꺾쇠 경로·공백·한글·줄 번호가 든 경로도 같은 span이 
 test('짧은 코드는 띄어 쓴 곳에서 갈라지지 않게 표시하고, 긴 코드는 줄이 바뀌게 둔다', () => {
   assert.equal(render('`npm test`와 `a < b`'), '<p><code class="is-short">npm test</code>와 <code class="is-short">a &lt; b</code></p>');
   assert.equal(render('`' + 'npm run '.repeat(4) + 'x`'), '<p><code>npm run npm run npm run npm run x</code></p>');
+  assert.equal(render('`한글은 두 칸이라 열세 글자`'), '<p><code>한글은 두 칸이라 열세 글자</code></p>');
+  assert.equal(render('`바뀐 파일 보기`'), '<p><code class="is-short">바뀐 파일 보기</code></p>');
   assert.match(readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8'), /\.message-body code\.is-short:not\(\.markdown-table code\) \{ white-space: nowrap; \}\n\.message-body code\.is-short:not\(\.markdown-table code\) > wbr \{ display: none; \}/u);
 });
 
