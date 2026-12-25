@@ -64,6 +64,27 @@ fn status(v: &Value) -> &str {
         text(&v["status"])
     }
 }
+/// The last run stays in the record until the next one begins. Its files and
+/// commits are read as they will be put away then, if the words can be there.
+fn last_result(r: &Value, q: &str) -> Option<Value> {
+    let n = &r["nativeRun"];
+    let mut files = arr(&r["nativeCheckpoints"])
+        .iter()
+        .flat_map(|c| arr(&c["changes"]));
+    let there = n["mergedChanges"].is_object()
+        || files.any(|f| contains(text(&f["path"]), q))
+        || arr(&n["facts"]["commits"]).iter().any(|v| is_commit(v, q));
+    (n["classic"] == true && !active(r) && there).then(|| rooms::run(r))
+}
+/// The first characters of the hash, or every word somewhere in the message.
+fn is_commit(commit: &Value, q: &str) -> bool {
+    let sha = text(&commit["sha"]).to_lowercase();
+    let hash = q.len() >= 4 && q.bytes().all(|b| b.is_ascii_hexdigit());
+    let subject = text(&commit["subject"]).to_lowercase();
+    // The record has the short hash, but a whole one can be pasted.
+    hash && (sha.starts_with(q) || sha.len() >= 7 && q.starts_with(&sha))
+        || q.split(' ').all(|word| subject.contains(word))
+}
 fn search(c: &Call<'_>) -> Result<Value> {
     let q = words(&c.param("q"))
         .chars()
@@ -72,7 +93,11 @@ fn search(c: &Call<'_>) -> Result<Value> {
         .trim()
         .to_lowercase();
     let runs_only = c.path == "/api/runs/search";
+    // Only the page of this computer asks for commits. A paired device may
+    // send nothing but the words, so its answer has no such list.
+    let with_commits = !runs_only && c.param("commits") == "1";
     let mut runs = Vec::new();
+    let mut commits = Vec::new();
     let mut rooms = Vec::new();
     let mut messages = Vec::new();
     if !q.is_empty() {
@@ -89,11 +114,22 @@ fn search(c: &Call<'_>) -> Result<Value> {
                 {
                     rooms.push(rooms::summary(&s, r));
                 }
+                let last = last_result(r, &q);
                 for run in history(r).filter(|v| v["id"].is_string()) {
                     let req = run["request"]
                         .as_str()
                         .unwrap_or_else(|| text(&run["text"]));
-                    let paths: Vec<_> = super::super::workflow::changed(r, run)
+                    let filed = last.as_ref().filter(|v| v["id"] == run["id"]);
+                    let filed = filed.unwrap_or(run);
+                    if with_commits {
+                        let made = arr(&filed["outcome"]["commits"]).iter();
+                        commits.extend(made.filter(|v| is_commit(v, &q)).map(|v| {
+                            json!({"roomId":r["id"],"runId":run["id"],"sha":v["sha"],
+                                "subject":clip(&words(text(&v["subject"])),300),
+                                "at":run["endedAt"].as_str().unwrap_or(text(&run["startedAt"]))})
+                        }));
+                    }
+                    let paths: Vec<_> = super::super::workflow::changed(r, filed)
                         .filter(|s| contains(s, &q))
                         .take(5)
                         .map(|s| clip(s, 200))
@@ -131,7 +167,16 @@ fn search(c: &Call<'_>) -> Result<Value> {
     }
     messages.sort_by_cached_key(|x| Reverse(at(&x["at"])));
     messages.truncate(20);
-    Ok(json!({"rooms":rooms,"runs":runs,"messages":messages}))
+    let mut out = json!({"rooms":rooms,"runs":runs,"messages":messages});
+    if with_commits {
+        // More than one attempt can name the same commit.
+        commits.sort_by_cached_key(|x| Reverse(at(&x["at"])));
+        let mut seen = BTreeSet::new();
+        commits.retain(|x| seen.insert((x["roomId"].to_string(), x["sha"].to_string())));
+        commits.truncate(10);
+        out["commits"] = json!(commits);
+    }
+    Ok(out)
 }
 
 fn inc(v: &mut Value, k: &str) {

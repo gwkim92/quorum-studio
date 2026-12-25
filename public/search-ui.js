@@ -1,12 +1,35 @@
-// 검색 창(⌘K / Ctrl+K)입니다. 최근 세션, 명령, 대화, 변경한 파일을 찾아 바로 엽니다.
-// 세션과 명령은 화면이 이미 알고 있어 치는 대로 보이고, 대화와 파일은 호스트가 답한 뒤 그 아래에 붙습니다.
+// 검색 창(⌘K / Ctrl+K)입니다. 최근 세션, 명령, 변경한 파일, 커밋, 대화를 찾아 바로 엽니다.
+// 세션과 명령은 화면이 이미 알고 있어 치는 대로 보이고, 나머지는 호스트가 답한 뒤 그 아래에 붙습니다.
 import { shortPath } from './layout-rules.js';
 import { foldQuery, plainText, snippetAround } from './markdown-text.js';
-import { sessionStateKey, stateInfo } from './run-state.js';
+import { needsUser, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
 import { createStatusIcon } from './uistacks-ui.js';
 
 const recentCount = 6;
-const nothing = { query: '', talks: [], files: [] };
+const nothing = { query: '', talks: [], files: [], commits: [] };
+
+// 명령의 단축키입니다. Chrome이 이미 쓰는 키는 뺐습니다. Mac에서 ⌥⌘N은 분할 보기를 열고, ⌥⌘↓는 창 안의 영역을 옮깁니다.
+export const commandKeys = apple => (apple ? { changes: { code: 'KeyG', label: '⌥⌘G' } } : {
+  create: { code: 'KeyN', label: 'Ctrl+Alt+N' }, next: { code: 'ArrowDown', label: 'Ctrl+Alt+↓' }, changes: { code: 'KeyG', label: 'Ctrl+Alt+G' },
+});
+
+// 누른 키가 부르는 명령입니다. 글쇠의 자리(code)로 가려 한글 자판에서도 같습니다. AltGr은 Ctrl+Alt로도 오지만 글자를 치는 키입니다.
+export function pressedCommand(event, apple) {
+  if (event.repeat || event.isComposing || event.keyCode === 229 || event.shiftKey || event.getModifierState('AltGraph')) return undefined;
+  if (!event.altKey || event.metaKey !== apple || event.ctrlKey === apple) return undefined;
+  return Object.entries(commandKeys(apple)).find(([, { code }]) => code === event.code)?.[0];
+}
+
+// 세션을 찾는 상태 말입니다. 목록에 적히는 말과 흔히 부르는 말로 찾습니다. 끝난 상태는 거의 모든 세션에 맞아 빼고, '커밋 전'은 다 적었을 때만 찾습니다.
+const alsoCalled = { reply: '답변 필요', approval: '허락 필요', running: '실행 중' };
+const joined = text => foldQuery(text).replaceAll(' ', '');
+function stateWord(room, needle) {
+  const key = sessionStateKey(room), asked = joined(needle);
+  if (Number(room.uncommitted) > 0 && asked === '커밋전') return '커밋 전';
+  if (asked.length < 2 || room.settled || !needsUser(key) && !['running', 'stopping'].includes(key)) return '';
+  const { word, short = word } = stateInfo(key), side = sessionSide(room, { filtered: true }).text;
+  return [side, short, alsoCalled[key]].some(text => text && joined(text).startsWith(asked)) ? side : '';
+}
 
 function projectName(room, rooms) {
   if (!room.workspace) return room.demo ? '데모' : '폴더 없음';
@@ -23,7 +46,7 @@ function readable(text) {
 
 // 사용자가 보낸 요청은 대화와 실행 기록 양쪽에서 찾아집니다. 대화에 있으면 그 줄 하나로 둡니다.
 // 호스트는 세션 이름만 맞은 실행도 모두 돌려주므로, 요청에 검색어가 없는 실행은 뺍니다.
-function mergeAnswer({ runs = [], messages = [] }, needle) {
+function mergeAnswer({ runs = [], messages = [], commits = [] }, needle) {
   const said = run => messages.some(item => item.roomId === run.roomId && item.author === 'user'
     && (item.text === run.request || Math.abs(Date.parse(item.at) - Date.parse(run.startedAt)) < 5000));
   const requests = runs.filter(run => !run.matchedPaths?.length && foldQuery(run.request).includes(needle) && !said(run))
@@ -31,6 +54,7 @@ function mergeAnswer({ runs = [], messages = [] }, needle) {
   return {
     talks: [...messages, ...requests].sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))),
     files: runs.filter(run => run.matchedPaths?.length),
+    commits,
   };
 }
 
@@ -39,6 +63,9 @@ export function createSearchController({
   getQuickActions = () => [],
   getRooms = () => [],
   getRoom = () => undefined,
+  findsCommits = false,
+  returnFocus = item => { if (item.getClientRects().length) item.focus(); },
+  rest = () => {},
 }) {
   const dialog = $('run-search-dialog'), input = $('run-search-query'), results = $('run-search-results');
   let answer = nothing;
@@ -85,9 +112,12 @@ export function createSearchController({
   }
 
   // 고른 세션이나 메시지가 초점을 가져가므로, 닫으면서 검색을 연 단추로 돌려보내지 않습니다.
+  // 브라우저는 그래도 초점을 되돌립니다. 이어 누른 Enter가 그 단추를 누르지 않게 잠깐 쉽니다.
   function closeIfOpen() {
     opener = undefined;
-    if (dialog.open) dialog.close();
+    if (!dialog.open) return;
+    dialog.close();
+    if (document.activeElement.matches('button')) rest(document.activeElement);
   }
 
   async function openRoom(id, target) {
@@ -97,8 +127,11 @@ export function createSearchController({
   function sessionRow(room, query) {
     const { word, icon } = stateInfo(sessionStateKey(room));
     const row = option('room:' + room.id, '', () => openRoom(room.id));
+    // 상태로 찾은 줄은 찾은 까닭을 글로 보입니다. 나머지는 그림과 화면 읽기 프로그램이 읽는 말로 충분합니다.
+    const found = nameRank(room, foldQuery(query)) === unnamed && stateWord(room, query);
     row.append(createStatusIcon(icon, 14), marked('span', 'palette-title', room.name, query),
-      ...(word ? [node('span', 'sr-only', word)] : []), marked('span', 'palette-side', projectName(room, getRooms()), query));
+      ...(word && !found ? [node('span', 'sr-only', word)] : []),
+      marked('span', 'palette-side', [found, projectName(room, getRooms())].filter(Boolean).join(' · '), query));
     return row;
   }
 
@@ -124,21 +157,32 @@ export function createSearchController({
   function fileRow(run, query) {
     const row = option('files:' + run.runId, ' is-text', () => openRoom(run.roomId, { runId: run.runId }));
     row.append(marked('span', 'palette-text palette-path', run.matchedPaths.join('  '), query),
-      node('span', 'palette-side', [run.request, run.roomName, runDate(run.startedAt)].filter(Boolean).join(' · ')));
+      node('span', 'palette-side', [run.roomName, runDate(run.startedAt), run.request].filter(Boolean).join(' · ')));
+    return row;
+  }
+
+  function commitRow({ roomId, runId, sha, subject, at }, query) {
+    const row = option(['commit', roomId, sha].join(':'), ' is-text', () => openRoom(roomId, { runId }));
+    const text = node('span', 'palette-text');
+    text.append(marked('code', 'palette-path', sha, query), ' · ', marked('span', '', subject, query));
+    row.append(text, node('span', 'palette-side', [getRooms().find(room => room.id === roomId)?.name, runDate(at)].filter(Boolean).join(' · ')));
     return row;
   }
 
   const byRecent = (a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
 
+  const unnamed = 3;
+  function nameRank(room, needle) {
+    const name = foldQuery(room.name), all = name + ' ' + foldQuery(projectName(room, getRooms()));
+    return name.startsWith(needle) ? 0 : name.includes(needle) ? 1 : needle.split(' ').every(word => all.includes(word)) ? 2 : unnamed;
+  }
+
   function findSessions(needle) {
     const rooms = getRooms() || [];
     if (!needle) return rooms.filter(room => room.id !== getRoom()?.id).sort(byRecent).slice(0, recentCount);
-    const words = needle.split(' ');
-    const rank = room => {
-      const name = foldQuery(room.name), all = name + ' ' + foldQuery(projectName(room, rooms));
-      return name.startsWith(needle) ? 0 : name.includes(needle) ? 1 : words.every(word => all.includes(word)) ? 2 : 3;
-    };
-    return rooms.filter(room => rank(room) < 3).sort((a, b) => rank(a) - rank(b) || byRecent(a, b)).slice(0, 8);
+    return rooms.map(room => ({ room, rank: nameRank(room, needle) }))
+      .filter(({ room, rank }) => rank < unnamed || stateWord(room, needle))
+      .sort((a, b) => a.rank - b.rank || byRecent(a.room, b.room)).slice(0, 8).map(({ room }) => room);
   }
 
   function findActions(needle) {
@@ -147,7 +191,7 @@ export function createSearchController({
       const text = foldQuery([item.label, item.hint, item.keywords].filter(Boolean).join(' '));
       return words.every(word => text.includes(word));
     });
-    return needle ? list.slice(0, 5) : list.filter(item => !item.changes);
+    return needle ? list.slice(0, 5) : list.filter(item => !item.typed);
   }
 
   function renderGroup(title, rows) {
@@ -174,6 +218,7 @@ export function createSearchController({
       ...renderGroup(needle ? '세션' : '최근 세션', findSessions(needle).map(room => sessionRow(room, query))),
       ...renderGroup('명령', findActions(needle).map(action => actionRow(action, query))),
       ...renderGroup('변경한 파일', found.files.map(run => fileRow(run, query))),
+      ...renderGroup('커밋', found.commits.map(item => commitRow(item, query))),
       ...renderGroup('대화', found.talks.map(item => talkRow(item, query))),
     );
     options = [...results.querySelectorAll('[role="option"]')];
@@ -188,12 +233,12 @@ export function createSearchController({
   async function ask(needle, mine) {
     let next;
     try {
-      next = mergeAnswer(await api('/api/search?' + new URLSearchParams({ q: needle })), needle);
+      next = mergeAnswer(await api('/api/search?' + new URLSearchParams({ q: needle, ...(findsCommits && { commits: 1 }) })), needle);
     } catch {
-      next = { talks: [], files: [], failed: true };
+      next = { ...nothing, failed: true };
     }
     if (!isCurrent(mine)) return;
-    answer = { query: needle, ...next };
+    answer = { ...next, query: needle };
     render();
     if (enterWaiting) options[chosen]?.click();
     enterWaiting = false;
@@ -208,9 +253,10 @@ export function createSearchController({
     if (needle && (answer.query !== needle || answer.failed)) timer = setTimeout(() => ask(needle, mine), 200);
   }
 
-  function showRunSearch() {
+  // Safari는 누른 단추에 초점을 두지 않으므로, 단추로 열었으면 그 단추를 기억합니다.
+  function showRunSearch(event) {
     if (document.querySelector('dialog[open]')) return;
-    opener = document.activeElement;
+    opener = event?.currentTarget || document.activeElement;
     input.value = '';
     answer = nothing;
     composing = false;
@@ -244,7 +290,7 @@ export function createSearchController({
     clearTimeout(timer);
     revision++;
     enterWaiting = false;
-    if (!document.querySelector('dialog[open]') && opener?.getClientRects().length) opener.focus();
+    if (opener && !document.querySelector('dialog[open]')) returnFocus(opener);
   });
 
   $('open-run-search').onclick = showRunSearch;
