@@ -105,6 +105,7 @@ class Service:
 
     def __init__(self, test):
         self.starts, self.loaded, self.broken = 0, None, None
+        self.refusal, self.asked = None, 0
         self.run = subprocess.run
         fakes = patch.multiple(host, version=self.version, stopped=lambda: not self.loaded,
                                wait_stopped=lambda pid: None)
@@ -123,6 +124,10 @@ class Service:
         self.loaded = host.digest(Path(args[0]))
 
     def command(self, args, **options):
+        if args[1:] == ["computer-helper"]:
+            self.asked += 1
+            if self.refusal:
+                return subprocess.CompletedProcess(args, 1, b"", self.refusal)
         if args[0] != "launchctl":
             return self.run(args, **options)
         if args[1] == "bootstrap":
@@ -227,6 +232,137 @@ class OwnFolders(Folders):
         with self.assertRaisesRegex(RuntimeError, "Cannot replace"):
             self.update()
         self.assertEqual((self.service.starts, self.backups()), (1, []))
+
+    def built_helper(self):
+        """The real engine hands out the helper that it accepts."""
+        made = subprocess.run([str(host.BIN / "quorum-native"), "computer-helper"],
+                              capture_output=True)
+        if made.stderr == b"COMPUTER_UNAVAILABLE\n":
+            self.skipTest("this build has no Mac helper")
+        self.assertEqual((made.returncode, made.stdout[:4]), (0, b"\xcf\xfa\xed\xfe"))
+        return made.stdout
+
+    def helper(self, content, mode=0o700, folder=None):
+        path = (folder or self.tools) / "quorum-computer"
+        path.write_bytes(content)
+        path.chmod(mode)
+        return path
+
+    def saved(self):
+        [backup] = self.backups()
+        return host.ROOT / "release-backups" / backup
+
+    def test_a_helper_that_fits_is_not_touched(self):
+        helper = self.helper(self.built_helper())
+        before = helper.stat()
+        out = self.update()
+        self.assertEqual(host.digest(self.engine), host.digest(host.BIN / "quorum-native"))
+        # Its permissions belong to this file, so not even a copy takes its place.
+        after = helper.stat()
+        self.assertEqual((after.st_ino, after.st_mode, after.st_mtime_ns),
+                         (before.st_ino, before.st_mode, before.st_mtime_ns))
+        self.assertNotIn("permission", out)
+        self.assertFalse((self.saved() / "quorum-computer").exists())
+        self.assertIn("up to date", self.update())
+
+    def test_another_helper_is_replaced_with_the_engine(self):
+        built = self.built_helper()
+        helper = self.helper(b"earlier helper", 0o775)
+        inode = helper.stat().st_ino
+        out = self.update()
+        self.assertEqual(host.digest(self.engine), host.digest(host.BIN / "quorum-native"))
+        self.assertEqual(helper.read_bytes(), built)
+        self.assertNotEqual(helper.stat().st_ino, inode)
+        # The engine refuses a helper that others can change.
+        self.assertEqual(helper.stat().st_mode & 0o777, 0o755)
+        self.assertIn("screen recording and accessibility permission", out)
+        self.assertEqual((self.saved() / "quorum-computer").read_bytes(), b"earlier helper")
+        self.assertTrue(host.ours(self.saved()))
+        self.assertIn("up to date", self.update())
+        self.assertEqual(self.service.starts, 2)
+
+    def test_no_helper_is_added_where_there_is_none(self):
+        out = self.update()
+        self.assertEqual(host.digest(self.engine), host.digest(host.BIN / "quorum-native"))
+        self.assertFalse((self.tools / "quorum-computer").exists())
+        self.assertFalse((self.saved() / "quorum-computer").exists())
+        self.assertEqual(self.service.asked, 0)
+        self.assertNotIn("helper", out)
+
+    def test_the_helper_goes_back_with_the_engine(self):
+        self.built_helper()
+        helper = self.helper(b"earlier helper", 0o750)
+        self.service.broken = host.digest(host.BIN / "quorum-native")
+        with self.assertRaisesRegex(RuntimeError, "Previous launch configuration restored"):
+            self.update()
+        self.assertEqual(self.engine.read_bytes(), b"earlier engine")
+        self.assertEqual(helper.read_bytes(), b"earlier helper")
+        self.assertEqual(helper.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(self.service.loaded, host.digest(self.engine))
+
+    def test_the_engine_goes_back_when_the_helper_cannot_be_replaced(self):
+        self.built_helper()
+        helper = self.helper(b"earlier helper")
+        with patch.object(host, "place_helper", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.update()
+        self.assertEqual(self.engine.read_bytes(), b"earlier engine")
+        self.assertEqual(helper.read_bytes(), b"earlier helper")
+        self.assertEqual(self.service.loaded, host.digest(self.engine))
+
+    def test_an_engine_without_an_earlier_one_keeps_its_helper(self):
+        built = self.built_helper()
+        self.launch(host.BIN / "quorum-native", self.data)
+        helper = self.helper(b"earlier helper", folder=host.BIN)
+        self.service.broken = host.digest(host.BIN / "quorum-native")
+        with patch.object(host, "idle", return_value={"startedAt": 1, "runtimeVersion": "1"}):
+            with self.assertRaisesRegex(RuntimeError, "Previous launch configuration restored"):
+                self.update()
+        self.assertEqual(helper.read_bytes(), built)
+        self.assertEqual((self.saved() / "quorum-computer").read_bytes(), b"earlier helper")
+
+    def test_a_helper_that_an_earlier_update_left_behind_is_replaced(self):
+        built = self.built_helper()
+        self.update()
+        helper = self.helper(b"earlier helper")
+        self.assertNotIn("up to date", self.update())
+        self.assertEqual(helper.read_bytes(), built)
+        self.assertIn("up to date", self.update())
+
+    def test_the_helper_belongs_beside_the_path_that_is_started(self):
+        built = self.built_helper()
+        link = self.tools / "link/quorum-native"
+        link.parent.mkdir()
+        link.symlink_to(self.engine)
+        self.launch(link, self.data)
+        unused = self.helper(b"nobody starts this one")
+        # The engine refuses a link to a helper, even to the right one.
+        target = self.tools / "right helper"
+        target.write_bytes(built)
+        helper = link.with_name("quorum-computer")
+        helper.symlink_to("../right helper")
+        self.service.broken = host.digest(host.BIN / "quorum-native")
+        with self.assertRaisesRegex(RuntimeError, "Previous launch configuration restored"):
+            self.update()
+        self.assertEqual(os.readlink(helper), "../right helper")
+        self.service.broken = None
+        self.update()
+        self.assertFalse(helper.is_symlink())
+        self.assertEqual(helper.read_bytes(), built)
+        self.assertEqual(unused.read_bytes(), b"nobody starts this one")
+
+    def test_nothing_stops_when_the_helper_of_the_build_is_unknown(self):
+        helper = self.helper(b"earlier helper")
+        self.service.refusal = b"quorum-native run DATA_DIR PROJECT\n"
+        with self.assertRaisesRegex(RuntimeError, "Build quorum-native"):
+            self.update()
+        self.assertEqual((self.service.starts, self.backups()), (1, []))
+        self.assertEqual(self.engine.read_bytes(), b"earlier engine")
+        # A build without Swift is allowed. It has no use for a companion.
+        self.service.refusal = b"COMPUTER_UNAVAILABLE\n"
+        self.assertIn("has no Mac helper", self.update())
+        self.assertEqual(helper.read_bytes(), b"earlier helper")
+        self.assertEqual(host.digest(self.engine), host.digest(host.BIN / "quorum-native"))
 
     def test_other_launch_arguments_are_refused(self):
         self.launch("quorum-native", self.data)

@@ -28,6 +28,29 @@ fn hash_dir(root: &Path, dir: &Path, hash: &mut Sha256) {
 #[path = "src/studio/classic/integrations/computer/build.rs"]
 mod computer;
 
+// Without a target swiftc derives the version from the kernel. After an update
+// of macOS an older Xcode names a release that does not exist yet. Build for
+// the lower of this system and the SDK, so the same tools give the same helper.
+fn swift_target() -> Option<[String; 2]> {
+    let major = |program: &str, args: &[&str]| -> Option<u32> {
+        let out = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        text.split('.').next()?.trim().parse().ok()
+    };
+    let system = major("/usr/bin/sw_vers", &["-productVersion"])?;
+    let sdk = major("/usr/bin/xcrun", &["--sdk", "macosx", "--show-sdk-version"])?;
+    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").ok()?.as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        _ => return None,
+    };
+    let version = system.min(sdk);
+    Some(["-target".into(), format!("{arch}-apple-macosx{version}.0")])
+}
+
 // Keep PDFKit out of the server process. Embed the signed executable in
 // the native binary so the single-file installer needs no companion files.
 fn build_pdf_helper() {
@@ -51,6 +74,7 @@ fn build_pdf_helper() {
             "-o",
         ])
         .arg(Path::new(&out).join("quorum-pdf"))
+        .args(swift_target().into_iter().flatten())
         .status();
     if status.is_ok_and(|s| s.success()) {
         println!("cargo:rustc-cfg=quorum_pdf_helper");

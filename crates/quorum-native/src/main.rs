@@ -121,6 +121,10 @@ async fn run() -> Result<()> {
     if cmd == "watch-serve" && args.next().is_none() {
         return remote::watch_serve().await;
     }
+    // For scripts/install-native-host-macos.py. Touches no data folder.
+    if cmd == "computer-helper" && args.next().is_none() {
+        return studio::classic::integrations::computer::write_helper(&mut std::io::stdout());
+    }
     if matches!(cmd.as_str(), "review" | "consensus") {
         std::process::exit(review_cli::run(&cmd, args).await);
     }

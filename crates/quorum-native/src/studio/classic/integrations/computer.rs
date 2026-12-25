@@ -41,6 +41,22 @@ pub(crate) async fn status() -> Value {
     )
 }
 
+#[cfg(quorum_computer_helper)]
+const BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quorum-computer"));
+
+/// Give the installer the helper that `run` accepts beside this engine.
+#[cfg(quorum_computer_helper)]
+pub(crate) fn write_helper(out: &mut impl std::io::Write) -> Result<()> {
+    out.write_all(BIN)
+        .and_then(|()| out.flush())
+        .map_err(|_| "IO")
+}
+
+#[cfg(not(quorum_computer_helper))]
+pub(crate) fn write_helper(_: &mut impl std::io::Write) -> Result<()> {
+    Err("COMPUTER_UNAVAILABLE")
+}
+
 #[cfg(not(quorum_computer_helper))]
 async fn run(_: &Value, _: u64) -> Result<Value> {
     Err("COMPUTER_UNAVAILABLE")
@@ -53,7 +69,6 @@ async fn run(input: &Value, seconds: u64) -> Result<Value> {
     use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
     const ERROR: &str = "COMPUTER_UNAVAILABLE";
-    const BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quorum-computer"));
     // Prefer the installed, pinned companion. For single-binary installs
     // extract exactly our bundled bytes in a private directory, never PATH.
     struct Helper {
@@ -192,6 +207,21 @@ mod tests {
             Ok(json!({"error":"denied","ok":false,"data":"discard"}))
         });
         assert_eq!(denied.await, Err("COMPUTER_DENIED"));
+    }
+
+    #[test]
+    fn the_installer_gets_the_helper_that_this_engine_accepts() {
+        let mut out = Vec::new();
+        let result = write_helper(&mut out);
+        #[cfg(quorum_computer_helper)]
+        {
+            use sha2::{Digest, Sha256};
+            result.unwrap();
+            let hash = format!("{:x}", Sha256::digest(&out));
+            assert_eq!(hash, env!("QUORUM_COMPUTER_SHA256"));
+        }
+        #[cfg(not(quorum_computer_helper))]
+        assert_eq!((result, out.len()), (Err("COMPUTER_UNAVAILABLE"), 0));
     }
 
     #[test]

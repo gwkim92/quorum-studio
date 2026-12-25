@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -153,6 +153,18 @@ test('chromeArgs omits --headless=new and sets window geometry when headed is tr
   assert.ok(headed.includes('--window-size=1280,860'));
   assert.ok(headed.includes('--new-window'));
   assert.ok(headed.includes('--disable-infobars'));
+});
+
+// 강제로 끝낸 Chrome이 앱 복제본을 임시 폴더에 남기지 않아야 합니다. 두 서버가 같은 목록을 씁니다.
+test('every private Chrome starts without a clone of the app that only a normal exit removes', async () => {
+  const features = args => args.filter(arg => arg.startsWith('--disable-features='));
+  const [list, ...rest] = features(chromeArgs('/tmp/p1'));
+  assert.deepEqual(rest, []);
+  assert.ok(list.split('=')[1].split(',').includes('MacAppCodeSignClone'));
+  assert.deepEqual(features(chromeArgs('/tmp/p2', { headed: true, allowExternal: true })), [list]);
+
+  const rust = await readFile(new URL('../crates/quorum-native/src/browser/cdp.rs', import.meta.url), 'utf8');
+  assert.deepEqual(rust.match(/--disable-features=[^"]*/g), [list]);
 });
 
 test('createBrowserService keeps headed room browser alive across turns and closes cleanly via closeRoom', async t => {
