@@ -6,6 +6,7 @@ import { createChangesView, joinPairs, openFiles, runFiles } from '../public/cha
 import { commitRows, orderFiles } from '../public/diff-review-ui.js';
 import { diffBody } from '../public/diff.js';
 import { panelWidths } from '../public/layout-rules.js';
+import { pressGuard } from '../public/press-guard.js';
 import { MiniElement, button, installDom, node } from './fixtures/mini-dom.js';
 import { fromPage } from './fixtures/page-parts.js';
 
@@ -310,6 +311,24 @@ test('확인이 필요한 파일은 머리와 목록에 그렇게 적고, 제목
   heads().forEach((head, at) => { head.getBoundingClientRect = () => ({ top: at === 2 && head.now ? 0 : at * 100, height: 0 }); });
   await jump.click();
   assert.equal(at(), heads()[2].querySelector('.file-diff-name'));
+});
+
+// 화면 전체의 누름 지킴이가 막는 것은 하는 일이 바뀐 버튼입니다. 읽는 자리만 옮기는 것은 다른 것을 누른 바로 뒤에도, 다시 그린 뒤에도 받습니다.
+test('파일 목록과 범위, 제목 아래의 수는 가까이 있는 것을 잇따라 눌러도 모두 받고, 이어진 누름이 커밋을 누르지는 못한다', t => {
+  const { ui, $ } = mount(t);
+  const files = ['a', 'b', 'c', 'd'].map(name => row(`src/${name}.js`, { group: name > 'b' ? 'check' : 'ready' }));
+  const draw = ready => ui.render(modelOf(files, { line: { total: 4, parts: [{ key: 'ready', text: `${ready}개 커밋 가능` }, { key: 'check', text: `${4 - ready}개 확인 필요` }] }, scopes: [{ id: 'run', label: '이 실행 4', pressed: true }, { id: 'all', label: '커밋 안 한 파일 4', pressed: false }] }));
+  draw(2);
+  const guard = pressGuard();
+  let time = 1000;
+  const press = (target, y = 50) => { time += 120; return !guard.ignore({ type: 'click', target, isTrusted: true, detail: 1, clientX: 50, clientY: y, pointerType: 'touch', timeStamp: time }); };
+  const buttons = id => $(id).querySelectorAll('button');
+  for (const [at, item] of buttons('changes-list').entries()) assert.ok(press(item, 50 + at * 28), item.textContent);
+  for (const item of [...buttons('changes-scopes'), $('changes-wrap'), $('changes-files-toggle'), $('changes-info-toggle')]) assert.ok(press(item), item.textContent);
+  assert.ok(press(buttons('changes-line')[1]));
+  draw(3);
+  assert.ok(press(buttons('changes-line')[1]), '수가 바뀌어 다시 그린 버튼');
+  assert.equal(press(buttons('changes-actions').at(-1)), false);
 });
 
 // 휴대폰에서 파일이 50개를 넘으면 보이는 파일만 더해 실제보다 적은 줄 수를 적었습니다.

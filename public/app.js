@@ -36,7 +36,7 @@ import { createChangesView, joinPairs, openFiles, runFiles } from './changes-ui.
 import { createCitationsController } from './citations-ui.js';
 import {
   byName, changeTotal, checkNote, commitChoices, commitCounts, commitLead, commitLine, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
-  finishedTitles, nameKey, needsCheck, orderFiles, otherName, restAfterOpening, undoChoices, wholeRunChoice, withinLimit,
+  finishedTitles, nameKey, needsCheck, orderFiles, otherName, undoChoices, wholeRunChoice, withinLimit,
 } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
@@ -65,7 +65,8 @@ import {
 
 const $ = id => document.getElementById(id);
 // 누르는 동안 화면이 바뀌어도 한 손짓은 한 가지 일만 합니다. 다른 처리보다 먼저 보도록 맨 앞에서 겁니다.
-pressGuard().watch();
+const guard = pressGuard();
+guard.watch();
 // 이 Mac의 화면이 아직 연결되지 않았으면 공용 요청 함수가 401을 받는 순간 연결 창을 엽니다.
 if (!studioPage) createLocalAuthGate();
 // ⌘는 Apple 자판에만 있습니다. 다른 컴퓨터에서는 같은 일을 하는 Ctrl로 적습니다.
@@ -886,7 +887,6 @@ const panelOver = () => document.body.classList.contains('panel-over');
 const inspectorOpen = () => (panelOver() ? drawers.current() === 'inspector' : !document.body.classList.contains('inspector-collapsed'));
 
 let panelAt = '';
-const panelOpened = restAfterOpening($('inspector'));
 
 function syncInspectorToggle() {
   const btn = $('toggle-inspector');
@@ -1468,7 +1468,7 @@ function showRunChanges(run, path) {
 // 되돌리기와 커밋
 
 const stampsOf = ({ files = [], leftOut = [] }) => new Map([...files, ...leftOut].map(file => [file.path, file.stamp ?? null]));
-const pickFiles = createFilePicker({ node, button, openModal, commandKey, canType: () => !touchScreen.matches });
+const pickFiles = createFilePicker({ node, button, openModal, pause: guard.rest, commandKey, canType: () => !touchScreen.matches });
 const macWait = 'Mac에서 허용을 기다리는 중입니다';
 // 짝지은 기기에서는 이 기록도 Mac이 허용해야 옵니다. 창이 열리기까지 무엇을 기다리는지 말합니다.
 async function undoRecord(run, roomId = room.id) {
@@ -4909,7 +4909,7 @@ function changesModel(run) {
 function syncChangesPanel() {
   // 패널이나 변경 보기가 막 나타났으면, 그것을 연 손짓의 나머지가 새 버튼을 누르지 않게 합니다.
   const at = !inspectorOpen() ? '' : studioTab === 'history' && !$('studio-run-detail').hidden ? 'changes' : 'panel';
-  if (at && at !== panelAt && panelAt !== 'changes') panelOpened();
+  if (at && at !== panelAt && panelAt !== 'changes') guard.rest($('inspector'));
   panelAt = at;
   const shown = Boolean(room) && inspectorOpen() && studioTab === 'history' && !$('studio-run-detail').hidden && changesUi.hasFiles();
   if (document.body.classList.contains('reads-changes') !== shown) {

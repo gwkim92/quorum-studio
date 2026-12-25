@@ -227,6 +227,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   function actionButton({ id, label, primary }) {
     const item = button(primary ? 'primary' : 'quiet-button', label, () => press(item, () => on.act(id, item)));
     item.dataset.action = id;
+    item.dataset.press = 'rest';
     return item;
   }
 

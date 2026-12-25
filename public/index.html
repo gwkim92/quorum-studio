@@ -499,9 +499,9 @@
             <button type="button" class="icon-button" id="changes-more" popovertarget="changes-menu" aria-label="변경 보기 메뉴"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>
             <div id="changes-menu" class="anchored action-menu" popover role="group" aria-label="변경 보기 메뉴"></div>
           </div>
-          <p id="changes-line" class="changes-line" role="status" hidden></p>
+          <p id="changes-line" class="changes-line" role="status" data-press="repeat" hidden></p>
           <p id="changes-error" class="form-error changes-error" role="alert"></p>
-          <div class="changes-scope-row">
+          <div class="changes-scope-row" data-press="repeat">
             <div id="changes-scopes" class="changes-scopes" role="group" aria-label="변경 범위"></div>
             <button type="button" class="disclosure" id="changes-files-toggle" aria-controls="changes-list" aria-expanded="false">파일 목록</button>
             <button type="button" class="text-toggle" id="changes-info-toggle" aria-controls="changes-info" aria-expanded="false">실행 정보</button>
@@ -521,7 +521,7 @@
             <p id="changes-note" class="field-hint changes-note" hidden></p>
             <div class="changes-columns">
               <div id="changes-files" class="changes-files">
-                <ul id="changes-list" aria-label="바뀐 파일"></ul>
+                <ul id="changes-list" data-press="repeat" aria-label="바뀐 파일"></ul>
                 <button type="button" class="text-toggle" id="changes-files-rest" aria-controls="changes-list" aria-expanded="false"></button>
               </div>
               <div id="changes-diffs" class="changes-diffs"></div>

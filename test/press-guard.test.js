@@ -12,7 +12,7 @@ function screen(t) {
   installDom(t);
   const { body } = globalThis.document;
   let time = 1000;
-  const guard = pressGuard();
+  const guard = pressGuard(() => time);
   const add = (tag, text, attributes = {}, into = body) => {
     const item = node(tag, '', text);
     for (const [name, value] of Object.entries(attributes)) item.setAttribute(name, value);
@@ -214,6 +214,59 @@ test('창이 열리면 그 안의 모든 버튼이 0.5초를 쉬고, 열린 창 
   assert.equal(s.key(), null);
 });
 
+// 커밋 창은 Git을 읽은 뒤에 열립니다. 그사이 한 번 더 누른 것이 막 열린 창의 버튼을 눌렀습니다.
+test('쉬라고 알린 자리는 어디를 눌러도 0.5초 동안 받지 않고, 그 밖과 화면 읽기 프로그램의 누름은 받는다', t => {
+  const s = screen(t);
+  const opener = s.add('button', '파일 3개 커밋');
+  const box = s.add('dialog'), row = s.add('button', '모두 빼기', { 'data-press': 'repeat' }, box), send = s.add('button', '파일 3개 커밋', {}, box);
+  assert.equal(s.press(opener), opener);
+  s.wait(800);
+  s.guard.rest(box);
+  s.wait(499);
+  assert.equal(s.press(send), null, '연 누름에서 0.5초가 지났어도');
+  assert.equal(s.press(row, [400, 300]), null, '먼 자리도, 잇따라 누르는 버튼도');
+  assert.ok(s.send('click', send, { detail: 0 }));
+  assert.equal(s.press(opener, [700, 700]), opener);
+  s.wait(1);
+  assert.equal(s.press(send), send);
+  // 거절을 알린 창입니다. 같은 버튼이어도 막 바뀐 창에서는 쉽니다.
+  s.guard.rest(box);
+  s.wait(200);
+  assert.equal(s.press(send), null);
+  s.wait(300);
+  assert.equal(s.press(send), send);
+});
+
+test('막 열린 창이 글 칸으로 초점을 옮겨도 창 전체가 쉰다', t => {
+  for (const told of [true, false]) {
+    const s = screen(t);
+    const opener = s.add('button', '커밋');
+    const box = s.add('dialog'), title = s.add('h2', '커밋', {}, box), draft = s.add('textarea', '', {}, box), send = s.add('button', '커밋하기', {}, box);
+    s.key('Tab');
+    s.focus(opener);
+    s.focus(title);
+    if (told) s.guard.rest(box);
+    s.focus(draft);
+    assert.equal(s.key(), null);
+    s.wait(200);
+    s.key('Tab');
+    s.focus(send);
+    assert.equal(s.key(), null, '창 안의 다른 버튼');
+    assert.equal(s.press(send, [300, 300]), told ? null : send, '알리지 않은 창은 곧바로 고를 수 있다');
+    s.wait(300);
+    assert.equal(s.key(), send);
+    // 창이 읽어 온 뒤에 다시 초점을 옮기면 거기서부터 다시 쉽니다.
+    if (told) s.guard.rest(box);
+    else { s.send('close', box); s.focus(title); }
+    s.wait(400);
+    s.focus(draft);
+    s.wait(200);
+    assert.equal(s.key(), null);
+    s.wait(300);
+    assert.equal(s.key(), draft);
+  }
+});
+
 // 결과 카드가 많은 세션에서 카드마다 화면의 모든 버튼 자리를 재느라 2.6초 동안 화면이 멈췄습니다.
 test('누름을 보는 코드는 자리를 재거나 버튼을 모으지 않는다', () => {
   assert.doesNotMatch(read('press-guard.js'), /getBoundingClientRect|elementFromPoint|querySelector|offset(?:Top|Left|Width|Height)|getComputedStyle|checkVisibility/u);
@@ -223,7 +276,8 @@ test('누름을 보는 코드는 자리를 재거나 버튼을 모으지 않는�
 test('화면은 다른 처리보다 먼저 한 번만 지켜보고, 글을 보내는 Enter는 되풀이하지 않는다', () => {
   const app = read('app.js');
   assert.equal(app.match(/pressGuard\(\)/gu).length, 1);
-  assert.ok(app.indexOf('pressGuard().watch()') < app.indexOf('addEventListener('), '맨 먼저 걸어야 다른 처리보다 먼저 본다');
+  const watched = app.indexOf('\nguard.watch();');
+  assert.ok(watched > 0 && watched < app.indexOf('addEventListener('), '맨 먼저 걸어야 다른 처리보다 먼저 본다');
   assert.match(app, /if \(!event\.repeat\) \$\(formId\)\.requestSubmit\(\);/u);
   const seen = [];
   const page = { addEventListener: (type, handler, capture) => { seen.push([type, capture]); page[type] = handler; } };
@@ -236,11 +290,12 @@ test('화면은 다른 처리보다 먼저 한 번만 지켜보고, 글을 보�
 });
 
 test('첨부 빼기, 쪽 넘기기, 펼치기는 잇따라 누를 수 있고, 화면이 초점을 주는 시작 버튼은 쉰다고 적혀 있다', () => {
-  for (const [file, name] of [['composer-extras.js', 'removeBtn'], ['citations-ui.js', 'remove'], ['session-mail.js', 'clear'], ['sidebar-ui.js', 'entry.toggle'], ['diff-rail-ui.js', 'list'], ['code-ui.js', 'item']]) {
+  for (const [file, name] of [['composer-extras.js', 'removeBtn'], ['citations-ui.js', 'remove'], ['session-mail.js', 'clear'], ['sidebar-ui.js', 'entry.toggle'], ['diff-rail-ui.js', 'list'], ['code-ui.js', 'item'], ['diff-review-ui.js', 'element']]) {
     assert.ok(read(file).includes(`${name}.dataset.press = 'repeat';`), file);
   }
   for (const label of ['이전 200줄', '다음 200줄']) assert.ok(read('code-ui.js').includes(`pageButton('${label}'`), label);
   assert.ok(read('app.js').includes("release.dataset.press = 'rest';"), '계속 허용 해제');
+  assert.ok(read('changes-ui.js').includes("item.dataset.press = 'rest';"), '변경 보기의 커밋과 되돌리기');
   for (const id of ['inline-approve-plan', 'settings-attach-save']) assert.match(read('index.html'), new RegExp(`id="${id}" data-press="rest"`), id);
 });
 

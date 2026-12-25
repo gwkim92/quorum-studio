@@ -360,30 +360,6 @@ export function commitChoices(workflow, { own, claims, shown, tasks, request, ea
   };
 }
 
-// 화면이나 창이 새로 열리면 그것을 연 손짓의 나머지(두 번 누르기, 떼지 않은 Enter)가 새 버튼 위에 떨어집니다.
-// 열고 나서 이만큼(ms)은 누름을 받지 않습니다. 떼지 않은 키는 뗄 때까지 받지 않습니다.
-const restTime = 500;
-export function restAfterOpening(element, now = () => performance.now()) {
-  let since = -Infinity;
-  let held = false;
-  element.addEventListener('click', event => {
-    if (event.isTrusted === false || now() - since >= restTime) return;
-    event.preventDefault();
-    event.stopPropagation();
-  }, true);
-  element.addEventListener('keydown', event => {
-    if (!event.repeat) held = false;
-    if (!held) return;
-    event.preventDefault();
-    event.stopPropagation();
-  }, true);
-  element.addEventListener('keyup', () => { held = false; }, true);
-  return () => {
-    since = now();
-    held = true;
-  };
-}
-
 const messageLines = [2, 6];
 
 // 고른 파일로 한 가지 일을 하는 창을 여는 함수를 만듭니다. act({ files, message })가 실패하면 창을 닫지 않고 까닭을 보입니다.
@@ -392,7 +368,8 @@ const messageLines = [2, 6];
 // 보내는 길은 버튼과 ⌘Enter뿐입니다. 체크 상자에서 누른 Enter는 그 상자를 고르거나 뺄 뿐입니다.
 // closed는 창을 치운 뒤에 부릅니다. 창을 연 버튼이 그사이 사라졌으면 초점을 둘 곳을 여기서 정합니다.
 // canType은 글을 쓸 칸에 초점을 두어도 되는지입니다. 휴대폰에서는 자판이 파일 목록을 가리므로 두지 않습니다.
-export function createFilePicker({ node, button, openModal, canType = () => true, commandKey = '⌘' }) {
+// pause(창)는 창이 막 열렸거나 막 거절당했을 때 부릅니다. 두 번 누르기의 둘째 누름이 그 안에서 일하지 않게 합니다(press-guard.js의 rest).
+export function createFilePicker({ node, button, openModal, pause = () => {}, canType = () => true, commandKey = '⌘' }) {
   function counts(file) {
     const element = node('span', 'pick-counts');
     element.append(...countNodes(file));
@@ -418,6 +395,7 @@ export function createFilePicker({ node, button, openModal, canType = () => true
   // 파일 묶음 하나입니다. 고를 파일이 여럿이면 한꺼번에 고르거나 빼는 버튼을 둡니다. rest는 한 번에 담을 수 없어 적지 않은 파일의 수입니다.
   function fileGroup({ title, hint, files, rest = 0 }, whole, changed) {
     const element = node('fieldset', 'pick-group');
+    element.dataset.press = 'repeat';
     const rows = files.slice(0, commitMax).map(file => fileRow(file, whole));
     const hidden = files.length - rows.length + rest;
     element.append(node('legend', 'pick-title', `${title} ${files.length + rest}개`));
@@ -447,7 +425,6 @@ export function createFilePicker({ node, button, openModal, canType = () => true
 
   return choice => {
     const dialog = node('dialog', 'work-dialog file-picker');
-    const opened = restAfterOpening(dialog);
     dialog.tabIndex = -1;
     dialog.setAttribute('aria-labelledby', 'file-picker-title');
     dialog.addEventListener('close', () => {
@@ -539,7 +516,7 @@ export function createFilePicker({ node, button, openModal, canType = () => true
         const { look } = error;
         if (error.lead) lead.textContent = error.lead;
         // 두 번 누르기의 둘째 누름이 거절을 읽기도 전에 다시 보내지 않게 합니다.
-        opened();
+        pause(dialog);
         alert.replaceChildren(node('strong', '', choice.failed), node('p', '', error.message), ...(look ? [button('quiet-button', look.label, () => {
           const text = field?.input.value;
           dialog.close();
@@ -556,7 +533,7 @@ export function createFilePicker({ node, button, openModal, canType = () => true
     document.body.append(dialog);
     sync();
     openModal(dialog);
-    opened();
+    pause(dialog);
     if (!typing) return;
     // 초안이 마음에 들지 않으면 바로 쳐서 첫 줄을 바꿉니다.
     field.input.focus();

@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  changeTotal, commitChoices, commitCounts, commitLine, commitMax, commitMessage, commitRows, createFilePicker, finishedTitles, restAfterOpening, undoChoices, wholeRunChoice,
+  changeTotal, commitChoices, commitCounts, commitLine, commitMax, commitMessage, commitRows, createFilePicker, finishedTitles, undoChoices, wholeRunChoice,
 } from '../public/diff-review-ui.js';
+import { pressGuard } from '../public/press-guard.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
 const file = (path, extra) => ({ path, kind: 'modify', undone: false, touched: true, maybeMine: false, changedSince: false, added: 2, removed: 1, ...extra });
@@ -402,30 +403,40 @@ test('고른 파일이 없으면 버튼 옆에 한 번만 말한다', async t =>
 });
 
 // 두 번 누르기의 둘째 누름이 막 나타난 되돌리기를 눌렀고, 떼지 않은 Enter가 메시지의 첫 줄을 지웠습니다.
-test('막 열린 화면은 그것을 연 손짓의 나머지를 받지 않는다', async t => {
-  installDom(t);
+// 창은 Git을 읽은 뒤에야 열리므로 연 누름과 시간이 떨어져 있습니다. 화면의 누름 지킴이(press-guard.js)는 창이 알려 준 때부터 셉니다.
+test('커밋 창과 되돌리기 창은 열렸을 때와 거절당했을 때 지킴이에게 쉬라고 알린다', async t => {
+  const document = installDom(t);
   let now = 1000;
-  const panel = node('div');
-  const opened = restAfterOpening(panel, () => now);
-  const press = async (type, extra) => {
-    let passed = true;
-    await panel.dispatch(type, { isTrusted: true, preventDefault: () => { passed = false; }, stopPropagation() {}, ...extra });
-    return passed;
-  };
-  assert.equal(await press('click'), true, '열리기 전부터 있던 것은 막지 않는다');
-  opened();
-  now += 180;
-  assert.equal(await press('click'), false);
-  now += 319;
-  assert.equal(await press('click'), false);
-  now += 1;
-  assert.equal(await press('click'), true, '500ms가 지나면 받는다');
-  opened();
-  assert.equal(await press('keydown', { key: 'Enter', repeat: true }), false, '떼지 않은 키');
-  await press('keyup', { key: 'Enter' });
-  assert.equal(await press('keydown', { key: 'Enter', repeat: true }), true);
-  opened();
-  assert.equal(await press('keydown', { key: 'a', repeat: false }), true, '새로 누른 키는 받는다');
+  const guard = pressGuard(() => now);
+  const press = (target, at = [50, 50]) => !guard.ignore({ type: 'click', target, isTrusted: true, detail: 1, clientX: at[0], clientY: at[1], pointerType: 'mouse', timeStamp: now });
+  const key = (target, extra) => !guard.ignore({ type: 'keydown', key: 'Enter', target, isTrusted: true, timeStamp: now, ...extra });
+  const show = createFilePicker({ node, button, openModal: dialog => { dialog.open = true; }, pause: guard.rest });
+  for (const choice of [commitChoices({ files: [{ path: 'a.js', after: ' M' }, { path: 'b.js', after: ' M' }] }, { tasks: ['할인 고침'] }), undoChoices({ files: [file('a.js'), file('b.js')] })]) {
+    const opener = button('primary', '파일 고르기');
+    document.body.append(opener);
+    assert.ok(press(opener));
+    now += 900;
+    show({ ...choice, act: async () => { throw Error('다시 읽어야 합니다.'); } });
+    const dialog = document.querySelector('dialog');
+    const [send, box] = [dialog.querySelector('[type="submit"]') || dialog.querySelector('.primary'), dialog.querySelector('.pick-box')];
+    now += 499;
+    assert.deepEqual([press(send), press(box, [400, 300]), key(send), key(box)], [false, false, false, false], '늦게 열려도 창 전체가 쉰다');
+    assert.ok(press(opener, [700, 700]), '창 밖은 막지 않는다');
+    now += 1;
+    assert.ok(press(send));
+    await dialog.querySelector('form').dispatch('submit');
+    now += 200;
+    assert.deepEqual([press(send), key(send)], [false, false], '거절을 읽기 전에 다시 보내지 않는다');
+    now += 300;
+    assert.ok(press(send), '읽고 나서 누르면 보낸다');
+    now += 100;
+    assert.ok(press(box, [52, 60]), '파일은 잇따라 고르고 뺄 수 있다');
+    now += 100;
+    assert.ok(press(dialog.querySelectorAll('.pick-box')[1], [52, 80]));
+    await dialog.close();
+    document.body.replaceChildren();
+    now += 5000;
+  }
 });
 
 test('보내는 동안에는 고른 것과 쓴 글을 바꿀 수 없고, 창을 먼저 닫으면 실패를 따로 알린다', async t => {

@@ -13,6 +13,7 @@ import * as icons from '../public/uistacks-ui.js';
 import * as rules from '../public/layout-rules.js';
 import * as states from '../public/run-state.js';
 import * as attention from '../public/page-title.js';
+import { pressGuard } from '../public/press-guard.js';
 import { inlinePlanSelection } from '../public/composer-extras.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
@@ -28,7 +29,7 @@ function appWith(t, room, extra = {}) {
   installDom(t);
   const calls = [];
   const context = {
-    ...cards, ...changesView, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, calls, studioPage: false, document: globalThis.document,
+    ...cards, ...changesView, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, guard: pressGuard(), calls, studioPage: false, document: globalThis.document,
     agentIds: ['codex', 'claude', 'anti'], sending: false, switched: 0, studioTab: 'team', taskRetrying: false, acceptedRun: undefined, readingChanges: '', commandKey: '⌘', touchScreen: { matches: false }, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
     retryable: new Set(['error', 'blocked', 'unverified', 'stopped']),
     inlinePlanSelection, inlinePlanId: '', inlinePlanDrafts: new Map(), $: () => null,

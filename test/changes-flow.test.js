@@ -7,6 +7,7 @@ import * as changesView from '../public/changes-ui.js';
 import * as choices from '../public/diff-review-ui.js';
 import { readGitInfo } from '../public/git-quickbar-ui.js';
 import * as rules from '../public/layout-rules.js';
+import { pressGuard } from '../public/press-guard.js';
 import * as cards from '../public/run-card.js';
 import * as states from '../public/run-state.js';
 import * as format from '../public/ui-format.js';
@@ -122,7 +123,7 @@ function open(t, host, { room = {}, ...extra } = {}) {
   const context = {
     ...cards, ...changesView, ...choices, ...rules, ...states, ...format, node, button, $, document, URLSearchParams, queueMicrotask, svgIcon: () => node('svg'), window: { quorumNativeClassic: true },
     room: { id: 'r', workspace: '/w', history, tasks: [], messages: [], run: null, ...room }, studioPage: false, sending: false, switched: 0, commandKey: '⌘', touchScreen: { matches: false }, studioTab: 'history', gitInfo: null, gitRevision: 0,
-    selectedRunId: history.at(-1)?.id || '', uncommittedShown: false, readingChanges: '', changesOpener: null, readGitInfo, api: host.reply, route: (id = 'r') => '/api/rooms/' + id,
+    selectedRunId: history.at(-1)?.id || '', uncommittedShown: false, readingChanges: '', changesOpener: null, readGitInfo, guard: pressGuard(), api: host.reply, route: (id = 'r') => '/api/rooms/' + id,
     byId: (list, id) => list.find(item => item.id === id), running: () => false, takeRoom() {}, openInCode() {}, setInspectorOpen() {}, reviewCount: () => '', runCards: { focus() {}, render() {} }, setStudioTab(tab) { context.studioTab = tab; },
     openModal(dialog) { dialog.open = true; dialog.focus(); }, showAppToast: toast => toasts.push(toast.title), hideAppToast() {}, projectMcpUi: { refresh() {} }, projectCliUi: { refresh() {} }, codeUi: { refreshGitWorkflow() {} },
     diffReviewUi: { getComments: (_, path) => comments.filter(item => !path || item.path === path), addComment: (_, comment) => comments.push({ id: String(comments.length), ...comment }), removeComment() {} },
@@ -362,14 +363,10 @@ test('창을 연 뒤에 브랜치가 바뀌면 커밋하지 않고 새 브랜치
   now += 5000;
   await view.send();
   assert.equal(view.host.commits.length, 0);
-  const press = async () => {
-    let taken = true;
-    await view.picker().dispatch('click', { isTrusted: true, preventDefault() { taken = false; } });
-    return taken;
-  };
-  assert.equal(await press(), false, '두 번 누르기의 둘째 누름은 새 브랜치에 커밋하지 않는다');
+  const press = () => !view.context.guard.ignore({ type: 'click', target: view.picker().querySelector('.primary'), isTrusted: true, detail: 1, clientX: 50, clientY: 50, timeStamp: now });
+  assert.equal(press(), false, '두 번 누르기의 둘째 누름은 새 브랜치에 커밋하지 않는다');
   now += 500;
-  assert.equal(await press(), true);
+  assert.equal(press(), true);
   assert.equal(view.picker().querySelector('.pick-failure').textContent, '커밋하지 못했습니다창을 연 뒤에 브랜치가 바뀌었습니다. 지금은 feature 브랜치입니다. 이 브랜치에 커밋하려면 다시 누르세요.');
   assert.equal(view.picker().querySelector('.pick-lead').textContent, '고른 파일만 feature 브랜치에 커밋합니다.');
   assert.deepEqual(view.ticks(), { 'src/price.js': true, 'src/price.test.js': true }, '고른 것은 그대로다');
@@ -608,33 +605,31 @@ test('짝지은 기기는 되돌리거나 커밋한 뒤 지난 기록으로 말�
 test('패널이 막 열린 뒤 500ms 동안은 그 안의 누름을 받지 않고, 보던 화면 안에서는 언제나 받는다', async t => {
   installDom(t);
   let now = 1000;
-  t.mock.method(performance, 'now', () => now);
+  const guard = pressGuard(() => now);
   const places = Object.fromEntries(['inspector', 'studio-run-detail'].map(id => [id, node('div')]));
   let shown = false;
   let looks = 0;
   const context = {
-    ...choices, $: id => places[id], studioTab: 'team', inspectorOpen: () => shown, room: null, readingChanges: '', changesUi: { hasFiles: () => true, look() { looks += 1; } }, document, usePanelWidth() {}, changesWidthKey: '', inspectorWidthKey: '', changesRun: () => null, runCardModels: () => new Map(),
+    ...choices, guard, $: id => places[id], studioTab: 'team', inspectorOpen: () => shown, room: null, readingChanges: '', changesUi: { hasFiles: () => true, look() { looks += 1; } }, document, usePanelWidth() {}, changesWidthKey: '', inspectorWidthKey: '', changesRun: () => null, runCardModels: () => new Map(),
   };
   context.room = { id: 'r' };
   runInNewContext(part("let panelAt = '';", 'function syncInspectorToggle()') + part('function syncChangesPanel() {', 'function syncRequestToggle('), context);
-  const press = async () => {
-    let taken = true;
-    await places.inspector.dispatch('click', { isTrusted: true, preventDefault() { taken = false; } });
-    return taken;
-  };
+  const item = node('button');
+  places.inspector.append(item);
+  const press = () => !guard.ignore({ type: 'click', target: item, isTrusted: true, detail: 1, clientX: 50, clientY: 50, timeStamp: now });
   const turn = change => { change(); context.syncChangesPanel(); };
   turn(() => { shown = true; context.studioTab = 'history'; });
   for (const [wait, taken] of [[180, false], [220, false], [99, false], [1, true]]) {
     now += wait;
-    assert.equal(await press(), taken, String(now));
+    assert.equal(press(), taken, String(now));
   }
   assert.equal(looks, 1, '화면이 앞에 나오면 그동안 그린 것이 보이는지 다시 본다');
   turn(() => {});
-  assert.equal(await press(), true, '다시 그리는 것은 새로 연 것이 아니다');
+  assert.equal(press(), true, '다시 그리는 것은 새로 연 것이 아니다');
   assert.equal(looks, 1);
   turn(() => { context.studioTab = 'code'; });
-  assert.equal(await press(), true, '패널 안에서 옮겨 갈 때는 기다리지 않는다');
+  assert.equal(press(), true, '패널 안에서 옮겨 갈 때는 기다리지 않는다');
   turn(() => { shown = false; });
   turn(() => { shown = true; });
-  assert.equal(await press(), false, '닫았다 열면 다시 기다린다');
+  assert.equal(press(), false, '닫았다 열면 다시 기다린다');
 });
