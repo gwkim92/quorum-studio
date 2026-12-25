@@ -23,6 +23,8 @@ export const RUN_STATES = {
   reverted: { word: '되돌림', tone: 'quiet', icon: 'stopped' },
   accepted: { word: '완료', tone: 'good', icon: 'done' },
   done: { word: '완료', tone: 'good', icon: 'done' },
+  // 에이전트가 맡은 작업 하나가 끝난 것입니다. 요청의 결과가 아니므로 초록 '완료'와 다르게 보입니다.
+  step_done: { word: '작업 끝남', tone: 'quiet', icon: 'done' },
   answered: { word: '답변함', tone: 'quiet', icon: 'answered' },
   idle: { word: '', tone: 'quiet', icon: 'idle' },
 };

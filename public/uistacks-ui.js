@@ -186,21 +186,23 @@ export function reviewCount({ passed, total } = {}) {
   return Number.isSafeInteger(passed) && total > 0 && passed <= total ? `검토 ${passed}/${total} 통과` : '';
 }
 
-// 완료된 검토 단계의 집계입니다. 전체 실행 시간이나 토큰 수로 검토 시간·비용을 추정하지 않습니다.
+// 완료된 검토 단계의 집계입니다. 첫 줄에는 수를 하나만 적고 나머지는 펼쳐서 봅니다. 여러 수가 나란히 있으면 무엇이 통과했는지 읽기 어렵습니다.
+// 전체 실행 시간이나 토큰 수로 검토 시간·비용을 추정하지 않습니다.
 function reviewParts(p) {
   if (!p) return null;
   const count = n => Number.isSafeInteger(n) && n >= 0;
   const positive = n => count(n) && n > 0;
   const ratio = (n, total) => count(n) && positive(total) && n <= total;
   const checks = ratio(p.passed, p.total);
-  const result = [];
   const usage = [];
-  const more = [];
-  if (checks) result.push(`${p.passed}/${p.total} 통과`);
-  if (positive(p.failed)) result.push(`실패 ${p.failed}건`);
-  if (positive(p.pending)) result.push(`${RUN_STATES.unverified.short} ${p.pending}건`);
   const req = p.requirements;
-  if (ratio(req?.done, req?.total)) result.push(`요구사항 ${req.done}/${req.total} 확인`);
+  const [first, ...more] = [
+    checks && `${p.passed}/${p.total} 통과`,
+    positive(p.failed) && `실패 ${p.failed}건`,
+    positive(p.pending) && `${RUN_STATES.unverified.short} ${p.pending}건`,
+    ratio(req?.done, req?.total) && `요구사항 ${req.done}/${req.total} 확인`,
+  ].filter(Boolean);
+  const result = first ? [first] : [];
   if (positive(req?.partial)) more.push(`승인된 범위만 확인한 요구사항 ${req.partial}건`);
   if (p.browser === 'not_run') {
     result.push('브라우저 확인 필요');

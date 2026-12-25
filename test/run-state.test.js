@@ -128,6 +128,11 @@ test('읽지 않은 세션은 표시를 시작한 뒤에 끝났고 아직 열지
   assert.equal(isUnread({ status: 'done', seen: false, updatedAt: after }, null), false);
 });
 
+test('초록 완료는 요청의 결과에만 쓰고, 에이전트가 맡은 작업 하나는 회색으로 끝났다고 적는다', () => {
+  assert.deepEqual(Object.entries(RUN_STATES).filter(([, { tone }]) => tone === 'good').map(([key]) => key), ['accepted', 'done']);
+  assert.deepEqual([stateInfo('step_done').word, stateInfo('step_done').tone], ['작업 끝남', 'quiet']);
+});
+
 test('검증하지 못한 결과를 부르는 말은 한곳에서 정하고, 호스트가 적어 둔 예전 기록도 그 말로 보인다', () => {
   const { word, short } = RUN_STATES.unverified;
   assert.deepEqual([word, short], ['완료 · 검증 안 됨', '검증 안 됨']);

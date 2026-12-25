@@ -36,10 +36,10 @@ test('review results, measured usage and evidence update in place through a fail
   assert.equal(panel.localName, 'details');
   const [label, progress, usage] = panel.firstElementChild.children;
   assert.equal(label.role, 'status');
-  assert.equal(label.textContent, '검토 2/4 통과 · 검증 안 됨 2건 · 요구사항 1/3 확인 · 브라우저 확인 필요');
+  assert.equal(label.textContent, '검토 2/4 통과 · 브라우저 확인 필요');
   assert.deepEqual([progress.hidden, progress.value, progress.max], [false, 2, 4]);
   assert.equal(usage.textContent, '에이전트 실행 합계 1분 1초 · 보고된 비용 0.000041 USD');
-  assert.equal(panel.lastElementChild.textContent, '토큰 입력 15,000 · 출력 740 · 테스트 2회 실행 · 테스트 결과 1건 재사용');
+  assert.equal(panel.lastElementChild.textContent, '검증 안 됨 2건 · 요구사항 1/3 확인 · 토큰 입력 15,000 · 출력 740 · 테스트 2회 실행 · 테스트 결과 1건 재사용');
   panel.open = true;
   renderReviewProgress(host, { id: 'one', status: 'error', reviewProgress: {
     ...reviewProgress, passed: 3, pending: 0, failed: 1, browser: 'observed',
@@ -47,10 +47,10 @@ test('review results, measured usage and evidence update in place through a fail
   } });
   assert.equal(host.firstElementChild, panel);
   assert.equal(panel.open, true);
-  assert.equal(label.textContent, '검토 3/4 통과 · 실패 1건 · 요구사항 1/3 확인');
+  assert.equal(label.textContent, '검토 3/4 통과');
   assert.equal(progress.value, 3);
   assert.equal(usage.textContent, '에이전트 실행 합계 2분 1초 · 토큰 입력 15,000 · 출력 740');
-  assert.equal(panel.lastElementChild.textContent, '브라우저 실행 확인 · 테스트 2회 실행 · 테스트 결과 1건 재사용 · 수정 전에도 실패한 검사 1건 · 수정 후 새로 실패한 검사 2건 · 비교 불가 3건');
+  assert.equal(panel.lastElementChild.textContent, '실패 1건 · 요구사항 1/3 확인 · 브라우저 실행 확인 · 테스트 2회 실행 · 테스트 결과 1건 재사용 · 수정 전에도 실패한 검사 1건 · 수정 후 새로 실패한 검사 2건 · 비교 불가 3건');
 });
 
 test('completed reviews distinguish missing, zero and fractional usage without estimating costs', t => {
