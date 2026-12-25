@@ -197,7 +197,7 @@ export function taskCount(list = [], shown = list.find(task => task.status === '
   return '작업 ' + current + '/' + list.length;
 }
 
-// 작업 결과 메시지의 머리줄 표시입니다: { order: '작업 1/3' | '', badge: '완료 · 15초', state }.
+// 작업 결과 메시지의 머리줄 표시입니다: { order: '작업 1/3' | '', badge: '작업 끝남 · 15초', state }.
 // entry: 공용 대화의 결과 메시지, task: 그 작업(없을 수 있음), order·total: 그 실행에서의 차례(모르면 0), duration: 걸린 시간 글자.
 export function resultBadge({ entry, task, taskStatus, order = 0, total = 0, duration = '' }) {
   const effectiveStatus = isBlockedFailure(entry) ? 'blocked' : entry?.taskStatus || taskStatus || task?.status;
@@ -205,7 +205,7 @@ export function resultBadge({ entry, task, taskStatus, order = 0, total = 0, dur
     : entry?.error
       ? (effectiveStatus === 'unverified' ? 'unverified' : effectiveStatus === 'blocked' ? 'blocked' : 'failed')
       : effectiveStatus === 'unverified' ? 'unverified'
-      : effectiveStatus === 'blocked' ? 'blocked' : 'done';
+      : effectiveStatus === 'blocked' ? 'blocked' : 'step_done';
   const status = stateInfo(state).word;
   return { order: order && total > 1 ? '작업 ' + order + '/' + total : '', badge: duration ? status + ' · ' + duration : status, state };
 }

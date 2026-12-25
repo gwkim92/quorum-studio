@@ -53,12 +53,12 @@ import { pressGuard, redrawn, startedTime } from './press-guard.js';
 import { createGitQuickbarController, readGitInfo } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
-  dayTime, draftAnswer, elapsedLabel, quoteText, relativeAge as formatRelativeAge,
+  countedStates, dayTime, draftAnswer, elapsedLabel, quoteText, relativeAge as formatRelativeAge,
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
 import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
-import { changedCount, createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
+import { changedCount, commitsNext, createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress, reviewCount,
 } from './uistacks-ui.js';
@@ -4580,14 +4580,14 @@ function watchScrollFade(scroller) {
   for (const child of scroller.children) observer.observe(child);
 }
 
-// 실행 상세의 작업 목록은 '작업 N개 · 완료 N · 확인 필요 N' 한 줄로 접어 두고 펼쳐 봅니다(C).
+// 실행 상세의 작업 목록은 '작업 N개 · 끝남 N · 확인 필요 N' 한 줄로 접어 두고 펼쳐 봅니다(C).
 // 다시 그려도 펼친 상태는 그대로 둡니다(실행 id로 기억합니다).
 const runTasksOpen = new Set();
 
 function runTasksSummary(run) {
   return runTasksSummaryText((run.taskIds || []).map(id => {
     const task = byId(room.tasks || [], id);
-    return task ? taskStates[task.status] || task.status : '기록 없음';
+    return task ? countedStates[task.status] || task.status : '기록 없음';
   }));
 }
 
@@ -4803,7 +4803,7 @@ function openChanges(status) {
   return { counts: known ? counts : { ...counts, ready: 0, fits: 0 }, total, some: total > counts.secret + counts.blocked, line: known ? commitLine({ total, ...counts }) : '' };
 }
 
-const commitAction = counts => ({ id: 'commit', label: counts ? commitText(counts) : RUN_ACTIONS.commit.label, primary: true });
+const commitAction = (counts, primary) => ({ id: 'commit', label: counts ? commitText(counts) : RUN_ACTIONS.commit.label, primary });
 
 // 머리 줄의 버튼과, 원격 접속이라 뺀 일의 안내입니다. 실행하는 동안에는 둘 다 없습니다.
 // 이 실행이 끝난 뒤 다시 바뀐 파일이 있으면 커밋은 여기 보이지 않는 내용까지 담습니다. 그때는 지금 내용을 보이는 화면으로 보냅니다.
@@ -4811,7 +4811,8 @@ function changeActions(run, standing) {
   const { counts, later, pending, known, record } = standing;
   if (room.demo || !room.workspace || running() || sending) return { actions: [] };
   const some = known ? counts.ready || counts.check : !pending && (run ? runPaths(run).length && hasUncommitted(run) : changeTotal(gitInfo));
-  const commit = some ? [commitAction(known && counts)] : [];
+  const primary = commitsNext(run || room.run);
+  const commit = some ? [commitAction(known && counts, primary)] : [];
   if (!run) return { actions: commit };
   const undoable = run.undo ? run.undo.files > 0 && !record?.files.every(file => file.undone || file.asBefore) : run.checkpoint;
   const { list, macText } = reachable([undoable && { id: 'undo' }, run.undo?.undone && { id: 'redo' }, ...savedActions(savedCopy(run))].filter(Boolean), run, studioPage);
@@ -4821,7 +4822,7 @@ function changeActions(run, standing) {
     actions: [
       ...list.map(({ id }) => ({ id, label: id === 'undo' ? undoLabel : RUN_ACTIONS[id].label, ...(id === 'undo' && { danger: true }) })),
       ...(!run.copy && isElsewhere(run) ? [{ id: 'merge', label: '작업 사본 병합' }] : []),
-      ...(later ? [{ id: 'all', label: '커밋 안 한 파일 보기', primary: true }] : commit),
+      ...(later ? [{ id: 'all', label: '커밋 안 한 파일 보기', primary }] : commit),
     ],
   };
 }

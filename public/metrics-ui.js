@@ -1,6 +1,6 @@
 // 데이터 백업 창의 "실행 결과" 탭입니다. GET /api/metrics 결과를 DOM API와 SVG 속성만으로 그립니다(strict CSP).
 import { stateInfo } from './run-state.js';
-import { agentName, taskStates } from './ui-format.js';
+import { agentName, countedStates } from './ui-format.js';
 
 const svgNs = 'http://www.w3.org/2000/svg';
 export const metricsDayOptions = [7, 14, 30];
@@ -24,7 +24,7 @@ const actionLabels = {
   work: '작업', plan: '계획 검토', approve: '계획 실행', resume: '이어서 하기', ship: '배포', 'heal-ci': 'CI 고치기', unknown: '알 수 없음',
 };
 export const taskStatusOrder = ['done', 'blocked', 'unverified', 'error', 'stopped'];
-export const taskStatusLabels = taskStates;
+export const taskStatusLabels = countedStates;
 
 // 앱 서버가 새로 보내는 값은 내부 이름을 그대로 보이지 않고 '기타' 쪽으로 모읍니다.
 const kindAliases = { usage_limit: 'quota' };

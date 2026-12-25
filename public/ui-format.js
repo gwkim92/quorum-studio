@@ -2,10 +2,12 @@
 import { runStateKey, stateInfo } from './run-state.js';
 
 // 작업 기록의 status를 화면 상태 이름으로 바꿉니다. 말은 run-state.js에서만 정합니다.
-const taskStateKeys = { error: 'failed', waiting: 'queued', partial: 'needs_fix' };
+const taskStateKeys = { done: 'step_done', error: 'failed', waiting: 'queued', partial: 'needs_fix' };
 export const taskStateKey = status => taskStateKeys[status] || status;
 export const taskStates = Object.fromEntries(['queued', 'waiting', 'running', 'done', 'error', 'blocked', 'stopped', 'unverified']
   .map(status => [status, stateInfo(taskStateKey(status)).word]));
+// '작업 3개 · 끝남 3'처럼 작업을 세는 줄에서는 '작업'을 되풀이하지 않습니다.
+export const countedStates = Object.fromEntries(Object.entries(taskStates).map(([status, word]) => [status, word.replace(/^작업 /u, '')]));
 
 export const agentNames = { anti: '안티', claude: '클로', codex: '코덱' };
 export const agentName = id => agentNames[id] || id || '';

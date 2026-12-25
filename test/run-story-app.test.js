@@ -164,7 +164,7 @@ test('켤 권한이 없거나 켤 수 없는 화면에서는 허용 버튼을 �
   assert.deepEqual(shown({ ...past, run: next, history: [past.run] }), [], '지난 실행');
   // 원격 접속에서는 권한을 바꿀 수 없으므로 눌러도 거절될 버튼 대신 어디에서 허용하는지 알린다.
   context.studioPage = true;
-  assert.deepEqual(shown(heldRoom(heldTask())), ['resume']);
+  assert.deepEqual(shown(heldRoom(heldTask())), ['resume*']);
   assert.match(context.runCardModels().get('a').next, /Mac에서 허용/u);
   const tests = heldRoom(heldTask(), {});
   tests.run.outcome = heldOutcome({ state: 'unverified', cause: 'permission_tests', actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }] });
@@ -607,6 +607,22 @@ test('커밋만 요청한 답변에서는 커밋하지 않은 변경을 모두 �
   assert.equal(context.runCardModels().get('a'), undefined, '커밋한 뒤에는 남은 일이 없다');
 });
 
+// 통과하지 못한 결과 옆에서 패널의 커밋이 유일하게 채운 버튼이었습니다.
+test('통과하지 못한 결과를 보는 동안 패널의 커밋은 보통 버튼이고, 끝난 결과에서만 채운다', async t => {
+  const files = [{ path: 'src/cart.js', before: '', after: ' M' }];
+  for (const [state, shown] of [['needs_fix', '파일 1개 커밋'], ['unverified', '파일 1개 커밋'], ['done', '파일 1개 커밋*']]) {
+    const run = work({ changes: { kind: 'git', files }, undo: { files: 1, maybeMine: 0, undone: 0 }, outcome: { state, cause: null, files: { count: 1, list: files } } });
+    const { context, model } = changesApp(t, run, { reply: () => ({ files: files.map(({ path }) => ({ path })) }) });
+    context.gitInfo = { isGit: true, changedCount: 1, files };
+    model();
+    await settled();
+    assert.deepEqual(labels(model()), ['되돌리기', shown], state);
+    // 커밋 안 한 파일을 모두 보는 화면에서도 마지막 실행의 결과가 먼저입니다.
+    context.room.run = run;
+    assert.deepEqual(labels(model(null)), [shown], state);
+  }
+});
+
 // ‘남은 작업 이어서 진행’은 답을 받는 즉시 다시 켜져, 실행이 바로 실패하면 이어 누른 손이 같은 작업을 두 번 시작했습니다.
 test('남은 작업을 이어서 진행한 버튼은 답이 온 뒤 2초 동안 꺼 두고, 다른 작업의 버튼은 그대로 둔다', async t => {
   installDom(t);
@@ -644,8 +660,8 @@ test('결과가 따로 둔 작업 사본에 있으면 커밋 버튼을 두지 �
   const offered = run => { context.room = roomOf({ run }); return ids(context.runCardModels().get('a')); };
   assert.ok(offered(ended({ changes })).includes('commit'), '프로젝트에서 바꾼 파일은 커밋할 수 있다');
   assert.ok(!offered(ended({ changes, worktree: '/tmp/data/worktrees/w' })).includes('commit'));
-  assert.deepEqual(offered({ id: 'a', status: 'done', outcome, worktree: '/tmp/shop-other' }), ['view_changes'], '동작을 알려 주는 호스트에서도 같다');
-  assert.deepEqual(offered({ id: 'a', status: 'done', outcome, worktree: '/tmp/shop' }), ['view_changes', 'commit'], '이 세션의 프로젝트 폴더에서 작업했으면 그대로 둔다');
+  assert.deepEqual(offered({ id: 'a', status: 'done', outcome, worktree: '/tmp/shop-other' }), ['view_changes*'], '동작을 알려 주는 호스트에서도 같다');
+  assert.deepEqual(offered({ id: 'a', status: 'done', outcome, worktree: '/tmp/shop' }), ['view_changes*', 'commit'], '이 세션의 프로젝트 폴더에서 작업했으면 그대로 둔다');
 });
 
 test('바꾼 파일을 모두 커밋한 실행에는 커밋 버튼을 두지 않는다', t => {
@@ -1141,7 +1157,7 @@ test('작업 대화 안에서는 그 대화를 여는 버튼과 작업 제목을
   for (const actions of [false, true]) assert.doesNotMatch(context.messageNode(reply, actions, 't1').textContent, /원인 조사|작업 대화 열기|이어서 지시/u);
 });
 
-// VIS-20: 끝난 작업마다 '완료 · 0초'로 보였습니다.
+// VIS-20: 끝난 작업마다 걸린 시간이 '0초'로 보였습니다.
 test('작업에 걸린 시간은 작업의 시각으로 세고, 이 실행의 것이 아니거나 모르면 적지 않는다', t => {
   const room = liveRoom();
   Object.assign(room.tasks[0], { startedAt: '2026-12-23T01:00:00Z', endedAt: '2026-12-23T01:02:13Z' });
@@ -1149,12 +1165,12 @@ test('작업에 걸린 시간은 작업의 시각으로 세고, 이 실행의 �
   room.tasks[0].messages[0].at = same;
   const context = feedOf(t, room);
   const badge = extra => context.taskResultBadge({ id: 'x', author: 'codex', runId: 'a', taskId: 't1', at: same, ...extra });
-  assert.deepEqual({ ...badge() }, { order: '작업 1/3', badge: '완료 · 2분 13초', state: 'done' });
+  assert.deepEqual({ ...badge() }, { order: '작업 1/3', badge: '작업 끝남 · 2분 13초', state: 'step_done' });
   room.tasks[0].runId = 'later';
-  assert.equal(badge().badge, '완료', '다시 실행한 작업의 시각을 지난 실행에 쓰지 않는다');
+  assert.equal(badge().badge, '작업 끝남', '다시 실행한 작업의 시각을 지난 실행에 쓰지 않는다');
   // 작업 시각을 남기지 않는 호스트는 요청과 결과의 시각이 다르면 그 차이로 센다.
   Object.assign(room.tasks[0], { runId: 'a', startedAt: undefined, endedAt: undefined });
-  assert.equal(badge({ at: '2026-12-23T01:02:28Z' }).badge, '완료 · 15초');
+  assert.equal(badge({ at: '2026-12-23T01:02:28Z' }).badge, '작업 끝남 · 15초');
 });
 
 // 입력창 위 표시줄과, 에이전트가 지금 하는 일을 묻는 함수를 함께 실행합니다.

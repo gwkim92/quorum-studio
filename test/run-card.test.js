@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { RUN_ACTIONS, RUN_CAUSES, RUN_STATES, runStateKey } from '../public/run-state.js';
-import { checksText, createRunCards, goingOnLabel, legacyActions, legacyCause, replyTrouble, resetText, runCard } from '../public/run-card.js';
+import { checksText, commitsNext, createRunCards, goingOnLabel, legacyActions, legacyCause, openList, replyTrouble, resetText, runCard } from '../public/run-card.js';
 import { withGa } from '../public/ui-format.js';
 import { cardPlaces, retryGroups, withRetryGroups } from '../public/feed-groups.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
@@ -531,6 +531,61 @@ test('한도 카드는 누가 무엇을 하다 멈췄는지와 바뀐 파일이 
   assert.match(review.next, /에 한도가 풀립니다\.$/u);
 });
 
+// 끝난 카드의 버튼 셋이 똑같아 무엇부터 볼지 알 수 없었고, 되돌리기가 커밋 바로 옆에 있었습니다.
+test('끝난 결과는 변경 보기를 채우고 커밋은 보통 버튼으로, 되돌리기는 배경 없이 떼어 둔다', t => {
+  installDom(t);
+  const actions = [{ id: 'view_changes' }, { id: 'commit' }, { id: 'undo' }];
+  const drawn = (state, sent = actions, options) => mount(runCard(run({ outcome: outcome({ state, files, actions: sent }) }), { current: true, ...options })).card().querySelectorAll('.run-card-actions button').map(item => [item.textContent, item.className]);
+  const wanted = [['변경 보기', 'primary'], ['커밋', 'quiet-button'], ['되돌리기', 'text-button']];
+  for (const state of ['done', 'accepted']) assert.deepEqual(drawn(state), wanted, state);
+  assert.deepEqual(drawn('done', [{ id: 'commit', primary: true }, { id: 'view_changes' }, { id: 'undo' }]), wanted, '호스트가 커밋을 앞세워도 같다');
+  assert.deepEqual(drawn('done', actions, { current: false }).map(([, look]) => look), ['quiet-button', 'quiet-button', 'quiet-button'], '지난 실행은 할 일을 권하지 않는다');
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.run-card-actions \{[^}]*gap: var\(--space-2\);/u);
+  assert.match(css, /\.run-card-actions > \* \+ \.text-button \{ margin-inline-start: var\(--space-2\); \}/u, '8px에 8px을 더해 16px 떨어진다');
+  assert.match(css, /\.run-card > \.run-card-actions > \.primary \{ flex-basis: 100%; \}/u, '좁은 화면에서는 채운 버튼이 한 줄을 다 쓴다');
+});
+
+test('이어서 진행뿐인 카드는 그 버튼을 채우고, 견줄 버튼이 있으면 호스트가 고른 대로 둔다', () => {
+  const strong = (actions, options) => runCard(run({ status: 'stopped', outcome: outcome({ state: 'stopped', cause: 'stopped_user', actions }) }), { current: true, ...options }).actions.filter(({ primary }) => primary).map(({ id }) => id);
+  assert.deepEqual(strong([{ id: 'resume' }]), ['resume']);
+  assert.deepEqual(strong([{ id: 'resume' }, { id: 'undo' }]), []);
+  assert.deepEqual(strong([{ id: 'resume' }], { dropped: true }), [], '뺀 카드는 재촉하지 않는다');
+});
+
+// 통과하지 못한 결과 옆의 패널에서 채운 버튼이 '파일 1개 커밋' 하나뿐이라, 고칠 것이 있는 파일을 커밋하라는 말로 읽혔습니다.
+test('통과하지 못한 결과는 패널을 열어도 카드의 버튼만 채우고, 커밋은 끝난 결과에서만 앞세운다', () => {
+  const actions = [{ id: 'fix_findings', primary: true }, { id: 'retry_review' }, { id: 'accept' }, { id: 'view_changes' }, { id: 'commit' }, { id: 'undo' }];
+  const model = reading => runCard(run({ status: 'blocked', outcome: outcome({ state: 'needs_fix', cause: 'defect', files, actions }) }), { current: true, reading });
+  for (const reading of ['', 'this', 'other']) assert.deepEqual(model(reading).actions.filter(({ primary }) => primary).map(({ label }) => label), ['고치고 다시 검토'], reading);
+  const next = (state, extra) => commitsNext(run({ outcome: outcome({ state }), ...extra }));
+  for (const state of ['needs_fix', 'unverified', 'blocked', 'failed']) assert.equal(next(state, { status: 'blocked' }), false, state);
+  for (const state of ['done', 'accepted', 'answered', 'stopped']) assert.equal(next(state), true, state);
+  assert.equal(commitsNext(run({ status: 'done', outcome: outcome({ state: 'blocked', cause: 'user_action' }) })), true, '커밋만 남은 실행');
+  assert.equal(commitsNext(null), true, '실행이 없는 세션');
+});
+
+// '고칠 것 있음' 아래에 '키보드만으로 결제창을 열고 닫을 수 있다'라고만 적혀, 된 것으로 읽혔습니다.
+test('고칠 것이 있는 결과의 요구사항은 충족 안 됨이라고 먼저 말하고, 확인만 못 한 요구사항은 그렇게 말하지 않는다', t => {
+  installDom(t);
+  const open = [{ id: 'finding1', kind: 'defect', label: 'Escape 키로 결제창을 닫을 수 없습니다.', evidence: '', command: '' }, { id: 'R1', kind: 'requirement', label: '키보드만으로 결제창을 열고 닫을 수 있다', evidence: 'src/pay.js에 Escape 처리가 없습니다.', command: '' }];
+  const names = (state, cause) => mount(runCard(run({ status: 'blocked', outcome: outcome({ state, cause, open }) }), { current: true })).card().querySelectorAll('.run-card-item-label').map(item => item.textContent);
+  assert.deepEqual(names('needs_fix', 'defect'), ['Escape 키로 결제창을 닫을 수 없습니다.', '충족 안 됨 키보드만으로 결제창을 열고 닫을 수 있다']);
+  assert.deepEqual(names('unverified', 'report_incomplete').at(-1), '키보드만으로 결제창을 열고 닫을 수 있다');
+});
+
+test('지적과 같은 명령이나 같은 파일을 같은 낱말로 대는 요구사항은 한 번만 적고, 뜻이 비슷한지는 짐작하지 않는다', () => {
+  const defect = { id: 'finding1', kind: 'defect', label: '할인이 두 번 적용됩니다.', evidence: '할인이 두 번 적용됩니다. src/cart.js 12번째 줄에서 할인을 다시 뺍니다.', command: '' };
+  const left = (requirement, found = {}) => openList({ outcome: { state: 'needs_fix', open: [{ ...defect, ...found }, { id: 'R1', kind: 'requirement', label: '할인은 한 번만 적용된다', evidence: '', command: '', ...requirement }] } }).length;
+  assert.equal(left({ evidence: 'src/cart.js: 할인이 두 번 적용됩니다' }), 1, '같은 파일과 같은 낱말');
+  assert.equal(left({ command: 'npm test' }, { command: 'npm test' }), 1, '같은 명령');
+  assert.equal(left({ evidence: 'src/price.js: 할인이 두 번 적용됩니다' }), 2, '다른 파일');
+  assert.equal(left({ evidence: 'src/cart.js에서 합계가 틀립니다' }), 2, '다른 말');
+  assert.equal(left({ evidence: '할인이 두 번 적용됩니다' }), 2, '파일을 대지 않았다');
+  assert.equal(left({}), 2);
+  assert.equal(left({ command: 'npm test' }), 2);
+});
+
 test('기본 버튼은 줄의 맨 앞에, 되돌리거나 버리는 버튼은 맨 끝에 둔다', () => {
   const order = actions => labels(runCard(run({ status: 'error', outcome: outcome({ state: 'needs_fix', cause: 'defect', files, actions }) }), { current: true, canSettle: true }));
   assert.deepEqual(order([{ id: 'undo' }, { id: 'view_changes' }, { id: 'fix_findings', primary: true }]), ['고치고 다시 검토', '변경 보기', '확인 필요에서 빼기', '되돌리기']);
@@ -592,9 +647,9 @@ test('권한이 꺼져 멈췄으면 그 권한을 허용하는 버튼이 기본�
 test('모르는 동작은 호스트가 이름을 붙여 보내도 그리지 않고, 아는 동작의 이름은 화면이 정한다', () => {
   const model = runCard(run({ status: 'blocked', outcome: outcome({ state: 'blocked', actions: [
     { id: 'grant_everything', label: '모두 허용', primary: true }, { id: 'enable_retry', label: '전체 권한 허용' }, { id: 'settle', label: '정리' },
-    { id: 'resume', label: '승인하고 푸시', primary: 'yes', confirm: true },
+    { id: 'resume', label: '승인하고 푸시', primary: 'yes', confirm: true }, { id: 'view_changes' },
   ] }) }), { current: true });
-  assert.deepEqual(model.actions, [{ id: 'resume', label: RUN_ACTIONS.resume.label, primary: false, confirm: false }]);
+  assert.deepEqual(model.actions, ['resume', 'view_changes'].map(id => ({ id, label: RUN_ACTIONS[id].label, primary: false, confirm: false })));
 });
 
 test('결과를 보내지 않는 호스트의 실행도 같은 까닭과 동작으로 그린다', () => {
@@ -880,7 +935,7 @@ test('패널이 변경 보기를 보이는 동안 카드는 커밋과 되돌리�
   installDom(t);
   const done = run({ outcome: outcome({ files, actions: [{ id: 'commit', primary: true }, { id: 'view_changes' }, { id: 'undo' }] }), undo: { files: 1, undone: 1 } });
   const names = reading => runCard(done, { current: true, reading }).actions.map(({ id, primary, expanded = false }) => [id, primary, expanded]);
-  assert.deepEqual(names(''), [['commit', true, false], ['view_changes', false, false], ['undo', false, false], ['redo', false, false]]);
+  assert.deepEqual(names(''), [['view_changes', true, false], ['commit', false, false], ['undo', false, false], ['redo', false, false]]);
   assert.deepEqual(names('this'), [['view_changes', false, true]]);
   assert.deepEqual(names('other'), [['view_changes', false, false], ['undo', false, false], ['redo', false, false]], '다른 것을 보고 있으면 커밋만 뺀다');
   const { card } = mount(runCard(done, { current: true, reading: 'this' }));
