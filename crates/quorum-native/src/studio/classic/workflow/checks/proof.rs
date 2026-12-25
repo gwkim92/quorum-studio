@@ -377,17 +377,16 @@ impl Review<'_> {
                     vec![due("tests_unread", "", &told.clone(), told)]
                 }
             },
-            Some(Row::Broken) => {
-                let check = first(Outcome::New);
-                let check = check.map(|c| (c.command.as_str(), c.reason.as_str()));
-                let (command, reason) = check.unwrap_or_default();
-                vec![due("check_failed", command, reason, reason.to_owned())]
-            }
-            Some(Row::Unclear) => {
-                let check = first(Outcome::Unclear);
-                let check = check.map(|c| (c.command.as_str(), c.reason.as_str()));
-                let (command, reason) = check.unwrap_or_default();
-                vec![due("check_failed", command, reason, reason.to_owned())]
+            Some(row @ (Row::Broken | Row::Unclear)) => {
+                let new = row == Row::Broken;
+                let check = first(if new { Outcome::New } else { Outcome::Unclear });
+                let due = check.map(|check| {
+                    let OwnCheck {
+                        command, reason, ..
+                    } = check;
+                    due("check_failed", command, reason, reason.clone())
+                });
+                due.into_iter().collect()
             }
             Some(Row::Changed) => {
                 let good = checks
@@ -463,7 +462,7 @@ impl Review<'_> {
         let mut notes = Vec::new();
         let (empty, open) = (of(Outcome::Empty), of(Outcome::Unusable));
         if row == Some(Row::NoCheck) && empty.is_empty() {
-            notes.push(format!("프로젝트 폴더에서 테스트 명령을 찾지 못했습니다.{read} 세션 설정의 ‘테스트 명령’에서 정할 수 있습니다."));
+            notes.push(format!("프로젝트 폴더에서 테스트 명령을 찾지 못했습니다.{read} 테스트 명령은 세션 설정에서 정할 수 있습니다."));
         } else if row.is_some() && !empty.is_empty() {
             notes.push(format!(
                 "{}에서 실행된 테스트가 없습니다.{read}",

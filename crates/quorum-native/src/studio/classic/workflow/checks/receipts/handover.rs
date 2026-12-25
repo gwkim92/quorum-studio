@@ -195,26 +195,9 @@ impl ReviewProofs {
     pub(crate) async fn miss(&self, project: &Path) -> Lost {
         let found = self.expected.look(project).await;
         if let Ok(mut view) = self.state.lock() {
-            view.lost.update(found.clone());
+            view.lost = found.clone();
         }
         found
-    }
-
-    /// The reviewer asked for a script that is not there. Nothing if it was not
-    /// there before the run either. Otherwise its result stays open.
-    pub(crate) fn misses(&self, target: &Target, command: &str) -> Option<String> {
-        if !target.cwd.is_empty() || !self.expected.missed(command) {
-            return None;
-        }
-        let missing = BTreeSet::from([command.to_owned()]);
-        let lost = Lost {
-            missing,
-            ..Lost::default()
-        };
-        if let Ok(mut view) = self.state.lock() {
-            view.lost.missing.insert(command.to_owned());
-        }
-        lost.told_to_reviewers()
     }
 
     /// The reviewer has a tool that runs commands.

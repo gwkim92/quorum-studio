@@ -73,8 +73,7 @@ async fn another_test_that_passes_does_not_stand_in_for_the_ones_that_are_gone()
                 let gone = r.runs(TEST).await;
                 assert_eq!(gone["status"], "not_run", "{gone}");
                 let said = gone["message"].as_str().unwrap();
-                assert!(said.contains("작업 전에 있던"), "{said}");
-                assert!(!said.contains("결함이 아닙니다"), "{said}");
+                assert!(said.contains("없어진 것이 아니라면"), "{said}");
                 r.tests().await
             })
             .await;
@@ -117,7 +116,7 @@ async fn a_manifest_that_nobody_can_read_any_more_names_no_tests() {
 }
 
 #[tokio::test]
-async fn a_script_that_the_reviewer_misses_stays_open_if_the_run_took_it_away() {
+async fn a_script_beside_the_tests_is_no_check_of_the_project() {
     let Some(scene) = Scene::before_the_first_edit(PASSES) else {
         return;
     };
@@ -128,19 +127,16 @@ async fn a_script_that_the_reviewer_misses_stays_open_if_the_run_took_it_away() 
     let round = scene
         .review(async |r| {
             assert!(!r.prompt.contains("작업 전에 있던"), "{}", r.prompt);
-            for (command, was_there) in [("npm run lint", true), ("npm run check", false)] {
+            for command in ["npm run lint", "npm run check"] {
                 let gone = r.runs(command).await;
-                let said = gone["message"].as_str().unwrap();
-                assert_eq!(said.contains("작업 전에 있던"), was_there);
-                assert_eq!(said.contains("결함이 아닙니다"), !was_there);
+                assert_eq!(gone["status"], "not_run", "{gone}");
+                assert!(gone["message"].to_string().contains("스크립트가 없습니다"));
             }
             r.receipt()
         })
         .await;
     assert!(round.passed(), "{}", round.step);
-    assert_eq!(result(&scene.proof()), ("unverified", "tests_unavailable"));
-    assert!(scene.told().contains("npm run lint"), "{}", scene.told());
-    assert!(!scene.told().contains("npm run check"), "{}", scene.told());
+    assert_eq!(result(&scene.proof()), ("verified", "none"));
 }
 
 #[tokio::test]

@@ -335,23 +335,9 @@ impl Expected {
         changed.retain(|path| counts(path));
         changed
     }
-
-    /// The reviewer asked for a check that was there before the run.
-    pub(super) fn missed(&self, command: &str) -> bool {
-        self.known && self.declared.has(command)
-    }
 }
 
 impl Lost {
-    /// Take what one more look has found. What only a reviewer missed can be
-    /// back.
-    pub(super) fn update(&mut self, mut found: Self) {
-        let back = |command: &String| found.tests.iter().any(|one| same(one, command));
-        self.missing.retain(|command| !back(command));
-        found.missing.append(&mut self.missing);
-        *self = found;
-    }
-
     /// What a reviewer has to know about all of it.
     pub(crate) fn told_to_reviewers(&self) -> Option<String> {
         let names = |names: &Names| {
@@ -447,9 +433,6 @@ mod tests {
             let lost = before(&was, Some(chosen)).lost(&now);
             assert_eq!(lost.missing.contains(chosen), missed, "{chosen}");
         }
-        assert!(before(&was, None).missed("npm run check"));
-        assert!(!before(&was, None).missed("npm run lint"));
-        assert!(!Expected::default().missed("npm test"));
     }
 
     #[tokio::test]
@@ -496,19 +479,15 @@ mod tests {
         write("Makefile", "test:\n\ttrue\n");
         let was = before(&read(), None);
         write("Makefile", &huge);
-        let mut lost = was.look(&root).await;
+        let lost = was.look(&root).await;
         assert_eq!(
             (&lost.missing, &lost.unread),
             (&all(&["make test"]), &all(&["Makefile"]))
         );
         assert!(lost.told_to_reviewers().unwrap().contains("Makefile"));
         write("Makefile", "test:\n\ttrue\n");
-        lost.missing.insert("npm run lint".into());
-        lost.update(was.look(&root).await);
-        assert_eq!(
-            (lost.missing, lost.unread),
-            (all(&["npm run lint"]), all(&[]))
-        );
+        let lost = was.look(&root).await;
+        assert_eq!((lost.missing, lost.unread), (all(&[]), all(&[])));
     }
 
     #[test]
