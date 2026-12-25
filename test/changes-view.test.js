@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createChangesView, joinPairs, openFiles, runFiles } from '../public/changes-ui.js';
 import { commitRows, orderFiles } from '../public/diff-review-ui.js';
-import { diffBody } from '../public/diff.js';
+import { changedPart, diffBody } from '../public/diff.js';
 import { panelWidths } from '../public/layout-rules.js';
 import { pressGuard } from '../public/press-guard.js';
 import { MiniElement, button, installDom, node } from './fixtures/mini-dom.js';
@@ -537,14 +537,17 @@ test('줄마다 있는 의견 버튼은 Tab 한 번에 지나가고 화살표로
 });
 
 // 80자가 들어가지 않는 폭에서는 줄마다 옆으로 밀어야 읽을 수 있었습니다.
-test('코드 80자가 들어가지 않으면 스스로 줄을 바꾸고, 사용자가 정한 것은 지킨다', async t => {
+test('코드 80자가 들어가지 않으면(700px 아래) 스스로 줄을 바꾸고, 사용자가 정한 것은 지키며, 버튼이 켰는지를 말한다', async t => {
   const { ui, $, view } = mount(t);
   const files = Array.from({ length: 5 }, (_, i) => row(`src/${i}.js`));
   const wide = (width, model) => { $('changes-body').offsetWidth = width; $('changes-files').offsetWidth = 240; ui.render(model); return view.classList.contains('is-wrapped'); };
+  const told = () => [$('changes-wrap-state').textContent, $('changes-wrap').getAttribute('aria-pressed')];
   assert.equal(wide(700, modelOf(files.slice(0, 2))), false);
-  assert.equal(wide(600, modelOf(files.slice(0, 2))), true);
+  assert.deepEqual(told(), ['끔', 'false']);
+  assert.equal(wide(699, modelOf(files.slice(0, 2))), true);
+  assert.deepEqual(told(), ['켬', 'true']);
   assert.equal(wide(860, modelOf(files.slice(0, 2))), false);
-  assert.equal(wide(860, modelOf(files)), true, '파일 목록이 옆에 있으면 그만큼 좁다');
+  assert.equal(wide(930, modelOf(files)), true, '파일 목록이 옆에 있으면 그만큼 좁다');
   assert.equal(wide(1080, modelOf(files)), false);
   await $('changes-wrap').click();
   assert.equal(view.classList.contains('is-wrapped'), true);
@@ -641,6 +644,42 @@ test('글자가 아니거나 비밀이 든 파일은 까닭을 말하고, 줄 �
   assert.deepEqual(frame.querySelectorAll('.diff-line').map(line => line.children.slice(0, 3).map(cell => cell.textContent)),
     [['', '', '15–17행'], ['15', '', 'keep'], ['15', '−', 'old'], ['16', '+', 'new'], ['17', '+', 'more']]);
   assert.match(note.textContent, /앞부분만/u);
+});
+
+// 한 글자만 달라진 줄도 줄 전체가 같은 색이라 무엇이 바뀌었는지 눈으로 견주어야 했습니다.
+test('뺀 줄과 더한 줄이 짝을 이루면 달라진 낱말만 더 진하게 하고, 거의 다 다르거나 긴 줄은 그대로 둔다', t => {
+  installDom(t);
+  const marked = (before, after) => (changedPart(before, after) || []).map(([from, to], side) => [before, after][side].slice(from, to));
+  assert.deepEqual(marked('const rate = 0.1;', 'const rate = 0.15;'), ['1', '15'], '낱말을 가르지 않는다');
+  assert.deepEqual(marked('쿠폰을 쓰면 할인', '쿠폰이 쓰면 할인'), ['쿠폰을', '쿠폰이']);
+  assert.deepEqual(marked('total(cart)', 'total(cart, coupon)'), ['', ', coupon'], '더하기만 했으면 한쪽만 표시한다');
+  assert.deepEqual(marked('  label: "👩‍💻 일"', '  label: "👨‍💻 일"'), ['👩‍💻', '👨‍💻'], '그림 글자를 반으로 나누지 않는다');
+  assert.deepEqual([marked('return a;', 'throw new Error("없음");'), marked('같은 줄', '같은 줄'), marked('a'.repeat(300) + ' b' + ' c'.repeat(60), 'a'.repeat(300) + ' d' + ' c'.repeat(60))], [[], [], []]);
+  const marks = (...rows) => diffBody(patch('src/a.js', ['@@ -1,9 +1,9 @@', ...rows].join('\n')))[0].querySelectorAll('.diff-line').flatMap(line => line.querySelectorAll('.diff-mark').map(mark => [line.className.split(' ')[1], mark.tagName, mark.textContent]));
+  assert.deepEqual(marks(' keep', '-price = 10', '-count = 1', '+price = 12', '+count = 2', ' keep'), [['is-del', 'MARK', '10'], ['is-del', 'MARK', '1'], ['is-add', 'MARK', '12'], ['is-add', 'MARK', '2']]);
+  assert.deepEqual(marks('-price = 10', '+price = 12', '+count = 2'), [], '수가 다르면 어느 줄이 짝인지 모른다');
+  const many = Array.from({ length: 300 }, (_, i) => [`-price = ${i}0`, `+price = ${i}5`, ' keep']).flat();
+  assert.equal(marks(...many).length, 400, '파일 하나에서 200쌍까지만 견준다');
+  const [frame] = diffBody(patch('src/a.js', '@@ -1 +1 @@\n-price = 10\n+price = 12'));
+  assert.deepEqual(frame.querySelectorAll('.diff-text').map(text => text.textContent), ['1행', 'price = 10', 'price = 12'], '글은 그대로다');
+  for (const [side, token] of [['', 'add'], ['.is-del > .diff-text > ', 'del']]) assert.ok(css.includes(`${side}.diff-mark { ${side ? '' : 'border-radius: 2px; '}background: var(--diff-${token}-mark);`), token);
+  assert.equal(css.match(/--diff-(?:add|del)-mark: rgba/gu).length, 6, '밝은 화면과 두 어두운 화면에 모두 있다');
+});
+
+test('코드는 13px에 줄 높이 21px이고, 한 줄이 들어와야 본 것이다', () => {
+  assert.match(css, /\n\.diff-lines \{[^}]*font: 13px\/21px var\(--mono\);/u);
+  assert.match(readFileSync(new URL('../public/changes-ui.js', import.meta.url), 'utf8'), /const seenHeight = 21;/u);
+});
+
+// 바꾼 줄의 나머지가 왼쪽 끝에서 시작해 다른 줄로 읽혔습니다.
+test('바꾼 줄의 둘째 줄은 그 줄이 들여 쓴 자리에서 14px 더 들어가고, 구간 머리는 한 줄이다', t => {
+  installDom(t);
+  const texts = ['keep', '  two', '   three', '\ttab', '\t\t\t\tdeep', '    '];
+  const [frame] = diffBody(patch('src/a.js', ['@@ -1,6 +1,6 @@ function total() {', ...texts.map(text => ' ' + text)].join('\n')));
+  assert.deepEqual(frame.querySelectorAll('.diff-text').map(item => item.className.replace('diff-text', '').trim()), ['', '', 'in-2', 'in-2', 'in-4', 'in-12', 'in-4']);
+  assert.match(css, /\n\.is-wrapped \.diff-text \{ --in: 0ch; padding-inline-start: calc\(var\(--in\) \+ 14px\); text-indent: calc\(-1 \* var\(--in\) - 14px\);/u);
+  for (const step of [2, 4, 6, 8, 10, 12]) assert.ok(css.includes(`.is-wrapped .diff-text.in-${step} { --in: ${step}ch; }`), String(step));
+  assert.match(css, /\.is-wrapped \.is-hunk > \.diff-text \{[^}]*text-overflow: ellipsis; white-space: nowrap; \}/u);
 });
 
 // 줄인 이름이 칸의 가운데에서 시작하고, 끝이 다른 비슷한 이름들이 같아 보였습니다.

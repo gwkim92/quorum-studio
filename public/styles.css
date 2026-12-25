@@ -66,8 +66,10 @@
   --user-border: rgba(15, 15, 20, 0.07);
 
   --diff-add-bg: rgba(16, 185, 129, 0.12);
+  --diff-add-mark: rgba(16, 185, 129, 0.3);
   --diff-add-ink: #065f46;
   --diff-del-bg: rgba(239, 68, 68, 0.11);
+  --diff-del-mark: rgba(239, 68, 68, 0.26);
   --diff-del-ink: #991b1b;
   --diff-hunk-bg: rgba(59, 130, 246, 0.1);
   --diff-hunk-ink: #1d4ed8;
@@ -171,8 +173,10 @@
   --user-border: rgba(255, 255, 255, 0.08);
 
   --diff-add-bg: rgba(45, 212, 160, 0.13);
+  --diff-add-mark: rgba(45, 212, 160, 0.32);
   --diff-add-ink: #6ee7b7;
   --diff-del-bg: rgba(242, 116, 116, 0.14);
+  --diff-del-mark: rgba(242, 116, 116, 0.36);
   --diff-del-ink: #fca5a5;
   --diff-hunk-bg: rgba(96, 165, 250, 0.13);
   --diff-hunk-ink: #93c5fd;
@@ -246,8 +250,10 @@
     --user-border: rgba(255, 255, 255, 0.08);
 
     --diff-add-bg: rgba(45, 212, 160, 0.13);
+    --diff-add-mark: rgba(45, 212, 160, 0.32);
     --diff-add-ink: #6ee7b7;
     --diff-del-bg: rgba(242, 116, 116, 0.14);
+    --diff-del-mark: rgba(242, 116, 116, 0.36);
     --diff-del-ink: #fca5a5;
     --diff-hunk-bg: rgba(96, 165, 250, 0.13);
     --diff-hunk-ink: #93c5fd;
@@ -2213,7 +2219,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .diff-path { flex: 0 1 auto; color: var(--ink); }
 .diff-stat.is-add { color: var(--diff-add-ink); }
 .diff-stat.is-del { color: var(--diff-del-ink); }
-.diff-lines { --diff-no-w: calc(3ch + 8px); display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; overflow-x: auto; padding-bottom: 6px; font: 12px/20px var(--mono); scrollbar-color: var(--line-strong) transparent; }
+.diff-lines { --diff-no-w: calc(3ch + 8px); display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; overflow-x: auto; padding-bottom: 6px; font: 13px/21px var(--mono); scrollbar-color: var(--line-strong) transparent; }
 .diff-lines:focus-visible { outline-offset: -2px; }
 .diff-lines.digits-4 { --diff-no-w: calc(4ch + 8px); }
 .diff-lines.digits-5 { --diff-no-w: calc(5ch + 8px); }
@@ -2231,12 +2237,23 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .diff-line.is-del { background: var(--diff-del-bg); }
 .diff-line.is-add .diff-sign { color: var(--diff-add-ink); font-weight: 600; }
 .diff-line.is-del .diff-sign { color: var(--diff-del-ink); font-weight: 600; }
+/* 짝지은 두 줄에서 달라진 낱말입니다. 글자색은 그대로이고 바탕만 한 단계 진합니다. */
+.diff-mark { border-radius: 2px; background: var(--diff-add-mark); color: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.is-del > .diff-text > .diff-mark { background: var(--diff-del-mark); }
 .diff-line:is(.is-hunk, .is-meta) { color: var(--muted); }
 .diff-line:is(.is-hunk, .is-meta) .diff-text { font-family: system-ui, sans-serif; }
 .is-wrapped .diff-lines { grid-template-columns: minmax(0, 1fr); }
 .is-wrapped .diff-line { grid-template-columns: var(--diff-no-w) calc(1ch + 4px) minmax(0, 1fr); }
-/* 바꾼 줄의 둘째 줄부터 두 글자 들여, 새 줄과 헷갈리지 않게 합니다. */
-.is-wrapped .diff-text { padding-inline-start: 2ch; text-indent: -2ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 바꾼 줄의 둘째 줄부터는 그 줄이 들여 쓴 자리(diff.js의 in-N칸)에서 14px 더 들여, 새 줄과 헷갈리지 않게 합니다. */
+.is-wrapped .diff-text { --in: 0ch; padding-inline-start: calc(var(--in) + 14px); text-indent: calc(-1 * var(--in) - 14px); white-space: pre-wrap; overflow-wrap: anywhere; }
+.is-wrapped .diff-text.in-2 { --in: 2ch; }
+.is-wrapped .diff-text.in-4 { --in: 4ch; }
+.is-wrapped .diff-text.in-6 { --in: 6ch; }
+.is-wrapped .diff-text.in-8 { --in: 8ch; }
+.is-wrapped .diff-text.in-10 { --in: 10ch; }
+.is-wrapped .diff-text.in-12 { --in: 12ch; }
+/* 구간 머리는 어디서나 한 줄입니다. */
+.is-wrapped .is-hunk > .diff-text { padding-inline-start: 0; overflow: hidden; text-indent: 0; text-overflow: ellipsis; white-space: nowrap; }
 .diff-empty, .diff-truncated { padding: var(--space-3) 16px; }
 .diff-note { padding: var(--space-2) 16px; }
 .diff-error { margin: 0; padding: 0 16px var(--space-2); }
@@ -3486,9 +3503,9 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
   color: var(--accent-ink);
   border-radius: 4px;
   font-size: var(--font-xs);
-  line-height: 16px;
+  line-height: 17px;
   width: calc(1ch + 8px);
-  height: 18px;
+  height: 19px;
   cursor: pointer;
 }
 .diff-comment-trigger::before { content: ""; position: absolute; inset: -2px 0 -2px calc(4px - var(--diff-no-w)); }

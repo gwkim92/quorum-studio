@@ -11,10 +11,10 @@ const fewFiles = 3;
 export const foldedFiles = 2;
 const loadsAtOnce = 3;
 const wrapKey = 'quorum:diff-wrap';
-// 코드 80자와 번호·기호 칸이 들어가는 폭(px)입니다. 이보다 좁으면 긴 줄을 스스로 바꿉니다.
-const codeWidth = 631;
+// 13px 코드 80자와 번호·기호 칸이 들어가는 폭(px)입니다. 이보다 좁으면 긴 줄을 스스로 바꿉니다.
+const codeWidth = 700;
 // 파일이 보이는 자리에 이만큼(px) 들어와야 본 것입니다. 코드 한 줄의 높이입니다.
-const seenHeight = 20;
+const seenHeight = 21;
 
 const statusLabels = { A: '새 파일', D: '삭제', R: '이름 바꿈' };
 const plainLabel = label => (label === '변경' ? '' : label);
@@ -329,6 +329,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     const place = readingPlace();
     view.classList.toggle('is-wrapped', wrap);
     $('changes-wrap').setAttribute('aria-pressed', String(wrap));
+    $('changes-wrap-state').textContent = wrap ? '켬' : '끔';
     returnTo(place);
   }
   function setWrap(wrap) {
