@@ -2,7 +2,7 @@
 // the project are real. Only the two providers are scripted.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -186,6 +186,9 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
     };
     return {
       workspace, set, put, calls, session, plan,
+      // All that the host has written down.
+      stored: () => readdirSync(join(home,'private host'),{recursive:true,withFileTypes:true}).filter(file => file.isFile())
+        .map(file => readFileSync(join(file.parentPath,file.name),'utf8')).join('\n'),
       say: async (text,extra) =>
         settled((await classic(path + '/message',{body:{mode:'auto',text,...extra},status:202})).runId),
       act: async (run,action) => settled((await classic(path + '/run-action',{body:{runId:run.id,action},status:202})).runId),
@@ -215,6 +218,8 @@ const open = run => run.outcome.open.map(item => [item.label,item.evidence].join
 const told = run => JSON.stringify(run.outcome);
 const unproven = (run,say) => assert.equal(run.outcome.state,'unverified',say + ' ' + told(run));
 const old = {verdict:'BLOCKED',status:'failed',message:'결함이 있습니다.'};
+const doubted = '검토 중에 확인하지 못했다고 보고한 항목: ';
+const unmeasured = '작업 전에 실행한 결과가 없어 새로 생긴 실패인지 구분할 수 없습니다.';
 
 test('a pass of the tests after the edit proves the run',async t => {
   const s = await shop(t,{},{allowed:true});
@@ -452,6 +457,15 @@ test('the result names every check of the project that did not run',async t => {
   assert.equal(run.outcome.state,'done',told(run));
   assert.equal(run.outcome.checks.command,'npm test');
   assert.ok(run.outcome.notes.includes('결과를 확인하지 못한 프로젝트 검사: make test'),told(run));
+});
+
+test('a check that ran as a step of another one needs no word',async t => {
+  const files = {'package.json':manifest({test:'make test'}),Makefile:'.PHONY: test\ntest:\n\tnode --test test/cart.test.js\n'};
+  const s = await shop(t,{},{allowed:true,files});
+  const run = await s.say(FIX);
+  assert.equal(run.outcome.state,'done',told(run));
+  assert.equal(run.outcome.checks.command,'npm test');
+  assert.doesNotMatch(told(run),/make test/u);
 });
 
 // The state of a run by what the host has seen before and after the edit. A
@@ -708,6 +722,19 @@ test('the second look at a result finds what is broken and repairs nothing by it
   assert.match(told(run),/할인/u);
 });
 
+// The tests were not allowed before the edit, so nobody has a result from then.
+test('a failure that was never measured before says so, whoever ran the check',async t => {
+  for (const review of [{ask:['npm test'],status:'failed',verdict:'FIX',evidence:'할인 테스트가 실패합니다.'},reads]) {
+    const s = await shop(t,{decide:[{agent:'codex'}]},{tests:BROKEN});
+    const first = await s.say(FIX);
+    s.plan({review:[review]});
+    const run = await s.act(first,'allow_tests_retry');
+    assert.equal(run.outcome.state,'needs_fix',told(run));
+    const said = [...run.outcome.open.map(item => item.evidence),...run.outcome.notes];
+    assert.equal(said.filter(text => text.includes(unmeasured)).length,1,told(run));
+  }
+});
+
 test('the second look remembers the checks from before the edit',async t => {
   for (const scripts of [{...TESTS,test:'echo ok'},{build:TESTS.build}]) {
     const s = await shop(t,{write:[{files:{'test/cart.test.js':BROKEN,'package.json':manifest(scripts)}}]});
@@ -861,11 +888,13 @@ test('a private copy still names a command that did not start in the next review
 // about old failures only if the report is about that result.
 const honest = {status:'not_run',verdict:'BLOCKED',uncited:true,evidence:'형식 검사를 실행하지 못했습니다.'};
 const takes = {status:'passed',basis:'command',command:'',recall:true};
-const [byForm,byName] = ['node tools/types.mjs','npm run typecheck'];
+const [byForm,byName,byFile] = ['node tools/types.mjs','npm run typecheck','npm test -- test/price.test.js'];
 const other = [
   ['that the host refused',byForm,{...honest,ask:[byForm],command:byForm},'claude'],
   ['that nobody tried',byName,{...honest,command:byName},'claude'],
   ['that failed in the shell of the reviewer',byName,{...honest,status:'failed',run:[byName],command:byName},'codex'],
+  ['that is about one file',byFile,{...honest,command:byFile},'claude'],
+  ['that nobody names','',{...honest,status:'failed',command:''},'claude'],
 ];
 for (const [what,command,first,reviewer] of other) for (const copy of [true,false]) {
   test(`an old failure in ${copy ? 'a private copy' : 'the project'} proves no other command ${what}`,async t => {
@@ -885,9 +914,39 @@ for (const [what,command,first,reviewer] of other) for (const copy of [true,fals
     // The released version ends this one as done, too, if the host never runs the command.
     const {run:second} = await again('retry_review',reads);
     assert.ok(told(second).includes(command),told(second));
+    assert.ok(second.outcome.state !== 'done' || second.outcome.notes.includes(doubted + honest.evidence),told(second));
     if (command === byName) unproven(second,what);
   });
 }
+
+// The host asks for the missing verdict, and the answer only reads.
+test('an item that was open and then passes by reading stands on the card',async t => {
+  const review = [{...honest,verdict:'?',command:''},reads];
+  const s = await shop(t,{decide:[{agent:'codex'}],review},{allowed:true,tests:BROKEN});
+  const run = await s.say(FIX);
+  assert.deepEqual(kinds(s),['decide','write','review','review']);
+  const copy = await beside(t,{files:env,review});
+  for (const ended of [run,copy.run]) {
+    assert.equal(ended.outcome.state,'done',told(ended));
+    assert.equal(ended.outcome.notes[0],doubted + honest.evidence,told(ended));
+  }
+});
+
+// Invented values in commands where nothing but the program says what they are.
+test('the host keeps no command that it refused',async t => {
+  const refused = [`mysql -uroot -p${part(1)}`,`docker login -u app -p ${part(2)}`,`sshpass -p ${part(3)} ssh app`,
+    `redis-cli -a ${part(4)}`,`openssl enc -k ${part(5)}`,`curl -b session=${part(6)} https://example.invalid`,
+    `echo ${part(7)} | docker login --password-stdin`];
+  const s = await shop(t,{decide:[{agent:'codex'}],review:[{...honest,ask:refused,command:''},reads]},{allowed:true,tests:BROKEN});
+  const run = await s.say(FIX);
+  unproven(run,'refused');
+  const {seen} = s.calls().find(call => call.kind === 'review');
+  assert.equal(seen.length,refused.length);
+  assert.ok(seen.every(answer => answer.includes('PERMISSION_REQUIRED')),seen.join('\n'));
+  const shown = [run,await s.room(),await s.list(),s.stored()].map(value => JSON.stringify(value)).join('\n');
+  assert.ok(s.stored().includes(honest.evidence));
+  assert.deepEqual([1,2,3,4,5,6,7].filter(n => shown.includes(part(n))),[]);
+});
 
 test('a report about the tests themselves still ends by their old failure',async t => {
   const files = {...typed,'test/env.test.js':BROKEN,'.env':null,'.gitignore':null};

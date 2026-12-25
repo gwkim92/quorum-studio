@@ -2111,25 +2111,3 @@ fn a_command_that_did_not_start_needs_no_word_if_its_check_ran() {
         assert!(cited(&json!("another"), "", "").is_empty());
     }
 }
-
-/// The report can leave out a command that the host refused, and the next turn
-/// only corrects the report.
-#[test]
-fn a_refused_command_waits_for_its_item_until_it_runs() {
-    let (run, refused) = (run(), "node tools/types.mjs");
-    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
-    let args = |command: &str| json!({"command":command,"checkId":"B"});
-    proofs.note_refused(&args(refused));
-    // Without the ID nobody knows whom it was for.
-    proofs.note_refused(&json!({"command":"ls src"}));
-    let view = proofs.view_at("rev");
-    assert_eq!(view.open_command("B"), Some(refused));
-    assert_eq!(view.open_command("A"), None);
-    let mut next = ProofView::default();
-    next.take_over(view);
-    assert_eq!(next.open_command("B"), Some(refused));
-
-    // The check of the project can have the same form, and the host runs that.
-    record(&proofs, "A", refused, "rev", json!({"format":"command"}));
-    assert_eq!(proofs.view_at("rev").open_command("B"), None);
-}

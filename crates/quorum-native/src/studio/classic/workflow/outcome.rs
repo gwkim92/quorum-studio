@@ -2,6 +2,7 @@
 //! why. The stored run keeps the status its scheduler wrote, because retries,
 //! merges and schedules read it. Only this projection tells missing proof
 //! apart from a failure.
+use super::checks::room_for;
 use super::{
     Value, checks_possible, commit, enabled, failures, json, only_documents, permits_tests,
     request_message, reviewer, rooms, rows, steering, verification_status, vote,
@@ -11,7 +12,7 @@ use crate::{
     refusal, source,
     studio::{classic::integrations, dispatch::facts::MISSING, kept},
 };
-use std::{collections::HashSet, path::Path};
+use std::{cmp::Reverse, collections::HashSet, path::Path};
 
 mod solved;
 pub(in crate::studio::classic) use solved::solved;
@@ -791,7 +792,7 @@ fn proof(n: &Value) -> Option<Verdict> {
         open,
         notes: rows(&proof["notes"])
             .iter()
-            .filter_map(|v| line(v.as_str()?, LABEL))
+            .filter_map(|v| line(v.as_str()?, room_for(v.as_str()?)))
             .collect(),
         checks: proof["checks"]
             .as_object()
@@ -1086,6 +1087,7 @@ pub(super) fn attach(room: &Value, n: &Value, back: &Undone, out: &mut Value) {
             .notes
             .insert(0, format!("{what} 추가 지시 {left}건"));
     }
+    verdict.notes.sort_by_key(|note| Reverse(room_for(note)));
     verdict.notes.truncate(NOTES);
     let files = files(n, back, out);
     out["outcome"] = json!({

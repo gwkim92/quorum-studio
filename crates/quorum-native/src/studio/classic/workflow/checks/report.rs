@@ -1,6 +1,7 @@
 //! Read the report of a reviewer. The host knows the scope and the required
 //! checks, so a slip in the form never costs the review: the host fills in what
 //! it knows, keeps every defect that has a text and says exactly what is left.
+use super::proof::Doubt;
 use super::receipts::ProofView;
 use super::verdict::{Basis, Check, Finding, Review, ReviewSpec, has_marker};
 use super::*;
@@ -155,6 +156,8 @@ pub(super) struct Reading {
     pub(super) report: Review,
     /// What the reviewer has to correct before this report can count as a pass.
     pub(super) problems: Vec<String>,
+    /// What it leaves open in its own words.
+    pub(super) doubts: Vec<Doubt>,
 }
 
 // How much a row says against the change. The worse of two rows counts.
@@ -178,7 +181,8 @@ impl ReviewSpec {
             .flatten()
             .filter_map(|finding| described(&finding.text()))
             .collect();
-        let checks = self.rows(&loose, proofs, &mut findings, &mut problems);
+        let mut doubts = Vec::new();
+        let checks = self.rows(&loose, proofs, &mut findings, &mut problems, &mut doubts);
         let mut message = word(&loose.message).to_owned();
         let mut verdict = word(&loose.verdict).trim().to_ascii_uppercase();
         if !matches!(verdict.as_str(), "PASS" | "FIX" | "BLOCKED") {
@@ -215,6 +219,7 @@ impl ReviewSpec {
                 findings,
             },
             problems,
+            doubts,
         })
     }
 
@@ -225,6 +230,7 @@ impl ReviewSpec {
         proofs: &ProofView,
         findings: &mut Vec<String>,
         problems: &mut Vec<String>,
+        doubts: &mut Vec<Doubt>,
     ) -> Vec<Check> {
         let mut rows: Vec<Check> = Vec::new();
         let mut unknown = Vec::new();
@@ -244,6 +250,10 @@ impl ReviewSpec {
                 ));
             }
             let row = raw.read(id, status.unwrap_or("not_run"));
+            if status.is_some_and(|status| status != "passed") {
+                let said = described(&row.evidence).unwrap_or_default();
+                doubts.push(Doubt::of(&row, &said, proofs));
+            }
             let Some(kept) = rows.iter_mut().find(|r| r.id == id) else {
                 rows.push(row);
                 continue;

@@ -352,6 +352,8 @@ fn review_prompt_separates_local_evidence_from_operational_caveats() {
     assert!(prompt.contains("미실행 검사만 남았거나"));
     assert!(prompt.contains("이번 단계에 포함되지 않은"));
     assert!(prompt.contains("이번 단계의 필수 작업 자체에 추가 승인이 필요하면 BLOCKED"));
+    // Without its command nobody can compare a failed check.
+    assert!(prompt.contains("not_run이거나 basis가 command인 failed이면 recheckCommand에"));
 }
 
 fn correction(text: &str, run: &Value, index: usize) -> Option<Value> {

@@ -3,7 +3,7 @@
 //! end of the run compares with them: a check can be gone, or the run changed a
 //! file that decides what the check means.
 use super::changes::Edits;
-use super::project::{Reader, declared_tests, is_script, plain_name, script_of};
+use super::project::{Reader, declared_tests, is_script, plain_name, script_of, steps};
 use super::tally::{HIDDEN, holds_secret};
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,9 @@ pub(crate) struct Declared {
     /// Digests of the files that decide what the checks mean, also of those
     /// that Git ignores.
     files: Digests,
+    /// The checks that are a step of another one, behind that one.
+    #[serde(skip)]
+    inside: Vec<[String; 2]>,
 }
 
 /// A text of the project as one line of a limited length.
@@ -92,11 +95,22 @@ pub(super) fn same(one: &str, other: &str) -> bool {
     }
 }
 
+/// The script that this command starts and gives nothing else to do.
+fn bare(command: &str) -> Option<&str> {
+    let (_, name) = script_of(command)?;
+    let mut words = command.split(' ').filter(|word| !word.is_empty());
+    let long = matches!(words.nth(1), Some("run" | "run-script"));
+    (words.count() == usize::from(long)).then_some(name)
+}
+
 /// Whether this command runs the whole check, and not only a part of it.
 pub(super) fn runs(command: &str, check: &str) -> bool {
-    let last = command.split(' ').next_back();
-    let bare = script_of(command).is_some_and(|(_, name)| last == Some(name));
-    command == check || bare && !command.contains(" -") && same(command, check)
+    command == check || bare(command).is_some() && same(command, check)
+}
+
+/// Whether both are one call. A file or an option makes it another one.
+pub(super) fn same_call(one: &str, other: &str) -> bool {
+    one == other || bare(one).is_some_and(|name| bare(other) == Some(name))
 }
 
 fn fields(manifest: &Value) -> Vec<&Value> {
@@ -138,8 +152,15 @@ impl Declared {
         if !checks.is_empty() {
             let files = Reader::of(root);
             let texts = Texts::of(&files, &checks);
+            let inside = checks.iter().flat_map(|outer| {
+                let steps = steps(&files, outer);
+                let inner = checks.iter().filter(move |one| steps.contains(one));
+                inner.map(move |inner| [outer.to_string(), inner.to_string()])
+            });
+            let inside = inside.collect();
             found.files = texts.digests(&files);
             found.members = listed.map(|listed| texts.members(&files, listed));
+            found.inside = inside;
         }
         found
     }
@@ -222,6 +243,8 @@ pub(crate) struct Lost {
     pub(super) changed: Names,
     /// The tests that the project names now.
     pub(super) tests: Vec<String>,
+    /// Those that are a step of another check, behind that one.
+    pub(super) inside: Vec<[String; 2]>,
 }
 
 impl Lost {
@@ -291,6 +314,7 @@ impl Expected {
             missing: gone.cloned().collect(),
             unread: now.unread.clone(),
             tests: now.tests.clone(),
+            inside: now.inside.clone(),
             ..Lost::default()
         }
     }
@@ -1034,6 +1058,8 @@ mod tests {
             ("npm test", "npm test", true),
             ("pnpm test", "npm test", true),
             ("npm run test", "npm test", true),
+            ("npm t", "npm test", true),
+            ("npm test test", "npm test", false),
             ("cargo test --locked", "cargo test --locked", true),
             ("npm test -- cart", "npm test", false),
             ("cargo test cart", "cargo test", false),
@@ -1042,6 +1068,71 @@ mod tests {
         ] {
             assert_eq!(runs(command, check), whole, "{command}");
         }
+    }
+
+    #[test]
+    fn one_call_has_several_spellings_and_no_file_or_option() {
+        for (one, other, same) in [
+            ("npm test", "npm test", true),
+            ("npm test", "npm run test", true),
+            ("npm test", "npm t", true),
+            ("pnpm test", "yarn run test", true),
+            ("cargo test --locked", "cargo test --locked", true),
+            ("npm test", "npm test -- test/cart.test.js", false),
+            ("pnpm test", "pnpm test -- cart", false),
+            ("yarn test", "yarn test cart", false),
+            ("npm test", "npm test -- --coverage", false),
+            ("npm test", "npm run lint", false),
+            ("cargo test", "cargo test cart", false),
+            ("npm test", "", false),
+            ("", "", true),
+        ] {
+            assert_eq!(same_call(one, other), same, "{one} {other}");
+            assert_eq!(same_call(other, one), same, "{other} {one}");
+        }
+    }
+
+    #[test]
+    fn a_step_of_a_check_is_known_by_its_whole_line() {
+        const UNIT: &str = "python3 -m unittest";
+        let phony = format!(".PHONY: test\ntest:\n\t{UNIT}\n");
+        let inside = |files: &[(&str, &str)]| {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            fs::write(root.join("test_cart.py"), "import unittest\n").unwrap();
+            for (path, text) in files {
+                fs::write(root.join(path), text).unwrap();
+            }
+            Declared::with_files(&root, &None, None).inside
+        };
+        let pair = |outer: &str| vec![[outer.to_owned(), UNIT.to_owned()]];
+        for (recipe, whole) in [
+            ("\t@python3 -m unittest\n", true),
+            ("\t@echo ok\n\tpython3 -m unittest\n", true),
+            ("\tpython3 -m compileall . && python3 -m unittest\n", true),
+            // The recipe goes on after a failure, looks at another folder or
+            // runs only a part.
+            ("\t-python3 -m unittest\n", false),
+            ("\tpython3 -m unittest || true\n", false),
+            ("\tpython3 -m unittest; echo ok\n", false),
+            ("\tcd api && python3 -m unittest\n", false),
+            ("\tpython3 -m unittest test_cart\n", false),
+            ("\techo \\\n\tpython3 -m unittest\n", false),
+            ("\techo 'a && python3 -m unittest && b'\n", false),
+        ] {
+            let found = inside(&[("Makefile", &format!("test:\n{recipe}"))]);
+            let due = if whole { pair("make test") } else { Vec::new() };
+            assert_eq!(found, due, "{recipe}");
+        }
+        // Without the word of the project make takes a file for the target.
+        assert_eq!(
+            inside(&[("Makefile", &phony), ("test", "")]),
+            pair("make test")
+        );
+        let taken = phony.replace(".PHONY: test\n", "");
+        assert!(inside(&[("Makefile", &taken), ("test", "")]).is_empty());
+        let script = json!({"scripts":{"test":UNIT}}).to_string();
+        assert_eq!(inside(&[("package.json", &script)]), pair("npm test"));
     }
 
     #[test]

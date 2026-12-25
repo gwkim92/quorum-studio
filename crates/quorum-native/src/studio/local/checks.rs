@@ -49,11 +49,7 @@ impl Checks<'_> {
             if args.get("testDatabase").is_some() || args.get("caseCoverage").is_some() {
                 return Err("PERMISSION_REQUIRED");
             }
-            let ended = self.inspect(args).await;
-            if matches!(ended, Err("PERMISSION_REQUIRED")) {
-                self.proofs.note_refused(args);
-            }
-            return ended;
+            return self.inspect(args).await;
         };
         let outcome = self.evidence(&target).await;
         // A refusal, a failed launch and a timeout have no process report.

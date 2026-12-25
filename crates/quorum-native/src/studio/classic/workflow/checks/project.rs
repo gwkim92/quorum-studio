@@ -210,11 +210,15 @@ pub(super) fn plain_name(name: &str) -> bool {
         && name.chars().all(known)
 }
 
+/// Whether the shell reads more than the words of one command here.
+fn joins(c: char) -> bool {
+    c.is_control() || "|&;<>()$`\\\"'".contains(c)
+}
+
 /// The program and the script that it starts in this folder. An option in front
 /// of the script's own ones can choose another place, and a second command says
 /// nothing about the script.
 pub(super) fn script_of(command: &str) -> Option<(&str, &str)> {
-    let joins = |c: char| c.is_control() || "|&;<>()$`\\\"'".contains(c);
     if command.contains(joins) {
         return None;
     }
@@ -327,6 +331,45 @@ pub(super) fn recipe(rules: &str, program: &str, name: &str) -> Option<String> {
         }
     }
     (!kept.is_empty()).then_some(kept)
+}
+
+/// The commands that all have to pass in this folder before the script or the
+/// recipe behind this command does. A line that says more than that is left out.
+pub(super) fn steps(files: &Reader, command: &str) -> Vec<String> {
+    let recipe_of = |(program, name)| {
+        let rules = files.recipes(program)?;
+        let phony = |line: &str| line.starts_with(".PHONY") && line.contains(name);
+        // make starts nothing if a file has the name of the target.
+        let there = program == "make" && files.names("").any(|one| one == name);
+        let goes_on = ["#!", ".ONESHELL", ".IGNORE"]
+            .iter()
+            .any(|word| rules.contains(word));
+        let starts = !goes_on && (!there || rules.lines().any(phony));
+        recipe(&rules, program, name).filter(|_| starts)
+    };
+    let text = match script_of(command) {
+        Some((_, name)) => files.manifest().and_then(|manifest| {
+            let script = manifest["scripts"][name].as_str()?.trim();
+            Some(format!(" {script}")).filter(|_| !script.contains('\n'))
+        }),
+        None => {
+            let call = command.split_once(' ');
+            call.filter(|(program, _)| matches!(*program, "make" | "just"))
+                .and_then(recipe_of)
+        }
+    };
+    let text = text.unwrap_or_default().replace("\\\n", " ");
+    let lines = text.lines().filter(|line| line.starts_with([' ', '\t']));
+    let lines = lines.map(|line| {
+        let line = line.trim().trim_start_matches(['@', '+']);
+        line.split("&&").map(str::trim).collect::<Vec<_>>()
+    });
+    let plain = |step: &&str| {
+        let moves = matches!(step.split(' ').next(), Some("cd" | "pushd"));
+        !moves && !step.contains(joins) && !step.contains('#')
+    };
+    let lines = lines.filter(|line| line.iter().all(plain));
+    lines.flatten().map(str::to_owned).collect()
 }
 
 /// The commands for the tests that the files of a project declare, one for each
