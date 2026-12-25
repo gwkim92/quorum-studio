@@ -48,9 +48,12 @@ test('손가락과 좁은 창에서는 규칙 하나가 모든 버튼·칸·펼�
   assert.deepEqual([body, rest.length], ['min-height: var(--hit-h);', 0]);
   for (const name of ['button', 'select', 'summary', 'input:not(', '.checkbox-field', '.computer-option', '.palette-row', '.pick-row', '.connection-link', 'dialog li a']) assert.ok(selector.includes(name), name);
   // 빠진 것은 줄을 키우지 않고 누르는 자리만 넓힙니다. 계획 단추는 24px 줄의 위로 14px, 아래로 8px입니다.
-  assert.equal(selector.split(':not(').at(-1), '.diff-comment-trigger, .workflow-rail, .status-line, .opening *)');
+  assert.equal(selector.split(':not(').at(-1), '.diff-comment-trigger, .workflow-rail, .status-line, .filter-chip, .opening *)');
   assert.match(style(touch, '.workflow-rail::after'), /inset: -14px calc\(-1 \* var\(--space-2\)\) -8px;/);
   assert.ok(24 + 14 + 8 >= 44);
+  assert.match(style(touch, '.filter-chip'), /position: relative; min-height: 28px;/);
+  assert.match(style(touch, '.filter-chip::after'), /content: ""; position: absolute; inset: -8px 0;/);
+  assert.equal(28 + 8 + 8, 44);
   const wide = rulesOf(touch).find(([, value]) => value === 'min-width: var(--hit-h);')[0];
   for (const name of ['.icon-button', '.project-action-btn', '.studio-tab', '.settings-nav-item', '.question-edit', '.code-crumb', '.member-more-summary']) assert.ok(wide.includes(name), name);
   // 옛 규칙이 남아 있으면 부품마다 다시 갈라집니다.

@@ -1,6 +1,6 @@
 // Sidebar: projects and their sessions, the "needs you" filter, the new-session form helpers and the settings list (strict CSP safe).
 import { collectNeedsYouItems } from './needs-you-ui.js';
-import { isOpen, isSettled, isUnread, mostUrgent, needsLook, needsUser, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
+import { isOpen, isQuietRow, isUnread, mostUrgent, needsLook, rowIcon, sessionSide, sessionStateKey, stateInfo } from './run-state.js';
 import { lowHeight, pointerRest, reorderAfter } from './layout-rules.js';
 import { agentName, elapsedLabel } from './ui-format.js';
 import { createStatusIcon } from './uistacks-ui.js';
@@ -405,7 +405,7 @@ export function createSidebarController({
   function renderSession(item) {
     const link = sessionLink(item.id), { name } = item, value = { ...paced(link, item), name };
     const key = sessionStateKey(value);
-    const { word, short = word, tone, icon } = stateInfo(key);
+    const { word, short = word, tone } = stateInfo(key), icon = rowIcon(value);
     const mail = value.mail?.unread || 0;
     const unread = isUnread(value, unreadSince);
     const side = sideOf(value);
@@ -416,8 +416,7 @@ export function createSidebarController({
     const open = isOpen(value);
     link.classList.toggle('is-open', open);
     link.classList.toggle('is-unread', unread);
-    // 읽은 결과와 '확인 필요'에서 뺀 일의 그림은 조용해집니다. 주의색과 빨간색의 그림은 목록 위의 '확인 필요' 수만큼만 있습니다.
-    link.classList.toggle('is-quiet', needsUser(key) ? !open : isSettled(key) && !unread);
+    link.classList.toggle('is-quiet', isQuietRow(value));
     const time = node('span', 'session-time', side.text);
     time.dataset.tone = side.tone;
     fill(link, [name, icon, side.text, side.tone, mail, spoken, unread], () => [
@@ -693,6 +692,7 @@ export function createSidebarController({
   // moveNow: 사용자가 목록을 바꾸는 단추를 직접 눌렀을 때입니다. 그때는 기다리지 않습니다.
   function renderRooms({ moveNow = false } = {}) {
     byUser = moveNow;
+    owed = false;
     const rooms = getRooms?.() || [];
     const waiting = new Set(collectNeedsYouItems(rooms).map(item => item.id));
     renderFilter(waiting.size, rooms.filter(needsLook).length);
@@ -730,13 +730,28 @@ export function createSidebarController({
     }
   }
 
+  // 소식은 바로 그립니다. 한꺼번에 오면 첫 소식만 바로 그리고 나머지는 다음 화면에 한 번에 그립니다. 가려진 창에는 다음 화면이 오지 않아 시계도 함께 봅니다.
+  let drawn = 0, owed = false;
+  function renderNews() {
+    if (drawn) { owed = true; return; }
+    renderRooms();
+    const next = () => {
+      if (!drawn) return;
+      clearTimeout(drawn);
+      drawn = 0;
+      if (owed) renderNews();
+    };
+    drawn = setTimeout(next, 100);
+    requestAnimationFrame(next);
+  }
+
   function updateRoomSummary(summary) {
     const rooms = getRooms?.() || [];
     const index = rooms.findIndex(item => item.id === summary.id);
     if (index === -1) rooms.unshift(summary);
     else if (JSON.stringify(rooms[index]) === JSON.stringify(summary)) return;
     else rooms[index] = summary;
-    renderRooms();
+    renderNews();
   }
 
   return {

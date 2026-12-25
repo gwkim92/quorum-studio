@@ -8,6 +8,7 @@ import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 
 const session = (id, name, day, more = {}) => ({ id, name, workspace: '/work/shop-web', updatedAt: `2026-12-${day}T01:00:00Z`, ...more });
 const sessions = [
@@ -26,6 +27,7 @@ function palette(t, { rooms = sessions, current = 'now', answer = { runs: [], me
   const query = add('input', 'run-search-query', dialog);
   const status = add('p', 'run-search-status', dialog);
   const results = add('div', 'run-search-results', dialog);
+  const keys = add('span', 'run-search-keys', dialog);
   const openers = [add('button', 'open-run-search'), add('button', 'open-run-search-mobile')];
   const opened = [], ran = [], asked = [], sent = [];
   const controller = createSearchController({
@@ -35,7 +37,7 @@ function palette(t, { rooms = sessions, current = 'now', answer = { runs: [], me
     api: async path => { const { searchParams } = new URL(path, 'http://x'); asked.push(searchParams.get('q')); sent.push([...searchParams.keys()]); return typeof answer === 'function' ? answer() : answer; },
     selectRoom: async (id, target = {}) => { opened.push({ id, ...target }); return true; },
     getRooms: () => rooms, getRoom: () => rooms.find(item => item.id === current),
-    getQuickActions: () => actions || [
+    getQuickActions: () => (typeof actions === 'function' ? actions() : actions) || [
       { label: '터미널 열기', keywords: 'terminal', keys: '⌘J', run: () => ran.push('terminal') },
       { label: '새 세션', run: () => ran.push('new') },
     ],
@@ -48,7 +50,7 @@ function palette(t, { rooms = sessions, current = 'now', answer = { runs: [], me
   const press = async (key, more = {}) => { const event = query.dispatch('keydown', { key, ...more }); await settle(); return event; };
   openers[0].focus();
   controller.showRunSearch();
-  return { doc, dialog, query, status, results, openers, opened, ran, asked, sent, controller, settle, options, chosen, type, press };
+  return { doc, dialog, query, status, results, keys, openers, opened, ran, asked, sent, controller, settle, options, chosen, type, press };
 }
 
 test('빈 검색 창은 지금 세션을 뺀 최근 세션을 먼저 보이고 첫 줄을 골라 둔다', async t => {
@@ -108,7 +110,12 @@ test('변경한 파일은 대화보다 먼저 보이고, 고르면 그 실행의
   } });
   await type('cart.js');
   assert.match(chosen()[0], /src\/cart\.js/);
-  assert.match(options()[0].querySelector('.palette-side').textContent, /^결제 화면 점검 · /, '좁은 화면에서 잘려도 어느 세션인지는 남는다');
+  const [file, talk] = options().map(item => item.querySelector('.palette-side'));
+  assert.equal(file.textContent, 'shop-web · 결제 화면 점검 · 2026-12-10T00:00:00Z · 버튼 고쳐줘');
+  assert.equal(talk.textContent, 'shop-web · 결제 화면 점검 · 코덱 · 2026-12-10T00:01:00Z');
+  // 휴대폰에서는 요청의 글이 날짜까지 밀어내므로 뺍니다.
+  assert.equal(file.querySelector('.palette-request').textContent, ' · 버튼 고쳐줘');
+  assert.match(css, /\n@media \(max-width: 620px\) \{\n(?:  .*\n)*  \.palette-request \{ display: none; \}\n/);
   assert.match(options()[1].textContent, /^…니다\. 바뀐 파일 · 파일 · 내용 · src\/cart\.js · 순서 수정 · return 1;/, '표와 코드의 기호는 글에서 뺀다');
   await press('Enter');
   assert.deepEqual([opened[0].runId, opened[0].atRequest], ['r1', undefined]);
@@ -197,7 +204,6 @@ test('이름이 같은 프로젝트가 둘일 때만 경로를 보인다', async
   assert.match(text[2], /shop$/);
   assert.doesNotMatch(text[2], /work\/shop/);
   // 경로가 길어도 세션 이름의 자리를 빼앗지 않는다. auto 열은 좁은 화면에서 이름을 0px까지 밀어낸다.
-  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
   for (const row of ['.palette-row {', '.palette-row.is-action, .palette-row.is-text {']) {
     const at = css.indexOf('\n' + row), rule = css.slice(at, css.indexOf('}', at));
     assert.match(rule, /grid-template-columns: (?:14px )?minmax\(0, 1fr\) fit-content\(40%\);/, row);
@@ -241,7 +247,7 @@ test('커밋은 파일 다음, 대화 앞에 보이고, 고르면 그 커밋을 
   } });
   await type('58eb');
   assert.deepEqual(results.querySelectorAll('.palette-group').map(item => item.getAttribute('aria-label')), ['변경한 파일', '커밋', '대화']);
-  assert.match(options()[1].textContent, /58eb14a.*쿠폰 할인을 상품 금액에만 적용.*오래된 세션/);
+  assert.match(options()[1].textContent, /58eb14a · 쿠폰 할인을 상품 금액에만 적용shop-web · 오래된 세션 · 2026-12-10/);
   assert.equal(options()[1].querySelector('mark').textContent, '58eb');
   assert.deepEqual(sent, [['q', 'commits']]);
   await press('ArrowDown');
@@ -279,6 +285,41 @@ test('상태 말로 세션을 찾고, 그 줄은 왜 찾았는지 상태를 글�
   assert.deepEqual(await found('실'), [], '한 글자로는 상태를 찾지 않는다');
 });
 
+test('실행 중인 세션은 목록의 줄에 적힌 말로도 찾는다', async t => {
+  const running = (id, day, progress, more) => session(id, id, day, { status: 'running', state: 'running', progress, ...more });
+  const { type, options } = palette(t, { rooms: [
+    running('one', '10', { stage: 'work' }), running('many', '09', { stage: 'work', index: 1, count: 3 }), running('check', '08', { stage: 'review' }),
+    running('quiet', '07', { stage: 'work', quietSince: '2026-12-07T00:00:00Z' }), running('crowd', '06', { stage: 'work', index: 3, count: 14 }),
+    running('allow', '05', { stage: 'work' }, { attention: 'approval' }), session('done', '끝난 일', '04', { status: 'done' }),
+  ] });
+  const found = async text => { await type(text); return options().map(item => item.dataset.key.replace('room:', '')); };
+  assert.deepEqual(await found('작업'), ['one', 'many', 'quiet', 'crowd']);
+  assert.deepEqual(await found('작업 중'), ['one', 'many', 'quiet', 'crowd'], '차례를 적은 줄도 작업 중이다');
+  assert.match(options()[1].textContent, /작업 1\/3 · shop-web$/, '찾은 줄은 목록과 같은 말을 적는다');
+  assert.deepEqual(await found('검토 중'), ['check']);
+  assert.deepEqual(await found('1/3'), ['many']);
+  assert.deepEqual(await found('1/'), ['many']);
+  assert.deepEqual(await found('작업 3/14'), ['crowd']);
+  assert.deepEqual(await found('응답 없음'), ['quiet']);
+  assert.deepEqual(await found('실행 중'), ['one', 'many', 'check', 'quiet', 'crowd'], '실행 중은 모두 찾고, 허락을 기다리는 세션은 허락 필요로 찾는다');
+});
+
+test('기다리는 세션은 최근 세션에서도 상태를 프로젝트보다 먼저, 목록과 같은 색으로 말한다', t => {
+  const { options } = palette(t, { rooms: [
+    session('fail', '영수증', '10', { status: 'error', state: 'failed', attention: 'failed', workspace: '/work/payment-api' }), session('ask', '환불', '09', { status: 'done', state: 'reply' }),
+    session('quiet', '초성', '08', { status: 'running', progress: { stage: 'work', quietSince: '2026-12-08T00:00:00Z' } }), session('run', '정렬', '07', { status: 'running', progress: { stage: 'work' } }),
+    session('done', '업로드', '06', { status: 'done', uncommitted: 2 }), session('dropped', '정산', '05', { status: 'error', state: 'failed', settled: true }),
+  ], actions: [] });
+  const side = item => item.querySelector('.palette-side'), icon = item => item.querySelector('.us-status-icon').className.split('is-')[1];
+  assert.deepEqual(options().map(item => side(item).textContent), ['실패 · payment-api', '답변 대기 · shop-web', '응답 없음 · shop-web', 'shop-web', 'shop-web', 'shop-web']);
+  assert.deepEqual(options().map(item => side(item).querySelector('.palette-state')?.dataset.tone), ['danger', 'attention', 'attention', undefined, undefined, undefined]);
+  for (const tone of ['attention', 'danger']) assert.match(css, new RegExp(`:is\\(\\.room-link \\.session-time, \\.palette-state\\)\\[data-tone="${tone}"\\] \\{ color: `));
+  assert.deepEqual(options().map(icon), ['failed', 'reply', 'review', 'running', 'done', 'failed']);
+  assert.deepEqual(options().map(item => item.classList.contains('is-quiet')), [false, false, false, false, true, true], '끝났거나 뺀 세션의 그림은 두 곳 모두 회색이다');
+  assert.match(css, /\.palette-row\.is-quiet \.us-status-icon \{ color: var\(--muted\); \}/);
+  assert.equal(options()[0].querySelector('.sr-only'), null, '보이는 상태를 한 번 더 읽지 않는다');
+});
+
 test('이름에 상태 말이 든 세션이 먼저이고, 그 줄에는 상태를 되풀이하지 않는다', async t => {
   const { type, options } = palette(t, { rooms: [session('state', '영수증 저장', '10', { status: 'error' }), session('name', '실패 알림 문구', '01', { status: 'done' })] });
   await type('실패');
@@ -292,6 +333,37 @@ test('빈 창에는 자주 쓰는 명령만 보이고, 나머지는 치면 찾�
   assert.deepEqual(options().map(item => item.textContent), ['설정']);
   await type('원격');
   assert.deepEqual(options().map(item => item.textContent), ['원격 접속설정']);
+});
+
+test('빈 창의 명령 아래에는 더 찾는 법을 적고, 그 줄은 고를 수 없다', async t => {
+  const { results, options, status, type } = palette(t);
+  const note = () => results.querySelector('.palette-note');
+  assert.equal(note().textContent, '이름을 입력하면 명령을 더 찾습니다.');
+  assert.deepEqual([note().parentElement.getAttribute('aria-label'), note().parentElement.children.at(-1)], ['명령', note()]);
+  assert.equal(note().getAttribute('role'), null);
+  assert.ok(!options().includes(note()));
+  assert.match(status.textContent, /이름을 입력하면 명령을 더 찾습니다\.$/, '화면 읽기 프로그램에도 알린다');
+  await type('터미널');
+  assert.equal(note(), null);
+});
+
+test('결과가 없으면 키 안내는 닫는 키만 말한다', async t => {
+  const { keys, type } = palette(t), all = '↑↓ 이동 · Enter 열기 · Esc 닫기';
+  assert.ok(html.includes(`id="run-search-keys">${all}<`));
+  assert.equal(keys.textContent, all);
+  await type('없는 말', { wait: false });
+  assert.equal(keys.textContent, all, '찾는 동안에는 깜박이지 않는다');
+  await type('없는 말');
+  assert.equal(keys.textContent, 'Esc 닫기');
+  await type('결제');
+  assert.equal(keys.textContent, all);
+});
+
+test('명령이 할 일의 대상은 오른쪽에 적고, 그 이름으로는 명령을 찾지 않는다', async t => {
+  const { options, type } = palette(t, { rooms: [], actions: [{ label: '실행 중단', target: '초성 검색', changes: true, run() {} }] });
+  assert.equal(options()[0].querySelector('.palette-side').textContent, '초성 검색');
+  await type('초성');
+  assert.equal(options().length, 0);
 });
 
 test('검색을 닫으면 누른 단추를 화면의 초점 규칙에 넘긴다', async t => {
@@ -395,7 +467,7 @@ test('Esc는 한 번에 한 가지만 한다: 열린 서랍을 닫고, 열린 �
 });
 
 // 검색 창의 명령을 app.js에서 꺼내 돌립니다.
-function commandsOf({ buttons = '', stop = {}, open = [], order = ['a', 'b', 'c', 'd'], current = 'b', git, running = false, mac = false, expanded = false, touch = false } = {}) {
+function commandsOf({ buttons = '', stop = {}, open = [], order = ['a', 'b', 'c', 'd'], current = 'b', git, running = false, mac = false, expanded = false, touch = false, more = {} } = {}) {
   const doc = fakeDocument();
   const did = [];
   const add = (tag, props, parent = doc.body) => { const item = doc.element(tag, props); parent.append(item); return item; };
@@ -413,13 +485,14 @@ function commandsOf({ buttons = '', stop = {}, open = [], order = ['a', 'b', 'c'
   assert.ok(from > 0 && to > from);
   const rooms = order.map(id => ({ id, status: open.includes(id) ? 'error' : 'done', ...(open.includes(id) && { attention: 'failed' }) }));
   const labels = app.slice(app.indexOf('const keyLabels ='), app.indexOf("for (const item of document.querySelectorAll('kbd')"));
-  const commands = runPart(`(() => { ${labels} ${app.slice(from, to)}; markChangesKey(); return frequentCommands(); })()`, {
-    document: doc, $: doc.getElementById, commandKeys, apple: mac, touchScreen: { matches: touch }, commandKey: mac ? '⌘' : 'Ctrl+', rooms, room: { id: current, workspace: '/work/shop' }, opening: null,
+  const page = {
+    document: doc, $: doc.getElementById, commandKeys, apple: mac, touchScreen: { matches: touch }, commandKey: mac ? '⌘' : 'Ctrl+', rooms, room: { id: current, name: '초성 검색', workspace: '/work/shop' }, opening: null,
     byId: (all, id) => all.find(item => item.id === id), isOpen: item => item.attention === 'failed', running: () => running, sending: false,
-    gitInfo: git, changeTotal: info => info?.count || 0, commitAll: () => did.push('commit all'), selectRoom: id => did.push('room ' + id), terminalUi: { toggle: () => did.push('terminal') },
-  });
+    gitInfo: git, changeTotal: info => info?.count || 0, commitAll: () => did.push('commit all'), selectRoom: id => did.push('room ' + id), terminalUi: { toggle: () => did.push('terminal') }, ...more,
+  };
+  const { commands, move } = runPart(`(() => { ${labels} ${app.slice(from, to)}; markChangesKey(); return { commands: frequentCommands(), move: (to, wait) => { room = to; opening = wait; } }; })()`, page);
   const run = label => commands.find(item => item.label === label).run();
-  return { doc, commands, did, run, labels: commands.map(item => item.label), keys: Object.fromEntries(commands.map(item => [item.label, item.keys])) };
+  return { doc, commands, did, run, move, labels: commands.map(item => item.label), keys: Object.fromEntries(commands.map(item => [item.label, item.keys])) };
 }
 
 test('명령은 지금 할 수 있는 것만 있고, 화면의 단추와 같은 일을 한다', () => {
@@ -429,6 +502,7 @@ test('명령은 지금 할 수 있는 것만 있고, 화면의 단추와 같은 
   for (const label of all.labels) all.run(label);
   assert.deepEqual(all.did, ['open-create', 'room a', 'card view_changes', 'card commit', 'stop', 'terminal', 'open-app-settings']);
   assert.deepEqual(all.commands.filter(item => item.changes).map(item => item.label), ['실행 중단'], '묻지 않고 멈추므로 Enter 한 번으로 고르지 않는다');
+  assert.deepEqual(all.commands.filter(item => item.target).map(item => [item.label, item.target]), [['실행 중단', '초성 검색']], '어느 세션을 멈추는지 말한다');
   assert.ok(!commandsOf({ stop: { hidden: false, disabled: true } }).labels.includes('실행 중단'), '이미 멈추는 중');
   assert.ok(!commandsOf({ buttons: 'view_changes', expanded: true }).labels.includes('변경 보기'), '이미 보고 있다');
   // 실행이 바꾸지 않은 변경은 상단 Git 메뉴의 커밋과 같은 창에서 고른다.
@@ -436,6 +510,46 @@ test('명령은 지금 할 수 있는 것만 있고, 화면의 단추와 같은 
   own.run('커밋');
   assert.deepEqual(own.did, ['commit all']);
   assert.ok(!commandsOf({ git: { count: 2 }, running: true }).labels.includes('커밋'));
+});
+
+test('실행 중단은 이름을 적은 세션만 멈춘다', () => {
+  const stop = { hidden: false };
+  const other = commandsOf({ stop });
+  other.move({ id: 'c', name: '다른 세션' }, null);
+  other.run('실행 중단');
+  assert.deepEqual(other.did, [], '창이 열린 사이 다른 세션으로 바뀌었다');
+  const waiting = commandsOf({ stop });
+  waiting.move({ id: 'b', name: '초성 검색' }, { id: 'c' });
+  waiting.run('실행 중단');
+  assert.deepEqual(waiting.did, [], '다른 세션을 여는 중이다');
+  const same = commandsOf({ stop });
+  same.move({ id: 'b', name: '초성 검색', updatedAt: '새 소식' }, null);
+  same.run('실행 중단');
+  assert.deepEqual(same.did, ['stop'], '같은 세션을 다시 읽어 온 것은 바뀐 것이 아니다');
+  assert.ok(!commandsOf({ stop, more: { opening: { id: 'c' } } }).labels.includes('실행 중단'), '여는 중에는 어느 세션을 멈출지 정해지지 않았다');
+});
+
+test('창이 열린 사이 세션이 바뀌면 바로 바꾸는 명령은 새로 그리고 고른 것을 푼다', async t => {
+  let name = '초성 검색';
+  const stopped = [], rested = [];
+  const { controller, press, options, chosen, dialog } = palette(t, {
+    rooms: [], rest: item => rested.push(item),
+    actions: () => [{ label: '실행 중단', target: name, changes: true, run: () => stopped.push(name) }, { label: '설정', run() {} }],
+  });
+  await press('ArrowUp');
+  assert.match(chosen()[0], /실행 중단/);
+  name = '다른 세션';
+  controller.roomChanged();
+  assert.equal(options()[0].querySelector('.palette-side').textContent, '다른 세션');
+  assert.deepEqual(chosen(), [], '앞 세션을 보고 고른 것이다');
+  assert.deepEqual(rested, [options()[0]], '같은 자리를 이어 눌러도 잠깐 받지 않는다');
+  await press('Enter');
+  assert.deepEqual(stopped, []);
+  await press('ArrowDown');
+  assert.match(chosen()[0], /실행 중단/, '화살표로 다시 고르면 된다');
+  dialog.close();
+  controller.roomChanged();
+  assert.equal(rested.length, 1, '닫힌 창은 그대로 둔다');
 });
 
 test('다음 확인할 세션은 목록의 순서로 지금 세션 다음이고, 끝에서 처음으로 돌아간다', () => {
@@ -477,6 +591,8 @@ test('손가락 화면에는 어떤 단추에도 단축키를 적지 않는다',
 });
 
 test('검색란의 안내는 찾을 수 있는 것을 말한다', () => {
-  assert.match(html, /id="run-search-query"[^>]*placeholder="세션, 대화, 변경한 파일, 커밋 찾기"/);
-  assert.match(app, /if \(!findsCommits\) \$\('run-search-query'\)\.placeholder = '세션, 대화, 변경한 파일 찾기';/);
+  assert.match(html, /id="run-search-query"[^>]*placeholder="세션, 대화, 파일, 커밋, 명령 찾기"/);
+  assert.match(app, /if \(!findsCommits\) \$\('run-search-query'\)\.placeholder = '세션, 대화, 파일, 명령 찾기';/);
+  // 폭 320px에서는 16px로 한 줄에 들어가지 않습니다(글 205px, 칸 170px).
+  assert.match(css, /@media \(max-width: 374px\) \{\n  \.palette-input-row ::placeholder \{ font-size: var\(--font-sm\); \}\n\}/);
 });

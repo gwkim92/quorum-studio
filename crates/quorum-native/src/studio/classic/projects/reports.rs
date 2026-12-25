@@ -1,7 +1,7 @@
 //! Global queries read the open stores and only project fields consumed by
 //! the client. Hidden messages and private session metadata stay server-side.
 use super::*;
-use std::cmp::Reverse;
+use std::{cell::OnceCell, cmp::Reverse};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 pub(in crate::studio::classic) fn offset() -> UtcOffset {
@@ -64,17 +64,114 @@ fn status(v: &Value) -> &str {
         text(&v["status"])
     }
 }
-/// The last run stays in the record until the next one begins. Its files and
-/// commits are read as they will be put away then, if the words can be there.
-fn last_result(r: &Value, q: &str) -> Option<Value> {
-    let n = &r["nativeRun"];
-    let mut files = arr(&r["nativeCheckpoints"])
-        .iter()
-        .flat_map(|c| arr(&c["changes"]));
-    let there = n["mergedChanges"].is_object()
-        || files.any(|f| contains(text(&f["path"]), q))
-        || arr(&n["facts"]["commits"]).iter().any(|v| is_commit(v, q));
-    (n["classic"] == true && !active(r) && there).then(|| rooms::run(r))
+/// A run that the words lead to. The last one stays in the record until the
+/// next begins, and its files and commits are read as they will be put away
+/// then. That takes time, so it waits until the run is about to be shown.
+struct Found<'a> {
+    room: &'a Value,
+    run: &'a Value,
+    /// The words are in the request or in the name of the session.
+    named: bool,
+    files: bool,
+    commits: bool,
+    last: bool,
+    whole: OnceCell<Value>,
+}
+impl<'a> Found<'a> {
+    fn new(room: &'a Value, run: &'a Value, matched: bool, q: &str) -> Self {
+        let path = |f: &Value| contains(text(&f["path"]), q);
+        let n = &room["nativeRun"];
+        let own = n["classic"] == true && !active(room) && n["id"] == run["id"];
+        let merged = arr(&n["mergedChanges"]["files"]).iter();
+        let mut changes = arr(&room["nativeCheckpoints"])
+            .iter()
+            .flat_map(|c| arr(&c["changes"]))
+            .chain(merged);
+        let commit = |list: &Value| arr(list).iter().any(|v| is_commit(v, q));
+        let (mut files, mut commits) = (
+            own && changes.any(path),
+            own && commit(&n["facts"]["commits"]),
+        );
+        let last = files || commits;
+        if !last {
+            files = super::super::workflow::changed(room, run).any(|s| contains(s, q));
+            commits = commit(&run["outcome"]["commits"]);
+        }
+        Self {
+            room,
+            run,
+            named: matched || contains(request(run), q),
+            files,
+            commits,
+            last,
+            whole: OnceCell::new(),
+        }
+    }
+    fn filed(&self) -> &Value {
+        if !self.last {
+            return self.run;
+        }
+        let whole = self.whole.get_or_init(|| rooms::run(self.room));
+        if whole["id"] == self.run["id"] {
+            whole
+        } else {
+            self.run
+        }
+    }
+    fn row(&self, q: &str) -> Option<Value> {
+        let (r, run) = (self.room, self.run);
+        let mut paths = Vec::new();
+        if self.files {
+            let changed = super::super::workflow::changed(r, self.filed());
+            let hits = changed.filter(|s| contains(s, q)).take(5);
+            paths.extend(hits.map(|s| clip(s, 200)));
+        }
+        (self.named || !paths.is_empty()).then(|| {
+            json!({"roomId":r["id"],"roomName":r["name"],"runId":run["id"],"request":clip(&words(request(run)),300),
+                "status":status(run),"mode":text(&run["mode"]),"startedAt":text(&run["startedAt"]),"matchedPaths":paths})
+        })
+    }
+    fn commit_rows(&self, q: &str) -> Vec<Value> {
+        let (r, run) = (self.room, self.run);
+        let made = arr(&self.filed()["outcome"]["commits"]).iter();
+        made.filter(|v| is_commit(v, q))
+            .map(|v| {
+                json!({"roomId":r["id"],"runId":run["id"],"sha":v["sha"],
+                "subject":clip(&words(text(&v["subject"])),300),"at":ended(run)})
+            })
+            .collect()
+    }
+}
+fn request(run: &Value) -> &str {
+    run["request"]
+        .as_str()
+        .unwrap_or_else(|| text(&run["text"]))
+}
+fn ended(run: &Value) -> &str {
+    run["endedAt"].as_str().unwrap_or(text(&run["startedAt"]))
+}
+type Rows = Vec<(Option<OffsetDateTime>, Value)>;
+/// Add the rows of what was found, the newest first, until so many rows are as
+/// new that no further one is shown.
+fn add<'a, T>(
+    rows: &mut Rows,
+    most: usize,
+    found: impl Iterator<Item = (&'a str, T)>,
+    mut read: impl FnMut(T) -> Vec<Value>,
+) {
+    let time = |s| OffsetDateTime::parse(s, &Rfc3339).ok();
+    let mut found: Vec<_> = found.map(|(at, x)| (time(at), x)).collect();
+    found.sort_by_key(|(at, _)| Reverse(*at));
+    for (at, x) in found {
+        if rows.iter().filter(|(other, _)| *other >= at).count() >= most {
+            break;
+        }
+        rows.extend(read(x).into_iter().map(|row| (at, row)));
+    }
+}
+fn newest(mut rows: Rows, most: usize) -> Vec<Value> {
+    rows.sort_by_key(|(at, _)| Reverse(*at));
+    rows.into_iter().map(|(_, row)| row).take(most).collect()
 }
 /// The first characters of the hash, or every word somewhere in the message.
 fn is_commit(commit: &Value, q: &str) -> bool {
@@ -96,13 +193,14 @@ fn search(c: &Call<'_>) -> Result<Value> {
     // Only the page of this computer asks for commits. A paired device may
     // send nothing but the words, so its answer has no such list.
     let with_commits = !runs_only && c.param("commits") == "1";
-    let mut runs = Vec::new();
-    let mut commits = Vec::new();
+    let mut runs = Rows::new();
+    let mut commits = Rows::new();
     let mut rooms = Vec::new();
-    let mut messages = Vec::new();
+    let mut messages = Rows::new();
     if !q.is_empty() {
         for p in c.projects.entries()? {
             let s = p.app.lock().map_err(|_| "STATE")?;
+            let (mut found, mut said) = (Vec::new(), Vec::new());
             for r in arr(&s.data["rooms"]) {
                 let matched = contains(text(&r["name"]), &q);
                 if !runs_only
@@ -114,31 +212,8 @@ fn search(c: &Call<'_>) -> Result<Value> {
                 {
                     rooms.push(rooms::summary(&s, r));
                 }
-                let last = last_result(r, &q);
-                for run in history(r).filter(|v| v["id"].is_string()) {
-                    let req = run["request"]
-                        .as_str()
-                        .unwrap_or_else(|| text(&run["text"]));
-                    let filed = last.as_ref().filter(|v| v["id"] == run["id"]);
-                    let filed = filed.unwrap_or(run);
-                    if with_commits {
-                        let made = arr(&filed["outcome"]["commits"]).iter();
-                        commits.extend(made.filter(|v| is_commit(v, &q)).map(|v| {
-                            json!({"roomId":r["id"],"runId":run["id"],"sha":v["sha"],
-                                "subject":clip(&words(text(&v["subject"])),300),
-                                "at":run["endedAt"].as_str().unwrap_or(text(&run["startedAt"]))})
-                        }));
-                    }
-                    let paths: Vec<_> = super::super::workflow::changed(r, filed)
-                        .filter(|s| contains(s, &q))
-                        .take(5)
-                        .map(|s| clip(s, 200))
-                        .collect();
-                    if matched || !paths.is_empty() || contains(req, &q) {
-                        runs.push(json!({"roomId":r["id"],"roomName":r["name"],"runId":run["id"],"request":clip(&words(req),300),
-                            "status":status(run),"mode":text(&run["mode"]),"startedAt":text(&run["startedAt"]),"matchedPaths":paths}));
-                    }
-                }
+                let own = history(r).filter(|v| v["id"].is_string());
+                found.extend(own.map(|run| Found::new(r, run, matched, &q)));
                 if runs_only {
                     continue;
                 }
@@ -151,30 +226,38 @@ fn search(c: &Call<'_>) -> Result<Value> {
                     {
                         continue;
                     }
-                    let body = text(&m["text"]);
-                    if contains(body, &q) {
-                        messages.push(json!({"roomId":r["id"],"roomName":r["name"],"messageId":m["id"],
-                            "author":m["author"].as_str().unwrap_or("user"),"text":snippet(body,&q),"at":m["at"]}));
+                    if contains(text(&m["text"]), &q) {
+                        said.push((text(&m["at"]), (r, m)));
                     }
                 }
             }
+            add(&mut messages, 20, said.into_iter(), |(r, m)| {
+                vec![
+                    json!({"roomId":r["id"],"roomName":r["name"],"messageId":m["id"],
+                    "author":m["author"].as_str().unwrap_or("user"),"text":snippet(text(&m["text"]),&q),"at":m["at"]}),
+                ]
+            });
+            let hits = found.iter().filter(|x| x.named || x.files);
+            let hits = hits.map(|x| (text(&x.run["startedAt"]), x));
+            add(&mut runs, 30, hits, |x| x.row(&q).into_iter().collect());
+            // More than one attempt can name the same commit.
+            let mut seen = BTreeSet::new();
+            let made = found.iter().filter(|x| with_commits && x.commits);
+            add(&mut commits, 10, made.map(|x| (ended(x.run), x)), |x| {
+                let mut rows = x.commit_rows(&q);
+                rows.retain(|v| seen.insert((v["roomId"].to_string(), v["sha"].to_string())));
+                rows
+            });
         }
     }
-    runs.sort_by_cached_key(|x| Reverse(at(&x["startedAt"])));
-    runs.truncate(30);
+    let runs = newest(runs, 30);
     if runs_only {
         return Ok(json!({"results":runs}));
     }
-    messages.sort_by_cached_key(|x| Reverse(at(&x["at"])));
-    messages.truncate(20);
+    let messages = newest(messages, 20);
     let mut out = json!({"rooms":rooms,"runs":runs,"messages":messages});
     if with_commits {
-        // More than one attempt can name the same commit.
-        commits.sort_by_cached_key(|x| Reverse(at(&x["at"])));
-        let mut seen = BTreeSet::new();
-        commits.retain(|x| seen.insert((x["roomId"].to_string(), x["sha"].to_string())));
-        commits.truncate(10);
-        out["commits"] = json!(commits);
+        out["commits"] = json!(newest(commits, 10));
     }
     Ok(out)
 }
@@ -586,4 +669,42 @@ pub(crate) fn record_decision(data: &mut Value, id: &str, q: &Value) -> Result<V
     Ok(Value::Array(model_rows(
         map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(day: usize) -> Value {
+        let at = format!("2026-01-{day:02}T00:00:00Z");
+        json!({"id":format!("r{day}"),"name":"Shop","history":[],"nativeRun":{"id":format!("n{day}"),"batch":"b",
+                "classic":true,"status":"done","mode":"work","text":"Go on","steps":[],"startedAt":at,"endedAt":at,
+                "facts":{"files":[],"commits":[{"sha":format!("abc12{day:02}"),"subject":"Round every price"}]}},
+            "nativeCheckpoints":[{"id":"c","batch":"b","index":0,"changes":[{"path":"src/price.js","kind":"modify"}]}]})
+    }
+
+    #[test]
+    fn a_whole_run_is_read_only_for_a_row_that_is_shown() {
+        let search = |days: std::ops::Range<usize>, q: &str, rows: &mut Rows| {
+            let mut rooms: Vec<_> = days.map(session).collect();
+            // The file of the newest one was taken back since.
+            if let Some(newest) = rooms.iter_mut().find(|r| r["id"] == "r28") {
+                newest["nativeCheckpoints"][0]["changes"][0]["undone"] = json!(true);
+            }
+            let runs = rooms.iter().flat_map(|r| history(r).map(move |v| (r, v)));
+            let found: Vec<_> = runs.map(|(r, v)| Found::new(r, v, false, q)).collect();
+            let hits = found.iter().filter(|x| x.files);
+            let hits = hits.map(|x| (text(&x.run["startedAt"]), x));
+            add(rows, 10, hits, |x| x.row(q).into_iter().collect());
+            found.iter().filter(|x| x.whole.get().is_some()).count()
+        };
+        let mut rows = Rows::new();
+        assert_eq!(search(15..29, "price.js", &mut rows), 11);
+        assert_eq!(search(1..15, "price.js", &mut rows), 0, "all are older");
+        let shown = newest(rows, 10);
+        let ids: Vec<_> = shown.iter().map(|v| text(&v["runId"])).collect();
+        assert_eq!((shown.len(), ids[0], ids[9]), (10, "n27", "n18"));
+        assert_eq!(shown[0]["matchedPaths"], json!(["src/price.js"]));
+        assert_eq!(search(1..29, "round", &mut Rows::new()), 0, "no such file");
+    }
 }

@@ -5905,6 +5905,7 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
     const follow = () => {
       showOpening(id, { write: !starting && !runId && !messageId && !again, chosen: !again, waiting });
       if (opening) opening.answer = answer;
+      searchUi.roomChanged();
     };
     if (opening) follow();
     else followTimer = setTimeout(follow, followAfter);
@@ -5972,6 +5973,7 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
       fetchGitInfo(id);
     }
     if (fromSearch) searchUi.closeIfOpen();
+    else if (switchingRoom) searchUi.roomChanged();
     // 찾은 메시지가 접힌 의견 안이면 펼친 뒤 이동합니다.
     if (message) foundMessage = revealMessage($('messages'), message) ? { item: document.activeElement, top: $('scroll').scrollTop } : undefined;
     else if (run) {
@@ -7077,14 +7079,15 @@ const keyCommands = {
 
 // 검색 창을 열면 보이는 명령입니다. 지금 할 수 있는 것만 두고, 화면에 단추가 있으면 그 단추를 눌러 같은 것을 묻고 엽니다.
 function frequentCommands() {
-  const here = room && !opening && !room.demo, changes = here && changesButton(), commit = here && commitCommand(), stop = $('stop');
+  const id = room?.id, here = room && !opening && !room.demo, changes = here && changesButton(), commit = here && commitCommand(), stop = $('stop');
   return [
     { label: '새 세션', keys: keyLabels.create, keywords: 'new session create 만들기 시작', run: keyCommands.create },
     nextOpenSession() && { label: '다음 확인할 세션', keys: keyLabels.next, keywords: 'next open 확인 필요', run: keyCommands.next },
     changes && !changes.hasAttribute('aria-expanded') && { label: '변경 보기', keys: keyLabels.changes, keywords: 'diff files 바뀐 파일', run: keyCommands.changes },
     commit && { label: '커밋', keywords: 'git commit', run: commit },
     // 묻지 않고 바로 멈추므로 Enter 한 번으로 고르지 않습니다.
-    !stop.hidden && !stop.disabled && { label: '실행 중단', keywords: 'stop cancel 멈추기', changes: true, run: () => stop.click() },
+    // 창이 열린 사이 다른 세션으로 바뀌었으면 이름을 적은 세션이 아니므로 멈추지 않습니다.
+    here && !stop.hidden && !stop.disabled && { label: '실행 중단', keywords: 'stop cancel 멈추기', target: room.name, changes: true, run: () => { if (room?.id === id && !opening) stop.click(); } },
     !$('toggle-terminal').hidden && { label: '터미널', keys: commandKey + 'J', keywords: 'terminal shell cmd 셸 명령', run: () => terminalUi.toggle() },
     { label: '설정', keywords: 'settings preferences', run: () => $('open-app-settings').click() },
   ].filter(Boolean);
@@ -7135,7 +7138,7 @@ const otherCommands = () => [
 
 // 커밋은 이 컴퓨터의 호스트만 찾습니다. 짝지은 기기에는 새 정보를 보내지 않습니다.
 const findsCommits = Boolean(window.quorumNativeClassic) && !studioPage;
-if (!findsCommits) $('run-search-query').placeholder = '세션, 대화, 변경한 파일 찾기';
+if (!findsCommits) $('run-search-query').placeholder = '세션, 대화, 파일, 명령 찾기';
 const searchUi = createSearchController({
   $, node, button, statusText, api, selectRoom, people, runDate, highlightParts, returnFocus, findsCommits, rest: guard.rest,
   getRooms: () => rooms,
