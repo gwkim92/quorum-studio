@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { pressGuard, startButtons } from '../public/press-guard.js';
+import { pressGuard, redrawn, startButtons } from '../public/press-guard.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
 const read = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8');
@@ -149,8 +149,8 @@ test('Enter로 고르고 Enter로 정하는 것은 쉬지 않고 받는다', t =
   assert.equal(s.key(), row, '메뉴의 줄');
 });
 
-test('화면이 초점을 옮긴 입력창과 시작하는 버튼에서는 Enter와 스페이스를 0.5초 동안 받지 않는다', t => {
-  for (const [tag, attributes] of [['textarea', {}], ['button', { 'data-press': 'rest' }]]) {
+test('화면이 초점을 옮긴 곳에서는 Enter와 스페이스를 입력창은 1초, 시작하는 버튼은 0.5초 동안 받지 않는다', t => {
+  for (const [tag, attributes, time] of [['textarea', {}, 1000], ['button', { 'data-press': 'rest' }, 500]]) {
     const s = screen(t);
     const resume = s.add('button', '이어서 진행');
     const next = s.add(tag, '', attributes), beside = s.add('button', '변경 보기');
@@ -158,7 +158,7 @@ test('화면이 초점을 옮긴 입력창과 시작하는 버튼에서는 Enter
     s.focus(resume);
     s.key();
     s.focus(next);
-    s.wait(499);
+    s.wait(time - 1);
     assert.equal(s.key(), null, tag);
     assert.equal(s.key('a'), next);
     if (tag === 'textarea') assert.equal(s.key(' '), next, '띄어쓰기는 글이다');
@@ -172,6 +172,122 @@ test('화면이 초점을 옮긴 입력창과 시작하는 버튼에서는 Enter
     s.focus(beside);
     assert.equal(s.key(), beside);
   }
+});
+
+// 카드의 ‘이어서 진행’이나 알림의 ‘닫기’를 0.2초마다 다섯 번 누르면, 초점을 받은 입력창이 0.5초만 쉬고 쓰던 글을 보냈습니다.
+test('화면이 초점을 준 입력창은 Enter가 0.35초 안에 이어지는 동안 1.5초까지 더 쉰다', t => {
+  for (const gap of [100, 200, 340]) {
+    const s = screen(t);
+    const draft = s.add('textarea');
+    s.focus(draft);
+    let sent = 0;
+    while (!s.key() && sent < 3000) { s.wait(gap); sent += gap; }
+    assert.ok(sent >= 1500 && sent < 1500 + gap, `${gap}ms: ${sent}`);
+  }
+  // 한 번 멈춘 손은 1초만 기다립니다.
+  const s = screen(t);
+  const draft = s.add('textarea');
+  s.focus(draft);
+  s.wait(600);
+  assert.equal(s.key(), null);
+  s.wait(400);
+  assert.equal(s.key(), draft);
+});
+
+// 세션을 열고 입력창을 누른 뒤 0.4초 만에 보낸 Enter를 버려, 한 번 더 눌러야 했습니다.
+test('화면이 초점을 준 입력창에서도 Shift+Enter는 줄을 바꾸고, 이어진 Enter는 여전히 보내지 않는다', t => {
+  const s = screen(t);
+  const draft = s.add('textarea');
+  s.focus(draft);
+  s.wait(700);
+  assert.equal(s.key('Enter', { shiftKey: true }), draft);
+  s.wait(100);
+  assert.equal(s.key('Enter'), null);
+  const start = s.add('button', '이어서 진행', { 'data-press': 'rest' });
+  s.wait(2000);
+  s.focus(start);
+  s.wait(100);
+  assert.equal(s.key('Enter', { shiftKey: true }), null, '버튼에서는 Shift를 누르고 있어도 누름이다');
+});
+
+test('사용자가 누르거나 글을 적은 칸은 그때부터 쉬지 않는다', t => {
+  const enter = {
+    press: (s, draft) => s.press(draft),
+    type: (s, draft) => s.send('input', draft, { inputType: 'insertText', data: '네' }),
+    paste: (s, draft) => s.send('input', draft, { inputType: 'insertFromPaste', data: null }),
+    choose: s => s.key('ArrowDown'),
+  };
+  for (const [name, act] of Object.entries(enter)) {
+    const s = screen(t);
+    const draft = s.add('textarea');
+    s.focus(draft);
+    s.wait(200);
+    act(s, draft);
+    s.wait(60);
+    assert.equal(s.key(), draft, name);
+  }
+  // 이어 누른 스페이스와 Enter가 칸에 넣은 것은 글이 아닙니다.
+  for (const extra of [{ inputType: 'insertText', data: ' ' }, { inputType: 'insertLineBreak', data: null }]) {
+    const s = screen(t);
+    const draft = s.add('textarea');
+    s.focus(draft);
+    s.send('input', draft, extra);
+    s.wait(200);
+    assert.equal(s.key(), null, extra.inputType);
+  }
+  // 막 열린 창에서도 칸을 누른 사람은 창을 본 것입니다. 연 누름에서 이어진 누름은 가까운 자리라 버립니다.
+  const s = screen(t);
+  const opener = s.add('button', '커밋');
+  const box = s.add('dialog'), message = s.add('textarea', '', {}, box), send = s.add('button', '커밋하기', {}, box);
+  s.press(opener);
+  s.guard.rest(box);
+  s.wait(200);
+  assert.equal(s.press(message), null);
+  assert.equal(s.press(send, [400, 300]), null, '칸에 닿지 않은 누름은 쉬는 것을 끝내지 않는다');
+  s.wait(100);
+  assert.equal(s.press(message, [300, 200]), message);
+  assert.equal(s.press(send, [400, 300]), send);
+});
+
+// 커밋 창과 되돌리기 창은 잘못 열어도 0.5초 동안 취소를 누를 수 없었습니다.
+test('쉬는 창에서도 취소와 닫기는 받지만, 창을 연 누름에서 이어진 누름은 그 자리의 취소도 누르지 못한다', t => {
+  const s = screen(t);
+  const opener = s.add('button', '파일 3개 커밋');
+  const box = s.add('dialog'), cancel = s.add('button', '취소', { 'data-press': 'leave' }, box), close = s.add('button', '닫기', { 'data-close': 'box' }, box), send = s.add('button', '파일 3개 커밋', {}, box);
+  s.press(opener);
+  s.guard.rest(box);
+  s.wait(200);
+  assert.equal(s.press(cancel), null, '같은 자리');
+  assert.equal(s.press(send, [400, 300]), null);
+  assert.equal(s.press(cancel, [300, 300]), cancel);
+  assert.equal(s.press(close, [600, 300]), close);
+  s.key('Tab');
+  s.focus(cancel);
+  assert.equal(s.key(), cancel);
+});
+
+// 390px에서 세션 줄을 0.55초 간격으로 두 번, 0.38초 간격으로 세 번 두드리면 마지막 누름이 막 열린 세션의 ‘이어서 진행’을 눌렀습니다.
+test('새로 그린 대화는 0.7초를 쉬고, 0.5초 안에 이어 두드리면 2초까지 더 쉰다', t => {
+  const open = () => {
+    const s = screen(t);
+    const row = s.add('button', '정산 배치'), chat = s.add('div'), resume = s.add('button', '이어서 진행', {}, chat), draft = s.add('textarea');
+    assert.equal(s.press(row), row);
+    s.guard.rest(chat, redrawn);
+    return { ...s, resume, draft };
+  };
+  for (const gaps of [[550], [690], [380, 380], [380, 380, 380, 380], [450, 450, 450]]) {
+    const s = open();
+    for (const gap of gaps) { s.wait(gap); assert.equal(s.press(s.resume), null, gaps.join(' ')); }
+    s.wait(700);
+    assert.equal(s.press(s.resume), s.resume, '손을 멈춘 뒤');
+  }
+  // 화면이 입력창으로 초점을 옮겨도 대화는 그대로 쉽니다.
+  const s = open();
+  s.focus(s.draft);
+  s.wait(550);
+  assert.equal(s.press(s.resume), null);
+  s.wait(200);
+  assert.equal(s.press(s.draft, [50, 700]), s.draft, '입력창은 대화 밖이다');
 });
 
 test('사용자가 Tab이나 누름으로 옮긴 초점, 창을 바꿨다 돌아온 초점, 다시 그린 입력창에서는 바로 받는다', t => {
@@ -241,7 +357,7 @@ test('쉬라고 알린 자리는 어디를 눌러도 0.5초 동안 받지 않고
 test('쉬라고 알린 자리에서 쉬지 않고 이어 누르면 1.5초까지 더 쉬고, 잇따라 누르는 것은 쉬는 시간을 늘리지 않는다', t => {
   for (const by of ['press', 'key']) for (const gap of [150, 250, 340]) {
     const s = screen(t);
-    const box = s.add('dialog'), send = s.add('button', '파일 3개 커밋', {}, box), row = s.add('input', '', { type: 'checkbox', 'data-press': 'repeat' }, box);
+    const box = s.add('dialog'), send = s.add('button', '파일 3개 커밋', {}, box), row = Object.assign(s.add('input', '', { 'data-press': 'repeat' }, box), { type: 'checkbox' });
     s.focus(send);
     s.wait(2000);
     s.guard.rest(box);
@@ -316,6 +432,9 @@ test('첨부 빼기, 쪽 넘기기, 펼치기는 잇따라 누를 수 있고, �
   for (const label of ['이전 200줄', '다음 200줄']) assert.ok(read('code-ui.js').includes(`pageButton('${label}'`), label);
   assert.ok(read('app.js').includes("release.dataset.press = 'rest';"), '계속 허용 해제');
   assert.ok(read('changes-ui.js').includes("item.dataset.press = 'rest';"), '변경 보기의 커밋과 되돌리기');
+  // 설정의 탭은 390px에서 옆으로 밀려, 0.25초마다 고르면 누른 자리에 다른 탭이 와 있습니다.
+  assert.match(read('index.html'), /class="settings-nav" data-press="repeat" role="tablist"/u);
+  assert.match(read('index.html'), /id="close-inspector" data-press="leave"/u);
   for (const id of ['inline-approve-plan', 'settings-attach-save']) assert.match(read('index.html'), new RegExp(`id="${id}" data-press="rest"`), id);
 });
 

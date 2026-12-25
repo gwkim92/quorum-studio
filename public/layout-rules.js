@@ -229,17 +229,23 @@ export function deliveryText({ state, agents }, nameOf) {
 }
 
 // 승인 카드가 바뀐 뒤 답하는 버튼이 쉬는 시간(ms)입니다. 두 번 누른 손이 그 자리에 새로 온 명령까지 답하지 않게 합니다.
+// 쉬는 버튼을 누르면 이만큼 다시 쉽니다. 이어 누르던 손이 한 번은 멈춰야 다음 명령에 답할 수 있습니다. 카드가 바뀐 때부터 answerRestLimit을 넘기지는 않습니다.
 export const answerRestTime = 700;
+export const answerRestLimit = 2000;
 
 // 자리(area)마다 지금 묻는 것을 기억해, 버튼이 앞으로 얼마나 더 쉬어야 하는지 알려 줍니다.
-// 묻는 것이 그대로면 카드를 다시 그려도 처음부터 다시 쉬지 않습니다.
+// 묻는 것이 그대로면 카드를 다시 그려도 처음부터 다시 쉬지 않습니다. again은 쉬는 버튼을 눌렀을 때 부릅니다.
 export function answerRest(now = () => performance.now()) {
   const asked = new WeakMap();
-  return (area, requests) => {
+  const left = area => Math.max(0, asked.get(area).until - now());
+  function ask(area, requests) {
     const what = JSON.stringify(requests.map(request => [request.id, request.tool, request.command, request.access]));
-    const before = asked.get(area);
-    const until = before?.what === what ? before.until : now() + answerRestTime;
-    asked.set(area, { what, until });
-    return Math.max(0, until - now());
-  };
+    if (asked.get(area)?.what !== what) asked.set(area, { what, until: now() + answerRestTime, end: now() + answerRestLimit });
+    return left(area);
+  }
+  function again(area) {
+    const span = asked.get(area);
+    if (left(area)) span.until = Math.max(span.until, Math.min(now() + answerRestTime, span.end));
+  }
+  return { ask, again, left };
 }

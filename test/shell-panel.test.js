@@ -127,7 +127,7 @@ test('좁은 창의 서랍은 초점을 데려가고, 가려진 화면은 누를
 });
 
 test('패널에는 닫기 단추가 있고, 탭과 내용이 이어져 있다', () => {
-  assert.match(panel, /<button type="button" class="icon-button" id="close-inspector" aria-label="작업 패널 닫기">/);
+  assert.match(panel, /<button type="button" class="icon-button" id="close-inspector" data-press="leave" aria-label="작업 패널 닫기">/);
   assert.ok(panel.indexOf('id="close-inspector"') < panel.indexOf('class="studio-pane"'), '내용을 다 지나지 않아도 닫을 수 있다');
   const tabs = [...panel.matchAll(/<button[^>]*role="tab"[^>]*>/g)].map(([tag]) => tag);
   assert.equal(tabs.length, 5);

@@ -218,6 +218,7 @@ test('쓰던 글은 세션마다 따로 남고, 세션이 없을 때 쓴 글과 
       room: null, switched: 0, composerTaskId: '', drafts: new Map(), draftKey: id => 'draft:' + id, draftScope: (roomId, taskId) => (taskId ? roomId + ':' + taskId : roomId),
       localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, text) => stored.set(key, text), removeItem: key => stored.delete(key) }, localRoom: 'last',
       $: id => (id === 'draft' ? box : { dataset: {} }), route: id => id, api: async id => ({ id, messages: [], history: [] }), render: () => { if (!scope.room) scope.renderWelcome(); },
+      rested: [], restChat: () => scope.rested.push(scope.room.id),
     };
     for (const head of ['function keepDraft(', 'function savedDraft(', 'function renderWelcome(', 'function leaveRoom(', 'async function selectRoom(']) scope[head.match(/(\w+)\($/)[1]] = runPart(part(head, '\n}\n'), scope);
     runPart(part("$('draft').addEventListener('input'", '\n})'), scope);
@@ -231,6 +232,8 @@ test('쓰던 글은 세션마다 따로 남고, 세션이 없을 때 쓴 글과 
   assert.equal(page.box.value, '세션을 만들기 전에 쓴 글');
   await page.scope.selectRoom('장바구니');
   assert.equal(page.box.value, '', '다른 곳에서 쓴 글이 따라오지 않는다');
+  await page.scope.selectRoom('장바구니');
+  assert.deepEqual(page.scope.rested, ['장바구니'], '다른 세션을 그렸을 때만 대화가 쉰다');
   page.write('장바구니에 쓰던 글');
   await page.scope.selectRoom('결제');
   assert.equal(page.box.value, '');

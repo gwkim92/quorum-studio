@@ -373,7 +373,7 @@
           <button type="button" role="tab" id="studio-tab-preview" class="studio-tab" data-studio-tab="preview" aria-controls="studio-pane-preview" aria-selected="false" tabindex="-1" data-i18n="tab.preview">미리보기</button>
           <button type="button" role="tab" id="studio-tab-team" class="studio-tab" data-studio-tab="team" aria-controls="studio-pane-team" aria-selected="false" tabindex="-1"><span data-i18n="tab.team">팀</span> <span class="tab-count" id="team-count" hidden></span></button>
         </div>
-        <button type="button" class="icon-button" id="close-inspector" aria-label="작업 패널 닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+        <button type="button" class="icon-button" id="close-inspector" data-press="leave" aria-label="작업 패널 닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
       </div>
 
       <div class="studio-pane" id="studio-pane-team" role="tabpanel" aria-labelledby="studio-tab-team" hidden>
@@ -1066,7 +1066,7 @@
   <dialog id="app-settings" class="settings-hub" aria-labelledby="app-settings-title" tabindex="-1">
     <div class="dialog-header"><h2 id="app-settings-title" data-i18n="settings.title">설정</h2><button type="button" class="icon-button" data-close="app-settings" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
     <div class="settings-hub-body">
-      <div class="settings-nav" role="tablist" aria-orientation="vertical" aria-label="설정 항목">
+      <div class="settings-nav" data-press="repeat" role="tablist" aria-orientation="vertical" aria-label="설정 항목">
         <button type="button" class="settings-nav-item" role="tab" id="settings-tab-connections" aria-controls="connection-dialog" aria-selected="true"><span data-i18n="hub.connection">에이전트와 사용량</span></button>
         <button type="button" class="settings-nav-item" role="tab" id="open-mcp" aria-controls="mcp-dialog" aria-selected="false" tabindex="-1"><span data-i18n="hub.mcp">연결(MCP)</span><span id="mcp-sidebar-badge" class="settings-nav-note" hidden></span></button>
         <button type="button" class="settings-nav-item" role="tab" id="open-remote" aria-controls="remote-dialog" aria-selected="false" tabindex="-1"><span data-i18n="hub.remote">원격 접속</span><span id="remote-sidebar-badge" class="settings-nav-note" hidden></span></button>
