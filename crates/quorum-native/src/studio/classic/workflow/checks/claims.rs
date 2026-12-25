@@ -6,8 +6,8 @@
 use super::declared::quoted;
 use super::receipts::ProofView;
 use super::tally::list;
-use super::verdict::{Basis, Check, Review};
-use serde_json::Value;
+use super::verdict::{Basis, Check, Review, UNRECORDED};
+use serde_json::{Value, json};
 
 const COUNTED: &str = "호스트가 실행한 결과에는 작업 전에도 실패하던 테스트만 남아 있습니다.";
 
@@ -56,6 +56,38 @@ pub(super) fn take_out_old_failures(report: &mut Review, proofs: &ProofView) -> 
     said
 }
 
+/// Whether nothing but tests that did not run keeps this report from a pass. A
+/// claim without a record is more than that.
+pub(super) fn only_lacks_tests(report: &Review, proofs: &ProofView) -> bool {
+    let lacks = |check: &Check| {
+        let command = &check.recheck_command;
+        let test = check.basis == Some(Basis::Command) && command.is_empty()
+            || crate::terminal::review_test(command);
+        check.status == "not_run"
+            && test
+            && check.evidence != UNRECORDED
+            && !proofs.saw_failure(&check.id)
+    };
+    let settled = |check: &Check| {
+        lacks(check) || check.status == "passed" && !check.only_claimed(proofs, &Value::Null)
+    };
+    report.verdict != "FIX"
+        && report.findings.is_empty()
+        && report.checks.iter().any(lacks)
+        && report.checks.iter().all(settled)
+}
+
+/// The same report as the pass that it is in a run without a test to wait for.
+pub(super) fn passed_by_reading(report: &mut Value) {
+    report["verdict"] = json!("PASS");
+    for check in report["checks"].as_array_mut().into_iter().flatten() {
+        if check["status"] == "not_run" {
+            check["status"] = json!("passed");
+            check["basis"] = json!("inspection");
+        }
+    }
+}
+
 /// Checks that the report leaves open although the host has a result for them
 /// with nothing but old failures. Whoever read the code and calls something else
 /// a failure has found a defect.
@@ -88,11 +120,30 @@ impl Claim {
     }
 }
 
-/// Whoever was asked and still calls such a check failed has found a defect.
+/// Whoever was asked and still calls such a check failed has found a defect. If
+/// it only repeats that the command failed, it names nothing to repair, and the
+/// check stays open.
 pub(super) fn insist(report: &mut Review, claims: &[Claim]) {
     let blamed = |check: &&mut Check| {
         check.status == "failed" && claims.iter().any(|claim| claim.blames(&check.id))
     };
+    let says = |check: &Check| {
+        check.status != "failed"
+            || check.basis == Some(Basis::Command)
+                && check.failed_before.is_empty()
+                && claims.iter().any(|claim| claim.blames(&check.id))
+    };
+    if report.findings.is_empty() && report.checks.iter().all(says) {
+        let mut open = false;
+        for check in report.checks.iter_mut().filter(blamed) {
+            check.status = "not_run".into();
+            open = true;
+        }
+        if open && report.verdict == "FIX" {
+            report.verdict = "BLOCKED".into();
+        }
+        return;
+    }
     for check in report.checks.iter_mut().filter(blamed) {
         check.basis = Some(Basis::Inspection);
         check.recheck_command.clear();

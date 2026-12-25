@@ -129,6 +129,12 @@ export function checksText(checks) {
   return ([passed, old && `작업 전부터 실패 ${old}개`, ...others].filter(Boolean).join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
 }
 
+// 남은 항목이 이미 부른 명령은 되풀이하지 않습니다.
+function checksLine(checks, open) {
+  const named = checks.command && open.slice(0, openLimit).some(({ command }) => command === checks.command);
+  return named ? { command: '', text: '검사 결과: ' + checksText(checks) } : { command: checks.command || '', text: checksText(checks) };
+}
+
 const resumesItself = '한도가 풀리면 자동으로 이어서 진행합니다.';
 // 알림 한 줄에 적는 풀리는 때입니다. 모르면 빈 글자입니다.
 export function resetText(resetAt, now = new Date()) {
@@ -307,7 +313,7 @@ export function runCard(run, { current = false, actions, committable = true, age
   const outcome = run.outcome || legacyOutcome(run, reported);
   const files = filesView(outcome.files, state);
   const told = (outcome.notes || []).filter(text => !wayNotes.has(text));
-  const facts = Boolean(files || outcome.commits?.length || run.undo?.undone || told.length);
+  const facts = Boolean(files || outcome.commits?.length || run.undo?.undone || told.length || outcome.checks);
   const given = offered(run, { current, actions, committable, saved, enable });
   const settle = canSettle ? settleActions(run, state, given, { autoResume, heldJobs }) : [];
   const { list: allowed, macText } = reachable([...given, ...settle], run, remote);
@@ -350,7 +356,7 @@ export function runCard(run, { current = false, actions, committable = true, age
     runId: run.id, state: shownState, boxed: current && needsUser(state), dropped: current && dropped, busy, title,
     ask, halted: byLimit ? haltedText(run, limited, files) : '', detail: open.length || ask.length ? '' : reasons.find(text => text && ![title, cause?.title || ''].some(said => sameText(text, said))) || '',
     next: [advice, limitEnds && shownState !== 'limited' && resetText(outcome.resetAt), byLimit && !over && autoResume && resumesItself, connect, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
-    open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
+    open, files, checks: outcome.checks && state !== 'reverted' ? checksLine(outcome.checks, open) : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
     notes: [
       heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',

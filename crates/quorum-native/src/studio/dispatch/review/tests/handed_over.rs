@@ -97,6 +97,100 @@ async fn a_run_that_changed_only_documents_needs_no_test() {
     }
 }
 
+/// The settings can name a command, and the reviewer can miss a test. Neither
+/// has anything to say about a text.
+#[tokio::test]
+async fn documents_wait_for_no_test_that_did_not_run() {
+    for (path, passed, state) in [
+        ("README.md", true, ("verified", "none")),
+        ("cart.js", false, ("unverified", "permission_tests")),
+    ] {
+        let scene = Scene::new();
+        declare_tests(&scene);
+        scene.change(|room| {
+            let run = &mut room["nativeRun"];
+            run["verifyCommand"] = json!(TEST);
+            run["steps"][0]["editedFiles"] = json!([{"path":path,"status":"M"}]);
+        });
+        let misses = async |_: &Reviewer<'_>| {
+            let mut report = not_run();
+            report["checks"][0]["recheckCommand"] = json!(TEST);
+            report
+        };
+        let round = scene.reported(misses).await;
+        assert_eq!(round.passed(), passed, "{}", round.step);
+        let proof = scene.proof();
+        assert_eq!(result(&proof), state, "{proof}");
+        assert_eq!(proof.to_string().contains("테스트"), !passed, "{proof}");
+        // A defect is one in a text as well.
+        let finds = async |_: &Reviewer<'_>| {
+            let mut report = report("FIX", "not_run", "command", "");
+            report["findings"] = json!([{"scope":"review","evidence":"README.md:1 틀린 가격"}]);
+            report
+        };
+        assert!(!scene.reported(finds).await.passed());
+        assert_eq!(result(&scene.proof()), ("failed", "defect"));
+    }
+}
+
+/// It says that a command passed, and the host has seen none. That is neither
+/// a look at the code nor a test that is only missing.
+#[tokio::test]
+async fn a_claim_without_a_record_is_not_called_reading() {
+    let scene = Scene::new();
+    let claims = async |_: &Reviewer<'_>| report("PASS", "passed", "command", "made-up");
+    while scene.reported(claims).await.goes_on {}
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    let evidence = proof["open"][0]["evidence"].as_str().unwrap();
+    assert!(evidence.contains("실행 기록이 없습니다"), "{proof}");
+    let told = notes(&proof);
+    assert!(told.contains("테스트 명령을 찾지 못했습니다"), "{proof}");
+    assert!(!told.contains("코드를 읽고"), "{proof}");
+    assert_eq!(proof["claimed"], true, "{proof}");
+}
+
+/// A check without names of tests fails after the edit, and the reviewer says
+/// twice that it passed.
+#[tokio::test]
+async fn a_failure_that_the_host_saw_is_not_called_a_missing_record() {
+    for (measured, state, said) in [
+        (
+            true,
+            ("failed", "check_failed"),
+            "검사가 통과하지 못했습니다.",
+        ),
+        (
+            false,
+            ("unverified", "check_failed"),
+            "작업 전에도 실패했습니다",
+        ),
+    ] {
+        let Some(scene) = allowed(PASSES) else {
+            return;
+        };
+        let lint = "import fs from 'node:fs'; process.exit(fs.readFileSync('cart.js','utf8') === 'one' ? 0 : 1);";
+        let fails = "process.exit(1);";
+        scene.save("lint.mjs", if measured { lint } else { fails });
+        scene.save("package.json", r#"{"scripts":{"test":"node lint.mjs"}}"#);
+        scene.wait_for_the_writer();
+        scene.measure().await.unwrap();
+        scene.write("two");
+        let claims = async |_: &Reviewer<'_>| report("PASS", "passed", "command", "made-up");
+        while scene.reported(claims).await.goes_on {}
+        let proof = scene.proof();
+        assert_eq!(result(&proof), state, "{proof}");
+        assert_eq!(proof["open"].as_array().unwrap().len(), 1, "{proof}");
+        let evidence = proof["open"][0]["evidence"].as_str().unwrap();
+        assert!(evidence.contains(said), "{proof}");
+        assert_eq!(proof["open"][0]["command"], TEST);
+        assert!(
+            !proof.to_string().contains("실행 기록이 없습니다"),
+            "{proof}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_file_saved_during_the_review_repeats_the_check_under_its_id() {
     let Some(scene) = allowed(MARKS) else {
@@ -421,11 +515,14 @@ async fn a_project_without_tests_has_neither_a_failure_nor_a_missing_permission(
                         report
                     })
                     .await;
-                assert!(!round.passed() && !round.goes_on, "{}", round.step);
+                // It lacks nothing but a test that is not there.
+                assert!(round.passed(), "{}", round.step);
                 let proof = scene.proof();
-                let expected = ("unverified", "tests_unavailable");
-                assert_eq!(result(&proof), expected, "{manifest:?} {proof}");
+                assert_eq!(result(&proof), ("verified", "none"), "{manifest:?} {proof}");
                 assert_eq!(proof["checks"], Value::Null);
+                assert!(notes(&proof).contains("테스트 명령을 찾지 못했습니다"));
+                let left = notes(&proof).contains("검토자가 실행하지 못한 테스트: npm test");
+                assert_eq!(left, !command.is_empty(), "{proof}");
             }
 
             let scene = project().unwrap();
@@ -578,6 +675,21 @@ async fn a_check_whose_program_is_missing_is_no_failure() {
     assert!(proof["detail"].as_str().unwrap().contains(&reason));
 }
 
+/// npm is there, and the package that the script starts is not.
+#[tokio::test]
+async fn a_package_that_is_not_installed_is_named_once() {
+    let Some(scene) = allowed(PASSES) else {
+        return;
+    };
+    scene.save("package.json", r#"{"scripts":{"test":"shop-tool-x"}}"#);
+    assert!(scene.review(async |_| None).await.passed());
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    let told = "shop-tool-x 프로그램을 찾을 수 없습니다. 프로젝트에 설치되어 있는지 확인해 주세요.";
+    assert_eq!(proof["open"][0]["evidence"], told, "{proof}");
+    assert_eq!(notes(&proof), "[]");
+}
+
 /// The field for the folder is empty for the project itself. Agents also write
 /// a dot or the path, or they name a folder where the host runs nothing.
 #[tokio::test]
@@ -626,6 +738,9 @@ async fn a_folder_where_the_host_runs_nothing_is_no_missing_permission() {
         };
         let round = scene.reported(insists).await;
         assert_eq!(round.goes_on, goes_on, "{}", round.step);
+        assert_eq!(round.passed(), !goes_on, "{}", round.step);
     }
-    assert_eq!(result(&scene.proof()), ("unverified", "report_incomplete"));
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("verified", "none"));
+    assert!(notes(&proof).contains(CHECK), "{proof}");
 }

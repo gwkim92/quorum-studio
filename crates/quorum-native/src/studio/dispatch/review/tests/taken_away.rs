@@ -81,6 +81,8 @@ async fn another_test_that_passes_does_not_stand_in_for_the_ones_that_are_gone()
         let proof = scene.proof();
         assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
         assert_eq!(proof["open"][0]["command"], TEST, "{proof}");
+        let said = proof["open"][0]["evidence"].as_str().unwrap();
+        assert!(said.contains("작업 전에 있던") && !said.contains(TEST));
         assert!(scene.told().contains("작업 전에 있던"), "{proof}");
         assert!(scene.told().contains(TEST), "{proof}");
     }

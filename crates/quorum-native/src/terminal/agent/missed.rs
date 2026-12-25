@@ -28,35 +28,48 @@ const NAME_CHARS: usize = 60;
 pub(super) fn missed(home: &Path, printed: [&str; 2]) -> Option<String> {
     let printed = printed.join("\n");
     let mut missing = Vec::new();
-    let mut add = |kind: &str, name: &str| {
-        let item = format!("{kind} {}", short(name));
-        if !missing.contains(&item) {
-            missing.push(item);
+    let mut programs = Vec::new();
+    let add = |list: &mut Vec<String>, item: String| {
+        if !list.contains(&item) {
+            list.push(item);
         }
     };
     for path in files(home, &printed) {
-        add("홈 폴더의", path);
+        add(&mut missing, format!("홈 폴더의 {}", short(path)));
     }
     for line in printed.lines() {
         for name in variables(line) {
-            add("환경 변수", name);
+            add(&mut missing, format!("환경 변수 {}", short(name)));
         }
         if let Some(name) = program(line) {
-            add("프로그램", name);
+            add(&mut programs, short(name));
         }
     }
-    if missing.is_empty() {
-        return None;
+    let mut told = Vec::new();
+    if !programs.is_empty() {
+        let names = listed(programs);
+        told.push(format!(
+            "{names} 프로그램을 찾을 수 없습니다. 프로젝트에 설치되어 있는지 확인해 주세요."
+        ));
     }
-    let more = missing.len().saturating_sub(SHOWN);
-    missing.truncate(SHOWN);
-    let mut text = missing.join(", ");
+    if !missing.is_empty() {
+        let items = listed(missing);
+        told.push(format!(
+            "빈 홈 폴더와 기본 환경 변수로 실행해 실패했을 수 있습니다. 없는 항목: {items}"
+        ));
+    }
+    let text = told.join(" ");
+    (!text.is_empty() && !crate::source::contains_credential(&text)).then_some(text)
+}
+
+fn listed(mut names: Vec<String>) -> String {
+    let more = names.len().saturating_sub(SHOWN);
+    names.truncate(SHOWN);
+    let mut text = names.join(", ");
     if more > 0 {
         text.push_str(&format!(" 외 {more}개"));
     }
-    let text =
-        format!("빈 홈 폴더와 기본 환경 변수로 실행해 실패했을 수 있습니다. 없는 항목: {text}");
-    (!crate::source::contains_credential(&text)).then_some(text)
+    text
 }
 
 fn short(name: &str) -> String {
@@ -127,14 +140,19 @@ fn program(line: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
-    fn told(printed: &str) -> Option<String> {
+    fn whole(printed: &str) -> Option<String> {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join(".npm/_logs")).unwrap();
         std::fs::write(home.path().join(".npm/_logs/debug.log"), "").unwrap();
         let path = home.path().to_str().unwrap();
-        let text = missed(home.path(), [&printed.replace("~", path), ""])?;
-        text.split_once("없는 항목: ")
-            .map(|(_, items)| items.to_owned())
+        missed(home.path(), [&printed.replace("~", path), ""])
+    }
+
+    fn told(printed: &str) -> Option<String> {
+        let text = whole(printed)?;
+        let (before, items) = text.split_once("없는 항목: ").unwrap();
+        assert!(before.starts_with("빈 홈 폴더"), "{text}");
+        Some(items.to_owned())
     }
 
     #[test]
@@ -173,21 +191,6 @@ mod tests {
                 "SHOP_API_URL 환경 변수가 필요합니다",
                 "환경 변수 SHOP_API_URL",
             ),
-            ("sh: shop-tool-x: command not found", "프로그램 shop-tool-x"),
-            (
-                "zsh:1: command not found: shop-tool-x",
-                "프로그램 shop-tool-x",
-            ),
-            ("/bin/sh: 1: shop-tool-x: not found", "프로그램 shop-tool-x"),
-            ("error: 'spawn shop-tool-x ENOENT'", "프로그램 shop-tool-x"),
-            (
-                "Error: spawnSync shop-tool-x ENOENT",
-                "프로그램 shop-tool-x",
-            ),
-            (
-                "exec: \"shop-tool-x\": executable file not found in $PATH",
-                "프로그램 shop-tool-x",
-            ),
             (
                 "A_1 is not set\nA_2 is not set\nA_3 is not set\nA_4 is not set\nA_4 is not set",
                 "환경 변수 A_1, 환경 변수 A_2, 환경 변수 A_3 외 1개",
@@ -195,6 +198,30 @@ mod tests {
         ] {
             assert_eq!(told(printed).as_deref(), Some(items), "{printed}");
         }
+    }
+
+    // Nobody can do anything about the home folder if a package is missing.
+    #[test]
+    fn a_missing_program_says_what_to_look_at() {
+        let text =
+            "shop-tool-x 프로그램을 찾을 수 없습니다. 프로젝트에 설치되어 있는지 확인해 주세요.";
+        for printed in [
+            "sh: shop-tool-x: command not found",
+            "zsh:1: command not found: shop-tool-x",
+            "/bin/sh: 1: shop-tool-x: not found",
+            "error: 'spawn shop-tool-x ENOENT'",
+            "Error: spawnSync shop-tool-x ENOENT",
+            "exec: \"shop-tool-x\": executable file not found in $PATH",
+        ] {
+            assert_eq!(whole(printed).as_deref(), Some(text), "{printed}");
+        }
+        let both = whole("sh: shop-tool-x: command not found\nDATABASE_URL is not set");
+        let both = both.unwrap();
+        assert!(both.starts_with(text), "{both}");
+        assert!(
+            both.ends_with("없는 항목: 환경 변수 DATABASE_URL"),
+            "{both}"
+        );
     }
 
     #[test]
@@ -210,7 +237,7 @@ mod tests {
             "GET /cart: not found",
             "~/",
         ] {
-            assert_eq!(told(printed), None, "{printed}");
+            assert_eq!(whole(printed), None, "{printed}");
         }
     }
 }

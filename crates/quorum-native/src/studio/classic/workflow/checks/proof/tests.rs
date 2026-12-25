@@ -156,7 +156,7 @@ fn a_failure_that_the_reviewer_calls_a_pass_names_its_command() {
     assert_eq!([&open["id"], &open["command"]], ["b", TEST]);
     assert_eq!(
         open["evidence"],
-        "실패한 테스트: 할인 · 통과했다는 보고와 달리 호스트가 실행한 검사는 실패했습니다."
+        "실패한 테스트: 할인 · 통과했다는 보고와 달리 Quorum이 실행한 검사는 실패했습니다."
     );
 }
 

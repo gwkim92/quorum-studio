@@ -122,7 +122,7 @@ impl Texts {
         let mut known: Digests = known.collect();
         if let Some(last) = known.keys().nth(FILES).cloned() {
             let rest = known.split_off(&last);
-            known.insert(PROJECT.into(), digest(&json!(rest).to_string()));
+            known.insert(PROJECT.into(), digest(json!(rest).to_string()));
         }
         known
     }
@@ -140,7 +140,7 @@ fn of_file(root: &Path, path: &str) -> Option<String> {
     match place.canonicalize() {
         Ok(real) if real.starts_with(&root) => real.is_file().then(|| {
             let bytes = quorum_files::read_bytes(&real, LARGEST);
-            bytes.map_or(UNKNOWN.into(), |bytes| digest(bytes))
+            bytes.map_or(UNKNOWN.into(), digest)
         }),
         // Nobody reads anything outside of the project.
         _ if info.is_symlink() => {

@@ -286,9 +286,9 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
 const COMMIT_LEFT: [&str; 4] = ["commit", "accept", "view_changes", "undo"];
 
 /// The result is in the project, and a commit is up to the user. Another look at
-/// it takes nothing away.
+/// it takes nothing away, and neither does a pass that lacks a record.
 fn unproven(n: &Value, state: &str) -> bool {
-    n["status"] == "done" && state == "unverified"
+    (n["status"] == "done" || n["proof"]["claimed"] == true) && state == "unverified"
         || n["checkedAgain"] == true
             && matches!(state, "unverified" | "stopped" | "interrupted" | "failed")
 }
@@ -767,6 +767,19 @@ enum Repair {
     ProjectCheck(usize),
 }
 
+/// A check of the project that failed although the reviewer found no defect.
+fn only_seen_by_host(review: &Value) -> Option<Value> {
+    let proof = &review["proof"];
+    if proof["status"] != "failed" || proof["cause"] != "check_failed" {
+        return None;
+    }
+    let open = rows(&proof["open"]);
+    let item = open.iter().find(|item| item["command"] != "")?;
+    let [command, said] = ["command", "evidence"].map(|key| item[key].as_str().unwrap_or_default());
+    let told = format!("Quorum이 실행한 검사({command})가 실패했습니다. {said}");
+    Some(json!({"scope":review["stepId"],"evidence":told}))
+}
+
 fn repair_source(room: &Value, n: &Value) -> Option<Repair> {
     let steps = rows(&n["steps"]);
     let review = outcome::review_step(n);
@@ -782,8 +795,12 @@ fn repair_source(room: &Value, n: &Value) -> Option<Repair> {
     }
     let report = outcome::report(room, n, review);
     let checks = outcome::checks(review, report);
-    let findings = rows(&report["nativeFindings"]);
-    let defects = !findings.is_empty() || checks.iter().any(|c| c["status"] == "failed");
+    let mut findings = rows(&report["nativeFindings"]).to_vec();
+    let failed = checks.iter().any(|c| c["status"] == "failed");
+    if !failed && findings.is_empty() {
+        findings.extend(only_seen_by_host(review));
+    }
+    let defects = failed || !findings.is_empty();
     defects.then(|| {
         let mut feedback = json!({"verdict":"FIX","checks":checks,"findings":findings});
         if review["pendingVerification"].is_array() {

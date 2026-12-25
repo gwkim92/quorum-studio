@@ -66,11 +66,13 @@ test('요청을 보낸 직후와 승인을 기다릴 때, 멈출 때를 구분�
   assert.deepEqual(waits(runStrip({ run: live({ status: 'stopping', stage: 'queued', waitingFor: other }) })), ['', '하던 작업을 정리하고 있습니다.', 0]);
 });
 
-test('첫 수정 전에 프로젝트 검사를 돌리는 동안에는 에이전트를 기다린다고 하지 않는다', () => {
+test('수정 전후에 프로젝트 검사를 돌리는 동안에는 에이전트를 기다린다고 하지 않는다', () => {
   const tasks = [{ id: 'a', status: 'running', title: '할인 순서 수정' }];
   const progress = { codex: { kind: 'waiting', label: '응답을 기다리는 중', updatedAt: at } };
   const strip = extra => runStrip({ run: live({ stage: 'baseline', progress, ...extra }), tasks, agents: ['codex'] });
   assert.deepEqual([strip().state, strip().title, strip().doings], ['running', '작업 전 검사 중', []]);
+  const after = strip({ stage: 'verification' });
+  assert.deepEqual([after.title, after.doings], ['검사 중', []], '수정한 뒤의 검사도 Quorum이 돌린다');
   const working = strip({ stage: 'work' });
   assert.deepEqual([working.title, working.doings.length], ['할인 순서 수정', 1], '검사가 끝나면 작업을 말한다');
   assert.equal(strip({ status: 'stopping' }).state, 'stopping');

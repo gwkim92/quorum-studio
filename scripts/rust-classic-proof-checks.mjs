@@ -179,6 +179,7 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
     act: async (run,action) => settled((await classic(path + '/run-action',{body:{runId:run.id,action},status:202})).runId),
     calls: () => readFileSync(join(home,'calls'),'utf8').trim().split('\n').map(line => JSON.parse(line)),
     room: () => classic(path),
+    list: () => classic('rooms'),
   };
 }
 
@@ -247,13 +248,15 @@ for (const [what,review] of [
   assert.match(open(run),/shipping costs twice/u);
 });
 
-test('without the names the same words are a defect that is repaired',async t => {
+test('without the names the same words leave the check open and repair nothing',async t => {
   const evidence = '이번 실패는 기존 실패 테스트(할인)와 관련이 없습니다.';
   const blames = {...old,verdict:'FIX',evidence};
-  const s = await shop(t,{review:[blames,blames,{}]},{allowed:true,tests:BROKEN});
+  const s = await shop(t,{review:[blames]},{allowed:true,tests:BROKEN});
   const run = await s.say(FIX);
-  assert.deepEqual(kinds(s),['decide','write','review','review','write','review']);
-  assert.equal(run.outcome.state,'done',told(run));
+  // It is asked once. A failed command alone says nothing about the edit.
+  assert.deepEqual(kinds(s),['decide','write','review','review']);
+  unproven(run,evidence);
+  assert.ok(open(run).includes(evidence),told(run));
 });
 
 // Nobody may run the tests on the host. Codex has a shell of its own.
@@ -537,8 +540,12 @@ test('a result under other settings of the compiler goes to the user',async t =>
   const run = await s.say(FIX);
   unproven(run,'tsconfig.json');
   assert.equal(run.outcome.cause,'check_changed');
-  assert.match(open(run),/테스트 2개가 통과했습니다\..*tsconfig\.json/u);
+  assert.match(run.outcome.detail,/테스트 2개가 통과했습니다\..*tsconfig\.json/u);
+  assert.match(open(run),/바뀌었습니다: tsconfig\.json/u);
   assert.equal(run.outcome.checks.passed,2);
+  // The review passed, so the list does not call for the user.
+  const [row] = (await s.list()).filter(row => row.state === 'unverified');
+  assert.deepEqual([row?.quiet,Boolean(row?.attention)],[true,false],JSON.stringify(row));
 });
 
 test('a run that only changed documents says nothing about tests',async t => {
@@ -547,6 +554,20 @@ test('a run that only changed documents says nothing about tests',async t => {
     const run = await s.say('할인 안내 문서를 써 줘');
     assert.equal(run.outcome.state,'done',told(run));
     assert.doesNotMatch(told(run),/테스트|npm test/u);
+  }
+});
+
+test('the command from the settings does not run for documents',async t => {
+  // It would fail, before the edit and after it.
+  const lint = 'import {appendFileSync} from "node:fs";\nappendFileSync("runs.log","x");\nprocess.exit(1);\n';
+  const files = {'lint.mjs':lint,'.gitignore':'runs.log\n','package.json':manifest({...TESTS,lint:'node lint.mjs'})};
+  for (const [only,state] of [[{'docs/guide.md':'# 할인\n'},'done'],[{'src/fee.js':'export const fee = 1;\n'},'unverified']]) {
+    const s = await shop(t,{write:[{only:true,files:only}]},{allowed:true,verify:'npm run lint',files});
+    const run = await s.say('할인 안내를 써 줘');
+    assert.equal(run.outcome.state,state,told(run));
+    const runs = existsSync(join(s.workspace,'runs.log')) ? readFileSync(join(s.workspace,'runs.log'),'utf8').length : 0;
+    assert.equal(runs,state === 'done' ? 1 : 2,'only before the edit');
+    if (state === 'done') assert.doesNotMatch(told(run),/검사|npm/u);
   }
 });
 

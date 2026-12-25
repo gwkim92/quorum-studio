@@ -68,6 +68,51 @@ async fn a_finished_result_without_proof_can_be_checked_again_or_committed_at_on
     }
 }
 
+/// Both reviewers say that the work is right. One of them also says that a
+/// command passed that nobody has seen, so its review did not end well.
+#[tokio::test]
+async fn a_claimed_pass_without_a_record_can_be_committed_like_one_by_reading() {
+    for claimed in [true, false] {
+        let lab = Lab::new();
+        lab.edited(&["cart.js"]);
+        lab.commit();
+        lab.write("cart.js", "of the run\nonce more\n");
+        lab.edit(|room, _| {
+            let proof = json!({"status":"unverified","cause":"tests_unavailable","detail":null,
+                "open":[],"notes":[],"checks":null,"claimed":claimed});
+            room["nativeRun"]["steps"][1]["proof"] = proof.clone();
+            room["nativeRun"]["proof"] = proof;
+        });
+        lab.show();
+        assert_eq!(lab.view()["run"]["outcome"]["state"], "unverified");
+        let offers = lab.actions();
+        assert_eq!(offers.contains(&"commit".to_owned()), claimed, "{offers:?}");
+    }
+}
+
+/// The reviewer reports no defect, and the host saw the tests fail.
+#[tokio::test]
+async fn a_failure_that_only_the_host_saw_can_be_repaired() {
+    let lab = Lab::new();
+    lab.edited(&["cart.js"]);
+    lab.edit(|room, _| {
+        room["messages"][1]["nativeChecks"] = json!([{"id":"r1","basis":"inspection",
+            "status":"passed","evidence":"cart.js:1"}]);
+        let proof = json!({"status":"failed","cause":"check_failed","detail":null,"notes":[],
+            "open":[{"id":"project-check","kind":"check","label":"프로젝트 검사",
+                "evidence":"새로 실패한 테스트: 할인","command":"npm test"}],"checks":null});
+        room["nativeRun"]["steps"][1]["proof"] = proof.clone();
+        room["nativeRun"]["proof"] = proof;
+    });
+    lab.show();
+    assert_eq!(lab.view()["run"]["outcome"]["state"], "needs_fix");
+    assert_eq!(lab.actions()[0], "fix_findings");
+    let (at, ..) = repairing(&lab);
+    let told = &lab.run()["steps"][at]["reviewFeedback"]["findings"][0]["evidence"];
+    let told = told.as_str().unwrap();
+    assert!(told.contains("npm test") && told.contains("할인"), "{told}");
+}
+
 #[tokio::test]
 async fn a_second_check_that_did_not_end_takes_nothing_away() {
     let lab = Lab::unproven();

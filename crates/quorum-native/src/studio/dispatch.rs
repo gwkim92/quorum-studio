@@ -1012,6 +1012,21 @@ async fn correction_tree(
     Ok((current == previous).then_some(current))
 }
 
+/// Whether this run has changed nothing that a check could look at. What a
+/// private copy holds is known only from its tree.
+async fn only_documents(shared: &Shared, data: &Path, run: &Value) -> Result<bool> {
+    if run["isolated"] != true {
+        return Ok(workflow::only_documents(run));
+    }
+    let main = shared.lock().map_err(|_| "STATE")?.project();
+    let mut record = run["worktree"].clone();
+    record["reviewTree"] = json!(isolation::seal(&main, data, &record).await?);
+    let changes = isolation::changes(&main, &record).await?;
+    Ok(workflow::only_documents(
+        &json!({"isolated":true,"mergedChanges":changes}),
+    ))
+}
+
 async fn run_waves(
     shared: &Shared,
     id: &str,
@@ -1170,7 +1185,9 @@ async fn run_waves(
             {
                 run_hooks(shared, id, project, "preVerify", rx).await?;
             }
-            if run["verifyCommand"].is_string() {
+            let checks =
+                run["verifyCommand"].is_string() && !only_documents(shared, data, &run).await?;
+            if checks {
                 let command = field(&run, "verifyCommand", 300)?;
                 review::gate::allow(shared, id, &run, command)?;
                 // The independent project gate belongs to this exact run,
@@ -1202,10 +1219,10 @@ async fn run_waves(
                 let n = &mut room["nativeRun"];
                 // An incomplete run is not evidence of a code defect. Keep
                 // the writer's result and retry only the outstanding gate.
-                if n["verification"]["status"] == "not_run" {
+                if checks && n["verification"]["status"] == "not_run" {
                     return Err("VERIFY_INCOMPLETE");
                 }
-                if n["verification"]["ok"] == false || n["quality"]["ok"] == false {
+                if checks && n["verification"]["ok"] == false || n["quality"]["ok"] == false {
                     if !rechecking && workflow::quality_repair(n, first, &editors)? {
                         return Ok(true);
                     }

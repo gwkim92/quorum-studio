@@ -527,8 +527,9 @@ impl ReviewSpec {
         let key = proofs.recheck_key(&report.checks, &pending);
         // Running a check again changes nothing if the host has compared its
         // result with the one from before the run.
+        let compared = |id: &str| proofs.settled(id).is_some() || proofs.excused(id).is_some();
         if key.is_some()
-            && recheck.iter().any(|id| proofs.settled(id).is_none())
+            && recheck.iter().any(|id| !compared(id))
             && recheck
                 .iter()
                 .all(|id| rows(&pending).iter().any(|s| s["check"] == **id))
@@ -665,7 +666,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let claimed = report.checks.iter();
     let claimed = claimed.filter(|check| check.only_claimed(proofs, debt(run, step)));
     let unproven = claimed.map(|check| check.id.clone()).collect();
-    let stored = json!(report);
+    let mut stored = json!(report);
     let conflict = if report.contradicts_itself() {
         Some(CONFLICT)
     } else {
@@ -678,7 +679,11 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let blamed = |check: &Check| claims.iter().any(|claim| claim.blames(&check.id));
     let actionable = report.verdict == "FIX"
         && (!report.findings.is_empty() || failed.any(|check| !blamed(check)));
-    let outcome = if project_check_open(run, index) {
+    let needless = conflict.is_none()
+        && !project_check_open(run, index)
+        && rows(&step["pendingVerification"]).is_empty()
+        && claims::only_lacks_tests(&report, proofs);
+    let mut outcome = if project_check_open(run, index) {
         ReviewOutcome::Blocked
     } else if !problems.is_empty() && !actionable && question::possible(run, step) {
         ReviewOutcome::Ask(json!({"problems":problems,"confirm":conflict.is_some(),
@@ -688,6 +693,11 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     } else {
         decide(report, run, index, &spec, proofs)
     };
+    // The table decides that such a run is done, and nobody can test more.
+    if needless && matches!(outcome, ReviewOutcome::Blocked) && proof::needs_no_test(run, proofs) {
+        claims::passed_by_reading(&mut stored);
+        outcome = ReviewOutcome::Pass;
+    }
     Judgement {
         outcome,
         report: stored,
@@ -747,7 +757,9 @@ fn project_check_open(run: &Value, index: usize) -> bool {
     run["classic"] == true
         && index + 1 == rows(&run["steps"]).len()
         && (run["quality"]["ok"] == false
-            || run["verifyCommand"].is_string() && !project_check_passed(run, &run["steps"][index]))
+            || run["verifyCommand"].is_string()
+                && !only_documents(run)
+                && !project_check_passed(run, &run["steps"][index]))
 }
 
 /// The correction in this run that has to bring results of its own.

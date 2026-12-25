@@ -44,6 +44,18 @@ test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파
   assert.ok(text.includes(RUN_ACTIONS.allow_tests_retry.effect), '눌러서 켠 권한은 계속 켜져 있다');
 });
 
+test('바뀐 파일을 모르는 완료도 검사 결과가 있으면 카드로 남긴다', () => {
+  const checks = { command: 'npm test', passed: 2, failed: 0, skipped: 0, source: 'host' };
+  assert.deepEqual(runCard(run({ outcome: outcome({ checks }) }), { current: true }).checks, { command: 'npm test', text: '2개 통과' });
+  assert.equal(runCard(run({ outcome: outcome() }), { current: true }), null, '보일 것이 없으면 카드도 없다');
+});
+
+test('남은 항목에 적은 명령은 검사 결과에서 되풀이하지 않는다', () => {
+  const line = open => runCard(run({ outcome: { ...unverified, open } }), { current: true }).checks;
+  assert.deepEqual(line(unverified.open), { command: '', text: '검사 결과: 12개 통과 · 1개 건너뜀' });
+  assert.deepEqual(line([{ ...unverified.open[0], command: 'npm run lint' }]), { command: 'npm test', text: '12개 통과 · 1개 건너뜀' });
+});
+
 test('작업 전부터 실패한 테스트는 이번 실패와 다른 말로 적는다', () => {
   const checks = extra => checksText({ command: 'npm test', passed: 11, failed: 1, skipped: 0, source: 'host', ...extra });
   assert.equal(checks({ failedBefore: 1 }), '테스트 11개 통과 · 작업 전부터 실패 1개');

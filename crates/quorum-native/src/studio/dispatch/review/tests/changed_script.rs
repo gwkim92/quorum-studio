@@ -70,6 +70,9 @@ async fn a_changed_script_leaves_a_good_result_to_the_user() {
             let count = &proof["checks"]["passed"];
             let good = format!("테스트 {count}개가 통과했습니다. 이번 작업에서");
             assert!(scene.told().starts_with(&good), "{proof}");
+            // The card shows the counts in a line of their own.
+            let open = proof["open"][0]["evidence"].as_str().unwrap();
+            assert_eq!(open, format!("이번 작업에서 {file}"), "{proof}");
         }
     }
 }

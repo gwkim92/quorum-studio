@@ -234,14 +234,37 @@ async fn an_old_failure_is_one_only_by_the_names_of_its_tests() {
         "오래된 실패 failed before and the change in cart.js fails.",
         "오래된 실패 was failing before, and this change is failing.",
     ];
-    let nameless = unrelated.map(|text| (vec![], text));
+    // With nothing but the failed command nobody has said what to repair.
+    for (evidence, verdict) in unrelated
+        .into_iter()
+        .flat_map(|text| [(text, "BLOCKED"), (text, "FIX")])
+    {
+        let scene = Scene::mixed(false).unwrap();
+        scene.measure().await.unwrap();
+        scene.write("two");
+        let answer = async |r: &Reviewer<'_>| blames(r, verdict, &[], evidence).await;
+        let first = scene.reported(answer).await;
+        assert!(first.goes_on && !first.passed(), "{}", first.step);
+        let question = first.step["reportQuestion"]["problems"].to_string();
+        assert!(question.contains("오래된 실패"), "{question}");
+        let second = scene.reported(answer).await;
+        assert!(
+            !second.passed() && !second.goes_on && !second.wants_repairs(),
+            "{verdict} {evidence}: {}",
+            second.step
+        );
+        let proof = scene.proof();
+        assert_eq!(proof["status"], "unverified", "{proof}");
+        assert_eq!(proof["open"][0]["evidence"], evidence);
+    }
+
     let others = [
         // The last one is not in the list of the host.
         (vec!["오래된 실패"], said),
         (vec!["할인 (cart.test.mjs)"], said),
         (vec![OLD, "할인 (cart.test.mjs)"], said),
     ];
-    for (names, evidence) in nameless.into_iter().chain(others) {
+    for (names, evidence) in others {
         for verdict in ["BLOCKED", "FIX"] {
             let Some(scene) = Scene::mixed(false) else {
                 return;
