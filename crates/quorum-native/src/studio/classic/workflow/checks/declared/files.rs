@@ -8,8 +8,10 @@ use std::io::Read;
 // A project has far fewer of them. One digest stands for all others.
 const FILES: usize = 200;
 const LARGEST: u64 = 16 * 1024 * 1024;
+// The members of a workspace.
+const MEMBERS: usize = 200;
 /// Nobody could read this file, so nobody knows whether it is the same.
-const UNKNOWN: &str = "?";
+pub(super) const UNKNOWN: &str = "?";
 
 /// What only the checks of one program read, in any folder.
 const PROGRAMS: &[(&[&str], &[&str])] = &[
@@ -169,6 +171,49 @@ impl<'a> Texts<'a> {
             }
     }
 
+    /// The manifests of the members of a workspace, each read like the one at
+    /// the top. A folder that nobody lists in a plain way is not looked at.
+    pub(super) fn members(&self, files: &Reader) -> Digests {
+        let npm = files.manifest().unwrap_or_default()["workspaces"].take();
+        let npm = npm.as_array().or(npm["packages"].as_array()).cloned();
+        let npm = npm.unwrap_or_default().into_iter();
+        let npm = npm.filter_map(|dir| Some(("package.json", dir.as_str()?.to_owned())));
+        let cargo = files.text("Cargo.toml").unwrap_or_default();
+        let cargo = manifest::members(&cargo).into_iter();
+        let listed = npm.chain(cargo.map(|dir| ("Cargo.toml", dir)));
+        let paths = listed.flat_map(|(name, dir)| {
+            let dirs = folders(files, &dir).into_iter();
+            dirs.map(move |dir| format!("{dir}/{name}"))
+        });
+        let known = paths.filter_map(|path| Some((path.clone(), self.member(files, &path)?)));
+        known.take(MEMBERS).collect()
+    }
+
+    fn member(&self, files: &Reader, path: &str) -> Option<String> {
+        let whole = of_file(self.root, path)?;
+        let Some(text) = files.text(path) else {
+            return Some(whole);
+        };
+        if path.ends_with(".toml") {
+            return Some(manifest::settings(&text).map_or(whole, digest));
+        }
+        let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
+            return Some(whole);
+        };
+        // Its own test script starts others by their names.
+        let scripts = &manifest["scripts"];
+        let started = self
+            .scripts
+            .iter()
+            .filter_map(|name| scripts[name].as_str());
+        let names: Names = started
+            .flat_map(words)
+            .chain(self.scripts.clone())
+            .collect();
+        let scripts: Vec<_> = names.iter().map(|name| &scripts[name]).collect();
+        Some(digest(json!([scripts, fields(&manifest)]).to_string()))
+    }
+
     /// The digests of all of these files that are there.
     pub(super) fn digests(&self, files: &Reader) -> Digests {
         let bound = PROGRAMS.iter().flat_map(|(_, files)| *files);
@@ -189,6 +234,20 @@ impl<'a> Texts<'a> {
         }
         known
     }
+}
+
+/// The folders that one entry of a workspace stands for.
+fn folders(files: &Reader, entry: &str) -> Vec<String> {
+    let entry = plain(entry);
+    let Some(start) = entry.strip_suffix('*') else {
+        return vec![entry];
+    };
+    let end = start.rfind('/').map_or(0, |at| at + 1);
+    let (dir, start) = start.split_at(end);
+    let names = files.names(dir).filter(|name| name.starts_with(start));
+    let mut dirs: Vec<_> = names.map(|name| format!("{dir}{name}")).collect();
+    dirs.sort();
+    dirs
 }
 
 /// The first two bytes of a script say so. A built program has others. What

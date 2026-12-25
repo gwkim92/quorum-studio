@@ -16,6 +16,9 @@ pub(super) fn settings(manifest: &str) -> Option<String> {
     let mut kept = Vec::new();
     let (mut table, mut left_out, mut plain, mut depth) = ("", false, false, 0_usize);
     for line in manifest.lines() {
+        if depth > 0 && left_out && has_extras(line) {
+            continue;
+        }
         let (code, line) = bare(line)?;
         if code.is_empty() {
             continue;
@@ -51,6 +54,45 @@ pub(super) fn settings(manifest: &str) -> Option<String> {
         }
     }
     (depth == 0).then(|| kept.join("\n"))
+}
+
+/// A line of a list that is one plain entry with extras, for example
+/// `"name[one,two]>=1",`. Its brackets hold nothing but names.
+fn has_extras(line: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let named = |text: &str| !text.is_empty() && text.chars().all(word);
+    let plain = || {
+        let (entry, end) = line.trim().strip_prefix('"')?.split_once('"')?;
+        let (name, rest) = entry.split_once('[')?;
+        let (extras, version) = rest.split_once(']')?;
+        let end = end.strip_prefix(',').unwrap_or(end).trim_start();
+        let others = |c: char| word(c) || " <>=!~*+,;@:/()'".contains(c);
+        Some(
+            named(name)
+                && extras.split(',').all(|extra| named(extra.trim()))
+                && version.chars().all(others)
+                && (end.is_empty() || end.starts_with('#')),
+        )
+    };
+    plain() == Some(true)
+}
+
+/// The folders in the list `members` of a Cargo workspace.
+pub(super) fn members(manifest: &str) -> Vec<String> {
+    let (mut inside, mut open, mut list) = (false, false, String::new());
+    for (code, line) in manifest.lines().filter_map(bare) {
+        if !open && code.starts_with('[') {
+            inside = code == "[workspace]";
+            continue;
+        }
+        let key = code.split_once('=').map(|(key, _)| key.trim());
+        if open || inside && key == Some("members") {
+            list.push_str(line);
+            open = !code.contains(']');
+        }
+    }
+    let texts = list.split(['"', '\'']).skip(1).step_by(2);
+    texts.map(str::to_owned).collect()
 }
 
 /// The line without its comment, once with empty quotes and once as it is.
@@ -156,6 +198,24 @@ mod tests {
                 "[dependency-groups]\ndev = [\n  \"b\",\n]\n\n[tool.",
                 true,
             ),
+            // An entry with extras has a line of its own.
+            (
+                "  \"a\",\n",
+                "  \"a[x]>=2\",\n  \"b[x, y-z]\" # new\n",
+                true,
+            ),
+            (
+                "  \"a\",\n",
+                "  \"a[x] ; python_version < '3.9'\",\n  \"b\",\n",
+                true,
+            ),
+            (
+                "[tool.",
+                "[dependency-groups]\ndev = [\n  \"b[x]\",\n]\n\n[tool.",
+                true,
+            ),
+            ("[\n  \"a\",\n]", "[\"a[x]\"]", false),
+            ("  \"a\",\n", "  \"a[x]\", \"b[y]\",\n", false),
             (
                 "[tool.",
                 "[project.optional-dependencies]\nx = [\"b\"]\n\n[tool.",
@@ -180,12 +240,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_members_of_a_workspace_are_a_plain_list() {
+        let text = "[package]\nmembers = [\"no\"]\n[workspace] # all\nresolver = \"2\"\nmembers = [\n  \"a\", # one\n  'crates/*',\n]\nexclude = [\"b\"]\n[lib]\n";
+        assert_eq!(members(text), ["a", "crates/*"]);
+        let line = "[workspace]\nmembers = [\"a\", \"b\"]\ndefault-members = [\"c\"]\n";
+        assert_eq!(members(line), ["a", "b"]);
+        assert!(members("[workspace.package]\nmembers = [\"a\"]\n").is_empty());
+    }
+
     // A reader that counts brackets inside of quotes would take the settings
     // behind them for more dependencies.
     #[test]
     fn a_line_that_could_hide_a_setting_makes_the_whole_file_count() {
         for text in [
             "[project]\ndependencies = [\n  \"a[\",\n]\n[tool.pytest.ini_options]\naddopts = \"--co\"\n",
+            "[project]\ndependencies = [\n  \"a[\"]\",\n]\n",
+            "[project]\ndependencies = [\n  \"a[x][\",\n]\n",
+            "[project]\ndependencies = [\n  \"a[]\",\n]\n",
+            "[project]\ndependencies = [\n  \"a[x]\\\"\",\n]\n",
+            "[project]\ndependencies = [\n  \"a[x]\"], \"b\"\n]\n",
+            "[tool.x]\nrun = [\n  \"a[x]\",\n]\n",
             "[dependencies]\na = \"\"\"\n[lib]\ntest = false\n\"\"\"\n",
             "[dependencies]\na = '''\n[lib]\n'''\n",
             "[dependencies]\na = \"[\"\n[lib]\ntest = false\n",

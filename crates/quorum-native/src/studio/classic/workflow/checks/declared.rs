@@ -46,7 +46,8 @@ pub(crate) struct Declared {
     scripts: Digests,
     /// Files that are there and that nobody could read.
     unread: Names,
-    /// Digests of the settings in the manifests of the project folder.
+    /// Digests of the settings in the manifests of the project folder and of
+    /// the members of its workspace.
     settings: Digests,
     /// Digests of the files that decide what the checks mean, also of those
     /// that Git ignores.
@@ -98,6 +99,10 @@ pub(super) fn runs(command: &str, check: &str) -> bool {
     command == check || bare && !command.contains(" -") && same(command, check)
 }
 
+fn fields(manifest: &Value) -> Vec<&Value> {
+    SETTINGS.iter().map(|key| &manifest[*key]).collect()
+}
+
 fn digest(text: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(text))[..16].to_owned()
 }
@@ -129,7 +134,9 @@ impl Declared {
         let checks = found.checks(chosen);
         if !checks.is_empty() {
             let files = Reader::of(root);
-            found.files = Texts::of(&files, &checks).digests(&files);
+            let texts = Texts::of(&files, &checks);
+            found.files = texts.digests(&files);
+            found.settings.extend(texts.members(&files));
         }
         found
     }
@@ -146,10 +153,9 @@ impl Declared {
         let scripts = manifest["scripts"].as_object().into_iter().flatten();
         let scripts = scripts.filter(|(name, text)| plain_name(name) && is_script(text));
         let scripts = scripts.map(|(name, text)| (name.clone(), digest(text.to_string())));
-        let fields = SETTINGS.iter().map(|key| &manifest[*key]);
         let mut settings = Digests::from([(
             "package.json".to_owned(),
-            digest(json!(fields.collect::<Vec<_>>()).to_string()),
+            digest(json!(fields(&manifest)).to_string()),
         )]);
         for name in MANIFESTS {
             if let Some(text) = files.text(name) {
@@ -316,7 +322,10 @@ impl Expected {
             return Names::new();
         }
         let texts = Texts::of(&Reader::of(root), &checks);
-        let differs = |path: &&str| was.settings.get(*path) != now.settings.get(*path);
+        let differs = |path: &&str| {
+            let kept = was.settings.get(*path);
+            kept != now.settings.get(*path) || kept.is_some_and(|kept| kept == files::UNKNOWN)
+        };
         let same_script = |name: &String| was.scripts.get(name) == now.scripts.get(name);
         let manifest = |path: &&str| match *path {
             "package.json" => differs(path) || !texts.scripts.iter().all(same_script),
@@ -324,11 +333,15 @@ impl Expected {
             _ => texts.calls(&["pytest", "python", "python3"]) && differs(path),
         };
         let manifests = ["package.json"].iter().chain(MANIFESTS);
-        let manifests: Names = manifests
-            .copied()
-            .filter(manifest)
-            .map(str::to_owned)
-            .collect();
+        // A new member changes no check that was there.
+        let members = was.settings.keys().map(String::as_str);
+        let members = members.filter(|path| {
+            path.contains('/')
+                && differs(path)
+                && (!path.ends_with(".toml") || texts.calls(&["cargo"]))
+        });
+        let manifests = manifests.copied().filter(manifest).chain(members);
+        let manifests: Names = manifests.map(str::to_owned).collect();
         let mut changed: Names = files::moved(root, &was.files, &now.files)
             .cloned()
             .collect();
@@ -714,6 +727,103 @@ mod tests {
         let before = before(was, chosen);
         let now = Declared::with_files(root, &before.chosen);
         before.check_files(root, &now)
+    }
+
+    #[test]
+    fn the_manifests_of_the_members_count_like_the_one_at_the_top() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let top = json!({"workspaces":["./web","packages/*","gone"],
+            "scripts":{"test":"npm test --workspaces && cargo test"}});
+        write("package.json", &top.to_string());
+        write(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\n  \"crates/*\",\n]\n",
+        );
+        let web = json!({"version":"1.0.0","dependencies":{"a":"1"},"jest":{"bail":1},
+            "scripts":{"start":"node .","test":"npm run unit","unit":"node --test"}});
+        let cart = "[package]\nname = \"cart\"\nversion = \"1.0.0\"\n\n[dependencies]\na = \"1\"\n";
+        for path in ["web/package.json", "packages/api/package.json"] {
+            write(path, &web.to_string());
+        }
+        for path in ["crates/cart/Cargo.toml", "other/Cargo.toml"] {
+            write(path, cart);
+        }
+        fs::create_dir(root.join("crates/notes")).unwrap();
+        let with = |change: fn(&mut Value)| {
+            let mut web = web.clone();
+            change(&mut web);
+            web.to_string()
+        };
+        let was = Declared::with_files(&root, &None);
+        assert_eq!(was.settings.len(), 5, "{was:?}");
+        for (path, text, counts) in [
+            (
+                "crates/cart/Cargo.toml",
+                format!("{cart}b = {{ version = \"1\" }}\n"),
+                false,
+            ),
+            (
+                "crates/cart/Cargo.toml",
+                cart.replace("1.0.0", "2.0.0"),
+                false,
+            ),
+            (
+                "crates/cart/Cargo.toml",
+                format!("{cart}\n[lib]\ntest = false\n"),
+                true,
+            ),
+            // Nobody lists it.
+            ("other/Cargo.toml", "[lib]\ntest = false\n".into(), false),
+            // It was not there before.
+            ("crates/new/Cargo.toml", cart.into(), false),
+            (
+                "web/package.json",
+                with(|p| p["dependencies"] = json!({"b":"1"})),
+                false,
+            ),
+            (
+                "web/package.json",
+                with(|p| p["scripts"]["start"] = json!("node app")),
+                false,
+            ),
+            (
+                "web/package.json",
+                with(|p| p["scripts"]["test"] = json!("true")),
+                true,
+            ),
+            (
+                "packages/api/package.json",
+                with(|p| p["scripts"]["unit"] = json!("true")),
+                true,
+            ),
+            (
+                "packages/api/package.json",
+                with(|p| p["jest"] = json!({"bail":0})),
+                true,
+            ),
+            ("packages/api/package.json", "{".into(), true),
+        ] {
+            let old = fs::read(root.join(path)).ok();
+            write(path, &text);
+            let expected = if counts { all(&[path]) } else { all(&[]) };
+            assert_eq!(changed(&root, &was, None), expected, "{path} {text}");
+            match old {
+                Some(old) => fs::write(root.join(path), old).unwrap(),
+                None => fs::remove_file(root.join(path)).unwrap(),
+            }
+        }
+        fs::remove_file(root.join("web/package.json")).unwrap();
+        assert_eq!(changed(&root, &was, None), all(&["web/package.json"]));
+        for n in 0..300 {
+            write(&format!("packages/{n}/package.json"), "{}");
+        }
+        assert_eq!(Declared::with_files(&root, &None).settings.len(), 202);
     }
 
     // A file that is gone, one that nobody can read and one that leads out of

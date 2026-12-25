@@ -131,6 +131,33 @@ async fn what_runs_with_a_script_counts_like_the_script() {
 }
 
 #[tokio::test]
+async fn a_member_with_a_new_dependency_is_no_changed_check() {
+    let web = |dependency: &str, test: &str| {
+        json!({"dependencies":{dependency:"1"},"scripts":{"test":test}}).to_string()
+    };
+    for (now, state) in [
+        (web("b", "node --test"), ("verified", "none")),
+        (web("a", "true"), ("unverified", "check_changed")),
+    ] {
+        let Some(scene) = before_the_first_edit(true) else {
+            return;
+        };
+        let top = json!({"workspaces":["web"],"scripts":{"test":CHECK}});
+        scene.save("package.json", &top.to_string());
+        fs::create_dir(scene.project.join("web")).unwrap();
+        scene.save("web/package.json", &web("a", "node --test"));
+        scene.measure().await.unwrap();
+        scene.changes("web/package.json", &now);
+        let round = scene.review(async |r| r.receipt()).await;
+        assert!(round.passed(), "{}", round.step);
+        let proof = scene.proof();
+        assert_eq!(result(&proof), state, "{now}: {proof}");
+        let told = scene.told().ends_with("바뀌었습니다: web/package.json");
+        assert_eq!(told, state.0 != "verified", "{proof}");
+    }
+}
+
+#[tokio::test]
 async fn a_shell_file_and_a_recipe_belong_to_the_check() {
     for (name, check, script) in [
         ("package.json", TEST, scripts(json!({"test":"sh test.sh"}))),
