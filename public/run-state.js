@@ -30,7 +30,7 @@ export const RUN_STATES = {
 const STAGES = {
   preparing: '준비 중', connecting: '연결 중', queued: '차례 기다리는 중', decide: '할 일 정하는 중',
   steer: '추가 지시 확인 중', plan: '계획 세우는 중', work: '작업 중', write: '작업 중', discuss: '의견 나누는 중',
-  opinion: '의견 나누는 중', consensus: '의견 모으는 중', summary: '정리하는 중', verification: '검사 중',
+  opinion: '의견 나누는 중', consensus: '의견 모으는 중', summary: '정리하는 중', baseline: '작업 전 검사 중', verification: '검사 중',
   verify: '검사 중', review: '검토 중', mergeWait: '반영 차례 기다리는 중', merging: '변경 합치는 중',
   cleanup: '정리 중', done: '완료', stopped: '중단함',
 };
@@ -59,9 +59,9 @@ export const RUN_CAUSES = {
   permission_tests: { title: '테스트 실행이 허용되지 않아 확인하지 못했습니다', next: '테스트 실행을 허용하면 검토만 이어서 합니다.', again: '테스트 실행을 허용한 뒤 요청을 다시 보내세요.' },
   permission_full: { title: '이 작업에 필요한 권한이 없습니다', next: '필요한 권한을 허용한 뒤 이어서 진행하세요.', again: '필요한 권한을 허용한 뒤 요청을 다시 보내세요.' },
   unanswered: { title: '확인 요청에 답이 없어 멈췄습니다', next: '이어서 진행하세요.', again: resend },
-  tests_unavailable: { title: '실행할 수 있는 테스트가 없어 확인하지 못했습니다', next: lookText },
+  tests_unavailable: { title: '테스트 결과를 확인하지 못했습니다', next: lookText },
   tests_unread: { title: '프로젝트의 테스트를 모두 확인하지 못했습니다', next: lookText },
-  check_changed: { title: '작업 전과 같은 검사인지 확인하지 못했습니다', next: lookText },
+  check_changed: { title: '바뀐 검사로 확인한 결과입니다', next: lookText },
   report_incomplete: { title: '검토 보고가 완전하지 않습니다', next: '검토만 다시 실행하세요.', again: resend },
   source_changed: { title: '검토하는 동안 파일이 바뀌었습니다', next: '지금 파일로 검사를 다시 실행하세요.', again: resend },
   defect: { title: '검토에서 고칠 점을 찾았습니다', next: '지적된 부분을 고친 뒤 다시 검토하세요.', again: '지적된 부분을 고쳐 달라고 요청하세요.' },

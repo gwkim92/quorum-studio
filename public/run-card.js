@@ -122,8 +122,11 @@ function filesView(files, state) {
 
 export function checksText(checks) {
   if (!checks) return '';
-  const counts = [[checks.passed, '통과'], [checks.failed, '실패'], [checks.skipped, '건너뜀']].filter(([n]) => n > 0).map(([n, word]) => n + '개 ' + word);
-  return (counts.join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
+  // 작업 전에도 실패한 테스트는 이번 작업의 실패와 다른 말로 적습니다.
+  const old = checks.failedBefore || 0;
+  const passed = checks.passed > 0 && (old ? '테스트 ' : '') + checks.passed + '개 통과';
+  const others = [[checks.failed - old, '실패'], [checks.skipped, '건너뜀']].filter(([n]) => n > 0).map(([n, word]) => n + '개 ' + word);
+  return ([passed, old && `작업 전부터 실패 ${old}개`, ...others].filter(Boolean).join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
 }
 
 export function resetText(resetAt, autoResume, now = new Date()) {

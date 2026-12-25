@@ -126,10 +126,12 @@ export function runStrip({ run, tasks = [], agents = [], workspace = '', accepte
     approval: requests.every(item => item.capability === 'userAction') ? '위 요청을 마치면 이어서 진행합니다.' : '위 요청을 허용하거나 거절하면 이어서 진행합니다.',
   };
   const waitsFor = !notes[state] && afterWaiting[run.stage] && run.waitingFor?.name || '';
+  // 첫 수정 전에 프로젝트 검사를 돌리는 동안에는 에이전트가 아직 시작하지 않았습니다.
+  const measuring = state === 'running' && run.stage === 'baseline';
   const doing = id => agentDoing(id, currentActivity(run.progress?.[id], reply(id)), workspace);
   return {
-    state, count: taskCount(tasks, task), title: task?.title || runStageText(run), waitsFor, note: waitsFor ? afterWaiting[run.stage] : notes[state] || '',
-    doings: state === 'running' && !waitsFor ? agents.map(doing).filter(Boolean) : [],
+    state, count: taskCount(tasks, task), title: !measuring && task?.title || runStageText(run), waitsFor, note: waitsFor ? afterWaiting[run.stage] : notes[state] || '',
+    doings: state === 'running' && !waitsFor && !measuring ? agents.map(doing).filter(Boolean) : [],
   };
 }
 

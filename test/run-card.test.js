@@ -44,6 +44,15 @@ test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파
   assert.ok(text.includes(RUN_ACTIONS.allow_tests_retry.effect), '눌러서 켠 권한은 계속 켜져 있다');
 });
 
+test('작업 전부터 실패한 테스트는 이번 실패와 다른 말로 적는다', () => {
+  const checks = extra => checksText({ command: 'npm test', passed: 11, failed: 1, skipped: 0, source: 'host', ...extra });
+  assert.equal(checks({ failedBefore: 1 }), '테스트 11개 통과 · 작업 전부터 실패 1개');
+  assert.equal(checks({ failedBefore: 1, skipped: 2 }), '테스트 11개 통과 · 작업 전부터 실패 1개 · 2개 건너뜀');
+  assert.equal(checks({ passed: 0, failedBefore: 1 }), '작업 전부터 실패 1개');
+  assert.equal(checks(), '11개 통과 · 1개 실패');
+  assert.equal(checks({ passed: 0, failed: 0 }), '결과 없음');
+});
+
 test('작업이 멈춘 결과에서는 테스트를 허용하고 남은 작업을 이어간다', () => {
   const actions = [{ id: 'allow_tests_retry', primary: true }];
   const label = state => runCard(run({ outcome: outcome({ state, cause: 'permission_tests', actions }) }), { current: true }).actions[0].label;
