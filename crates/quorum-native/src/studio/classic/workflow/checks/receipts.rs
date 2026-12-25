@@ -449,6 +449,36 @@ impl ProofView {
         here.map(|([_, command], tally)| (command.as_str(), tally))
     }
 
+    /// The other commands that did not start in a private copy. One of them needs
+    /// no word if its check ran by the other name of Python.
+    pub(super) fn unstarted(&self) -> BTreeSet<&String> {
+        let plain = |command: &str| command.replacen("python3", "python", 1);
+        let ran = |check: &str| {
+            let mut ended = self.results_here().filter(|(_, tally)| tally.executed);
+            ended.any(|(command, _)| runs(&plain(command), &plain(check)))
+        };
+        let here = self.latest.iter().filter(|([cwd, _], _)| cwd.is_empty());
+        let absent = here.filter(|(_, tally)| tally.compared.absent());
+        let absent = absent.map(|([_, command], _)| command);
+        absent.filter(|command| !ran(command)).collect()
+    }
+
+    /// The commands that these checks of a report rest on, by their results or by
+    /// their names.
+    pub(super) fn cited(&self, checks: &[Check]) -> BTreeSet<String> {
+        let result = |command: &str, id: &str| {
+            let mut last = self.executions.iter();
+            last.any(|([_, cwd, ran], last)| cwd.is_empty() && ran == command && last.id == id)
+        };
+        let rests = |command: &&str, check: &Check| {
+            let named = check.recheck_cwd.is_empty() && runs(command, &check.recheck_command);
+            named || result(command, &check.verification_id)
+        };
+        let ran = self.results_here().map(|(command, _)| command);
+        let cited = ran.filter(|command| checks.iter().any(|check| rests(command, check)));
+        cited.map(str::to_owned).collect()
+    }
+
     /// The files among these that the reviewer changed through a command.
     pub(crate) fn edited(&self, code: &BTreeSet<String>) -> BTreeSet<String> {
         if self.blind {
@@ -469,11 +499,13 @@ impl ProofView {
     }
 
     // A correction needs results of its own. But some files still move by
-    // themselves, and the project's own checks ended as they did.
+    // themselves, and the project's own checks ended as they did. What did not
+    // start is no result.
     fn take_over(&mut self, earlier: Self) {
         let checks = &earlier.lost.tests;
+        let absent = earlier.unstarted();
         let own = earlier.latest.iter().filter(|([cwd, ran], _)| {
-            cwd.is_empty() && checks.iter().any(|test| super::declared::runs(ran, test))
+            cwd.is_empty() && (absent.contains(ran) || checks.iter().any(|test| runs(ran, test)))
         });
         self.latest = own
             .map(|(place, tally)| (place.clone(), tally.clone()))

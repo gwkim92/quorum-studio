@@ -598,6 +598,8 @@ pub(crate) struct Judgement {
     pub(crate) withdrawn: Vec<String>,
     /// Failures from before the run that the reviewer still blamed on it.
     pub(crate) overruled: Vec<String>,
+    /// The commands that it rests on.
+    pub(crate) cited: BTreeSet<String>,
 }
 
 impl Judgement {
@@ -629,6 +631,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
             unproven: Vec::new(),
             withdrawn: Vec::new(),
             overruled: Vec::new(),
+            cited: BTreeSet::new(),
         };
     };
     let earlier = |v: &Value| serde_json::from_value::<Review>(v["report"].clone()).ok();
@@ -653,6 +656,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         withdrawn.extend(report.keep_defects(&prior, confirmed));
         report.keep_claims(rows(&question["unnamed"]));
     }
+    let cited = proofs.cited(&report.checks);
     let untested = claims::only_lacks_tests(&report, proofs);
     claims::set_aside(&mut report, proofs);
     claims::take_records(&mut report, proofs);
@@ -713,6 +717,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         unproven,
         withdrawn,
         overruled,
+        cited,
     }
 }
 
@@ -730,6 +735,7 @@ impl From<ReviewOutcome> for Judgement {
             unproven: ids.map(str::to_owned).collect(),
             withdrawn: Vec::new(),
             overruled: Vec::new(),
+            cited: BTreeSet::new(),
         }
     }
 }

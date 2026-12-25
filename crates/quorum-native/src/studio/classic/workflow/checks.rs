@@ -167,7 +167,7 @@ pub(crate) use project::{
 };
 mod proof;
 pub(super) use proof::started_by_itself;
-pub(crate) use proof::{outdate_proof, prove_project_check, prove_review};
+pub(crate) use proof::{outdate_proof, prove_project_check, prove_review, renew};
 mod question;
 pub(crate) use question::{
     answered as question_answered, ask as ask_reviewer, open as open_question,

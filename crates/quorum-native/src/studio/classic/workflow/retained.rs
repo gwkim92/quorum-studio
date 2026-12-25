@@ -174,7 +174,7 @@ pub(super) fn publish(
     notice_text: &str,
 ) -> Result<()> {
     let notice_text = outcome::announced(&resumed, "resume", notice_text);
-    resumed["id"] = n["id"].clone();
+    renew(&mut resumed, n["id"].clone());
     resumed["startedAt"] = n["startedAt"].clone();
     resumed["status"] = json!("running");
     resumed["stage"] = json!("queued");

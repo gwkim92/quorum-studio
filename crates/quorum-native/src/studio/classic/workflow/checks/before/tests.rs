@@ -474,9 +474,10 @@ fn only_a_program_that_was_missing_before_is_no_result() {
             let case = format!("{was:?} {now:?} {copy}");
             if copy {
                 // It is quiet there, but only a missing program is no red result.
-                for seen in [same, seen("make unit")] {
+                // How another command ended before is not known.
+                for (seen, red) in [(same, outcome == Unclear), (seen("make unit"), true)] {
                     assert!(seen.lacking && seen.outcome == Unusable, "{case}");
-                    assert_eq!(seen.red(), outcome == Unclear, "{case}");
+                    assert_eq!(seen.red(), red, "{case}");
                 }
             } else {
                 assert_eq!((same.outcome, same.red()), (outcome, false), "{case}");
@@ -491,6 +492,83 @@ fn only_a_program_that_was_missing_before_is_no_result() {
     let seen = before.compare("make test", Some(2), &silent());
     let seen = seen.without_program(Some(&before), &silent(), Some(&text(&["jest"])));
     assert_eq!(seen.outcome, Unclear);
+}
+
+// It is there, and the change can have taken its right to run.
+#[test]
+fn another_command_that_nobody_may_start_is_red_in_a_private_copy() {
+    for (run, origin, command, exit, red, absent) in [
+        (
+            json!({"isolated":true}),
+            Origin::Reviewer,
+            "make unit",
+            126,
+            true,
+            false,
+        ),
+        (
+            json!({"isolated":true}),
+            Origin::Reviewer,
+            "make unit",
+            127,
+            false,
+            true,
+        ),
+        // The one from before the run did not start either.
+        (
+            json!({"isolated":true}),
+            Origin::Reviewer,
+            "make test",
+            126,
+            false,
+            false,
+        ),
+        (
+            json!({"isolated":true}),
+            Origin::Host,
+            "make test",
+            127,
+            false,
+            false,
+        ),
+        // The project itself lacks nothing.
+        (json!({}), Origin::Reviewer, "make unit", 126, false, false),
+        (json!({}), Origin::Reviewer, "make unit", 127, false, false),
+        (
+            json!({"isolated":true,"mode":"heal-ci"}),
+            Origin::Reviewer,
+            "make unit",
+            126,
+            false,
+            false,
+        ),
+    ] {
+        let mut run = run;
+        run["testsBefore"] = json!(Before::measured("make test", Some(126), &silent()));
+        let before = Before::of(&run);
+        let seen = Compared::of(before.as_ref(), origin, command, Some(exit), &silent());
+        let case = format!("{run} {command} {exit}");
+        assert_eq!((seen.red(), seen.absent()), (red, absent), "{case}");
+        assert_eq!(seen.outcome, Unusable, "{case}");
+        let told = seen.reason().unwrap();
+        assert_eq!(
+            told.starts_with("make unit는 통과하지 못했습니다."),
+            red,
+            "{told}"
+        );
+    }
+    // A check that was green before the run has a result of its own.
+    let green =
+        json!({"isolated":true,"testsBefore":Before::measured("make test", Some(0), &silent())});
+    let before = Before::of(&green);
+    let seen = Compared::of(
+        before.as_ref(),
+        Origin::Reviewer,
+        "make unit",
+        Some(126),
+        &silent(),
+    );
+    assert!(!seen.red() && !seen.absent());
 }
 
 // A recipe or a script ends with an exit code of its own.

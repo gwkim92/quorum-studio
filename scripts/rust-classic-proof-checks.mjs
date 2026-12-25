@@ -143,7 +143,8 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
   for (const name of ['claude','codex']) {
     writeFileSync(join(home,name),'#!' + process.execPath + '\n(' + provider.toString() + ')();\n',{mode:0o700});
   }
-  writeFileSync(join(home,'turns.json'),JSON.stringify(turns));
+  const plan = turns => writeFileSync(join(home,'turns.json'),JSON.stringify(turns));
+  plan(turns);
   const put = (name,text) => {
     mkdirSync(dirname(join(workspace,name)),{recursive:true});
     writeFileSync(join(workspace,name),text,{mode:String(text).startsWith('#!') ? 0o755 : 0o644});
@@ -179,7 +180,7 @@ async function shop(t,turns,{allowed = false,verify,tests = PASSES,files = {}} =
       assert.fail('Timed out waiting for the run');
     };
     return {
-      workspace, set, put, calls, session,
+      workspace, set, put, calls, session, plan,
       say: async (text,extra) =>
         settled((await classic(path + '/message',{body:{mode:'auto',text,...extra},status:202})).runId),
       act: async (run,action) => settled((await classic(path + '/run-action',{body:{runId:run.id,action},status:202})).runId),
@@ -728,10 +729,16 @@ async function beside(t,{files,edit,review}) {
   const run = await other.say('배송비를 고쳐 줘');
   assert.notEqual(writes()[1].cwd,writes()[0].cwd,'a private copy');
   await first;
-  const {state,quiet,attention} = await other.row();
-  return {run,row:{state,quiet:Boolean(quiet),attention:Boolean(attention)},next,
+  const ended = async run => {
+    const {state,quiet,attention} = await other.row();
+    return {run,row:{state,quiet:Boolean(quiet),attention:Boolean(attention)},brought:existsSync(join(s.workspace,'src/second.js'))};
+  };
+  return {...await ended(run),next,
     prompt:s.calls().find(call => call.kind === 'review' && call.cwd === writes()[1].cwd)?.prompt,
-    brought:existsSync(join(s.workspace,'src/second.js'))};
+    again:async (action,review) => {
+      s.plan({review:[review],write:[{only:true,files:file('third')}]});
+      return ended(await other.act(run,action));
+    }};
 }
 
 const COPY = 'Git에 올리지 않는 파일이 작업 사본에 없어서일 수 있습니다.';
@@ -788,6 +795,48 @@ for (const [what,review] of [['that nobody cites',reads],['that the reviewer cal
     assert.ok(await next(),'the follow-up ran');
   });
 }
+
+// The edit breaks this one. The first review saw that and names no defect.
+const typed = {...env,'package.json':manifest({test:'node --test',typecheck:'node tools/types.mjs'}),
+  'tools/types.mjs':"import {existsSync} from 'node:fs';\nprocess.exit(existsSync('src/second.js') ? 2 : 0);\n"};
+for (const status of ['failed','not_run']) {
+  test('another review of a private copy does not forget a red command: ' + status,async t => {
+    const review = {ask:['npm run typecheck'],status,verdict:'BLOCKED',uncited:true};
+    const {run,brought,again,next} = await beside(t,{files:typed,review});
+    unproven(run,'first');
+    assert.match(told(run),/npm run typecheck는 통과하지 못했습니다/u);
+    assert.equal(brought,false,'the review did not pass');
+    const {run:second,...end} = await again('retry_review',reads);
+    assert.deepEqual([second.outcome.state,second.outcome.cause],['unverified','tests_unavailable'],told(second));
+    assert.deepEqual(second.outcome.open.map(item => [item.evidence,item.command]),
+      [['npm run typecheck는 통과하지 못했습니다. npm test는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. ' + COPY,'npm run typecheck']],told(second));
+    assert.deepEqual(end,{row:{state:'unverified',quiet:true,attention:false},brought:true});
+    assert.ok(await next(),'the follow-up ran');
+  });
+}
+
+// The program stands in an ignored folder, so the command does not start.
+const venv = {...env,'package.json':manifest({test:'node --test','test:e2e':'.venv/bin/python tools/e2e.py'}),
+  '.venv/bin/python':'#!/bin/sh\nexit 0\n','.gitignore':'.env\n.venv\n'};
+test('a private copy proves nothing by a command that did not start',async t => {
+  const {run,row,next,brought} = await beside(t,{files:venv,review:{ask:['npm run test:e2e']}});
+  assert.deepEqual([run.outcome.state,run.outcome.cause],['unverified','tests_unavailable'],told(run));
+  assert.deepEqual(run.outcome.open.map(item => [item.evidence,item.command]),
+    [['필요한 프로그램을 찾을 수 없습니다. ' + COPY,'npm run test:e2e']],told(run));
+  assert.doesNotMatch(told(run),/test:e2e[^"]* 통과"|코드를 읽고|실행 기록이 없습니다/u);
+  assert.deepEqual(row,{state:'unverified',quiet:true,attention:false});
+  assert.ok(brought,'the edit is in the project');
+  assert.ok(await next(),'the follow-up ran');
+});
+
+test('a private copy names a command that did not start and that nobody cites',async t => {
+  const {run,row,next,brought} = await beside(t,{files:venv,review:{...reads,ask:['npm run test:e2e']}});
+  assert.equal(run.outcome.state,'done',told(run));
+  assert.ok(run.outcome.notes.includes('결과를 확인하지 못한 프로젝트 검사: npm run test:e2e'),told(run));
+  assert.deepEqual(row,{state:'done',quiet:false,attention:false});
+  assert.ok(brought,'the edit is in the project');
+  assert.ok(await next(),'the follow-up ran');
+});
 
 for (const [what,files] of [['a test that was green',{'package.json':manifest({test:'node --test'})}],['one more test',env]]) {
   test('a private copy excuses no new failure: ' + what,async t => {

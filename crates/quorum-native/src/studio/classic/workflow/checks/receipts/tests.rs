@@ -2062,3 +2062,52 @@ fn legacy_entry_point_failures_need_passing_cases_in_every_input() {
         assert_eq!(proofs.state.lock().unwrap().pending.is_empty(), clear);
     }
 }
+
+// A reviewer tries a program by both of its names.
+#[test]
+fn a_command_that_did_not_start_needs_no_word_if_its_check_ran() {
+    let (old, new) = ("python -m pytest", "python3 -m pytest");
+    for (copy, ran, named) in [
+        (true, &[(old, 127)][..], &[old][..]),
+        (true, &[(old, 127), (new, 127)], &[old, new]),
+        (true, &[(old, 127), (new, 0)], &[]),
+        (true, &[(new, 1), (old, 127)], &[]),
+        (true, &[(old, 127), ("python3 -m unittest", 0)], &[old]),
+        (true, &[(old, 127), ("npm test", 1)], &[old]),
+        // A result says something, and so does the project's own check.
+        (true, &[(old, 126)], &[]),
+        (true, &[("npm test", 127)], &[]),
+        (false, &[(old, 127)], &[]),
+    ] {
+        let mut run = run();
+        run["isolated"] = json!(copy);
+        let silent = json!({"format":"command"});
+        run["testsBefore"] = json!(Before::measured("npm test", Some(1), &silent));
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        let mut ids = BTreeMap::new();
+        for (command, exit) in ran {
+            let mut result =
+                json!({"command":command,"ok":*exit == 0,"exitCode":exit,"truncated":false});
+            let stamp = || Some("rev".into());
+            proofs
+                .record(primary("B"), stamp(), stamp(), &mut result, silent.clone())
+                .unwrap();
+            ids.insert(*command, result["verification"]["id"].take());
+        }
+        let view = proofs.view_at("rev");
+        let left: Vec<_> = view.unstarted().into_iter().collect();
+        assert_eq!(left, named, "{ran:?} {copy}");
+        // A report rests on one of them by its result or by its name.
+        let cited = |id: &Value, command: &str, cwd: &str| {
+            let check = json!({"id":"B","status":"passed","evidence":"","verificationId":id,
+                "recheckCommand":command,"recheckCwd":cwd});
+            view.cited(&[serde_json::from_value(check).unwrap()])
+        };
+        let (first, _) = ran[0];
+        let only = BTreeSet::from([first.to_owned()]);
+        assert_eq!(cited(&ids[first], "", ""), only);
+        assert_eq!(cited(&json!(""), first, ""), only);
+        assert!(cited(&json!(""), first, "web").is_empty());
+        assert!(cited(&json!("another"), "", "").is_empty());
+    }
+}

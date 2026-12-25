@@ -191,31 +191,154 @@ async fn a_red_command_comes_before_a_check_that_nobody_ran() {
     assert!(notes(&proof).contains(note), "{proof}");
 }
 
+const UNCHECKED: &str = "결과를 확인하지 못한 프로젝트 검사: npm run test:unit";
+
 /// A program that is not there is a note beside a good result.
 #[tokio::test]
 async fn a_missing_program_of_another_command_is_no_red_result() {
+    for (unit, name) in [
+        ("shop-tool-x", "shop-tool-x"),
+        (".venv/bin/shop-tool-x", "필요한"),
+    ] {
+        let Some(scene) = beside_an_old_failure(unit).await else {
+            return;
+        };
+        let look = async |r: &Reviewer<'_>| runs_unit(r).await.filter(|_| false);
+        assert!(scene.review(look).await.passed());
+        let proof = scene.proof();
+        assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+        // Nobody may know the name of the program, but the command has one.
+        assert!(notes(&proof).contains(UNCHECKED), "{proof}");
+        let told = format!("{name} 프로그램을 찾을 수 없습니다. {COPY}");
+        if name == unit {
+            assert!(notes(&proof).contains(&told), "{proof}");
+        }
+
+        // Nobody proves anything by it.
+        let round = scene.review(runs_unit).await;
+        assert!(round.passed(), "{}", round.step);
+        let proof = scene.proof();
+        assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+        assert_eq!(proof["reviewed"], true, "{proof}");
+        let open = proof["open"].as_array().unwrap();
+        assert_eq!(open.len(), 1, "{proof}");
+        assert_eq!(open[0]["command"], UNIT, "{proof}");
+        assert_eq!(open[0]["evidence"], told, "{proof}");
+        assert!(!notes(&proof).contains(UNCHECKED), "{proof}");
+    }
+}
+
+/// The report names the command and leaves out its result.
+#[tokio::test]
+async fn a_command_that_did_not_start_is_open_if_the_report_names_it() {
     let Some(scene) = beside_an_old_failure("shop-tool-x").await else {
         return;
     };
-    assert!(scene.review(runs_unit).await.passed());
+    let names = async |r: &Reviewer<'_>| {
+        runs_unit(r).await;
+        let mut report = not_run();
+        report["checks"][0]["recheckCommand"] = json!(UNIT);
+        report
+    };
+    while scene.reported(names).await.goes_on {}
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    let told =
+        format!("프로젝트 테스트({UNIT}) 결과를 확인하지 못했습니다. shop-tool-x 프로그램을");
+    assert!(scene.told().starts_with(&told), "{proof}");
+}
+
+/// The next turn only corrects the report and does not start the command again.
+#[tokio::test]
+async fn a_command_that_did_not_start_keeps_its_name_after_a_correction() {
+    let Some(scene) = beside_an_old_failure("shop-tool-x").await else {
+        return;
+    };
+    let claims = async |r: &Reviewer<'_>| {
+        runs_unit(r).await;
+        report("PASS", "passed", "command", "")
+    };
+    let mut round = scene.reported(claims).await;
+    while round.goes_on && round.step["reviewCorrection"].is_null() {
+        round = scene.reported(claims).await;
+    }
+    assert!(round.goes_on, "{}", round.step);
+    let tests = async |r: &Reviewer<'_>| {
+        let id = r.runs(TEST).await["verification"]["id"].clone();
+        id.as_str().map(str::to_owned)
+    };
+    assert!(scene.review(tests).await.passed());
     let proof = scene.proof();
     assert_eq!(result(&proof), ("verified", "none"), "{proof}");
-    let told = format!("shop-tool-x 프로그램을 찾을 수 없습니다. {COPY}");
-    assert!(notes(&proof).contains(&told), "{proof}");
+    assert!(notes(&proof).contains(UNCHECKED), "{proof}");
+}
 
-    // The same behind a script, if the check missed it before the edit, too.
-    for (unit, state) in [
-        ("shop-tool-x || exit 2", ("verified", "none")),
-        ("shop-tool-y || exit 2", ("unverified", "tests_unavailable")),
+/// The command ran to its end and was red, whatever else it says.
+#[tokio::test]
+async fn a_red_command_is_red_whatever_program_it_misses() {
+    let red = format!(
+        "{UNIT}는 통과하지 못했습니다. npm test는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. {COPY}"
+    );
+    let test = "grep -q two cart.js || shop-tool-x || exit 2";
+    for unit in [
+        // The check missed this one before the edit, too.
+        "shop-tool-x || exit 2",
+        "shop-tool-y || exit 2",
+        "shop-tool-x; node -e 'process.exit(1)'",
+        // The file is there, and nobody may start it.
+        "./e2e.sh",
     ] {
-        let test = "grep -q two cart.js || shop-tool-x || exit 2";
-        let scene = begins(true, PASSES, test).await.unwrap();
+        let Some(scene) = begins(true, PASSES, test).await else {
+            return;
+        };
         scripts(&scene, &json!({"test":test,"test:unit":unit}));
+        scene.save("e2e.sh", "exit 0");
         scene.write("two");
-        assert!(scene.review(runs_unit).await.passed(), "{unit}");
+        let look = async |r: &Reviewer<'_>| runs_unit(r).await.filter(|_| false);
+        assert!(scene.review(look).await.passed(), "{unit}");
         let proof = scene.proof();
-        assert_eq!(result(&proof), state, "{unit} {proof}");
+        let end = ("unverified", "tests_unavailable");
+        assert_eq!(result(&proof), end, "{unit} {proof}");
+        assert_eq!(proof["reviewed"], true, "{unit} {proof}");
+        assert_eq!(proof["open"][0]["command"], UNIT, "{unit} {proof}");
+        assert_eq!(proof["open"][0]["evidence"], red, "{unit} {proof}");
+        let missed = unit.split([' ', ';']).next().unwrap();
+        let said = notes(&proof).contains(&format!("{missed} 프로그램을"));
+        assert_eq!(said, missed != "./e2e.sh", "{unit} {proof}");
+
+        // It is no answer if the command does not even start the next time.
+        scripts(&scene, &json!({"test":test,"test:unit":"shop-tool-x"}));
+        assert!(scene.review(look).await.passed(), "{unit}");
+        let proof = scene.proof();
+        assert_eq!(result(&proof), end, "{unit} {proof}");
+        assert_eq!(proof["open"][0]["evidence"], red, "{unit} {proof}");
     }
+}
+
+/// The project's own check misses a program before and after the edit, and
+/// another one of the project passes.
+#[tokio::test]
+async fn a_red_command_counts_beside_a_check_that_never_started() {
+    let Some(scene) = begins(true, PASSES, "shop-tool-x").await else {
+        return;
+    };
+    scripts(
+        &scene,
+        &json!({"test":"shop-tool-x","check":"shop-tool-x; node -e 'process.exit(1)'"}),
+    );
+    scene.save("Makefile", "test:\n\ttrue\n");
+    scene.write("two");
+    let look = async |r: &Reviewer<'_>| {
+        r.runs("make test").await;
+        r.runs("npm run check").await;
+        None
+    };
+    assert!(scene.review(look).await.passed());
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert_eq!(proof["open"][0]["command"], "npm run check", "{proof}");
+    let note = "결과를 확인하지 못한 프로젝트 검사: npm test";
+    assert!(notes(&proof).contains(note), "{proof}");
 }
 
 /// A test that has a name fails in the copy, and then its file does not even

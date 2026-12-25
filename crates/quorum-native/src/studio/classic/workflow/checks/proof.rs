@@ -267,17 +267,34 @@ fn own_check(run: &Value, proofs: &ProofView, command: &str) -> OwnCheck {
     }
 }
 
+/// A run gets the ID of its next attempt. The attempt goes on with the same
+/// change, so the red commands stay open in it, unless somebody took the change
+/// back.
+pub(crate) fn renew(run: &mut Value, id: Value) {
+    let back = run["error"] == "RESTORED";
+    let earlier = std::mem::replace(&mut run["id"], id.clone());
+    let red = run.get_mut(RED).filter(|_| !back);
+    if let Some(red) = red.filter(|red| red["runId"] == earlier) {
+        red["runId"] = id;
+    }
+}
+
 /// The commands whose last result in this run was red and that nobody can
 /// compare, each with the reason. The next review does not have to run them
-/// again, so the run keeps them.
-fn red(run: &Value, proofs: &ProofView) -> BTreeMap<String, String> {
+/// again, so the run keeps them. One that did not start only counts if the
+/// report rests on it, and it is no answer to an earlier result.
+fn red(run: &Value, proofs: &ProofView, cited: &BTreeSet<String>) -> BTreeMap<String, String> {
     let kept = Some(&run[RED]).filter(|kept| kept["runId"] == run["id"]);
     let kept = kept.and_then(|kept| serde_json::from_value(kept["checks"].clone()).ok());
     let mut red: BTreeMap<_, _> = kept.unwrap_or_default();
     for (command, tally) in proofs.results_here() {
-        red.remove(command);
-        if tally.compared.red() {
-            red.insert(command.to_owned(), tally.told().unwrap_or_default());
+        let absent = tally.compared.absent();
+        if !absent {
+            red.remove(command);
+        }
+        if tally.compared.red() || absent && cited.contains(command) {
+            let told = || tally.told().unwrap_or_default();
+            red.entry(command.to_owned()).or_insert_with(told);
         }
     }
     red
@@ -285,7 +302,7 @@ fn red(run: &Value, proofs: &ProofView) -> BTreeMap<String, String> {
 
 /// The row of the table for this run. None if there is nothing to decide: the
 /// run was not meant to edit, or its plan goes on.
-fn row(run: &Value, proofs: &ProofView, checks: &[OwnCheck]) -> Option<Row> {
+fn row(run: &Value, proofs: &ProofView, checks: &[OwnCheck], red: bool) -> Option<Row> {
     let lost = proofs.lost();
     let edits = Edits::of(run);
     let edited = run["requiresEdit"] == true || edits.partial || !edits.files.is_empty();
@@ -295,7 +312,7 @@ fn row(run: &Value, proofs: &ProofView, checks: &[OwnCheck]) -> Option<Row> {
             missing: !lost.missing.is_empty(),
             changed: !lost.changed.is_empty(),
             unread: !lost.unread.is_empty(),
-            red: !red(run, proofs).is_empty(),
+            red,
             checks: checks.iter().map(|check| check.outcome).collect(),
         })
     })
@@ -304,7 +321,8 @@ fn row(run: &Value, proofs: &ProofView, checks: &[OwnCheck]) -> Option<Row> {
 /// Whether this run is done without a test: it changed only documents, or its
 /// project has none.
 pub(super) fn needs_no_test(run: &Value, proofs: &ProofView) -> bool {
-    let row = row(run, proofs, &own_checks(run, proofs));
+    let red = !red(run, proofs, &BTreeSet::new()).is_empty();
+    let row = row(run, proofs, &own_checks(run, proofs), red);
     matches!(row, Some(Row::Documents | Row::NoCheck))
 }
 
@@ -555,8 +573,8 @@ impl Review<'_> {
         let mut notes = Vec::new();
         let (empty, mut open) = (of(Outcome::Empty), of(Outcome::Unusable));
         let own = |ran: &str| checks.iter().any(|one| declared::runs(ran, &one.command));
-        let red = self.red.keys().filter(|ran| !told(ran) && !own(ran));
-        open.extend(red);
+        let others: BTreeSet<_> = self.red.keys().chain(self.proofs.unstarted()).collect();
+        open.extend(others.into_iter().filter(|ran| !told(ran) && !own(ran)));
         if row == Some(Row::NoCheck) && empty.is_empty() {
             notes.push(format!("프로젝트 폴더에서 테스트 명령을 찾지 못했습니다.{read} 테스트 명령은 세션 설정에서 정할 수 있습니다."));
         } else if row.is_some() && !empty.is_empty() {
@@ -734,7 +752,7 @@ impl Review<'_> {
 
     fn prove(&self) -> Value {
         let own = own_checks(self.run, self.proofs);
-        let row = row(self.run, self.proofs, &own);
+        let row = row(self.run, self.proofs, &own, !self.red.is_empty());
         let due = self.due(row, &own);
         let checks = main_result(self.proofs.results()).map(|(cmd, tally)| tests(cmd, tally));
         let checks = checks.filter(|_| row != Some(Row::Documents));
@@ -837,7 +855,7 @@ pub(crate) fn prove_review(
         step: &run["steps"][index],
         judgement,
         proofs,
-        red: red(run, proofs),
+        red: red(run, proofs, &judgement.cited),
     };
     let proof = review.prove();
     let red = json!({"runId":run["id"],"checks":review.red});

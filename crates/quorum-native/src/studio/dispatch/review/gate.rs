@@ -114,6 +114,7 @@ fn stop(shared: &Shared, id: &str, index: usize, files: Files) -> Result<()> {
             unproven: Vec::new(),
             withdrawn: Vec::new(),
             overruled: Vec::new(),
+            cited: Default::default(),
         };
         workflow::prove_review(room, index, &nothing, &Default::default());
         Ok(())

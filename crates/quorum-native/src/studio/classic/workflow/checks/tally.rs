@@ -171,10 +171,11 @@ impl Tally {
     /// Why the host does not count this result. What is missing says more than a
     /// result without a name. In a copy only a program does.
     pub(super) fn told(&self) -> Option<String> {
-        let unusable = self.compared.outcome == Outcome::Unusable;
-        let says = |text: &&String| names_program(text) || !self.compared.lacking;
+        let compared = &self.compared;
+        let unusable = compared.outcome == Outcome::Unusable && !compared.red_elsewhere();
+        let says = |text: &&String| names_program(text) || !compared.lacking;
         let missed = self.missed.as_ref().filter(|_| unusable).filter(says);
-        missed.cloned().or_else(|| self.compared.reason())
+        missed.cloned().or_else(|| compared.reason())
     }
 
     pub(crate) fn total(&self) -> u64 {

@@ -29,6 +29,77 @@ async fn allowing_tests_continues_the_review_with_that_permission_only() {
     assert!(review_shell_access(&room, &run["steps"][1], project));
 }
 
+/// A new attempt goes on with the same change, so a red command stays open in
+/// it, whichever way it starts.
+#[tokio::test]
+async fn a_red_command_stays_open_as_long_as_the_change_is_there() {
+    let red =
+        |id: &Value| json!({"runId":id,"checks":{"npm run typecheck":"통과하지 못했습니다."}});
+    let marked = |lab: Lab| {
+        lab.edit(|room, _| room["nativeRun"]["redChecks"] = red(&json!("first")));
+        lab
+    };
+    let lab = marked(Lab::unproven());
+    lab.permits_tests(true);
+    let mut ended = lab.run();
+    ended["proof"]["cause"] = json!("tests_unavailable");
+    ended["steps"][1]["proof"] = ended["proof"].clone();
+    // Also the second one only reads.
+    for _ in 0..2 {
+        lab.edit(|room, _| {
+            let run = &mut room["nativeRun"];
+            for key in ["status", "error", "steps", "proof"] {
+                run[key] = ended[key].clone();
+            }
+        });
+        lab.show();
+        let earlier = lab.run()["id"].clone();
+        lab.act(json!({"runId":earlier,"action":"retry_review"}))
+            .unwrap();
+        let run = lab.run();
+        assert_ne!(run["id"], earlier);
+        assert_eq!(run["redChecks"], red(&run["id"]));
+    }
+
+    // The page without the classic view has a button of its own.
+    let lab = marked(Lab::new());
+    let body = json!({"runId":"first","write":true,"isolate":false});
+    crate::studio::Studio::change(&lab.shared(), "/api/rooms/r/retry", body).unwrap();
+    let run = lab.run();
+    assert_ne!(run["id"], "first");
+    assert_eq!(run["redChecks"], red(&run["id"]));
+
+    // The user asks for it in words, and the coordinator goes on with the run.
+    let lab = marked(Lab::with_finding());
+    lab.say("고치지 말고 검토만 다시 해줘");
+    let resume = json!({"action":"resume","write":false,"taskId":"first","message":"검토합니다."});
+    let run = lab.decide(resume).unwrap();
+    assert_ne!(run["id"], "first");
+    assert_eq!(run["redChecks"], red(&run["id"]));
+
+    // Nothing is left of what it was red about if the files went back.
+    for (error, stays) in [("REVIEW_BLOCKED", true), ("RESTORED", false)] {
+        let lab = marked(Lab::new());
+        lab.edit(|room, _| {
+            room["messages"][1]["failure"] = json!({"kind":"unknown","retryable":true});
+            let run = &mut room["nativeRun"];
+            run["rollback"] = match stays {
+                true => Value::Null,
+                false => json!({"status":"failed","error":"REVIEW_BLOCKED","files":{"c/0":0}}),
+            };
+            run["error"] = json!(error);
+        });
+        lab.send("retry-message", json!({"messageId":"a"})).unwrap();
+        let run = lab.run();
+        assert_ne!(run["id"], "first");
+        assert_eq!(run["redChecks"] == red(&run["id"]), stays, "{run}");
+    }
+
+    // Another request has nothing to do with it.
+    let lab = marked(Lab::new());
+    assert!(lab.say("배송비를 고쳐줘")["redChecks"].is_null());
+}
+
 #[tokio::test]
 async fn a_finished_result_without_proof_can_be_checked_again_or_committed_at_once() {
     for (allowed, id, said) in [

@@ -87,8 +87,8 @@ pub(crate) use checks::{
     check_seconds, choose_limit, claims_pass, continues, current_test, data, declare,
     governs_checks, hooks, judge, known_check, lacks_script, link_repair, look_again, note_writes,
     only_documents, open_question, outdate_proof, output, project_check_passed, project_hooks,
-    prove_project_check, prove_review, quality_repair, question_answered, quoted, restart_review,
-    review_can_restart, review_diff, review_prompt, targeted_review, witnessed,
+    prove_project_check, prove_review, quality_repair, question_answered, quoted, renew,
+    restart_review, review_can_restart, review_diff, review_prompt, targeted_review, witnessed,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome, secrets, verified_outcome};
@@ -1505,7 +1505,7 @@ fn submit_draft(
     if r["followup"]["status"] == "started" {
         n["followupId"] = r["followup"]["id"].clone();
     }
-    n["id"] = json!(uuid());
+    renew(&mut n, json!(uuid()));
     accept::bind(&mut n);
     // Retries replace the attempt ID, but keep the one user message that
     // owns these inputs. Bind it before any attempt can be interrupted.

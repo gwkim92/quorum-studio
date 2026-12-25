@@ -262,6 +262,13 @@ impl Compared {
         exit: Option<i64>,
         report: &Value,
     ) -> Self {
+        let elsewhere = before.is_some_and(|before| !before.measures(command));
+        // The file of another command is there, and the run may have taken the
+        // right to start it.
+        let locked = elsewhere && exit == Some(126) && origin == Origin::Reviewer;
+        if let Some(before) = before.filter(|before| locked && before.lacks()) {
+            return before.compare(command, exit, &Value::Null);
+        }
         if unavailable_check(&json!({"command":command,"exitCode":exit})) {
             let (outcome, reason) = match exit {
                 // pytest found no test.
@@ -269,6 +276,7 @@ impl Compared {
                 _ => (Outcome::Unusable, no_program(&[])),
             };
             let seen = Self {
+                elsewhere,
                 lacking: outcome == Outcome::Unusable && before.is_some_and(Before::lacks),
                 not_there: true,
                 ..Self::default()
@@ -324,6 +332,17 @@ impl Compared {
         self.lacking && !self.not_there
     }
 
+    /// The same for another command than the one from before the run. No program
+    /// that it misses explains that.
+    pub(super) fn red_elsewhere(&self) -> bool {
+        self.elsewhere && self.red()
+    }
+
+    /// Another command than the one from before the run did not start there.
+    pub(super) fn absent(&self) -> bool {
+        self.elsewhere && self.lacking && self.not_there
+    }
+
     /// Nobody can compare or use this result.
     pub(super) fn says_nothing(&self) -> bool {
         !matches!(self.outcome, Outcome::New | Outcome::Old | Outcome::Passed)
@@ -335,7 +354,8 @@ impl Compared {
     }
 
     /// This check only missed programs that the one before the run missed, too,
-    /// whatever had to start them. That is no result.
+    /// whatever had to start them. That is no result. Nobody knows how another
+    /// command ended before, so its end counts.
     pub(crate) fn without_program(
         self,
         before: Option<&Before>,
@@ -354,7 +374,7 @@ impl Compared {
         match missed.filter(|_| same) {
             // In a copy it has no result already.
             Some(_) if self.lacking => Self {
-                not_there: true,
+                not_there: self.not_there || !self.elsewhere,
                 ..self
             },
             Some(text) if self.outcome == Outcome::Unclear => {
