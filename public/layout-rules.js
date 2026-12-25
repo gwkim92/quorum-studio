@@ -12,8 +12,9 @@ export const pointerRest = 3000;
 
 // 작업 패널의 폭(px)입니다. 대화에는 늘 chatMin이 남고, 끌어서 정하는 폭과 변경 보기의 기본 폭은 panelMax까지입니다.
 // 변경 보기의 칸이 filesBeside 이상이면 파일 목록을 왼쪽 열로 두고, 창이 changesNarrow 이하이면 목록을 한 줄로 접고 긴 줄을 바꿉니다.
+// 칸이 shortBar보다 좁으면 머리 줄의 버튼을 휴대폰처럼 짧게 적습니다.
 // styles.css에 같은 값이 있습니다(test/layout-rules.test.js가 맞춰 봅니다).
-export const panelWidths = { chatMin: 560, panelMax: 860, filesBeside: 820, changesNarrow: 640 };
+export const panelWidths = { chatMin: 560, panelMax: 860, filesBeside: 820, changesNarrow: 640, shortBar: 440 };
 
 // CSS `field-sizing: content`를 지원하지 않는 브라우저에서 입력란의 rows 값을 정합니다.
 // rows를 1로 둔 상태의 scrollHeight에서 위아래 여백을 빼고 줄 높이로 나눠 1~max 줄 사이로 맞춥니다.

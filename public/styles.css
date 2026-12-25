@@ -66,8 +66,10 @@
   --user-border: rgba(15, 15, 20, 0.07);
 
   --diff-add-bg: rgba(16, 185, 129, 0.12);
+  --diff-add-mark: rgba(16, 185, 129, 0.3);
   --diff-add-ink: #065f46;
   --diff-del-bg: rgba(239, 68, 68, 0.11);
+  --diff-del-mark: rgba(239, 68, 68, 0.26);
   --diff-del-ink: #991b1b;
   --diff-hunk-bg: rgba(59, 130, 246, 0.1);
   --diff-hunk-ink: #1d4ed8;
@@ -81,6 +83,7 @@
   --control-h: 28px;    /* 넓은 화면의 보조 버튼·칩 최소 높이 */
   --touch-h: 44px;      /* 620px 이하 주 동작 버튼 최소 높이 */
   --touch-h-sub: 40px;  /* 620px 이하 보조 버튼 최소 높이 */
+  --changes-foot-h: calc(54px + max(10px, env(safe-area-inset-bottom, 0px)));  /* 휴대폰에서 변경 보기의 아래 띠(.changes-foot) */
 
   /* 개편 공용 눈금입니다. 새로 쓰거나 고치는 규칙은 숫자를 직접 적지 않고 여기서 읽습니다. */
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -171,8 +174,10 @@
   --user-border: rgba(255, 255, 255, 0.08);
 
   --diff-add-bg: rgba(45, 212, 160, 0.13);
+  --diff-add-mark: rgba(45, 212, 160, 0.32);
   --diff-add-ink: #6ee7b7;
   --diff-del-bg: rgba(242, 116, 116, 0.14);
+  --diff-del-mark: rgba(242, 116, 116, 0.36);
   --diff-del-ink: #fca5a5;
   --diff-hunk-bg: rgba(96, 165, 250, 0.13);
   --diff-hunk-ink: #93c5fd;
@@ -246,8 +251,10 @@
     --user-border: rgba(255, 255, 255, 0.08);
 
     --diff-add-bg: rgba(45, 212, 160, 0.13);
+    --diff-add-mark: rgba(45, 212, 160, 0.32);
     --diff-add-ink: #6ee7b7;
     --diff-del-bg: rgba(242, 116, 116, 0.14);
+    --diff-del-mark: rgba(242, 116, 116, 0.36);
     --diff-del-ink: #fca5a5;
     --diff-hunk-bg: rgba(96, 165, 250, 0.13);
     --diff-hunk-ink: #93c5fd;
@@ -1285,6 +1292,9 @@ body:not(.native-ready) .room-brief { margin-bottom: calc(-1px - var(--touch-h-s
   /* 표·목록처럼 글자가 작아진 곳에서도 12px(--text-min) 밑으로 내려가지 않습니다. */
   font-size: max(var(--text-min), .88em);
 }
+/* 짧은 코드(markdown-text.js의 is-short)는 한 덩어리입니다. 경로에 넣은 줄바꿈 자리(wbr)는 nowrap에서도 듣기 때문에 함께 뺍니다. */
+.message-body code.is-short:not(.markdown-table code) { white-space: nowrap; }
+.message-body code.is-short:not(.markdown-table code) > wbr { display: none; }
 .message-body .markdown-file[role="button"] { cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease; }
 .message-body .markdown-file[role="button"]:hover { background: var(--surface-2); border-color: var(--line-strong); }
 .message-body .markdown-file[role="button"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -2119,13 +2129,17 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .studio-pane:has(> .changes-view:not([hidden])) { overflow: hidden; }
 .changes-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .changes-bar, .changes-scope-row { flex: none; display: flex; align-items: center; min-width: 0; }
-.changes-bar { gap: var(--space-2); min-height: 44px; padding: 0 12px 0 8px; }
-/* 줄 수와 검토한 수는 통째로 들어갈 자리가 있을 때만 보입니다. 모자라면 다음 줄로 내려가 가려지고, 버튼 밑으로 들어가지 않습니다. 제목(80px)은 줄지 않습니다. */
-.changes-heading { flex: 0 99 auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 80px; height: 32px; margin-inline: -4px; padding: 4px; overflow: hidden; }
-.changes-bar h2 { flex: none; font-size: var(--font-md); font-weight: 600; line-height: 24px; white-space: nowrap; }
+.changes-bar { flex-wrap: wrap; gap: var(--space-2); min-height: 44px; padding: 3px 12px 3px 8px; }
+/* 첫 줄은 무엇을 한 변경인지, 둘째 줄은 파일과 줄의 수, 검토한 수입니다. 첫 줄이 길면 끝을 줄이고, 둘째 줄은 통째로 들어가지 않는 것부터 다음 줄로 내려가 가려집니다. */
+.changes-heading { flex: 1 1 88px; min-width: 0; }
+.changes-bar h2 { overflow: hidden; font-size: var(--font-md); font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.changes-facts { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); height: 18px; margin: 0; overflow: hidden; color: var(--body); font-size: var(--font-sm); line-height: 18px; font-variant-numeric: tabular-nums; }
+.changes-facts > span { flex: none; white-space: nowrap; }
 .changes-bar h2:focus-visible { outline-offset: 2px; border-radius: var(--radius-sm); }
-.changes-counts { flex: none; display: inline-flex; gap: 6px; }
-.changes-review { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--font-sm); text-overflow: ellipsis; white-space: nowrap; }
+.changes-counts { display: inline-flex; gap: 6px; }
+.changes-counts:empty { display: none; }
+.changes-counts > .diff-stat { line-height: 18px; }
+.changes-review { color: var(--muted); }
 /* 커밋한 뒤에는 이 글이 커밋 버튼의 자리를 지킵니다. 버튼만큼 넓어 되돌리기가 그 자리로 오지 않습니다. */
 .changes-state { flex: none; display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 116px; min-height: var(--control-h); margin-inline-start: 8px; color: var(--ink); font-size: var(--font-sm); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .changes-line { flex: none; margin: 0; padding: 0 16px 4px; color: var(--body); font-size: var(--font-sm); line-height: 20px; font-variant-numeric: tabular-nums; word-break: keep-all; overflow-wrap: anywhere; }
@@ -2134,11 +2148,15 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-jump:hover { text-decoration-color: currentColor; }
 .changes-jump::after { content: ""; position: absolute; inset: -4px 0; }
 .is-check:is(.changes-line > *, .file-label, .pick-label) { color: var(--amber); font-weight: 500; }
-.changes-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); margin-inline-start: auto; }
+.changes-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); margin-inline-start: auto; }
 /* 커밋을 누르려다 되돌리기를 누르지 않게 16px을 띄웁니다. */
-/* 커밋하고 나서 버튼의 말이 짧아져도 되돌리기가 그 자리로 밀려오지 않습니다. .changes-state와 같은 폭입니다. */
-.changes-actions > .primary { flex: none; min-width: 116px; min-height: var(--control-h); padding-block: 0; }
-.changes-actions > * + .primary { margin-inline-start: 8px; }
+/* 커밋하고 나서 버튼의 말이 짧아져도 되돌리기가 그 자리로 밀려오지 않습니다. .changes-state와 같은 폭입니다. 통과하지 못한 결과의 커밋은 보통 버튼이지만 자리는 같습니다. */
+.changes-actions > :is(.primary, [data-action="commit"], [data-action="all"]) { flex: none; min-width: 116px; min-height: var(--control-h); padding-block: 0; }
+.changes-actions > * + :is(.primary, [data-action="commit"], [data-action="all"]) { margin-inline-start: 8px; }
+/* 제목에 88px이 남지 않으면 버튼들이 한꺼번에 아랫줄로 내려갑니다. 패널 밖으로 나가는 버튼이 없습니다. */
+.changes-tools { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); max-width: 100%; margin-inline-start: auto; }
+/* 끌어서 좁힌 패널(shortBar 440px 미만)에서는 커밋과 그 자리의 말이 짧습니다. */
+.is-tight .changes-tools > .changes-state, .is-tight .changes-actions > :is(.primary, [data-action="commit"], [data-action="all"]) { min-width: 72px; }
 #changes-more { display: none; }
 .changes-error { flex: none; margin: 0; padding: 0 16px 8px; }
 .changes-scope-row { gap: var(--space-1); min-height: 36px; padding: 4px 12px 4px 8px; border-bottom: 1px solid var(--line); }
@@ -2148,6 +2166,12 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .changes-info { display: grid; gap: var(--space-2); padding: var(--space-3) 16px; border-bottom: 1px solid var(--line); }
 .changes-info > :empty { display: none; }
 .changes-note { padding: var(--space-2) 16px; }
+/* 여기 보이는 것보다 커밋에 더 많이 담길 때입니다. 글은 본문 색이고, 주의라는 것은 바탕과 표시가 말합니다. */
+.changes-warning { display: flex; align-items: center; gap: var(--space-2); padding: 6px 12px 6px 16px; border-bottom: 1px solid var(--line); background: var(--amber-wash); color: var(--ink); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
+.changes-warning > svg { flex: none; align-self: flex-start; margin-block-start: 6px; color: var(--amber); }
+.changes-warning > p { flex: 1; min-width: 0; margin: 0; }
+.changes-warning > button { flex: none; }
+.changes-foot { display: none; }
 .studio-run-request { font-size: var(--font-sm); line-height: 20px; color: var(--body); overflow-wrap: anywhere; }
 /* 실행 요청문(C)은 접힌 상태에서 한 줄만 보이고, '더 보기'는 같은 줄 오른쪽에 둡니다. */
 .request-text .is-clamped.studio-run-request { -webkit-line-clamp: 1; }
@@ -2203,7 +2227,8 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .diff-path { flex: 0 1 auto; color: var(--ink); }
 .diff-stat.is-add { color: var(--diff-add-ink); }
 .diff-stat.is-del { color: var(--diff-del-ink); }
-.diff-lines { --diff-no-w: calc(3ch + 8px); display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; overflow-x: auto; padding-bottom: 6px; font: 12px/20px var(--mono); scrollbar-color: var(--line-strong) transparent; }
+/* 세로로는 구르지 않습니다. 의견 버튼의 누르는 자리가 아래로 4px 나와 있어, auto로 두면 휴대폰에서 첫 스와이프를 이 칸이 가로챕니다. */
+.diff-lines { --diff-no-w: calc(3ch + 8px); display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; overflow: auto hidden; padding-bottom: 6px; font: 13px/21px var(--mono); scrollbar-color: var(--line-strong) transparent; }
 .diff-lines:focus-visible { outline-offset: -2px; }
 .diff-lines.digits-4 { --diff-no-w: calc(4ch + 8px); }
 .diff-lines.digits-5 { --diff-no-w: calc(5ch + 8px); }
@@ -2221,12 +2246,23 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .diff-line.is-del { background: var(--diff-del-bg); }
 .diff-line.is-add .diff-sign { color: var(--diff-add-ink); font-weight: 600; }
 .diff-line.is-del .diff-sign { color: var(--diff-del-ink); font-weight: 600; }
+/* 짝지은 두 줄에서 달라진 낱말입니다. 글자색은 그대로이고 바탕만 한 단계 진합니다. */
+.diff-mark { border-radius: 2px; background: var(--diff-add-mark); color: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.is-del > .diff-text > .diff-mark { background: var(--diff-del-mark); }
 .diff-line:is(.is-hunk, .is-meta) { color: var(--muted); }
 .diff-line:is(.is-hunk, .is-meta) .diff-text { font-family: system-ui, sans-serif; }
 .is-wrapped .diff-lines { grid-template-columns: minmax(0, 1fr); }
 .is-wrapped .diff-line { grid-template-columns: var(--diff-no-w) calc(1ch + 4px) minmax(0, 1fr); }
-/* 바꾼 줄의 둘째 줄부터 두 글자 들여, 새 줄과 헷갈리지 않게 합니다. */
-.is-wrapped .diff-text { padding-inline-start: 2ch; text-indent: -2ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 바꾼 줄의 둘째 줄부터는 그 줄이 들여 쓴 자리(diff.js의 in-N칸)에서 14px 더 들여, 새 줄과 헷갈리지 않게 합니다. */
+.is-wrapped .diff-text { --in: 0ch; padding-inline-start: calc(var(--in) + 14px); text-indent: calc(-1 * var(--in) - 14px); white-space: pre-wrap; overflow-wrap: anywhere; }
+.is-wrapped .diff-text.in-2 { --in: 2ch; }
+.is-wrapped .diff-text.in-4 { --in: 4ch; }
+.is-wrapped .diff-text.in-6 { --in: 6ch; }
+.is-wrapped .diff-text.in-8 { --in: 8ch; }
+.is-wrapped .diff-text.in-10 { --in: 10ch; }
+.is-wrapped .diff-text.in-12 { --in: 12ch; }
+/* 구간 머리는 어디서나 한 줄입니다. */
+.is-wrapped .is-hunk > .diff-text { padding-inline-start: 0; overflow: hidden; text-indent: 0; text-overflow: ellipsis; white-space: nowrap; }
 .diff-empty, .diff-truncated { padding: var(--space-3) 16px; }
 .diff-note { padding: var(--space-2) 16px; }
 .diff-error { margin: 0; padding: 0 16px var(--space-2); }
@@ -3476,9 +3512,9 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
   color: var(--accent-ink);
   border-radius: 4px;
   font-size: var(--font-xs);
-  line-height: 16px;
+  line-height: 17px;
   width: calc(1ch + 8px);
-  height: 18px;
+  height: 19px;
   cursor: pointer;
 }
 .diff-comment-trigger::before { content: ""; position: absolute; inset: -2px 0 -2px calc(4px - var(--diff-no-w)); }
@@ -4656,12 +4692,15 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .pick-form { display: flex; flex-direction: column; min-height: 0; }
 .pick-form > .dialog-content { display: grid; gap: var(--space-4); min-height: 0; overflow: auto; overscroll-behavior: contain; font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
 .pick-lead { max-width: 66ch; color: var(--body); }
+/* 어느 브랜치에 커밋하는지가 이 줄에서 가장 먼저 보입니다. */
+.pick-branch { color: var(--ink); font: 600 var(--font-sm)/20px var(--mono); }
 .pick-message { display: grid; gap: var(--space-1); color: var(--ink); font-weight: 500; }
 /* 메시지 칸은 두 줄에서 시작해 여섯 줄까지 늘어나고, 그 뒤에는 안에서 굴러갑니다. */
 .pick-message textarea { width: 100%; min-height: calc(2lh + 14px); max-height: calc(6lh + 14px); padding: 6px var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font-size: var(--font-sm); font-weight: 400; line-height: 20px; resize: none; field-sizing: content; }
-.pick-group { display: grid; justify-items: start; min-width: 0; margin: 0; padding: 0; border: 0; }
-.pick-all { margin-top: var(--space-1); }
-.pick-title { padding: 0; color: var(--ink); font-weight: 600; }
+.pick-group { display: grid; justify-items: start; min-width: 0; }
+.pick-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; min-height: var(--control-h); }
+.pick-title { color: var(--ink); font-size: var(--font-sm); font-weight: 600; line-height: 20px; }
+.pick-all { flex: none; white-space: nowrap; }
 .pick-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 var(--space-2); width: 100%; padding-block: 6px; }
 div.pick-row { grid-template-columns: minmax(0, 1fr); }
 label.pick-row { cursor: pointer; }
@@ -4683,17 +4722,27 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
 .pick-warning:empty { display: none; }
 .pick-form.is-busy > .dialog-content { color: var(--muted); pointer-events: none; }
 .pick-form > .dialog-actions { flex-wrap: wrap; align-items: center; margin: 0; padding: var(--space-3) 20px var(--space-4); }
+.pick-form > .dialog-actions > button { min-height: var(--field-h); }
 .pick-keys, .pick-progress, .pick-chosen { color: var(--muted); font-size: var(--font-xs); }
 .pick-chosen { font-variant-numeric: tabular-nums; }
 .pick-chosen:empty, .pick-keys:empty { display: none; }
 .pick-progress { margin-inline-end: auto; }
+/* 할 말이 없으면 자리도 여백도 차지하지 않습니다. 알림을 읽어 주는 칸이라 없애지는 않습니다. */
+.pick-progress:empty { position: absolute; }
 @media (max-width: 640px) {
+  /* 창은 변경 보기의 아래 띠보다 위에서 끝납니다. 커밋이나 되돌리기를 누른 자리를 몇 번 더 눌러도 창의 마지막 버튼에 닿지 않습니다. */
+  .file-picker { --dialog-top: 12px; max-height: calc(100dvh - var(--dialog-top) - var(--space-2) - var(--changes-foot-h)); }
   .pick-row { min-height: var(--touch-h); padding-block: 10px; }
   .pick-progress:not(:empty) { flex: 1 1 100%; }
   .pick-chosen { margin-inline-end: auto; }
   .file-picker .pick-form button { min-height: var(--touch-h); }
+  /* 두 버튼이 한 줄에 들어가지 않으면 마지막 버튼이 한 줄을 다 씁니다. */
+  .pick-form > .dialog-actions > .primary { flex: 1 0 auto; max-width: 100%; }
 }
 @media (max-width: 620px) {
+  /* 거절한 까닭, 알림, 버튼이 창의 다른 글과 같은 세로줄에서 시작하고 끝납니다. */
+  .pick-failure, .pick-warning { margin-inline: 16px; }
+  .pick-form > .dialog-actions { padding-inline: 16px; }
   /* 낮은 화면에서는 표시줄의 여백을 줄여 대화에 자리를 더 남깁니다. */
   .run-strip { min-height: 56px; margin-bottom: var(--space-1); padding-block: 6px; }
   /* 좁은 화면의 막대는 누를 수 있는 글만 남깁니다. 몇 번째인지는 첫 줄이 말합니다. */
@@ -4714,18 +4763,24 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
 .changes-dialog .changes-bar { padding-inline-start: 16px; }
 /* 결과 카드에서 지금 패널에 보이는 실행의 버튼입니다. */
 .run-card-actions > [aria-expanded="true"] { border-color: var(--control-line); }
-/* 휴대폰(changesNarrow 640px): 되돌리기, 줄바꿈, 실행 정보는 ⋯ 안에 있고, 파일 목록은 범위와 같은 줄의 버튼으로 폅니다. */
+/* 휴대폰(changesNarrow 640px): 되돌리기와 커밋은 아래 띠에, 줄바꿈과 실행 정보는 ⋯ 안에 있고, 파일 목록은 범위와 같은 줄의 버튼으로 폅니다. */
 @media (max-width: 640px) {
   .changes-bar { min-height: 52px; }
   .changes-scope-row { min-height: 48px; }
   .changes-view :is(.changes-bar, .changes-scope-row) button, .changes-file, #changes-files-rest { min-height: var(--touch-h); }
   .changes-bar .icon-button { width: var(--touch-h); }
-  .changes-state { min-width: 0; margin-inline-start: auto; }
-  .changes-actions:empty, .changes-review { display: none; }
-  .changes-view button.diff-reload { min-height: var(--touch-h); }
-  .changes-actions > .quiet-button, #changes-expand, #changes-wrap { display: none; }
+  .changes-view :is(button.diff-reload, .changes-warning > button) { min-height: var(--touch-h); }
+  /* 아래로 읽는 동안에는 탭 줄이 코드에 자리를 내주고, 위로 올리면 돌아옵니다(changes-ui.js). 키보드로 탭에 가면 바로 보입니다. */
+  .inspector > .studio-head { transition: margin-block-start .16s ease-out; }
+  .inspector:has(> #studio-pane-history:not([hidden]) > .changes-view.is-reading-down:not([hidden])) > .studio-head:not(:has(:focus-visible)) { margin-block-start: calc(-1px - var(--head-h)); }
+  #changes-expand, #changes-wrap { display: none; }
   #changes-more { display: inline-grid; }
-  .changes-actions > .primary { min-width: 0; margin-inline-start: 0; }
+  /* 엄지가 닿는 아래 띠(64px)입니다. 되돌리기가 한 몫, 커밋이나 그 자리의 말이 두 몫을 쓰고, 하나뿐이면 다 씁니다. */
+  .changes-foot:not([hidden]) { flex: none; display: grid; grid-template-columns: minmax(max-content, 1fr) 2fr; align-items: center; gap: 16px; height: var(--changes-foot-h); padding: 9px 16px max(10px, env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: var(--surface); }
+  .changes-foot > .changes-actions { display: contents; }
+  .changes-foot > .changes-actions > button { min-width: 0; min-height: var(--touch-h); margin: 0; }
+  .changes-foot:has(> .changes-state[hidden]) > .changes-actions > button:only-child, .changes-foot > .changes-actions:empty + .changes-state { grid-column: 1 / -1; }
+  .changes-foot > .changes-state { justify-content: center; min-width: 0; margin: 0; }
   .changes-scope-row > #changes-files-toggle:not([hidden]) { display: flex; padding: 0 var(--space-2); border: 0; background: transparent; color: var(--body); font-size: var(--font-sm); font-weight: 500; white-space: nowrap; }
   .changes-scope-row:has(> #changes-files-toggle:not([hidden])) > #changes-info-toggle { display: none; }
   #changes-files-toggle[aria-expanded="true"]::before { transform: translateY(-2px) rotate(45deg); }

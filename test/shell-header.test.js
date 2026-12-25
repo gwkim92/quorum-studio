@@ -108,8 +108,8 @@ test('Git 메뉴는 변경 보기와 같은 규칙으로 변경 수를 말하고
   assert.doesNotMatch(text, /Staged|Modified|Untracked|3-AI|Worktree/u);
   assert.match(text, /main에는 바로 푸시하지 않습니다/u);
   const primary = menu.pop.querySelectorAll('button').filter(item => item.classList.contains('primary'));
-  assert.deepEqual(primary.map(item => item.textContent), ['커밋']);
-  menu.press('커밋');
+  assert.deepEqual(primary.map(item => item.textContent), ['커밋할 파일 고르기']);
+  menu.press('커밋할 파일 고르기');
   assert.deepEqual(menu.calls, ['commit']);
   // 브랜치 표시는 15개, 변경 보기는 14개라고 했습니다. 이름을 바꾼 파일은 어디서나 하나입니다.
   const renamed = { ...dirty, changedCount: 3, files: [dirty.files[0], { path: 'new.js', after: '??', renamedFrom: 'old.js' }, { path: 'old.js', after: ' D', renamedTo: 'new.js' }], leftOut: [{ path: '.env', after: ' M', hidden: true, reason: 'secret' }], skippedSensitive: 1 };

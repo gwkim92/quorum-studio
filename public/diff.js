@@ -17,7 +17,8 @@ export function diffDisplayLines(content) {
   for (const line of String(content || '').split('\n')) {
     if (line.startsWith('diff --git ')) { inHeader = true; continue; }
     if (line.startsWith('@@')) inHeader = false;
-    else if (inHeader || ((line.startsWith('--- ') || line.startsWith('+++ ')) && !lines.length)) continue;
+    // 되돌리기 기록에서 만든 내용에는 diff --git 줄이 없습니다.
+    else if (inHeader || !lines.length && /^(?:---|\+\+\+|(?:old|new) mode) /u.test(line)) continue;
     let kind = 'is-ctx';
     if (line.startsWith('@@')) kind = 'is-hunk';
     else if (line.startsWith('+')) { kind = 'is-add'; added++; }
@@ -157,6 +158,9 @@ export function noDiffLabel(result) {
   return noDiffLabels[kind] ? { text: noDiffLabels[kind], title: result.message || noDiffTexts[kind] } : null;
 }
 
+// 실행할 수 있는 새 파일(program)과 실행 권한이 바뀐 파일입니다. 바뀐 권한은 호스트가 알려 주거나(executable) 읽은 내용의 머리 줄에 있습니다. 줄만 보아서는 어느 쪽도 알 수 없습니다.
+export const modeLabel = ({ program, executable, content = '' } = {}) => (program ? '실행 파일' : typeof executable === 'boolean' || /^new mode /mu.test(content) ? '실행 권한 바뀜' : '');
+
 // 화면 줄이 아니라 원문을 그대로 복사합니다.
 export async function copyDiff(result) {
   try {
@@ -235,6 +239,62 @@ function commentCard(comment, { oldNo, newNo }, remove) {
   return card;
 }
 
+// 바꾼 줄의 둘째 줄부터는 그 줄이 들여 쓴 만큼에서 조금 더 들여 시작합니다. 두 칸씩 세고, 깊은 줄은 글 쓸 자리가 남게 열두 칸에서 멈춥니다.
+const deepest = 12;
+function indentClass(content) {
+  let columns = 0;
+  for (const letter of content) {
+    if (letter !== ' ' && letter !== '\t' || columns >= deepest) break;
+    columns += letter === '\t' ? 4 : 1;
+  }
+  const step = Math.min(deepest, columns - columns % 2);
+  return step ? ' in-' + step : '';
+}
+
+// 뺀 줄 바로 뒤에 같은 수의 더한 줄이 오면 하나씩 짝지어, 달라진 낱말만 더 진하게 합니다. 앞뒤로 같은 글자를 빼고 남은 가운데가 달라진 곳입니다.
+// 값싸게만 합니다. 긴 줄은 견주지 않고, 파일 하나에서 정한 수까지만 짝짓습니다. 거의 다 다른 두 줄은 새로 쓴 줄이라 표시하지 않습니다.
+const markLimit = { length: 400, pairs: 200, same: 0.3 };
+const inWord = /[\p{L}\p{N}\p{M}\p{Cs}\u200d_]/u;
+export function changedPart(before, after) {
+  const longest = Math.max(before.length, after.length);
+  const shortest = Math.min(before.length, after.length);
+  if (before === after || longest > markLimit.length) return null;
+  const cutsWord = (text, at) => at > 0 && at < text.length && inWord.test(text[at - 1]) && inWord.test(text[at]);
+  let start = 0;
+  while (start < shortest && before[start] === after[start]) start++;
+  while (cutsWord(before, start) || cutsWord(after, start)) start--;
+  let end = 0;
+  while (end < shortest - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+  while (end && (cutsWord(before, before.length - end) || cutsWord(after, after.length - end))) end--;
+  const same = before.slice(0, start).trim().length + (end ? before.slice(-end).trim().length : 0);
+  if (same < markLimit.same * Math.max(before.trim().length, after.trim().length)) return null;
+  return [[start, before.length - end], [start, after.length - end]];
+}
+function markChanges(lines) {
+  const marks = new Map();
+  let pairs = 0;
+  for (let at = 0; at < lines.length && pairs < markLimit.pairs; at++) {
+    if (lines[at].kind !== 'is-del') continue;
+    const first = at;
+    while (lines[at]?.kind === 'is-del') at++;
+    const count = at - first;
+    let added = 0;
+    while (lines[at + added]?.kind === 'is-add') added++;
+    if (added === count) for (let row = 0; row < count && pairs < markLimit.pairs; row++, pairs++) {
+      const pair = [lines[first + row], lines[at + row]];
+      const parts = changedPart(...pair.map(({ text }) => text.slice(1)));
+      if (parts) pair.forEach((line, side) => marks.set(line, parts[side]));
+    }
+    at += added - 1;
+  }
+  return marks;
+}
+function textNode(content, part) {
+  const text = el('span', 'diff-text' + indentClass(content), part ? undefined : content === '' ? ' ' : content);
+  if (part) text.append(...[content.slice(0, part[0]), part[0] < part[1] ? el('mark', 'diff-mark', content.slice(...part)) : '', content.slice(part[1])].filter(Boolean));
+  return text;
+}
+
 // 화면에 보일 글입니다. 구간 머리는 줄 번호로, Git의 안내(\ No newline…)는 읽을 수 있는 말로 바꿉니다.
 function lineParts({ kind, text, label }) {
   if (kind === 'is-hunk') return { sign: '', content: label, original: text };
@@ -248,6 +308,7 @@ function lineParts({ kind, text, label }) {
 export function diffBody(result, { comments = [], onAddComment, onRemoveComment, onCancelComment } = {}) {
   if (!hasDiff(result)) return [el('p', 'diff-empty field-hint', result.message || noDiffTexts[kindOf(result)])];
   const lines = numberDiffLines(diffDisplayLines(result.content).lines);
+  const marks = markChanges(lines);
   const widest = Math.max(0, ...lines.map(line => line.newNo ?? line.oldNo ?? 0));
   const body = el('div', 'diff-lines digits-' + Math.min(6, Math.max(3, String(widest).length)));
   let open;
@@ -265,7 +326,7 @@ export function diffBody(result, { comments = [], onAddComment, onRemoveComment,
     if (original) row.title = original;
     const number = el('span', 'diff-no', lineNo === null ? '' : String(lineNo));
     number.setAttribute('aria-hidden', 'true');
-    row.append(number, el('span', 'diff-sign', sign), el('span', 'diff-text', content === '' ? ' ' : content));
+    row.append(number, el('span', 'diff-sign', sign), textNode(content, marks.get(line)));
     body.append(row);
     if (!lineNo) continue;
     if (onAddComment) {

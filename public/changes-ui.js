@@ -1,7 +1,7 @@
 // 변경 보기: 실행 하나가 바꾼 파일이나 커밋하지 않은 파일을 모두 이어서 보입니다.
 // 무엇을 보일지(모델)와 누르면 무엇을 할지는 app.js가 정하고, 여기서는 그리고 차례대로 불러옵니다.
 // 짝지은 기기에서는 파일 하나를 읽을 때마다 Mac이 묻습니다. 그때(on.asks)는 스스로 읽지 않고 '내용 보기'를 누른 파일만 하나씩 읽습니다.
-import { changeLabel, commentDraft, copyDiff, countNodes, diffBody, diffDisplayLines, hasDiff, noDiffLabel, openComment } from './diff.js';
+import { changeLabel, commentDraft, copyDiff, countNodes, diffBody, diffDisplayLines, hasDiff, modeLabel, noDiffLabel, openComment } from './diff.js';
 import { byName, notText, orderFiles, renameLabel, renameNote } from './diff-review-ui.js';
 import { panelWidths, splitPath } from './layout-rules.js';
 import { moveFocus } from './sidebar-ui.js';
@@ -11,10 +11,10 @@ const fewFiles = 3;
 export const foldedFiles = 2;
 const loadsAtOnce = 3;
 const wrapKey = 'quorum:diff-wrap';
-// 코드 80자와 번호·기호 칸이 들어가는 폭(px)입니다. 이보다 좁으면 긴 줄을 스스로 바꿉니다.
-const codeWidth = 631;
+// 13px 코드 80자와 번호·기호 칸이 들어가는 폭(px)입니다. 이보다 좁으면 긴 줄을 스스로 바꿉니다.
+const codeWidth = 700;
 // 파일이 보이는 자리에 이만큼(px) 들어와야 본 것입니다. 코드 한 줄의 높이입니다.
-const seenHeight = 20;
+const seenHeight = 21;
 
 const statusLabels = { A: '새 파일', D: '삭제', R: '이름 바꿈' };
 const plainLabel = label => (label === '변경' ? '' : label);
@@ -77,7 +77,7 @@ export function joinPairs(files, rows) {
 // 커밋하지 않은 파일입니다(commitRows의 줄). 호스트는 줄 수를 알려 주지 않으므로 내용을 불러온 뒤에 셉니다.
 export function openFiles(rows) {
   return orderFiles(rows.map(({ path, paths, from, same, hidden, reason, label, ...file }) => ({
-    path, paths, uncounted: true, ...(hidden && { hidden }), ...(reason && { reason }), ...(from && { from, same: Boolean(same) }),
+    path, paths, uncounted: true, ...(hidden && { hidden }), ...(reason && { reason }), ...(file.program ? { program: true } : modeLabel(file) && { executable: file.executable }), ...(from && { from, same: Boolean(same) }),
     label: [from && renameLabel(same), label].filter(Boolean).join(' · ') || plainLabel(changeLabel(file)),
   })));
 }
@@ -101,6 +101,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
   const dialog = $('run-dialog');
   const home = view.parentElement;
   const narrow = globalThis.matchMedia?.(`(max-width: ${panelWidths.changesNarrow}px)`);
+  const isNarrow = () => Boolean(narrow?.matches);
   const parts = new Map();
   let model = { key: '', files: [], actions: [], scopes: [] };
   let drawn = {};
@@ -224,16 +225,38 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     (next || title).focus({ preventScroll: true });
   }
 
-  function actionButton({ id, label, primary }) {
-    const item = button(primary ? 'primary' : 'quiet-button', label, () => press(item, () => on.act(id, item)));
+  // 여기 보이는 것보다 커밋에 더 많이 담길 때의 경고입니다. 까닭 옆에서 바로 그 내용을 보러 갑니다.
+  function warningNodes({ text, label, path }) {
+    const look = button('quiet-button', label, () => on.whole(path));
+    look.dataset.action = 'whole';
+    return [icon('warning'), node('p', '', text), look];
+  }
+
+  // short는 휴대폰의 아래 띠와 좁힌 패널에 적는 말입니다. 읽어 주는 이름은 그대로입니다.
+  const isTight = () => view.classList.contains('is-tight');
+  function actionButton({ id, label, short, primary }) {
+    const brief = (isNarrow() || isTight()) && short;
+    const item = button(primary ? 'primary' : 'quiet-button', brief || label, () => press(item, () => on.act(id, item)));
+    if (brief) item.setAttribute('aria-label', label);
     item.dataset.action = id;
     item.dataset.press = 'rest';
     return item;
   }
 
+  // 휴대폰에서는 되돌리기와 커밋(또는 그 자리의 'all')이 엄지가 닿는 아래 띠(changes-foot)에 있고, 나머지 일은 ⋯ 안에 있습니다.
+  // 통과하지 못한 결과에서는 커밋이 보통 버튼이지만 자리는 그대로입니다.
+  const below = ({ id, primary }) => Boolean(primary) || ['undo', 'commit', 'all'].includes(id);
+  const besideTitle = () => (isNarrow() ? model.actions.filter(below) : model.actions);
+  function placeActions() {
+    const pieces = [$('changes-actions'), $('changes-state')];
+    if (isNarrow()) $('changes-foot').append(...pieces);
+    else expandButton.before(...pieces);
+  }
+
   // 커밋 버튼이 없어지면 그 까닭(state)이 버튼의 자리를 지킵니다. 그 자리로 되돌리기가 밀려오면 같은 곳을 두 번 누른 사람이 되돌리게 됩니다.
   function drawBar() {
-    title.textContent = model.title;
+    title.textContent = title.title = model.title || '';
+    $('changes-total').textContent = model.count || '';
     redraw('state', [model.state, model.done], $('changes-state'), () => $('changes-state').replaceChildren(...(model.done ? [icon('check')] : []), ...(model.state ? [node('span', '', model.state)] : [])));
     $('changes-state').hidden = !model.state;
     const line = saying || model.line || '';
@@ -241,7 +264,9 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     $('changes-line').hidden = !line;
     $('changes-review').textContent = model.review || '';
     $('changes-review').hidden = !model.review;
-    redraw('actions', [model.key, model.actions], $('changes-actions'), () => $('changes-actions').replaceChildren(...model.actions.map(actionButton)));
+    const actions = besideTitle();
+    redraw('actions', [model.key, isNarrow(), isTight(), actions], $('changes-actions'), () => $('changes-actions').replaceChildren(...actions.map(actionButton)));
+    $('changes-foot').hidden = !isNarrow() || !actions.length && !model.state;
     redraw('scopes', model.scopes, $('changes-scopes'), () => {
       $('changes-scopes').replaceChildren(...model.scopes.map(({ id, label, pressed }) => {
         const item = button('changes-scope', label, () => on.scope(id));
@@ -251,6 +276,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       }));
     });
     $('changes-scopes').hidden = !model.scopes.length;
+    redraw('warning', model.warning, $('changes-warning'), () => $('changes-warning').replaceChildren(...(model.warning ? warningNodes(model.warning) : [])));
+    $('changes-warning').hidden = !model.warning;
     $('changes-info-toggle').hidden = !model.info;
     $('changes-note').textContent = model.note || '';
     $('changes-note').hidden = !model.note;
@@ -264,13 +291,13 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     drawBar();
   }
 
-  // 휴대폰에서는 되돌리기가 커밋 옆이 아니라 이 목록 안에 있습니다. 줄바꿈과 실행 정보도 여기서 엽니다.
+  // 휴대폰에서는 아래 띠에 없는 일이 이 목록 안에 있습니다. 줄바꿈과 실행 정보도 여기서 엽니다.
   menu.addEventListener('beforetoggle', event => {
     if (event.newState !== 'open') return;
     fillMenu(menu, [
       { label: wrapped() ? '줄바꿈 끄기' : '줄바꿈 켜기', act: () => { closeMenu(menu); setWrap(!wrapped()); } },
       ...(model.info ? [{ label: $('changes-info').hidden ? '실행 정보 보기' : '실행 정보 접기', act: () => { closeMenu(menu); toggleInfo(); } }] : []),
-      ...model.actions.filter(action => !action.primary).map(({ id, label, danger }, at) => ({
+      ...model.actions.filter(action => !below(action)).map(({ id, label, danger }, at) => ({
         label, danger, apart: at === 0, act: () => { closeMenu(menu); press($('changes-more'), () => on.act(id, $('changes-more'))); },
       })),
     ]);
@@ -304,6 +331,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     const place = readingPlace();
     view.classList.toggle('is-wrapped', wrap);
     $('changes-wrap').setAttribute('aria-pressed', String(wrap));
+    $('changes-wrap-state').textContent = wrap ? '켬' : '끔';
     returnTo(place);
   }
   function setWrap(wrap) {
@@ -312,8 +340,20 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     applyWrap();
   }
   $('changes-wrap').addEventListener('click', () => setWrap(!wrapped()));
-  narrow?.addEventListener('change', applyWrap);
-  if (typeof ResizeObserver === 'function') new ResizeObserver(applyWrap).observe(body);
+  placeActions();
+  narrow?.addEventListener('change', () => {
+    placeActions();
+    drawBar();
+    applyWrap();
+    keepFocus();
+  });
+  function fitBar() {
+    const width = body.offsetWidth;
+    if (!width || isTight() === width < panelWidths.shortBar) return;
+    view.classList.toggle('is-tight', width < panelWidths.shortBar);
+    drawBar();
+  }
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => { fitBar(); applyWrap(); }).observe(body);
 
   // -------------------------------------------------------------------------------------------
   // 파일 목록: Tab으로는 한 번에 지나가고 안에서는 화살표로 움직입니다.
@@ -345,9 +385,12 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     const label = result?.undone ? '되돌림' : file.label;
     // 비밀 파일이라는 말에는 내용을 보이지 않는다는 뜻이 이미 있습니다.
     const told = Boolean(label && file.hidden);
+    // 권한만 바뀐 파일은 볼 것이 없는 까닭이 그 말입니다. 실행할 수 있는 새 파일은 빈 파일이거나 글자가 아니어도 그렇다고 적습니다.
+    const mode = (!none || file.program || result?.program) && (modeLabel(file) || result && modeLabel(result));
     return [
       ...(label ? [{ text: label, title: file.from ? renameNote(file.from) : told ? none?.title : '' }] : []),
       ...(none && !told ? [none] : []),
+      ...(mode ? [{ text: mode }] : []),
       ...(file.check ? [{ text: '확인 필요', title: file.check, check: true }] : []),
     ];
   }
@@ -417,12 +460,27 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       if (!list.contains(document.activeElement)) row.tabIndex = current ? 0 : -1;
     }
   }
+
+  // 휴대폰에서 아래로 읽는 동안에는 탭 줄이 자리를 내줍니다(styles.css의 is-reading-down). 방향을 바꾸고 turnAt만큼(px) 움직여야 바뀝니다.
+  // 탭 줄이 비켜 화면이 길어져도 굴러간 자리가 밀리지 않게, 아래에 그만큼(rowSpace) 남아 있을 때만 비킵니다. 끝에서 튕겨 돌아오는 것은 위로 올린 것이 아닙니다.
+  const [turnAt, rowSpace] = [24, 120];
+  let farthest = 0;
+  function readOn() {
+    const end = Math.max(0, body.scrollHeight - body.clientHeight);
+    const top = Math.min(Math.max(0, body.scrollTop), end);
+    const down = view.classList.contains('is-reading-down');
+    const turned = down ? top === 0 || farthest - top >= turnAt : top - farthest >= turnAt && top >= rowSpace && end - top >= rowSpace;
+    if (turned) view.classList.toggle('is-reading-down', !down);
+    farthest = turned ? top : Math[down ? 'max' : 'min'](farthest, top);
+  }
+
   let marking = false;
   body.addEventListener('scroll', () => {
     if (marking) return;
     marking = true;
     requestAnimationFrame(() => {
       marking = false;
+      readOn();
       if (dialog.open) lastPlace = readingPlace();
       markCurrent();
     });
@@ -711,7 +769,7 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
     loadNext();
   }
 
-  // 모델: { key, title, line, state, review, note, files, totals, partial, actions, scopes, info, undoing, revision }
+  // 모델: { key, title, count, line, state, review, warning, note, files, totals, partial, actions, scopes, info, undoing, revision }
   // files의 줄: { path, paths, from, same, label, added, removed, uncounted, undone, hidden, group, check, stamps }
   // line은 제목 아래 한 줄(글이나 { total, parts }), state는 커밋 버튼 자리에 적는 말(done이면 커밋을 마친 것), undoing은 되돌린 상태를 나타내는 값입니다.
   function render(next) {
@@ -729,7 +787,8 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
       openList(false);
       // 볼 변경이 없으면 남는 것은 실행 정보뿐입니다.
       setInfo(model.info && !model.files.length);
-      body.scrollTop = 0;
+      body.scrollTop = farthest = 0;
+      view.classList.remove('is-reading-down');
     }
     drawBar();
     drawFiles();

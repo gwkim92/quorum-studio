@@ -81,6 +81,8 @@ pub(crate) fn depends(path: &str) -> bool {
 #[derive(Clone)]
 pub(crate) struct Kept {
     pub(crate) link: bool,
+    /// Whether it can be run. None for what is no file.
+    pub(crate) program: Option<bool>,
     /// The name that Git gave to this content.
     pub(crate) blob: String,
 }
@@ -121,8 +123,20 @@ pub(crate) async fn present(
         .filter(|(entry, name)| !entry.starts_with("160000 ") && names.contains(name))
         .map(|(entry, name)| {
             let link = entry.starts_with("120000 ");
+            let program = match entry.split(' ').next() {
+                Some("100755") => Some(true),
+                Some("100644") => Some(false),
+                _ => None,
+            };
             let blob = entry.rsplit(' ').next().unwrap_or_default().to_owned();
-            (name.to_owned(), Kept { link, blob })
+            (
+                name.to_owned(),
+                Kept {
+                    link,
+                    program,
+                    blob,
+                },
+            )
         })
         .collect())
 }

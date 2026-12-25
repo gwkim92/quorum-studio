@@ -1,5 +1,5 @@
 // 상단 바의 브랜치 단추와 Git 메뉴입니다. 상태를 읽는 곳은 app.js의 fetchGitInfo 하나이고, 여기서는 그 결과를 그립니다.
-import { changeTotal } from './diff-review-ui.js';
+import { changeTotal, commitOpener } from './diff-review-ui.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -52,7 +52,7 @@ export function createGitQuickbarController({
     const blocker = pushBlocker(workflow);
     if (workflow.hasChanges || workflow.skippedSensitive) {
       actions.append(
-        item('primary', '커밋', onCommit),
+        item('primary', commitOpener, onCommit),
         item('quiet-button', '변경 보기', onOpenChanges),
         item('quiet-button', '변경 내용 검토 (/review)', onStartReview),
       );

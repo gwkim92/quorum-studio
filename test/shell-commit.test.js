@@ -52,11 +52,12 @@ test('코드 탭의 커밋은 변경 보기와 같은 창을 열고, 그 창이 
     leftOut: [{ path: '.env', after: ' M', hidden: true, reason: 'secret' }, { path: '.npmrc', after: '??', reason: 'unfamiliar' }],
   } });
   await tab.code.refreshGitWorkflow();
-  assert.deepEqual([tab.text('code-git-badge'), tab.commit.textContent, tab.commit.disabled], ['feature/cart · 변경 5개', '파일 3개 커밋', false]);
+  assert.deepEqual([tab.text('code-git-badge'), tab.commit.disabled], ['feature/cart · 변경 5개', false]);
   assert.equal(tab.text('code-git-note'), '5개 중 3개 커밋 가능 · 1개 확인 필요 · 1개 비밀 파일');
   tab.commit.click();
   assert.equal(tab.state.opened, 1);
   assert.deepEqual(tab.state.sent, [], '이 버튼은 커밋하지 않는다');
+  assert.match(html, /id="code-git-commit-btn">커밋할 파일 고르기</u, '누르면 커밋한다고 읽히지 않는다');
 });
 
 test('커밋할 수 없으면 버튼을 끄고 까닭을 말한다', async () => {
@@ -66,13 +67,13 @@ test('커밋할 수 없으면 버튼을 끄고 까닭을 말한다', async () =>
   assert.deepEqual([tab.commit.disabled, tab.text('code-git-note')], [true, '실행이 끝나면 커밋할 수 있습니다.']);
   tab.state.running = false;
   await tab.code.refreshGitWorkflow();
-  assert.deepEqual([tab.commit.disabled, tab.commit.textContent, tab.doc.getElementById('code-git-note').hidden], [false, '파일 2개 커밋', true]);
+  assert.deepEqual([tab.commit.disabled, tab.doc.getElementById('code-git-note').hidden], [false, true]);
   tab.state.git = { ...tab.state.git, files: [], changedCount: 0 };
   await tab.code.refreshGitWorkflow();
-  assert.deepEqual([tab.commit.disabled, tab.commit.textContent, tab.text('code-git-note')], [true, '커밋', '커밋할 변경이 없습니다.']);
+  assert.deepEqual([tab.commit.disabled, tab.text('code-git-note')], [true, '커밋할 변경이 없습니다.']);
   tab.state.git = { ...tab.state.git, leftOut: [{ path: '.npmrc', after: '??', reason: 'unfamiliar' }], skippedSensitive: 1 };
   await tab.code.refreshGitWorkflow();
-  assert.deepEqual([tab.commit.disabled, tab.commit.textContent], [false, '커밋'], '확인할 파일만 있으면 창에서 직접 고른다');
+  assert.equal(tab.commit.disabled, false, '확인할 파일만 있으면 창에서 직접 고른다');
 });
 
 test('Git 상태를 한 번 읽지 못해도 보이던 상태와 쓰던 PR 제목이 남는다', async () => {
@@ -86,7 +87,7 @@ test('Git 상태를 한 번 읽지 못해도 보이던 상태와 쓰던 PR 제�
   tab.state.fail['git-workflow'] = '연결할 수 없습니다.';
   await tab.code.refreshGitWorkflow();
   assert.equal(tab.doc.getElementById('code-git-section').hidden, false);
-  assert.deepEqual([tab.doc.getElementById('code-git-pr-title').value, tab.commit.textContent], ['쓰던 제목', '파일 1개 커밋']);
+  assert.deepEqual([tab.doc.getElementById('code-git-pr-title').value, tab.commit.disabled], ['쓰던 제목', false]);
   assert.equal(tab.text('code-git-status'), 'Git 상태를 새로 읽지 못했습니다. 연결할 수 없습니다.');
 });
 

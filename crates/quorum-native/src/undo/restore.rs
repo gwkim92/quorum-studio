@@ -50,6 +50,12 @@ impl Restore {
         change_kind(self.before.as_ref(), self.after.as_ref())
     }
 
+    /// A file that the run made, and that can be run.
+    pub(crate) fn new_program(&self) -> bool {
+        let program = |image: &Image| image.mode & 0o100 != 0;
+        self.before.is_none() && self.after.as_ref().is_some_and(program)
+    }
+
     /// What a file had that is gone after the run.
     pub(crate) fn gone(&self) -> Option<Side<'_>> {
         let before = self.before.as_ref().filter(|_| self.after.is_none())?;
