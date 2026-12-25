@@ -807,6 +807,7 @@ test('패널이 막 열린 뒤 500ms 동안은 그 안의 누름을 받지 않�
   let shown = false;
   let looks = 0;
   const context = {
+    markChangesKey() {}, // 카드를 다시 그린 뒤 단축키를 버튼의 도움말에 적는 일이 뒤따른다. 쉬는 규칙은 그대로다.
     ...choices, guard, $: id => places[id], studioTab: 'team', inspectorOpen: () => shown, room: null, readingChanges: '', changesUi: { hasFiles: () => true, look() { looks += 1; } }, document, usePanelWidth() {}, changesWidthKey: '', inspectorWidthKey: '', changesRun: () => null, runCardModels: () => new Map(),
   };
   context.room = { id: 'r' };

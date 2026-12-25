@@ -172,6 +172,33 @@ async function until(read, matches) {
   assert.fail('Timed out waiting for a transition in the isolated host');
 }
 
+test('search finds the files and commits of every ended run, and names commits only when asked', async t => {
+  const f = fixture(t);
+  const [first, last] = ['2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z'];
+  const change = (path, more) => ({ path, kind: 'modify', before: 1, after: 2, ...more });
+  seed(f, [{ id: 'a', name: 'Prices',
+    history: [{ id: 'old', request: 'Start', status: 'done', startedAt: first, endedAt: first,
+      outcome: { state: 'done', commits: [{ sha: 'abc1234', subject: 'Round every price' }] } }],
+    nativeRun: { id: 'new', batch: 'new', classic: true, status: 'done', mode: 'work', text: 'Go on', steps: [], startedAt: last, endedAt: last,
+      facts: { files: [], commits: [{ sha: '58eb14a', subject: '쿠폰 할인을 상품 금액에만 적용' }, { sha: 'abc1234', subject: 'Round every price' }] } },
+    nativeCheckpoints: [{ id: 'c', batch: 'new', index: 0, changes: [change('src/total.js'), change('src/back.js', { undone: true })] }],
+    messages: [{ id: 'secret', text: 'Round every price in private', author: 'codex', at: last, internal: true }],
+  }]);
+  const { classic: api } = await f.start();
+  const commits = async q => (await api('search?commits=1&' + new URLSearchParams({ q }))).commits;
+  // The last run waits in the record until the next one begins. Its files count as well.
+  assert.deepEqual((await api('search?q=total.js')).runs.map(r => [r.runId, r.matchedPaths]), [['new', ['src/total.js']]]);
+  assert.deepEqual((await api('search?q=back.js')).runs, [], 'a file that was taken back');
+  assert.deepEqual(await commits('58eb'), [{ roomId: 'a', runId: 'new', sha: '58eb14a', subject: '쿠폰 할인을 상품 금액에만 적용', at: last }]);
+  assert.deepEqual((await commits('58EB14A9C0FFEE')).map(c => c.sha), ['58eb14a'], 'a full hash');
+  for (const q of ['58e', '8eb1', 'price coupon', 'private']) assert.deepEqual(await commits(q), [], q);
+  assert.deepEqual((await commits('상품 쿠폰')).map(c => c.runId), ['new'], 'words in any order');
+  assert.deepEqual((await commits('round PRICE')).map(c => c.runId), ['new'], 'once, at the run that is newest');
+  assert.deepEqual(await commits(''), []);
+  assert.deepEqual(Object.keys(await api('search?q=58eb')), ['rooms', 'runs', 'messages'], 'a paired device cannot ask for more');
+  assert.deepEqual(Object.keys(await api('runs/search?q=58eb&commits=1')), ['results']);
+});
+
 test('one-shot followup runs once, retains its completed step across recovery, then allows a read-only job', async t => {
   const f = fixture(t);
   const root = f.projects[0].root;

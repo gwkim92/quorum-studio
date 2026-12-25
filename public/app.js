@@ -14,7 +14,7 @@ import {
 } from './layout-rules.js';
 import { contextSummary, formatTokens, formatRemaining, renderQuota } from './quota-ui.js';
 import { createProjectListController, createStorageController } from './storage-ui.js';
-import { createSearchController } from './search-ui.js';
+import { commandKeys, createSearchController, pressedCommand } from './search-ui.js';
 import {
   attachmentErrorMessage, commandBodyStart, composerCommands, composerRequest, createComposerExtras, createPermissionMenu,
   directWorkDraft, inlinePlanSelection, isDocumentAttachment, runNote, sendControls, stopAccepts,
@@ -57,7 +57,7 @@ import {
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
+import { RUN_ACTIONS, discardWarning, isOpen, mostUrgent, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { changedCount, commitsNext, createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress, reviewCount,
@@ -71,16 +71,22 @@ guard.watch();
 const restChat = () => { for (const id of ['scroll', 'room-project-mcp', 'room-project-cli']) guard.rest($(id), redrawn); };
 // 이 Mac의 화면이 아직 연결되지 않았으면 공용 요청 함수가 401을 받는 순간 연결 창을 엽니다.
 if (!studioPage) createLocalAuthGate();
-// ⌘는 Apple 자판에만 있습니다. 다른 컴퓨터에서는 같은 일을 하는 Ctrl로 적습니다.
-const commandKey = /^(?:Mac|iP)/u.test(navigator.platform) ? '⌘' : 'Ctrl+';
-if (commandKey !== '⌘') {
-  for (const item of document.querySelectorAll('kbd')) item.textContent = item.textContent.replace('⌘', commandKey);
-  for (const item of document.querySelectorAll('[title*="⌘"]')) item.title = item.title.replace('⌘', commandKey);
-}
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
 const narrowScreen = matchMedia('(max-width: 620px)');
 // 손가락으로 쓰는 화면에서는 입력창에 초점을 옮기면 자판이 올라와 화면을 가립니다.
 const touchScreen = matchMedia('(pointer: coarse)');
+// ⌘는 Apple 자판에만 있습니다. 다른 컴퓨터에서는 같은 일을 하는 Ctrl로 적습니다.
+const apple = /^(?:Mac|iP)/u.test(navigator.platform);
+const commandKey = apple ? '⌘' : 'Ctrl+';
+const keyLabels = Object.fromEntries(Object.entries(commandKeys(apple)).map(([name, { label }]) => [name, label]));
+// 단추의 도움말에 적는 단축키입니다. 자판이 없는 손가락 화면에는 적지 않습니다.
+const keyTitle = (text, keys) => (keys && !touchScreen.matches ? `${text} (${keys})` : '');
+for (const item of document.querySelectorAll('kbd')) {
+  item.hidden = touchScreen.matches;
+  item.textContent = item.textContent.replace('⌘', commandKey);
+}
+$('open-run-search').title = keyTitle('검색', commandKey + 'K');
+$('open-create').title = keyTitle('새 세션', keyLabels.create);
 // 누르는 것이 44px인 화면입니다. styles.css가 --hit-h를 키우는 조건과 같습니다.
 const largeTargets = matchMedia('(pointer: coarse), (max-width: 620px)');
 const fieldSizing = CSS.supports('field-sizing', 'content');
@@ -4980,7 +4986,9 @@ function syncChangesPanel() {
   if (reading === readingChanges) return;
   readingChanges = reading;
   if (reading) changesUi.look();
-  if (room) for (const model of runCardModels().values()) runCards.render(model);
+  if (!room) return;
+  for (const model of runCardModels().values()) runCards.render(model);
+  markChangesKey();
 }
 
 function syncRequestToggle(textEl, toggleEl) {
@@ -5282,6 +5290,7 @@ function render(force = false) {
   draw('코드', () => codeUi?.sync(studioTab));
   ensureRoomMemory();
   draw('대화', () => renderFeed($('messages'), entries, scroll, follow, undefined, true, undefined, runCardModels()));
+  markChangesKey();
   draw('변경 위치', () => { renderRoomDiffRail(); syncActiveDiffRailDot($('chat-diff-rail'), scroll, $('messages')); });
   draw('계획', () => renderPlan(follow));
   draw('작업 대화', renderTask);
@@ -7040,6 +7049,46 @@ const settingKeywords = {
   'open-run-metrics': 'metrics stats 토큰 시간',
 };
 
+// 결과의 변경을 여닫는 버튼입니다. 대화에 결과가 여럿이면 마지막 것입니다.
+const changesButton = () => [...$('messages').querySelectorAll('.run-card [data-action="view_changes"]')].at(-1);
+// 단축키는 그 키가 누르는 버튼에만 적습니다.
+function markChangesKey() {
+  const last = changesButton();
+  for (const item of $('messages').querySelectorAll('.run-card [data-action="view_changes"]')) item.title = item === last ? keyTitle('변경 보기', keyLabels.changes) : '';
+}
+// 변경 보기가 열려 있으면 커밋은 결과 카드가 아니라 그 위쪽에 있습니다. 실행이 바꾸지 않은 변경은 상단 Git 메뉴처럼 모두 담는 창을 엽니다.
+function commitCommand() {
+  const button = [...document.querySelectorAll('#changes-actions [data-action="commit"], #messages .run-card [data-action="commit"]')].findLast(item => item.checkVisibility());
+  if (button) return () => button.click();
+  return room.workspace && !running() && !sending && changeTotal(gitInfo) ? commitAll : null;
+}
+// 목록에 놓인 순서로 지금 세션의 다음입니다. 끝까지 갔으면 처음부터 봅니다. 접은 프로젝트의 세션도 셉니다.
+function nextOpenSession() {
+  const ids = [...document.querySelectorAll('#rooms .room-link[data-room-id]')].map(link => link.dataset.roomId);
+  const at = ids.indexOf((opening || room)?.id);
+  return [...ids.slice(at + 1), ...ids.slice(0, Math.max(at, 0))].find(id => { const item = byId(rooms, id); return item && isOpen(item); });
+}
+const keyCommands = {
+  create: () => $('open-create').click(),
+  next: () => { const id = nextOpenSession(); if (id) selectRoom(id); },
+  changes: () => changesButton()?.click(),
+};
+
+// 검색 창을 열면 보이는 명령입니다. 지금 할 수 있는 것만 두고, 화면에 단추가 있으면 그 단추를 눌러 같은 것을 묻고 엽니다.
+function frequentCommands() {
+  const here = room && !opening && !room.demo, changes = here && changesButton(), commit = here && commitCommand(), stop = $('stop');
+  return [
+    { label: '새 세션', keys: keyLabels.create, keywords: 'new session create 만들기 시작', run: keyCommands.create },
+    nextOpenSession() && { label: '다음 확인할 세션', keys: keyLabels.next, keywords: 'next open 확인 필요', run: keyCommands.next },
+    changes && !changes.hasAttribute('aria-expanded') && { label: '변경 보기', keys: keyLabels.changes, keywords: 'diff files 바뀐 파일', run: keyCommands.changes },
+    commit && { label: '커밋', keywords: 'git commit', run: commit },
+    // 묻지 않고 바로 멈추므로 Enter 한 번으로 고르지 않습니다.
+    !stop.hidden && !stop.disabled && { label: '실행 중단', keywords: 'stop cancel 멈추기', changes: true, run: () => stop.click() },
+    !$('toggle-terminal').hidden && { label: '터미널', keys: commandKey + 'J', keywords: 'terminal shell cmd 셸 명령', run: () => terminalUi.toggle() },
+    { label: '설정', keywords: 'settings preferences', run: () => $('open-app-settings').click() },
+  ].filter(Boolean);
+}
+
 // 설정 창의 항목은 이름과 여는 방법을 그 목록에서 그대로 가져옵니다.
 const settingCommands = () => [...document.querySelectorAll('#app-settings .settings-nav-item:not([hidden])')]
   .map(tab => ({ label: tab.firstElementChild.textContent, hint: '설정', keywords: settingKeywords[tab.id], run: () => tab.click() }));
@@ -7060,11 +7109,10 @@ function sessionCommands() {
   const reviews = running() || sending || awaitingRun() ? [] : [
     { label: '변경 내용 검토', hint: '/review', keywords: 'diff pr consensus 리뷰 코드', run: () => prefillCommand('review') },
     { label: '설계 검토', hint: '/arch', keywords: 'architecture design adr 아키텍처', run: () => prefillCommand('arch') },
-    { label: '기획서 검토', hint: '/redteam', keywords: 'redteam spec 허점 실패', run: () => prefillCommand('redteam') },
+    { label: '기획서 검토', hint: '/redteam', keywords: 'redteam spec 허점', run: () => prefillCommand('redteam') },
   ];
   return [
     { label: '세션 설정', keywords: 'settings verify rules 규칙 권한 테스트 폴더', run: () => openSettingsModal() },
-    { label: '터미널', keys: commandKey + 'J', keywords: 'terminal shell cmd 셸 명령', run: () => terminalUi.toggle() },
     ...reviews,
     { label: '예약 실행', keywords: 'automation schedule cron 자동화 매일', run: () => orcaToolsUi.openWorkspaceHub('automations') },
     { label: '지침 · 기억 파일', keywords: 'soul memory markdown 메모리', run: () => orcaToolsUi.openWorkspaceHub('memory') },
@@ -7073,20 +7121,25 @@ function sessionCommands() {
   ];
 }
 
+// 나머지 명령입니다. 빈 검색 창에는 늘어놓지 않고, 이름을 치면 찾습니다.
+const otherCommands = () => [
+  ...sessionCommands(),
+  { label: '프로젝트 현황', keywords: 'project board 목표 인수인계', run: projectBoard.open },
+  ...($('open-session-mail').hidden ? [] : [{ label: '세션 메시지', keywords: 'mail 답장 회신 전달', run: sessionMail.open }]),
+  ...settingCommands(),
+  ...($('open-reputation').hidden ? [] : [{ label: '모델별 결과', keywords: 'reputation 평판', run: () => quorumUi.openReputationDialog() }]),
+  { label: '연결 점검', keywords: 'doctor diagnostics 환경 진단', run: () => { showUsage(); orcaToolsUi.runDoctor(); } },
+  ...switchCommands(),
+].map(command => ({ ...command, typed: true }));
+
+// 커밋은 이 컴퓨터의 호스트만 찾습니다. 짝지은 기기에는 새 정보를 보내지 않습니다.
+const findsCommits = Boolean(window.quorumNativeClassic) && !studioPage;
+if (!findsCommits) $('run-search-query').placeholder = '세션, 대화, 변경한 파일 찾기';
 const searchUi = createSearchController({
-  $, node, button, statusText, api, selectRoom, people, runDate, highlightParts,
+  $, node, button, statusText, api, selectRoom, people, runDate, highlightParts, returnFocus, findsCommits, rest: guard.rest,
   getRooms: () => rooms,
   getRoom: () => room,
-  getQuickActions: () => [
-    { label: '새 세션', keywords: 'new session create 만들기 시작', run: () => $('open-create').click() },
-    ...sessionCommands(),
-    { label: '프로젝트 현황', keywords: 'project board 목표 인수인계', run: projectBoard.open },
-    ...($('open-session-mail').hidden ? [] : [{ label: '세션 메시지', keywords: 'mail 답장 회신 전달', run: sessionMail.open }]),
-    ...settingCommands(),
-    ...($('open-reputation').hidden ? [] : [{ label: '모델별 결과', keywords: 'reputation 평판', run: () => quorumUi.openReputationDialog() }]),
-    { label: '연결 점검', keywords: 'doctor diagnostics 환경 진단', run: () => { showUsage(); orcaToolsUi.runDoctor(); } },
-    ...switchCommands(),
-  ],
+  getQuickActions: () => [...frequentCommands(), ...otherCommands()],
 });
 const soundUi = createSoundController();
 const roomTitleEdit = attachInlineTitleEdit({
@@ -7530,23 +7583,31 @@ $('room-coordinator-select').onchange = async event => {
   }
 };
 
-document.addEventListener('keydown', event => {
-  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey &&
-      event.key.toLowerCase() === 'k' && !event.isComposing && event.keyCode !== 229 &&
-      !document.querySelector('dialog[open]')) {
+function pageKey(event) {
+  if (event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open]')) return;
+  const plain = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey ? event.key.toLowerCase() : '';
+  if (plain === 'k') {
     event.preventDefault();
-    searchUi.showRunSearch();
-    return;
+    return searchUi.showRunSearch();
   }
-  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey &&
-      event.key.toLowerCase() === 'j' && !event.isComposing && event.keyCode !== 229 &&
-      !document.querySelector('dialog[open]')) {
+  if (plain === 'j') {
     event.preventDefault();
     if (!opening) terminalUi.toggle();
     return;
   }
-  if (event.key === 'Escape' && !document.querySelector('dialog[open], :popover-open')) drawers.close();
-});
+  // 터미널에서는 그 안의 프로그램이 쓰는 키입니다.
+  const held = document.activeElement, inTerminal = held.closest('#terminal-drawer');
+  const command = !inTerminal && pressedCommand(event, apple);
+  if (command) {
+    event.preventDefault();
+    return keyCommands[command]();
+  }
+  if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector(':popover-open')) return;
+  if (drawers.current()) return drawers.close();
+  // 다른 칸에 쓰던 글이 있으면 그 칸에 남습니다.
+  if (room && !inTerminal && !held.value) startWriting();
+}
+document.addEventListener('keydown', pageKey);
 
 document.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => $(control.dataset.close).close()));
 $('open-create').onclick = () => {

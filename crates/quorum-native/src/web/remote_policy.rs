@@ -737,6 +737,8 @@ mod tests {
         ] {
             assert_eq!(get(path, query), Some(Access::Session));
         }
+        // The commits of a run are for this computer only.
+        assert_eq!(get("/api/search", "q=hello&commits=1"), None);
         for path in [
             "/api/remote/status",
             "/api/remote/enable",
