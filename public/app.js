@@ -5108,12 +5108,22 @@ function replaceRooms(next) {
 // 알림: 화면 알림 한 줄, 소리 한 번, 데스크톱 알림, 탭 제목과 앱 아이콘의 수
 
 let toastTimer = 0;
+// 알림이 스스로 닫힐 때까지 보여 줄 남은 시간(ms)입니다.
+let toastLeft = 0;
 let toastAction = null;
 // 다른 세션의 알림이면 그 세션의 id입니다. 그 세션을 열면 닫습니다.
 let toastRoom = '';
 // 사용자를 기다리는 다른 세션의 알림이면 그 세션의 id입니다. 열거나 해결될 때까지 닫지 않습니다.
 let toastWaiting = '';
-// 알림은 머리 줄 아래에 떠 있어 대화를 밀지 않습니다.
+// 목록이나 패널이 대화를 덮은 동안에는 알림이 보이지 않으므로 시간을 세지 않습니다. 닫으면 남은 시간만큼 보입니다.
+const toastTick = 500;
+function countToast() {
+  toastTimer = setTimeout(() => {
+    if (!drawers.current()) toastLeft -= toastTick;
+    if (toastLeft > 0) countToast();
+    else hideAppToast();
+  }, toastTick);
+}
 function hideAppToast() {
   clearTimeout(toastTimer);
   toastAction = null;
@@ -5137,7 +5147,8 @@ function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'do
   act.hidden = !action;
   if (action) statusText(act, action.label);
   el.hidden = false;
-  if (!stay) toastTimer = setTimeout(hideAppToast, 7500);
+  toastLeft = 7500;
+  if (!stay) countToast();
 }
 $('app-toast-close').addEventListener('click', hideAppToast);
 $('app-toast-view').addEventListener('click', () => {

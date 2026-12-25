@@ -1045,7 +1045,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
     notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
     sessionMail: { sync() {} }, previewUi: null, codeUi: {}, storageUi: {}, fetchReputation() {}, fetchGitInfo() {}, handleServerVersion() {}, applyRoomDelta() {}, renderComposer() {},
-    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} },
+    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} }, drawers: { current: () => '' },
     ...extra.context,
   };
   runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('function updateRoomSummary(', '// 620px 이하의 사용자 말풍선은')
@@ -1092,6 +1092,29 @@ test('열지 않은 세션도 끝나거나 사용자를 기다리면 이름과 �
   assert.equal(app.log.sounds.length, 1, '같은 소식은 한 번만');
   await app.press('app-toast-view');
   assert.deepEqual(app.log.opened.map(([id]) => id), ['other']);
+  assert.equal(app.toast(), null);
+});
+
+// 좁은 창에서 목록이나 작업 패널을 보는 동안 온 알림이, 보이지 않는 채로 시간이 다 되어 사라졌습니다.
+test('짧은 알림은 7.5초 뒤에 닫히고, 목록이나 패널에 가려진 동안은 세지 않아 닫으면 보인다', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let open = '';
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r'), sessionRow('other')], context: { setTimeout, clearTimeout, drawers: { current: () => open } } });
+  const finish = () => app.stream.send('room-summary', sessionRow('other', { status: 'done', state: 'done' }));
+  const wait = ms => { for (; ms > 0; ms -= 500) t.mock.timers.tick(500); };
+  finish();
+  wait(7000);
+  assert.ok(app.toast());
+  wait(500);
+  assert.equal(app.toast(), null);
+  app.stream.send('room-summary', sessionRow('other'));
+  finish();
+  wait(3000);
+  for (const name of ['inspector', 'rooms']) { open = name; wait(60_000); assert.ok(app.toast(), name); }
+  open = '';
+  wait(4000);
+  assert.ok(app.toast(), '남은 시간만큼 보인다');
+  wait(500);
   assert.equal(app.toast(), null);
 });
 
