@@ -101,7 +101,12 @@ fn spawn(allowed: &str, headless: bool) -> Result<(AgentChild, tempfile::TempDir
         "--dns-prefetch-disable",
         "--disable-quic",
         "--mute-audio",
-        "--disable-features=Translate,MediaRouter,OptimizationHints",
+        // On macOS every start of Chrome clones the whole app, about 2,000
+        // files, into a temporary folder outside this profile. Only a normal
+        // exit removes it. This browser is killed with its group, so the
+        // clones would pile up until emptying them holds up the next boot.
+        // Chrome obeys only the last of these options. Keep one list.
+        "--disable-features=Translate,MediaRouter,OptimizationHints,MacAppCodeSignClone",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         // Remove Chrome's implicit bypass for ALL loopback ports. Only the
         // selected origin goes direct. The sink proxy is unresolvable.
