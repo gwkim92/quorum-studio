@@ -154,4 +154,8 @@ test('기다리는 세션의 줄은 시각 대신 까닭을 말하고 시각은 
   assert.equal(sessionSide(done, { filtered: true, time: '3시간' }).text, '완료');
   assert.equal(sessionSide({ ...openRows[3], settled: true, name: '정산' }, { time: '3시간' }).text, '3시간');
   assert.equal(sessionSide({ demo: true, state: 'answered', name: '예시' }, { time: '방금' }).text, '데모');
+  // 검토는 통과했고 테스트 결과만 없는 세션은 볼 일이 아니지만 검증했다고 읽히지 않게, 그 말을 조용히 적습니다.
+  const calm = { state: 'unverified', status: 'done', attention: null, settled: true, quiet: true, name: '정산' };
+  assert.equal(isOpen(calm) || needsLook({ ...calm, seen: false }), false);
+  assert.deepEqual(sessionSide(calm, { time: '3시간' }), { text: '검증 안 됨', title: `정산 · ${stateInfo('unverified').word} · 3시간`, tone: 'quiet' });
 });

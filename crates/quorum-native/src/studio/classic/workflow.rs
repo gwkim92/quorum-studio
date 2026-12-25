@@ -234,13 +234,24 @@ pub(super) fn end_state<'a>(room: &Value, n: &'a Value) -> Option<&'a str> {
         .or_else(|| current().map(|v| v.state))
 }
 
+/// Whether other work has to wait until somebody has looked at this result.
+/// Only a missing result of the tests, or a changed check, holds nothing up
+/// after a review that passed.
+pub(super) fn holds_others(room: &Value, n: &Value) -> bool {
+    matches!(end_state(room, n), Some("unverified" | "needs_fix"))
+        && match &n["outcome"] {
+            Value::Null => outcome::verdict(room, n).is_some_and(|v| !v.reviewed),
+            told => told["reviewed"] != true,
+        }
+}
+
 /// The work exists, but it is not proven, not right, or not merged or
 /// committed yet. A run that was stopped is no news for the user.
 pub(super) fn needs_review(room: &Value) -> bool {
     let n = &room["nativeRun"];
     n["status"] != "stopped"
         && outcome::verdict(room, n).is_some_and(|v| {
-            matches!(v.state, "unverified" | "needs_fix" | "merge_pending")
+            matches!(v.state, "unverified" | "needs_fix" | "merge_pending") && !v.quiet
                 || v.state == "blocked" && n["status"] == "done"
         })
 }

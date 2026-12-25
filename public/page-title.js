@@ -21,9 +21,11 @@ const isLive = room => ['running', 'stopping'].includes((room.run || room).statu
 const requests = room => room.run?.mcpPermissions || (room.attention === 'approval' ? [{ id: '' }] : []);
 
 // 방금 끝난 실행의 상태입니다. 그 전부터 남아 있던 일(openRun)은 새 소식이 아니므로, 뒤에 질문만 한 실행은 답한 것으로 봅니다.
+// 검토는 통과했고 테스트 결과만 없는 실행(quiet)은 끝난 일로 알립니다.
 function endingKey(room) {
   const key = sessionStateKey(room.run ? { ...room, openRun: null } : room);
-  return room.openRun && !room.run && room.status === 'done' && !waitsForAnswer(key) ? 'answered' : key;
+  if (room.openRun && !room.run && room.status === 'done' && !waitsForAnswer(key)) return 'answered';
+  return key === 'unverified' && (room.run ? room.run.outcome?.quiet : room.quiet) === true ? 'done' : key;
 }
 
 // 끝난 실행이 작업에만 까닭을 남겼으면 보류된 작업에서 읽습니다.

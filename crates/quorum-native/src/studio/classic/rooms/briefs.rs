@@ -122,13 +122,14 @@ pub(super) fn settle(room: &mut Value, run: &Value) {
         Some("stopped") => {
             blocked.insert(0, "중단됨 · 필요하면 같은 요청을 다시 보내세요.".to_owned())
         }
-        Some("done") if run["outcome"]["state"] == "unverified" => blocked.insert(
-            0,
-            format!(
-                "{UNCHECKED} · {}",
-                failure.as_deref().unwrap_or("결과를 확인하지 못했습니다.")
+        Some("done") if run["outcome"]["state"] == "unverified" && !super::quiet(run) => blocked
+            .insert(
+                0,
+                format!(
+                    "{UNCHECKED} · {}",
+                    failure.as_deref().unwrap_or("결과를 확인하지 못했습니다.")
+                ),
             ),
-        ),
         Some("blocked") => blocked.insert(
             0,
             format!(
@@ -354,6 +355,11 @@ mod tests {
             json!(["검증 안 됨 · 결과를 확인하지 못했습니다.", "남은 문제"])
         );
         settle(&mut r, &run("done"));
+        assert_eq!(r["brief"]["blocked"], json!(["남은 문제"]));
+        // Nobody has to look at this one, so the brief does not ask for it.
+        let mut calm = run("unverified");
+        calm["outcome"]["quiet"] = json!(true);
+        settle(&mut r, &calm);
         assert_eq!(r["brief"]["blocked"], json!(["남은 문제"]));
     }
 }

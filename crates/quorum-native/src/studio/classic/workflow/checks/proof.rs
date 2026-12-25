@@ -631,7 +631,8 @@ impl Review<'_> {
             let open: Vec<_> = due.iter().map(Due::item).collect();
             return json!({"status":row.map_or("verified", Row::status),
                 "cause":first.map(|due| due.cause),"detail":detail,"open":open,
-                "notes":notes,"checks":checks});
+                "notes":notes,"checks":checks,
+                "reviewed":matches!(row, Some(Row::NoResult | Row::Changed))});
         }
         let (failed, missing) = self.checks();
         let checks = checks.filter(|_| !self.step["reviewStats"]["changedFiles"].is_array());
@@ -812,6 +813,9 @@ fn combine(run: &mut Value) {
     }
     let open = parts.iter().flat_map(|p| rows(&p["open"]).to_vec());
     proof["open"] = json!(distinct(open.collect()));
+    let mut left = parts.iter().filter(|part| part["status"] != "verified");
+    proof["reviewed"] =
+        json!(worst["status"] == "unverified" && left.all(|part| part["reviewed"] == true));
     let mut notes: Vec<Value> = Vec::new();
     for note in parts.iter().flat_map(|p| rows(&p["notes"])) {
         if let Some(text) = note.as_str().and_then(|s| line(s, LABEL)) {

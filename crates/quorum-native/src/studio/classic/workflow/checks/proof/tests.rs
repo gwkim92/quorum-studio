@@ -469,6 +469,31 @@ fn the_worst_result_counts_until_a_step_starts_again() {
 
     outdate_proof(&mut run, &[3]);
     assert_eq!(result(&run["proof"]), ("unverified", "permission_tests"));
+    // Only a review that passed can leave a result that nobody has to look at,
+    // and everything else that is open has to be of that kind.
+    let mut passed = run.clone();
+    for (first, second, command, reviewed) in [
+        (true, None, None, true),
+        (false, None, None, false),
+        (true, Some("verified"), None, true),
+        (true, Some("unverified"), None, false),
+        (true, Some("failed"), None, false),
+        (true, None, Some(0), true),
+        // The command from the settings keeps its own rule.
+        (true, None, Some(1), false),
+        (true, None, Some(2), false),
+    ] {
+        passed["steps"][2]["proof"]["reviewed"] = json!(first);
+        passed["steps"][3]["proof"] = second.map_or(Value::Null, |status| json!({"status":status}));
+        passed["verification"] = command.map_or(Value::Null, |exit: u8| {
+            let status = ["passed", "failed", "not_run"][usize::from(exit)];
+            json!({"runId":"run","command":"make check","status":status,"ok":exit == 0,
+                "exitCode":(exit < 2).then_some(exit)})
+        });
+        prove_project_check(&mut passed);
+        let told = &passed["proof"]["reviewed"];
+        assert_eq!(*told, reviewed, "{first} {second:?} {command:?}");
+    }
     // One reviewer only read what another one tested.
     let check = item("project-check", "check", "프로젝트 검사", "", TEST);
     let read = json!({"status":"unverified","cause":"permission_tests","open":[check],

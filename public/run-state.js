@@ -235,10 +235,11 @@ export const isUnread = (room, since) => room.seen === false && !room.demo
 
 // 목록 한 줄의 오른쪽 글입니다. 기다리는 세션은 언제인지보다 까닭이 먼저이고, 그때 시각(time)은 도움말(title)로 갑니다.
 // filtered면 확인할 세션만 보는 중이라 나머지 줄도 상태를 적습니다.
+// 검토는 통과했고 테스트 결과만 없는 세션(quiet)은 볼 일이 아니어도 그 말을 조용히 적습니다. 무엇이 그런지는 호스트가 정합니다.
 export function sessionSide(room, { filtered = false, time = '' } = {}) {
   const { word, short = word, tone } = stateInfo(sessionStateKey(room));
   const open = isOpen(room);
-  const text = room.demo ? '데모' : (open || filtered) && word ? short : time;
+  const text = room.demo ? '데모' : (open || filtered || room.quiet) && word ? short : time;
   return { text, title: [room.name, word, text === short ? time : ''].filter(Boolean).join(' · '), tone: open ? tone : 'quiet' };
 }
 

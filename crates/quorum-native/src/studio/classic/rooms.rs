@@ -695,7 +695,7 @@ fn attention(r: &Value, current: &Value) -> (Option<&'static str>, usize) {
     {
         return (None, 0);
     }
-    if matches!(state, Some("unverified" | "needs_fix" | "merge_pending")) {
+    if matches!(state, Some("unverified" | "needs_fix" | "merge_pending")) && !quiet(current) {
         return (Some("review"), 0);
     }
     if status == Some("blocked") || state == Some("blocked") {
@@ -755,6 +755,11 @@ fn attention(r: &Value, current: &Value) -> (Option<&'static str>, usize) {
         review = true;
     }
     (review.then_some("review"), held)
+}
+
+/// The state of this result keeps its word, and nobody has to look at it.
+fn quiet(run: &Value) -> bool {
+    run["outcome"]["quiet"] == true
 }
 
 // An older record has no outcome. It gets the word that the screen reads from
@@ -839,14 +844,16 @@ fn requested_at(r: &Value) -> &str {
 }
 
 /// The user took the unfinished work of this session off the list of what to
-/// look at. Work that is still open and the latest run count each by itself.
-/// Without a run that is still here there is nothing left to decide.
+/// look at, or it never was one. Work that is still open and the latest run
+/// count each by itself. Without a run that is still here there is nothing left
+/// to decide.
 fn settled(r: &Value, current: &Value, open: &Value, state: &str) -> bool {
-    let needs = |run: &Value| ended_state(run).is_some_and(workflow::needs_user);
+    let needs = |run: &Value| ended_state(run).is_some_and(workflow::needs_user) && !quiet(run);
     let left = |run: &Value| run["id"].as_str().unwrap_or("legacy").to_owned();
     workflow::needs_user(state)
         && (!needs(current) || r["acknowledgedFailureRunId"] == left(current))
         && (open.is_null()
+            || quiet(open)
             || ["acknowledgedFailureRunId", "acknowledgedOpenRunId"]
                 .iter()
                 .any(|key| r[*key] == open["id"]))
@@ -890,6 +897,12 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
         "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
         "pendingPlan":pending_plan(r),"attention":attention,"state":state,"seen":seen,"settled":settled,
         "createdAt":r["createdAt"].as_str(),"updatedAt":at,"requestedAt":requested_at(r),"ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
+    let told = [&current, &open]
+        .into_iter()
+        .find(|run| ended_state(run).is_some_and(workflow::needs_user));
+    if settled && told.is_some_and(quiet) {
+        out["quiet"] = json!(true);
+    }
     if open.is_object() {
         out["openRun"] = open;
     }

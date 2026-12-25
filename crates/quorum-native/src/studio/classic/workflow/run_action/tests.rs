@@ -982,6 +982,61 @@ async fn a_later_answer_neither_closes_the_open_run_nor_turns_the_room_green() {
     assert!(rows(&room["history"]).iter().any(|h| h["id"] == "question"));
 }
 
+// The review passed, and only the tests of the project have no result. That is
+// said, and nobody has to look at it before other work goes on.
+#[tokio::test]
+async fn a_passed_review_without_a_test_result_waits_for_nobody() {
+    let lab = Lab::unproven();
+    let row = |lab: &Lab| {
+        let mut row = lab.list()[0].take();
+        ["state", "attention", "settled", "quiet"].map(|key| row[key].take())
+    };
+    let calm = [json!("unverified"), Value::Null, json!(true), json!(true)];
+    let holds = |lab: &Lab| {
+        let room = lab.room();
+        let told = needs_review(&room);
+        (holds_others(&room, &room["nativeRun"]), told)
+    };
+    assert_eq!(row(&lab), calm);
+    assert_eq!(holds(&lab), (false, false));
+    // The word and the way to a result stay on the card, also after a question.
+    assert_eq!(lab.view()["state"], "unverified");
+    lab.answer();
+    assert_eq!(row(&lab), calm);
+    let mut open = lab.view()["openRun"].take();
+    assert_eq!(open["outcome"]["state"], "unverified");
+    assert_eq!(ids(&open["outcome"]["actions"])[0], "allow_tests_retry");
+    assert!(!holds_others(&lab.room(), &open));
+
+    // Anything else that nobody has confirmed waits for the user as before.
+    open["outcome"]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("reviewed");
+    assert!(holds_others(&lab.room(), &open));
+    let lab = Lab::unproven();
+    lab.edit(|room, _| room["nativeRun"]["proof"]["reviewed"] = json!(false));
+    let loud = [
+        json!("unverified"),
+        json!("review"),
+        json!(false),
+        Value::Null,
+    ];
+    assert_eq!(row(&lab), loud);
+    assert_eq!(holds(&lab), (true, true));
+
+    // The commit that the user asked for is still to be made here, and nobody
+    // else has to wait for it.
+    let lab = Lab::unproven();
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["commitAsked"] = json!(true);
+        run["facts"] = json!({"commits":[],"files":[{"path":"cart.js"}],"uncommitted":1});
+    });
+    assert_eq!(row(&lab), loud);
+    assert_eq!(holds(&lab), (false, true));
+}
+
 #[tokio::test]
 async fn the_user_can_take_open_work_off_the_list_and_still_go_on_with_it() {
     let lab = Lab::new();

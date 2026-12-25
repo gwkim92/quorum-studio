@@ -61,7 +61,7 @@ impl Lab {
             run["steps"][1]["error"] = Value::Null;
             let proof = json!({"status":"unverified","cause":"permission_tests","detail":null,
                 "open":[{"id":"project-check","kind":"check","label":"프로젝트 검사",
-                    "evidence":"","command":"npm test"}],"notes":[],"checks":null});
+                    "evidence":"","command":"npm test"}],"notes":[],"checks":null,"reviewed":true});
             run["steps"][1]["proof"] = proof.clone();
             run["proof"] = proof;
             room["messages"][1]["nativeChecks"] = json!([{"id":"r1","basis":"inspection",

@@ -33,6 +33,10 @@ pub(super) struct Verdict {
     open: Vec<Value>,
     notes: Vec<String>,
     checks: Value,
+    /// The review passed, and only a result of the tests is missing.
+    pub reviewed: bool,
+    /// Nor is anything else left that the user has to do.
+    pub quiet: bool,
 }
 
 impl Verdict {
@@ -215,8 +219,10 @@ fn finished(room: &Value, n: &Value) -> Verdict {
     if n["awaitingReply"] == true || !edits(n) {
         return Verdict::new("answered", None);
     }
-    let verdict = proven(n);
+    let mut verdict = proven(n);
     let (state, cause, detail) = if verdict.state != "done" {
+        verdict.reviewed = n["proof"]["reviewed"] == true && !commit::unfounded(room, n);
+        verdict.quiet = verdict.reviewed && commit::left(room, n).is_none();
         return verdict;
     } else if let Some(detail) = commit::left(room, n) {
         ("blocked", "user_action", detail)
@@ -790,6 +796,7 @@ fn proof(n: &Value) -> Option<Verdict> {
         checks: proof["checks"]
             .as_object()
             .map_or(Value::Null, |_| proof["checks"].clone()),
+        ..Verdict::default()
     })
 }
 
@@ -1089,6 +1096,11 @@ pub(super) fn attach(room: &Value, n: &Value, back: &Undone, out: &mut Value) {
         "resetAt":n["quotaResetAt"].as_str().filter(|_| verdict.cause == Some("quota")),
         "actions":[],
     });
+    for (key, applies) in [("reviewed", verdict.reviewed), ("quiet", verdict.quiet)] {
+        if applies {
+            out["outcome"][key] = json!(true);
+        }
+    }
 }
 
 #[cfg(test)]

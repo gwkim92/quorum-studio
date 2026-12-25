@@ -124,8 +124,7 @@ fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
     if run["status"] != "done" {
         return "선행 작업 미완료";
     }
-    let state = super::super::workflow::end_state(r, run);
-    if matches!(state, Some("unverified" | "needs_fix")) {
+    if super::super::workflow::holds_others(r, run) {
         return "선행 작업 검토 필요";
     }
     if run["mode"] == "heal-ci" && run["write"] != true {
@@ -139,7 +138,7 @@ fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
     }
     // The user took the result with everything that its review and its check
     // left open. Where its files are and what they are based on still counts.
-    let accepted = state == Some("accepted");
+    let accepted = super::super::workflow::end_state(r, run) == Some("accepted");
     for t in selected_steps(r, run) {
         if t["pendingIntegration"] == true || t["worktree"].is_string() {
             return "작업 사본 반영 필요";
@@ -463,8 +462,33 @@ mod tests {
             room["nativeRun"]["proof"] = json!({"status":proof});
             assert_eq!(invalid(&room, last_write(&room), 0), why, "{proof}");
         }
+        // A passed review whose tests have no result, or changed with the work,
+        // lets the next session go on. The run in the history says so itself.
+        room["nativeRun"]["proof"] = json!({"status":"unverified","reviewed":true});
+        assert_eq!(invalid(&room, last_write(&room), 0), "");
+        room["nativeRun"]["proof"] = json!({"status":"unverified","reviewed":false});
         room["nativeRun"]["accepted"] = json!({"code":null});
         assert_eq!(invalid(&room, last_write(&room), 0), "");
+        let mut earlier = json!({"history":[{"id":"work","status":"done","mode":"work","write":true,
+            "outcome":{"state":"unverified","reviewed":true}}]});
+        assert_eq!(invalid(&earlier, last_write(&earlier), 0), "");
+        for told in [
+            json!({"state":"unverified"}),
+            json!({"state":"needs_fix","reviewed":false}),
+        ] {
+            earlier["history"][0]["outcome"] = told;
+            let why = invalid(&earlier, last_write(&earlier), 0);
+            assert_eq!(why, "선행 작업 검토 필요");
+        }
+        // The command from the settings has a rule of its own.
+        earlier["history"][0]["outcome"] = json!({"state":"unverified","reviewed":true});
+        earlier["verifyCommand"] = json!("npm test");
+        earlier["nativeClassicVerify"] = json!("npm test");
+        earlier["history"][0]["outputPolicy"] = json!(policy(&earlier));
+        assert_eq!(
+            invalid(&earlier, last_write(&earlier), 0),
+            "검증 명령 확인 필요"
+        );
     }
 
     #[test]

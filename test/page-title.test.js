@@ -77,6 +77,14 @@ test('열지 않은 세션도 목록의 상태만으로 같은 소식을 만든�
   assert.equal(sessionNotice(listed({ demo: true }), listed({ demo: true, status: 'done' })), null);
 });
 
+test('검토는 통과했고 테스트 결과만 없는 실행은 문제가 아니라 끝난 일로 알린다', () => {
+  const [calm, open] = [{ cause: 'tests_unavailable', quiet: true }, { cause: 'check_failed' }];
+  assert.equal(sessionNotice(run(), run(outcome('unverified', calm))).body, '요청을 마쳤습니다.');
+  assert.equal(sessionNotice(run(), run(outcome('unverified', calm))).key, 'done');
+  assert.equal(sessionNotice(run(), run(outcome('unverified', open))).key, 'unverified');
+  assert.equal(sessionNotice(listed(), listed({ status: 'done', state: 'unverified', quiet: true })).key, 'done');
+});
+
 test('직접 중단한 실행과 이미 끝난 실행의 변화는 알리지 않는다', () => {
   assert.equal(sessionNotice(run({ status: 'stopping' }), run({ status: 'stopped' })), null);
   assert.equal(sessionNotice(listed(), listed({ status: 'stopped', state: 'stopped' })), null);

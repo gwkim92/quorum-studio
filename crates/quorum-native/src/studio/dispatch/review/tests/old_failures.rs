@@ -340,6 +340,8 @@ async fn a_check_that_never_passed_says_the_same_to_everybody() {
         let proof = scene.proof();
         assert_eq!(proof["status"], "unverified");
         assert_eq!(proof["cause"], "check_failed");
+        // A failure that nobody can compare is for the user to look at.
+        assert_eq!(proof["reviewed"], false, "{proof}");
         let told = proof["detail"].as_str().unwrap();
         assert!(told.contains("작업 전에도 실패했습니다"), "{proof}");
         ends.push(proof);

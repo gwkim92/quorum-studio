@@ -61,6 +61,8 @@ async fn a_changed_script_leaves_a_good_result_to_the_user() {
         assert!(round.passed() || state != proven, "{}", round.step);
         let proof = scene.proof();
         assert_eq!(result(&proof), state, "{measured} {manifest}: {proof}");
+        // The check itself is still there, so nobody has to wait for a look.
+        assert_eq!(proof["reviewed"], state != proven, "{proof}");
         let file = "검사에 쓰이는 파일이 바뀌었습니다: package.json";
         assert_eq!(proof.to_string().contains(file), told, "{proof}");
         // The good news stands first.
@@ -83,6 +85,7 @@ async fn a_changed_script_that_nobody_ran_is_named_beside_the_missing_permission
     assert!(round.passed(), "{}", round.step);
     let proof = scene.proof();
     assert_eq!(result(&proof), ("unverified", "permission_tests"));
+    assert_eq!(proof["reviewed"], true, "{proof}");
     assert!(
         notes(&proof).contains("바뀌었습니다: package.json"),
         "{proof}"
@@ -220,6 +223,8 @@ async fn a_script_with_a_command_as_its_name_is_no_check() {
             let proof = scene.proof();
             let state = ("unverified", "tests_unavailable");
             assert_eq!(result(&proof), state, "{name}: {proof}");
+            // A check that is gone waits for the user.
+            assert_eq!(proof["reviewed"], false, "{proof}");
             assert_eq!(proof["open"][0]["command"], TEST, "{proof}");
             assert!(!proof.to_string().contains("|| true"), "{proof}");
         }
