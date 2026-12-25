@@ -36,6 +36,9 @@ pub(super) struct Facts {
     pub(super) changed: bool,
     /// A file that could declare a check could not be read.
     pub(super) unread: bool,
+    /// A command ran to its end in a private copy and was red, and nobody can
+    /// compare that. It does not have to be a check of the project.
+    pub(super) red: bool,
     pub(super) checks: Vec<Outcome>,
 }
 
@@ -66,6 +69,8 @@ pub(super) fn decide(facts: &Facts) -> Row {
         Row::Broken
     } else if any(Outcome::Unclear) {
         Row::Unclear
+    } else if facts.red {
+        Row::NoResult
     } else if good && facts.changed {
         Row::Changed
     } else if any(Outcome::Old) {
@@ -111,6 +116,7 @@ mod tests {
             missing: true,
             changed: true,
             unread: true,
+            red: true,
             checks: vec![New, Unusable],
         };
         assert_eq!(row(facts), (Row::Documents, "verified"));
@@ -172,6 +178,33 @@ mod tests {
                 ..facts(checks)
             };
             assert_eq!(row(facts), (Row::Unclear, "unverified"));
+        }
+    }
+
+    #[test]
+    fn a_red_result_that_nobody_can_compare_is_never_done() {
+        let red = |checks: &[Outcome], changed| {
+            row(Facts {
+                red: true,
+                changed,
+                ..facts(checks)
+            })
+        };
+        for changed in [false, true] {
+            for checks in [
+                &[Old][..],
+                &[Passed],
+                &[Passed, Unusable],
+                &[Unusable],
+                &[Empty],
+                &[],
+            ] {
+                assert_eq!(red(checks, changed), (Row::NoResult, "unverified"));
+            }
+            // What says more about the work comes first.
+            assert_eq!(red(&[Old, New], changed), (Row::Broken, "failed"));
+            let unclear = (Row::Unclear, "unverified");
+            assert_eq!(red(&[Passed, Unclear], changed), unclear);
         }
     }
 

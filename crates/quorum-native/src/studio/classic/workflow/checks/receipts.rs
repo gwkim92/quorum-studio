@@ -439,10 +439,14 @@ impl ProofView {
 
     /// The results of a check of the project, wherever it stands in the command.
     pub(super) fn results_of<'a>(&'a self, check: &'a str) -> impl Iterator<Item = &'a Tally> {
-        let own = self.latest.iter();
-        let own =
-            own.filter(move |([cwd, ran], _)| cwd.is_empty() && super::declared::runs(ran, check));
+        let own = self.results_here().filter(move |(ran, _)| runs(ran, check));
         own.map(|(_, tally)| tally)
+    }
+
+    /// The last result of every command that ran in the project itself.
+    pub(super) fn results_here(&self) -> impl Iterator<Item = (&str, &Tally)> {
+        let here = self.latest.iter().filter(|([cwd, _], _)| cwd.is_empty());
+        here.map(|([_, command], tally)| (command.as_str(), tally))
     }
 
     /// The files among these that the reviewer changed through a command.

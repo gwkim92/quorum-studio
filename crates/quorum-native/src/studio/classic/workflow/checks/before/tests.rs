@@ -285,11 +285,16 @@ fn a_check_that_never_passed_in_a_private_copy_needs_names() {
     ] {
         let here = copied(&before, "work");
         for command in ["make test", "make unit"] {
-            for report in [silent(), totals(8, 4, 0), named.clone()] {
+            for report in [silent(), totals(9, 3, 0), named.clone()] {
                 let seen = here.compare(command, Some(1), &report);
                 assert_eq!(seen.outcome, Unusable, "{command} {report}");
                 assert!(seen.lacking);
-                assert_eq!(seen.reason().unwrap(), text);
+                // Nobody has measured the other one before the edit.
+                let told = match command {
+                    "make test" => text.to_owned(),
+                    _ => format!("make unit는 통과하지 못했습니다. {text}"),
+                };
+                assert_eq!(seen.reason().unwrap(), told);
                 // In the project itself it stays open or is new.
                 let there = before.compare(command, Some(1), &report);
                 assert!(there.outcome >= Unclear, "{command} {report}");
@@ -300,6 +305,50 @@ fn a_check_that_never_passed_in_a_private_copy_needs_names() {
             let green = here.compare(command, Some(0), &totals(12, 0, 0));
             assert_eq!((green.outcome, green.lacking), (Passed, false));
         }
+    }
+}
+
+// What the same check has counted in the same copy can be compared to a certain
+// degree.
+#[test]
+fn a_check_that_got_worse_in_a_private_copy_is_for_the_user_to_look_at() {
+    let text = "npm test는 작업 사본에서 작업 전에도 실패했습니다. 이번 변경으로 더 나빠졌는지 알 수 없습니다.";
+    let named = tap(&["adds", "works"], &["old"], &[]);
+    let file = tap(&["adds"], &["test/cart.test.mjs"], &[]);
+    for (before, after) in [
+        // The names are gone.
+        (&named, &silent()),
+        (&named, &totals(2, 1, 0)),
+        (&named, &totals(3, 0, 0)),
+        (&named, &file),
+        // More tests fail.
+        (&totals(9, 3, 0), &totals(8, 4, 0)),
+        (&totals(9, 1, 0), &tap(&["adds"], &["old", "works"], &[])),
+        (&file, &tap(&[], &["test/cart.test.mjs", "works"], &[])),
+    ] {
+        let here = copied(&measured(before), "work");
+        let seen = here.compare("npm test", Some(1), after);
+        let case = format!("{before} {after}");
+        assert_eq!((seen.outcome, seen.lacking), (Unclear, false), "{case}");
+        assert_eq!(seen.reason().unwrap(), text, "{case}");
+        // Another command is another check.
+        let other = here.compare("npm run unit", Some(1), after);
+        assert_eq!((other.outcome, other.lacking), (Unusable, true), "{case}");
+        let told = seen.within(true).explained().unwrap()["meaning"].to_string();
+        assert!(told.contains("findings"), "{told}");
+        assert!(told.contains("이번 변경의 결함이 아닙니다"), "{told}");
+    }
+    // Nothing was counted before, or no more tests fail than before.
+    for (before, after) in [
+        (silent(), totals(8, 4, 0)),
+        (totals(9, 3, 0), totals(9, 3, 0)),
+        (totals(9, 3, 0), totals(10, 2, 0)),
+        (totals(9, 3, 0), silent()),
+    ] {
+        let here = copied(&measured(&before), "work");
+        let seen = here.compare("npm test", Some(1), &after);
+        let case = format!("{before} {after}");
+        assert_eq!((seen.outcome, seen.lacking), (Unusable, true), "{case}");
     }
 }
 
@@ -386,6 +435,64 @@ fn a_reviewer_learns_that_the_check_was_red_in_a_private_copy() {
     assert!(!told(true, "heal-ci", &red));
 }
 
+// The changed code can need a program that nobody needed before.
+#[test]
+fn only_a_program_that_was_missing_before_is_no_result() {
+    let text = |names: &[&str]| {
+        let names: Vec<_> = names.iter().map(|name| name.to_string()).collect();
+        crate::terminal::no_program(&names)
+    };
+    let many = ["ava", "c8", "jest", "nyc"];
+    for (was, now, outcome) in [
+        (&["jest"][..], &["vitest"][..], Unclear),
+        (&["jest"], &["jest", "vitest"], Unclear),
+        (&[], &["jest"], Unclear),
+        (&["jest"], &[], Unclear),
+        (&["jest", "vitest"], &["vitest"], Unusable),
+        (&["jest", "vitest"], &["vitest", "jest"], Unusable),
+        // The text only counts the last one.
+        (&many, &["nyc"], Unclear),
+        (&many, &many, Unclear),
+        (&many, &["jest", "ava"], Unusable),
+    ] {
+        for copy in [false, true] {
+            let shown = |names| match copy {
+                true => in_copy(&text(names)),
+                false => text(names),
+            };
+            let before = Before::measured("make test", Some(2), &silent());
+            let before = before.missed(Some(&shown(was)));
+            let run = json!({"isolated":copy,"testsBefore":before});
+            let before = Before::of(&run).unwrap();
+            let missed = shown(now);
+            let seen = |command| {
+                let report = silent();
+                Compared::of(Some(&before), Origin::Reviewer, command, Some(1), &report)
+                    .without_program(Some(&before), &report, Some(&missed))
+            };
+            let same = seen("make test");
+            let case = format!("{was:?} {now:?} {copy}");
+            if copy {
+                // It is quiet there, but only a missing program is no red result.
+                for seen in [same, seen("make unit")] {
+                    assert!(seen.lacking && seen.outcome == Unusable, "{case}");
+                    assert_eq!(seen.red(), outcome == Unclear, "{case}");
+                }
+            } else {
+                assert_eq!((same.outcome, same.red()), (outcome, false), "{case}");
+            }
+        }
+    }
+    // A record without the names knows of none.
+    let mut old =
+        json!(Before::measured("make test", Some(2), &silent()).missed(Some(&text(&["jest"]))));
+    old.as_object_mut().unwrap().shift_remove("programs");
+    let before = Before::of(&json!({"testsBefore":old})).unwrap();
+    let seen = before.compare("make test", Some(2), &silent());
+    let seen = seen.without_program(Some(&before), &silent(), Some(&text(&["jest"])));
+    assert_eq!(seen.outcome, Unclear);
+}
+
 // A recipe or a script ends with an exit code of its own.
 #[test]
 fn a_program_that_was_missing_before_and_after_gives_no_result() {
@@ -407,9 +514,11 @@ fn a_program_that_was_missing_before_and_after_gives_no_result() {
         .without_program(Some(&before), &report, missed)
     };
     let missing = |exit| (exit, silent(), Some(jest.as_str()));
-    let both = seen(missing(2), missing(2));
-    assert_eq!(both.outcome, Unusable);
-    assert_eq!(both.reason().unwrap(), jest);
+    for exit in [1, 2] {
+        let both = seen(missing(2), missing(exit));
+        assert_eq!(both.outcome, Unusable);
+        assert_eq!(both.reason().unwrap(), jest);
+    }
     for (was, now, outcome) in [
         // One side says something else.
         ((2, silent(), None), missing(2), Unclear),

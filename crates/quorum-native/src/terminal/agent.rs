@@ -14,7 +14,7 @@ use crate::studio::classic::{
     workflow,
 };
 pub(crate) use database::workflow_document;
-pub(crate) use missed::{NOT_COPIED, in_copy, misses_unnamed, names_program, no_program};
+pub(crate) use missed::{NOT_COPIED, in_copy, misses_unnamed, names_program, no_program, programs};
 pub(crate) use shell::script_of;
 use std::path::Path;
 use test_report::TEST_REPORT_BYTES;

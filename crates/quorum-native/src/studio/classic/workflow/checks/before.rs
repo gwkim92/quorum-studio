@@ -5,7 +5,7 @@ use super::receipts::Origin;
 use super::table::Outcome;
 use super::tally::{count, groups, list, names};
 use super::*;
-use crate::terminal::{NOT_COPIED, in_copy, names_program, no_program};
+use crate::terminal::{NOT_COPIED, in_copy, no_program, programs};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -16,6 +16,8 @@ mod tests;
 const NAMED: usize = 200;
 const SHOWN: usize = 12;
 const EMPTY: &str = "실행된 테스트가 없습니다.";
+// Where a test failed before the run.
+const IN_COPY: &str = "작업 사본에서 ";
 // For the agents, wherever they read about a failure from before the run.
 const COPY: &str = " 이 검사는 작업 사본에서 실행했습니다. 작업 사본에는 Git이 무시하는 파일이 없을 수 있습니다. 그 파일이 없어서 생긴 실패는 이번 변경의 결함이 아닙니다.";
 // A file that did not load is reported like a failed test. Nobody knows which
@@ -81,9 +83,9 @@ pub(crate) struct Before {
     // The names of the tests contain their files.
     located: bool,
     results: Results,
-    // It did not find a program.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    no_program: bool,
+    // The programs that it did not find, as the card names them.
+    #[serde(default, skip_serializing_if = "Names::is_empty")]
+    programs: Names,
     // A repair of the CI has to get every test to pass.
     #[serde(skip)]
     all_due: bool,
@@ -107,6 +109,8 @@ pub(crate) struct Compared {
     /// The check failed in this copy before the run, too, so nobody can use a
     /// failure there without names.
     pub(super) lacking: bool,
+    // It lacks a program, so nothing in it was red.
+    not_there: bool,
     pub(crate) old_failures: Names,
     new_failures: Names,
     still_failing: Names,
@@ -122,21 +126,30 @@ impl Before {
             command: command.to_owned(),
             located: located && results.failed > 0,
             results,
-            no_program: false,
+            programs: Names::new(),
             all_due: false,
             isolated: false,
         }
     }
 
     pub(crate) fn missed(self, missed: Option<&str>) -> Self {
+        let (names, _) = programs(missed.unwrap_or_default());
         Self {
-            no_program: missed.is_some_and(names_program),
+            programs: names.into_iter().map(str::to_owned).collect(),
             ..self
         }
     }
 
     fn lacks(&self) -> bool {
         self.isolated && !self.results.green() && !self.all_due
+    }
+
+    /// The same check has lost the names of its failed tests, or more of them
+    /// fail. The files that a copy lacks do not explain that.
+    fn got_worse(&self, now: &Results) -> bool {
+        let was = &self.results;
+        let named = was.failed > 0 && was.failing.is_some();
+        !was.silent() && (named || now.failed > was.failed)
     }
 
     /// Later results need the file of every test, too.
@@ -198,19 +211,23 @@ impl Before {
             let outcome = if new { Outcome::New } else { Outcome::Old };
             return seen.with(outcome, None);
         }
-        if self.lacks() {
-            let command = &self.command;
-            let reason = format!(
-                "{command}는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. {NOT_COPIED}"
+        if self.lacks() && !(same && self.got_worse(&now)) {
+            let mut reason = format!(
+                "{}는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. {NOT_COPIED}",
+                self.command
             );
+            if !same {
+                reason = format!("{command}는 통과하지 못했습니다. {reason}");
+            }
             seen.lacking = true;
             return seen.with(Outcome::Unusable, Some(reason));
         }
         if !same || was.green() || self.all_due {
             return seen.with(Outcome::New, None);
         }
+        let place = if self.isolated { IN_COPY } else { "" };
         let reason = format!(
-            "{command}는 작업 전에도 실패했습니다. 이번 변경으로 더 나빠졌는지 알 수 없습니다."
+            "{command}는 {place}작업 전에도 실패했습니다. 이번 변경으로 더 나빠졌는지 알 수 없습니다."
         );
         seen.with(Outcome::Unclear, Some(reason))
     }
@@ -253,6 +270,7 @@ impl Compared {
             };
             let seen = Self {
                 lacking: outcome == Outcome::Unusable && before.is_some_and(Before::lacks),
+                not_there: true,
                 ..Self::default()
             };
             return seen.with(outcome, Some(reason));
@@ -300,6 +318,12 @@ impl Compared {
         seen.with(outcome, Some(reason))
     }
 
+    /// It ran to its end in a private copy and was red, and nobody can compare
+    /// that. The run is not done with it.
+    pub(super) fn red(&self) -> bool {
+        self.lacking && !self.not_there
+    }
+
     /// Nobody can compare or use this result.
     pub(super) fn says_nothing(&self) -> bool {
         !matches!(self.outcome, Outcome::New | Outcome::Old | Outcome::Passed)
@@ -307,28 +331,36 @@ impl Compared {
 
     /// Where its tests failed before the run, in front of the words about them.
     pub(super) fn place(&self) -> &'static str {
-        if self.in_copy {
-            "작업 사본에서 "
-        } else {
-            ""
-        }
+        if self.in_copy { IN_COPY } else { "" }
     }
 
-    /// Neither the check before the run nor this one found a program, whatever
-    /// had to start it. That is no result.
+    /// This check only missed programs that the one before the run missed, too,
+    /// whatever had to start them. That is no result.
     pub(crate) fn without_program(
         self,
         before: Option<&Before>,
         report: &Value,
         missed: Option<&str>,
     ) -> Self {
-        let missing = |before: &Before| before.no_program && before.results.silent();
-        let both = self.outcome == Outcome::Unclear
-            && before.is_some_and(missing)
+        let (names, all) = programs(missed.unwrap_or_default());
+        let known = |before: &Before| {
+            let mut names = names.iter();
+            before.results.silent() && names.all(|name| before.programs.contains(*name))
+        };
+        let same = all
+            && !names.is_empty()
+            && before.is_some_and(known)
             && Results::read(None, report, false).silent();
-        match missed.filter(|text| both && names_program(text)) {
-            Some(text) => self.with(Outcome::Unusable, Some(text.to_owned())),
-            None => self,
+        match missed.filter(|_| same) {
+            // In a copy it has no result already.
+            Some(_) if self.lacking => Self {
+                not_there: true,
+                ..self
+            },
+            Some(text) if self.outcome == Outcome::Unclear => {
+                self.with(Outcome::Unusable, Some(text.to_owned()))
+            }
+            _ => self,
         }
     }
 
@@ -383,7 +415,8 @@ impl Compared {
             _ => reason?,
         };
         let mut told = json!({"meaning":meaning});
-        if self.in_copy && matches!(self.outcome, Outcome::Old | Outcome::Unusable) {
+        let open = matches!(self.outcome, Outcome::Unclear | Outcome::Unusable);
+        if self.in_copy && (open || self.outcome == Outcome::Old) {
             told["meaning"] = json!(meaning + COPY);
         }
         for (key, names) in [

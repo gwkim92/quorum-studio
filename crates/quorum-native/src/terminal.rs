@@ -15,8 +15,8 @@ use crate::{
 pub(crate) use agent::{
     Checked, NOT_COPIED, agent_tools, checksum_digest, denied_agent_command, denied_command,
     in_copy, is_automatic_check, is_read_only_verify_command, misses_unnamed, names_program,
-    no_program, requests_inventory, review_check, review_checksum, review_test, script_of,
-    summarize_test_run, time_limit, workflow_document,
+    no_program, programs, requests_inventory, review_check, review_checksum, review_test,
+    script_of, summarize_test_run, time_limit, workflow_document,
 };
 pub(crate) use left::{RoomPrograms, settle};
 use quorum_process::child;

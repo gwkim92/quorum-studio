@@ -772,6 +772,23 @@ test('a private copy says where a test failed before the work',async t => {
   assert.match(prompt,/작업 사본에는 Git이 무시하는 파일이 없을 수 있습니다\. 그 파일이 없어서 생긴 실패는 이번 변경의 결함이 아닙니다/u);
 });
 
+// Without the ignored file it ends with an error and names no test. The tests
+// of the project beside it have the old failure from above.
+const red = {...env,'package.json':manifest({test:'node --test','test:e2e':'cat .env'})};
+for (const [what,review] of [['that nobody cites',reads],['that the reviewer calls a pass',{}]]) {
+  test('a private copy calls no run done beside a red command ' + what,async t => {
+    const {run,row,next,brought} = await beside(t,{files:red,review:{...review,ask:['npm run test:e2e']}});
+    assert.deepEqual([run.outcome.state,run.outcome.cause],['unverified','tests_unavailable'],told(run));
+    assert.deepEqual(run.outcome.open.map(item => [item.evidence,item.command]),
+      [['npm run test:e2e는 통과하지 못했습니다. npm test는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. ' + COPY,'npm run test:e2e']],told(run));
+    assert.deepEqual([run.outcome.checks.command,run.outcome.checks.passed,run.outcome.checks.failedBefore],['npm test',2,1]);
+    assert.doesNotMatch(told(run),/test:e2e[^"]* 통과"|test:e2e가 통과|코드를 읽고|실행 기록이 없습니다/u);
+    assert.deepEqual(row,{state:'unverified',quiet:true,attention:false});
+    assert.ok(brought,'the edit is in the project');
+    assert.ok(await next(),'the follow-up ran');
+  });
+}
+
 for (const [what,files] of [['a test that was green',{'package.json':manifest({test:'node --test'})}],['one more test',env]]) {
   test('a private copy excuses no new failure: ' + what,async t => {
     const {run,row,next} = await beside(t,{files,review:reads,edit:{'test/cart.test.js':BROKEN}});

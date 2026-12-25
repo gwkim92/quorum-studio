@@ -9,7 +9,10 @@ use super::verdict::UNRECORDED;
 use super::*;
 use crate::source;
 use crate::terminal::{misses_unnamed, names_program};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 #[cfg(test)]
 mod tests;
@@ -18,6 +21,7 @@ mod tests;
 const PROJECT_CHECK: &str = "project-check";
 const NO_TESTS_ALONE: &str = "자동으로 시작한 작업이라 테스트를 실행하지 않았습니다. 이 세션에서 직접 요청하면 테스트를 실행할 수 있습니다.";
 const CHANGED: &str = "이번 작업에서 검사에 쓰이는 파일이 바뀌었습니다";
+const RED: &str = "redChecks";
 const OPEN: usize = 8;
 const NOTES: usize = 5;
 const LABEL: usize = 160;
@@ -263,6 +267,22 @@ fn own_check(run: &Value, proofs: &ProofView, command: &str) -> OwnCheck {
     }
 }
 
+/// The commands whose last result in this run was red and that nobody can
+/// compare, each with the reason. The next review does not have to run them
+/// again, so the run keeps them.
+fn red(run: &Value, proofs: &ProofView) -> BTreeMap<String, String> {
+    let kept = Some(&run[RED]).filter(|kept| kept["runId"] == run["id"]);
+    let kept = kept.and_then(|kept| serde_json::from_value(kept["checks"].clone()).ok());
+    let mut red: BTreeMap<_, _> = kept.unwrap_or_default();
+    for (command, tally) in proofs.results_here() {
+        red.remove(command);
+        if tally.compared.red() {
+            red.insert(command.to_owned(), tally.told().unwrap_or_default());
+        }
+    }
+    red
+}
+
 /// The row of the table for this run. None if there is nothing to decide: the
 /// run was not meant to edit, or its plan goes on.
 fn row(run: &Value, proofs: &ProofView, checks: &[OwnCheck]) -> Option<Row> {
@@ -275,6 +295,7 @@ fn row(run: &Value, proofs: &ProofView, checks: &[OwnCheck]) -> Option<Row> {
             missing: !lost.missing.is_empty(),
             changed: !lost.changed.is_empty(),
             unread: !lost.unread.is_empty(),
+            red: !red(run, proofs).is_empty(),
             checks: checks.iter().map(|check| check.outcome).collect(),
         })
     })
@@ -294,6 +315,7 @@ struct Review<'a> {
     step: &'a Value,
     judgement: &'a Judgement,
     proofs: &'a ProofView,
+    red: BTreeMap<String, String>,
 }
 
 impl Review<'_> {
@@ -414,16 +436,22 @@ impl Review<'_> {
                 });
                 missing.collect()
             }
-            Some(Row::NoResult) => match first(Outcome::Unusable) {
-                Some(check) => {
-                    let (cause, told) = self.no_result(check);
-                    vec![due(cause, &check.command, &check.reason, told)]
+            Some(Row::NoResult) => {
+                // Beside a good check it is the red one that leaves the run open.
+                let good = checks.iter().any(|check| check.outcome >= Outcome::Passed);
+                let own = first(Outcome::Unusable).filter(|_| !good);
+                let own = own.map(|check| (&check.command, &check.reason));
+                match own.or_else(|| self.red.iter().next()) {
+                    Some((command, reason)) => {
+                        let (cause, told) = self.no_result(command, reason);
+                        vec![due(cause, command, reason, told)]
+                    }
+                    None => {
+                        let told = self.unread().unwrap_or_default();
+                        vec![due("tests_unread", "", &told.clone(), told)]
+                    }
                 }
-                None => {
-                    let told = self.unread().unwrap_or_default();
-                    vec![due("tests_unread", "", &told.clone(), told)]
-                }
-            },
+            }
             Some(row @ (Row::Broken | Row::Unclear)) => {
                 let new = row == Row::Broken;
                 let check = first(if new { Outcome::New } else { Outcome::Unclear });
@@ -477,10 +505,7 @@ impl Review<'_> {
     }
 
     // Why this check has no result, and what the user can do about it.
-    fn no_result(&self, check: &OwnCheck) -> (&'static str, String) {
-        let OwnCheck {
-            command, reason, ..
-        } = check;
+    fn no_result(&self, command: &str, reason: &str) -> (&'static str, String) {
         let cause = match self.no_command(&[]) {
             "check_failed" | "report_incomplete" => "tests_unavailable",
             cause => cause,
@@ -506,12 +531,12 @@ impl Review<'_> {
         if row == Some(Row::Documents) {
             return Vec::new();
         }
+        let told = |command: &&String| due.iter().any(|due| due.command == **command);
         let of = |outcome| {
-            let told = |command: &String| due.iter().any(|due| due.command == *command);
             let commands = checks.iter().filter(move |check| check.outcome == outcome);
             let commands = commands.map(|check| &check.command);
             commands
-                .filter(move |command| !told(command))
+                .filter(|command| !told(command))
                 .collect::<Vec<_>>()
         };
         let results = || self.proofs.results().map(|(_, tally)| tally);
@@ -528,7 +553,10 @@ impl Review<'_> {
             " 코드를 읽고 확인한 결과입니다."
         };
         let mut notes = Vec::new();
-        let (empty, open) = (of(Outcome::Empty), of(Outcome::Unusable));
+        let (empty, mut open) = (of(Outcome::Empty), of(Outcome::Unusable));
+        let own = |ran: &str| checks.iter().any(|one| declared::runs(ran, &one.command));
+        let red = self.red.keys().filter(|ran| !told(ran) && !own(ran));
+        open.extend(red);
         if row == Some(Row::NoCheck) && empty.is_empty() {
             notes.push(format!("프로젝트 폴더에서 테스트 명령을 찾지 못했습니다.{read} 테스트 명령은 세션 설정에서 정할 수 있습니다."));
         } else if row.is_some() && !empty.is_empty() {
@@ -809,9 +837,15 @@ pub(crate) fn prove_review(
         step: &run["steps"][index],
         judgement,
         proofs,
+        red: red(run, proofs),
     };
     let proof = review.prove();
+    let red = json!({"runId":run["id"],"checks":review.red});
+    let red = Some(red).filter(|_| !review.red.is_empty() || run[RED].is_object());
     let run = &mut room["nativeRun"];
+    if let Some(red) = red {
+        run[RED] = red;
+    }
     run["steps"][index]["proof"] = proof;
     combine(run);
 }

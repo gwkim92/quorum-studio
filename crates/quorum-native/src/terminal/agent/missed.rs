@@ -28,6 +28,7 @@ const TOOLS: &[&str] = &[
 ];
 const NOT_FOUND: &str = " 프로그램을 찾을 수 없습니다. ";
 const UNNAMED: &str = "필요한";
+const MORE: &str = " 외 ";
 const INSTALLED: &str = "설치되어 있는지 확인해 주세요.";
 const EITHER: &str = "컴퓨터나 프로젝트에";
 const BOTH: &str = "컴퓨터와 프로젝트에";
@@ -76,6 +77,18 @@ pub(crate) fn misses_unnamed(text: &str) -> bool {
     named.is_some_and(|(names, _)| names == UNNAMED)
 }
 
+/// The missing programs that this text names, and whether these are all of them.
+pub(crate) fn programs(text: &str) -> (Vec<&str>, bool) {
+    let named = text.split_once(NOT_FOUND).map_or("", |(names, _)| names);
+    let (shown, all) = match named.split_once(MORE) {
+        Some((shown, _)) => (shown, false),
+        None => (named, true),
+    };
+    let names = shown.split(", ");
+    let names = names.filter(|name| !["", UNNAMED].contains(name));
+    (names.collect(), all)
+}
+
 /// What a failed check looked for in vain, or None. A file or a program is
 /// only named if it is really not there.
 pub(super) fn missed(home: &Path, printed: [&str; 2]) -> Option<String> {
@@ -119,7 +132,7 @@ fn listed(mut names: Vec<String>) -> String {
     names.truncate(SHOWN);
     let mut text = names.join(", ");
     if more > 0 {
-        text.push_str(&format!(" 외 {more}개"));
+        text.push_str(&format!("{MORE}{more}개"));
     }
     text
 }
@@ -346,6 +359,24 @@ mod tests {
         let variable = whole("DATABASE_URL is not set").unwrap();
         assert_eq!(in_copy(&variable), variable);
         assert!(!names_program(&variable) && !misses_unnamed(&variable));
+    }
+
+    #[test]
+    fn the_names_of_the_programs_are_read_as_the_text_shows_them() {
+        let text =
+            |names: &[&str]| no_program(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        for (names, shown, all) in [
+            (&[][..], &[][..], true),
+            (&["jest"], &["jest"], true),
+            (&["go", "jest", "c8"], &["go", "jest", "c8"], true),
+            (&["go", "jest", "c8", "nyc"], &["go", "jest", "c8"], false),
+        ] {
+            let more = format!("{} 없는 항목: 환경 변수 A_1, 환경 변수 A_2", text(names));
+            for text in [text(names), in_copy(&text(names)), more] {
+                assert_eq!(programs(&text), (shown.to_vec(), all), "{text}");
+            }
+        }
+        assert_eq!(programs(&whole("A_1 is not set").unwrap()), (vec![], true));
     }
 
     #[test]

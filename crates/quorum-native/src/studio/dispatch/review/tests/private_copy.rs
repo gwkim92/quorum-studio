@@ -95,6 +95,146 @@ async fn a_red_check_in_a_copy_that_was_never_green_holds_nothing_up() {
     }
 }
 
+const UNIT: &str = "npm run test:unit";
+
+/// A copy in which npm test fails as before, by the name of the test, beside
+/// another command of the project.
+async fn beside_an_old_failure(unit: &str) -> Option<Scene> {
+    let scene = begins(true, NEEDS_ENV, CHECK).await?;
+    scripts(&scene, &json!({"test":CHECK,"test:unit":unit}));
+    scene.write("two");
+    Some(scene)
+}
+
+async fn runs_unit(r: &Reviewer<'_>) -> Option<String> {
+    let id = r.runs(UNIT).await["verification"]["id"].clone();
+    id.as_str().map(str::to_owned)
+}
+
+/// The reviewer calls everything passed, and the project's own check has only
+/// an old failure. That does not make this command a pass.
+#[tokio::test]
+async fn a_red_command_that_nobody_can_compare_keeps_the_run_from_done() {
+    let told = format!(
+        "{UNIT}는 통과하지 못했습니다. npm test는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. {COPY}"
+    );
+    for cites in [false, true] {
+        let Some(scene) = beside_an_old_failure("exit 1").await else {
+            return;
+        };
+        let look = async |r: &Reviewer<'_>| runs_unit(r).await.filter(|_| cites);
+        assert!(scene.review(look).await.passed());
+        let says_so = |proof: &Value| {
+            assert_eq!(result(proof), ("unverified", "tests_unavailable"));
+            assert_eq!(proof["reviewed"], true, "{proof}");
+            let open = proof["open"].as_array().unwrap();
+            assert_eq!(open.len(), 1, "{proof}");
+            assert_eq!(open[0]["command"], UNIT, "{proof}");
+            assert_eq!(open[0]["evidence"], told, "{proof}");
+            assert!(proof["detail"].as_str().unwrap().contains(UNIT), "{proof}");
+            assert_eq!(proof["checks"]["command"], TEST, "{proof}");
+            for text in [
+                format!("{UNIT} 통과"),
+                "코드를 읽고".into(),
+                "실행 기록이 없".into(),
+            ] {
+                assert!(!card(proof).contains(&text), "{proof}");
+            }
+        };
+        says_so(&scene.proof());
+        // Another look at it, also after a repair, does not forget the result.
+        scene.write("three");
+        assert!(scene.review(async |r| r.receipt()).await.passed());
+        says_so(&scene.proof());
+        // Another run has nothing to do with it.
+        let earlier = scene.run();
+        scene.change(|room| room["nativeRun"]["id"] = json!("another run"));
+        assert!(scene.review(async |r| r.receipt()).await.passed());
+        assert_eq!(result(&scene.proof()), ("verified", "none"));
+        // Only the last result of a command counts.
+        scene.change(|room| room["nativeRun"] = earlier);
+        scripts(&scene, &json!({"test":CHECK,"test:unit":"exit 0"}));
+        assert!(scene.review(runs_unit).await.passed());
+        let proof = scene.proof();
+        assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+        assert!(!card(&proof).contains(UNIT), "{proof}");
+    }
+}
+
+/// Two of them, and the project's own check is the one without a result.
+#[tokio::test]
+async fn the_card_names_every_red_command() {
+    let Some(scene) = begins(true, FAILS, "exit 1").await else {
+        return;
+    };
+    scripts(&scene, &json!({"test":"exit 1","test:unit":"exit 1"}));
+    scene.write("two");
+    assert!(scene.review(runs_unit).await.passed());
+    let proof = scene.proof();
+    assert_eq!(proof["open"][0]["command"], TEST, "{proof}");
+    let note = format!("결과를 확인하지 못한 프로젝트 검사: {UNIT}");
+    assert_eq!(proof["notes"], json!([note]), "{proof}");
+}
+
+/// The project declares one more check, and nobody has run that.
+#[tokio::test]
+async fn a_red_command_comes_before_a_check_that_nobody_ran() {
+    let Some(scene) = beside_an_old_failure("exit 1").await else {
+        return;
+    };
+    scene.save("Makefile", "test:\n\ttrue\n");
+    assert!(scene.review(runs_unit).await.passed());
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "tests_unavailable"));
+    assert_eq!(proof["open"][0]["command"], UNIT, "{proof}");
+    let note = "결과를 확인하지 못한 프로젝트 검사: make test";
+    assert!(notes(&proof).contains(note), "{proof}");
+}
+
+/// A program that is not there is a note beside a good result.
+#[tokio::test]
+async fn a_missing_program_of_another_command_is_no_red_result() {
+    let Some(scene) = beside_an_old_failure("shop-tool-x").await else {
+        return;
+    };
+    assert!(scene.review(runs_unit).await.passed());
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("verified", "none"), "{proof}");
+    let told = format!("shop-tool-x 프로그램을 찾을 수 없습니다. {COPY}");
+    assert!(notes(&proof).contains(&told), "{proof}");
+
+    // The same behind a script, if the check missed it before the edit, too.
+    for (unit, state) in [
+        ("shop-tool-x || exit 2", ("verified", "none")),
+        ("shop-tool-y || exit 2", ("unverified", "tests_unavailable")),
+    ] {
+        let test = "grep -q two cart.js || shop-tool-x || exit 2";
+        let scene = begins(true, PASSES, test).await.unwrap();
+        scripts(&scene, &json!({"test":test,"test:unit":unit}));
+        scene.write("two");
+        assert!(scene.review(runs_unit).await.passed(), "{unit}");
+        let proof = scene.proof();
+        assert_eq!(result(&proof), state, "{unit} {proof}");
+    }
+}
+
+/// A test that has a name fails in the copy, and then its file does not even
+/// load.
+#[tokio::test]
+async fn a_check_that_got_worse_in_a_copy_is_for_the_user_to_look_at() {
+    let Some(scene) = begins(true, NEEDS_ENV, CHECK).await else {
+        return;
+    };
+    scene.write("two");
+    scene.save("cart.test.mjs", FAILS);
+    assert!(scene.review(async |r| r.receipt()).await.passed());
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "check_failed"), "{proof}");
+    assert_eq!(proof["reviewed"], false, "{proof}");
+    let told = "npm test는 작업 사본에서 작업 전에도 실패했습니다. 이번 변경으로 더 나빠졌는지 알 수 없습니다.";
+    assert_eq!(proof["open"][0]["evidence"], told, "{proof}");
+}
+
 /// Also in the project itself, a check that did not start is no result, whoever
 /// started it and whoever cites it.
 #[tokio::test]
@@ -245,6 +385,16 @@ async fn a_program_that_a_script_misses_before_and_after_is_no_failure() {
     let told = "shop-tool-x 프로그램을 찾을 수 없습니다. 프로젝트에 설치되어 있는지 확인해 주세요.";
     assert_eq!(card(&proof).matches(told).count(), 2, "{proof}");
     assert_eq!(notes(&proof), "[]");
+
+    // Only the changed code needs this one.
+    let scene = begins(false, PASSES, script).await.unwrap();
+    scene.write("two");
+    scripts(&scene, &json!({"test":"shop-tool-y || exit 2"}));
+    assert!(scene.review(async |r| r.receipt()).await.passed());
+    let proof = scene.proof();
+    assert_eq!(result(&proof), ("unverified", "check_failed"), "{proof}");
+    assert_eq!(proof["reviewed"], false, "{proof}");
+    assert!(notes(&proof).contains("shop-tool-y 프로그램을"), "{proof}");
 
     // It was there before, so this run took it away.
     let scene = begins(false, PASSES, CHECK).await.unwrap();
