@@ -1,5 +1,5 @@
 import { copyText, renderMarkdown } from './markdown.js';
-import { api as sendRequest, authUrl, nativeBrowserAvailable, nativeBrowserRequest, refreshNativeSession, studioPage, watchConnection } from './api-client.js';
+import { api as sendRequest, authUrl, awayText, confirmNativeSession, nativeBrowserAvailable, nativeBrowserRequest, refreshNativeSession, studioPage, watchConnection } from './api-client.js';
 import { createLocalAuthGate } from './local-auth-ui.js';
 import { createProjectMcpController } from './project-mcp-ui.js';
 import { createProjectCliController } from './project-cli-ui.js';
@@ -9,7 +9,7 @@ import { highlightParts } from './markdown-text.js';
 import { cardPlaces, headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, withRetryGroups } from './feed-groups.js';
 import { pageTitle, replyNews, sessionNotice, waitingCount } from './page-title.js';
 import {
-  answerRest, busyAfter, currentActivity, deliveryText, doneText, draftPlaceholder, draftRows, followAfter, followReply, isTaskRunning, noteDelivery, offlineAfter, resultBadge, panelWidths, runStrip, runTasks, shortPath, stateLine, stepWaits,
+  answerRest, busyAfter, currentActivity, deliveryText, doneText, draftPlaceholder, draftRows, followAfter, followReply, isTaskRunning, noteDelivery, offlineAfter, resultBadge, panelWidths, runStrip, runTasks, shortPath, slowAfter, stateLine, stepWaits,
   workflowGroups, workflowProgress,
 } from './layout-rules.js';
 import { contextSummary, formatTokens, formatRemaining, renderQuota } from './quota-ui.js';
@@ -219,6 +219,10 @@ let room;
 let opening = null;
 let followTimer = 0;
 const hostLink = watchConnection({ offlineAfter, changed: showConnection, revive: revived });
+// 닿지 않거나 화면을 처음 여는 데 실패해 호스트의 상태를 모릅니다. 마지막으로 안 것을 지금의 상태로 보이지 않습니다.
+const hostUnknown = () => hostLink.offline() || Boolean(opening?.start);
+// 글은 미리 쓸 수 있지만 보낼 수는 없습니다.
+const writeAhead = () => hostLink.offline() || Boolean(opening?.error);
 let gitInfo = null;
 let gitRevision = 0;
 let roomMemory = null;
@@ -869,7 +873,7 @@ const engineBroken = link => Boolean(link?.installed && (link.loggedIn === false
 const engineReady = link => Boolean(link?.installed && link.loggedIn === true && !link.connectionIssue);
 
 function engineNotice() {
-  if (hostLink.offline()) return '';
+  if (hostUnknown()) return '';
   const broken = agentIds.filter(id => engineBroken(byId(links, id)));
   if (broken.length > 1) return `에이전트 ${broken.length}개 확인 필요`;
   if (broken.length) return people[broken[0]].name + ' ' + connectionLabel(broken[0]);
@@ -881,8 +885,8 @@ function engineNotice() {
 function renderEngineStrip() {
   for (const pill of document.querySelectorAll('#engine-dots .engine-pill')) {
     const link = byId(links, pill.dataset.engine);
-    pill.classList.toggle('is-ok', !hostLink.offline() && engineReady(link));
-    pill.classList.toggle('is-warn', !hostLink.offline() && engineBroken(link));
+    pill.classList.toggle('is-ok', !hostUnknown() && engineReady(link));
+    pill.classList.toggle('is-warn', !hostUnknown() && engineBroken(link));
   }
   const notice = engineNotice();
   const label = [notice || t('sidebar.engines'), ...agentIds.map(id => people[id].name + ' ' + connectionLabel(id))].join(' · ');
@@ -2343,7 +2347,7 @@ const hasSharedSession = (item, id) => Boolean(item?.sessions?.[id] || Object.ke
 const hasTaskSession = task => Boolean(task?.session || Object.keys(task?.accountSessions || {}).length);
 
 function connectionLabel(id) {
-  if (hostLink.offline()) return '확인할 수 없음';
+  if (hostUnknown()) return '확인할 수 없음';
   const link = byId(links, id);
   if (!link) return checking ? '확인 중' : '확인 실패';
   if (link.connectionIssue) return '실행 실패';
@@ -2574,7 +2578,7 @@ function contextRows({ files = [], skills = [], commands = [] }, { compactedMemo
 function renderMembers() {
   const list = $('members');
   const isRunning = running();
-  const watched = isRunning && !hostLink.offline();
+  const watched = isRunning && !hostUnknown();
   const states = agentIds.map(id => {
     const state = watched ? activityFor(id)?.label : '';
     return state || (room?.demo ? '데모' : connectionLabel(id));
@@ -3896,7 +3900,7 @@ function renderTargets(task) {
   statusText($('composer-target-name'), task ? '받는 곳 · ' + task.title : '');
   $('mentions').hidden = Boolean(task);
   renderTaskReadOnly('target', task);
-  $('draft').placeholder = !room && !opening ? '첫 요청을 먼저 적어도 됩니다' : !opening && running() && !room.demo
+  $('draft').placeholder = writeAhead() ? '미리 써 두세요. 연결되면 보낼 수 있습니다.' : !room && !opening ? '첫 요청을 먼저 적어도 됩니다' : !opening && running() && !room.demo
     ? '실행 중인 작업에 추가 지시를 입력하세요'
     : draftPlaceholder({ agentName: task ? assignedName(task) : '', narrow: narrowScreen.matches });
 }
@@ -3999,6 +4003,7 @@ function renderRequestTools(task) {
       : task ? '이 작업에 이어서 지시합니다.'
       : !room?.run ? t('composer.shortcuts') : '');
   statusText($('composer-hint'), hint);
+  $('composer-hint').parentElement.classList.toggle('is-away', writeAhead());
   $('set-folder').hidden = !needsWorkspace;
 }
 
@@ -5396,7 +5401,7 @@ function handleServerVersion(nextVersion, { autoReloadIfClean = false } = {}) {
 
 // 호스트는 연결마다 15초에 한 번 신호를 보냅니다. 그보다 오래 조용한 연결은 끊긴 것이므로 새로 잇습니다.
 const streamQuiet = 16_000;
-async function recoverLiveConnection() {
+async function recoverLiveConnection({ rejoin = true } = {}) {
   if (staticPreview || (!room && !opening)) return;
   const now = Date.now();
   if (now - lastRecoverAt < 1500) return;
@@ -5419,7 +5424,7 @@ async function recoverLiveConnection() {
       tellOpenRoom(previous);
     }
     reopenLost();
-    if (targetId && room?.id === targetId && (!stream || stream.readyState !== EventSource.OPEN || Date.now() - lastStreamBeat > streamQuiet)) {
+    if (rejoin && targetId && room?.id === targetId && (!stream || stream.readyState !== EventSource.OPEN || Date.now() - lastStreamBeat > streamQuiet)) {
       stream?.close();
       connectRoom(targetId);
     }
@@ -5648,7 +5653,26 @@ function offerNotifications() {
 
 // 서버는 같은 프로젝트의 다른 세션이 바뀔 때도 열린 세션의 전체 내용을 다시 보냅니다. 내용이 같으면 다시 그리지 않습니다.
 let streamed = { data: '', room: null };
+// 소식을 주는 연결만 끊겼으면 다시 이어질 때까지 대화와 목록을 read(ms)마다 읽습니다. 요청에는 답하고 있으므로 화면에는 적지 않습니다.
+// 브라우저는 끊긴 연결만 스스로 다시 잇습니다. 오류로 답한 연결은 first에서 longest까지 두 배씩 늘려 가며 다시 잇습니다.
+const streamRetry = { read: 5000, first: 1000, longest: 8000 };
+let streamWait = streamRetry.first;
+let streamTimer = 0;
+let streamReads = 0;
+function endStreamReads() {
+  clearInterval(streamReads);
+  streamReads = 0;
+}
+async function rejoinRoom(connection, id) {
+  const allowed = !window.quorumNativeClassic || await refreshNativeSession().catch(() => true);
+  if (stream !== connection) return;
+  if (allowed) return connectRoom(id);
+  endStreamReads();
+  composerError = '브라우저 연결이 해제됐습니다. 새로고침한 뒤 다시 연결하세요.';
+  renderComposer();
+}
 function connectRoom(id) {
+  clearTimeout(streamTimer);
   const connection = new EventSource(authUrl(route(id) + '/events'));
   stream = connection;
   lastStreamBeat = Date.now();
@@ -5657,7 +5681,12 @@ function connectRoom(id) {
     hostLink.beat();
   };
   hostLink.open();
-  connection.onopen = () => { if (stream === connection) runCards.online(); };
+  connection.onopen = () => {
+    if (stream !== connection) return;
+    streamWait = streamRetry.first;
+    endStreamReads();
+    runCards.online();
+  };
   connection.addEventListener('server-info', event => {
     if (stream !== connection) return;
     beat();
@@ -5720,7 +5749,8 @@ function connectRoom(id) {
     if (stream !== connection) return;
     const { id: deletedId } = JSON.parse(event.data);
     replaceRooms(rooms.filter(item => item.id !== deletedId));
-    if ((opening?.id || room?.id) === deletedId) openNextRoom();
+    if (opening?.id === deletedId) openingGone(deletedId);
+    else if (!opening && room?.id === deletedId) openNextRoom();
   });
   connection.addEventListener('storage', event => {
     if (stream === connection) storageUi.setStorageState(JSON.parse(event.data));
@@ -5728,21 +5758,11 @@ function connectRoom(id) {
   connection.onerror = () => {
     if (stream !== connection) return;
     hostLink.lost();
-    if (window.quorumNativeClassic && connection.readyState === EventSource.CLOSED) {
-      refreshNativeSession().then(async ok => {
-        if (stream !== connection) return;
-        if (ok && room?.id === id) {
-          const current = await api('/api/rooms');
-          if (stream !== connection || room?.id !== id) return;
-          replaceRooms(current);
-          if (byId(rooms, id)) connectRoom(id);
-          else if (!opening) await openNextRoom();
-        } else {
-          composerError = '브라우저 연결이 해제됐습니다. 새로고침한 뒤 다시 연결하세요.';
-          renderComposer();
-        }
-      }).catch(() => {});
-    }
+    streamReads ||= setInterval(() => { if (!hostLink.offline() && !document.hidden) recoverLiveConnection({ rejoin: false }); }, streamRetry.read);
+    if (connection.readyState !== EventSource.CLOSED) return;
+    hostLink.rest();
+    streamTimer = setTimeout(() => rejoinRoom(connection, id), streamWait);
+    streamWait = Math.min(streamWait * 2, streamRetry.longest);
   };
 }
 
@@ -5822,6 +5842,7 @@ function leaveRoom() {
   stream?.close();
   stream = undefined;
   hostLink.rest();
+  endStreamReads();
   room = null;
   gitInfo = null;
   composerTaskId = '';
@@ -5917,6 +5938,7 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
       changesUi.focusTitle();
     }
     else if (!starting && (!wrote || document.activeElement === document.body)) startWriting();
+    else if (wrote) guard.again($('draft'));
     return true;
   } catch (error) {
     if (!current()) return stay();
@@ -5928,7 +5950,8 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
     if (!opening && id !== room?.id) showOpening(id);
     if (opening && error.status === 404) await openingGone(id);
     else if (opening) failOpening(error);
-    else {
+    // 보던 세션을 말없이 다시 읽은 것이면 보던 내용이 그대로 있으므로 적지 않습니다.
+    else if (runId || messageId) {
       composerError = error.message;
       renderComposer();
     }
@@ -5939,7 +5962,7 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
 // ---------------------------------------------------------------------------------------------
 // 기다리는 동안: 누른 세션을 여는 동안, 열지 못했을 때, Quorum에 닿지 않을 때
 
-// opening은 { id, taskId: 앞 세션에서 쓰던 받는 곳, at: 물은 때, shown: 앞 대화를 가렸는지, error, start: 화면을 처음 여는 중 }입니다.
+// opening은 { id, taskId: 앞 세션에서 쓰던 받는 곳, at: 물은 때, shown: 앞 대화를 가렸는지, slow: 오래 걸리는 중, error, start: 화면을 처음 여는 데 실패함 }입니다.
 const openingName = () => byId(rooms, opening.id)?.name || 'Quorum';
 // 줄과 이름, 입력란이 먼저 따라가고 앞 대화는 busyAfter까지 그대로 둡니다.
 function showOpening(id, { write = false } = {}) {
@@ -5957,11 +5980,15 @@ function showOpening(id, { write = false } = {}) {
   }
   opening.at = performance.now();
   opening.error = undefined;
-  opening.start = false;
+  opening.start = opening.slow = false;
   $('room-title').textContent = openingName();
   if (roomsRead) renderRooms();
   renderAttention();
-  if (opening.shown) renderOpening();
+  if (opening.shown) {
+    renderOpening();
+    renderComposer();
+    watchSlow();
+  }
   // 답을 기다리지 않고 바로 이어 쓰게 합니다. 서랍 뒤의 입력란에는 서랍이 닫힌 뒤에 둡니다.
   if (write && !drawers.current()) {
     opening.wrote = true;
@@ -5977,6 +6004,15 @@ function coverRoom() {
   }
   renderOpening();
   renderComposer();
+  if (!opening.error) watchSlow();
+}
+function watchSlow() {
+  clearTimeout(opening.timer);
+  opening.timer = setTimeout(() => {
+    opening.slow = true;
+    renderOpening();
+    speak(slowText);
+  }, slowAfter - (performance.now() - opening.at));
 }
 function endOpening() {
   if (!opening) return;
@@ -6005,6 +6041,7 @@ function failOpening(error, { start = false } = {}) {
     Object.assign(failed, { error, start });
     clearTimeout(failed.timer);
     coverRoom();
+    if (start) renderAgentStates();
     // 다시 누른 단추는 불러오는 동안 사라졌습니다. 자판으로 누른 사람이 이어서 누를 수 있게 합니다.
     if (failed.tried && document.activeElement === document.body) $('opening-retry').focus();
   };
@@ -6014,6 +6051,7 @@ function failOpening(error, { start = false } = {}) {
 }
 // 고른 세션이 그사이 지워졌습니다. 보던 세션이 있으면 그 세션으로, 없으면 다음 세션으로 갑니다.
 async function openingGone(id) {
+  switched += 1; // 늦게 온 답이 지워진 세션을 열지 않습니다.
   replaceRooms(rooms.filter(item => item.id !== id));
   if (!room || !byId(rooms, room.id)) return await openNextRoom();
   backToRoom();
@@ -6025,18 +6063,34 @@ function reopenLost() {
   if (opening?.error?.code === 'OFFLINE' && !opening.start) selectRoom(opening.id, { again: true });
 }
 
+// 화면을 여는 동안 쓴 글의 세션이 목록에 없으면 새 세션의 글에 붙입니다. 그대로 두면 다시 볼 수 없습니다.
+function keepEarlyText(before) {
+  const { id } = opening;
+  const text = $('draft').value;
+  if (!id || !text || text === before || byId(rooms, id)) return;
+  keepDraft('new', [savedDraft('new'), text].filter(Boolean).join('\n\n'));
+  keepDraft(id, '');
+  $('draft').value = savedDraft('new');
+}
+
+const slowText = '평소보다 오래 걸립니다.';
+function failReason({ code, message }, start) {
+  // 호스트가 문장 없이 보낸 코드는 적지 않습니다.
+  if (code !== 'OFFLINE' && /[가-힣]/u.test(message)) return message;
+  if (start) return 'Quorum이 실행 중인지 확인한 뒤 다시 불러오세요.';
+  if (code !== 'OFFLINE') return '';
+  return hostLink.offline() ? '연결되면 자동으로 다시 불러옵니다.' : $('connection-title').textContent;
+}
 function renderOpening() {
-  const { shown = false, error, start } = opening || {};
+  const { shown = false, slow, error, start } = opening || {};
   document.body.classList.toggle('is-opening', shown);
   $('opening').classList.toggle('is-failed', Boolean(error));
   if (shown && !error) $('messages').setAttribute('aria-busy', 'true');
   else $('messages').removeAttribute('aria-busy');
   statusText($('opening-text'), !shown ? '' : !error ? '대화를 불러오는 중입니다.' : start ? 'Quorum을 불러오지 못했습니다.' : '대화를 불러오지 못했습니다.');
-  // 호스트가 문장 없이 보낸 코드는 적지 않습니다.
-  const reason = !error ? '' : error.code !== 'OFFLINE' ? (/[가-힣]/u.test(error.message) ? error.message : '')
-    : hostLink.offline() ? '연결되면 자동으로 다시 불러옵니다.' : '연결이 끊겼습니다.';
-  statusText($('opening-reason'), reason);
+  statusText($('opening-reason'), error ? failReason(error, start) : slow ? slowText : '');
   $('opening-retry').hidden = !error;
+  $('rooms-failed').hidden = !start || roomsRead;
   // 처음부터 열지 못했으면 가운데의 말이 연결까지 말합니다.
   $('connection-banner').hidden = !hostLink.offline() || Boolean(start);
   $('connection-kept').hidden = shown;
@@ -6044,8 +6098,8 @@ function renderOpening() {
 $('opening-spinner').append(createStatusIcon('running', 16));
 $('opening-retry').onclick = async () => {
   if (!opening.start) return selectRoom(opening.id, { again: true });
-  Object.assign(opening, { error: undefined, at: performance.now() });
-  renderOpening();
+  Object.assign(opening, { error: undefined, slow: false, at: performance.now() });
+  coverRoom();
   if (await hostLink.retry()) location.reload();
   else failOpening(Object.assign(Error(), { code: 'OFFLINE' }), { start: true });
 };
@@ -6068,7 +6122,10 @@ function showConnection(offline) {
   } else renderOpening();
   if (!offline) {
     reopenLost();
-    if (composerError === unsent) composerError = '';
+    // 끊긴 동안 하지 못했다는 말은 연결되면 맞지 않습니다.
+    if ([unsent, awayText].includes(composerError)) composerError = '';
+    codeUi.reread();
+    for (const line of document.querySelectorAll('[role="status"], [role="alert"], .form-error')) if (line.textContent === awayText) line.textContent = '';
   }
   speak(offline ? $('connection-title').textContent : '다시 연결했습니다.');
   renderAgentStates();
@@ -6091,7 +6148,7 @@ function reopenPage() {
   } catch { return; }
   location.reload();
 }
-if (studioPage) $('connection-title').textContent = 'Mac의 Quorum에 연결할 수 없습니다.';
+if (studioPage) $('connection-title').textContent = 'Mac의 Quorum과 연결이 끊겼습니다.';
 $('connection-retry').onclick = async event => {
   const press = event.currentTarget;
   if (press.getAttribute('aria-disabled')) return;
@@ -8376,10 +8433,13 @@ window.addEventListener('online', () => recoverLiveConnection());
 const linkedId = pageParams.get('room');
 const persisted = (() => { try { return localStorage.getItem(localRoom); } catch { return ''; } })();
 showOpening(linkedId || persisted || '');
+const draftBefore = $('draft').value;
 try {
   rooms = await api('/api/rooms');
+  if (!await confirmNativeSession()) location.reload();
   await Promise.race([projectsRead, new Promise(done => setTimeout(done, projectsWaitMs))]);
   roomsRead = true;
+  keepEarlyText(draftBefore);
   renderRooms();
   const linkedRoom = linkedId && byId(rooms, linkedId);
   const selected = linkedRoom || byId(rooms, persisted) || rooms[0];

@@ -14,7 +14,9 @@ export const pointerRest = 3000;
 export const followAfter = 60;
 // 이만큼(ms) 지나도 오지 않으면 앞 대화를 가리고 불러오는 중이라고 알립니다. 그 전에는 앞 대화를 그대로 두어 빈 화면이 끼지 않습니다.
 export const busyAfter = 300;
-// 호스트의 답이 이만큼(ms) 없으면 연결이 끊긴 것으로 봅니다.
+// 이만큼(ms) 지나도 불러오는 중이면 평소보다 오래 걸린다고 덧붙입니다.
+export const slowAfter = 8000;
+// 호스트에 이만큼(ms) 닿지 못하면 연결이 끊긴 것으로 봅니다. 느린 답은 더 기다립니다(api-client.js의 watchTimes).
 export const offlineAfter = 3000;
 
 // 작업 패널의 폭(px)입니다. 대화에는 늘 chatMin이 남고, 끌어서 정하는 폭과 변경 보기의 기본 폭은 panelMax까지입니다.

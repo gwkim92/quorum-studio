@@ -30,8 +30,8 @@ test('화면에 보이는 글자는 12px보다 작지 않다', () => {
 });
 
 test('글자 크기는 12·13·15·18·22px, 굵기는 400·500·600만 쓴다', () => {
-  // 대화, 실행, 작업과 통계 그림은 그 화면의 규칙에서 따로 정합니다. 여기에 없는 이름은 모두 이 단계를 따라야 합니다.
-  const drawings = /^\.(message|avatar|room-brief|trace|question-option|code-block|markdown|run-|review-head|live-task|inline-plan|plan-agent|execution-progress|task-|split-task|history|studio-run|diff-|mcp-badge|app-toast|workflow|agent-checklist|pb-|us-approval)|^#pb-totals/;
+  // 대화와 그 위에 겹치는 알림·연결 띠, 실행, 작업과 통계 그림은 그 화면의 규칙에서 따로 정합니다. 여기에 없는 이름은 모두 이 단계를 따라야 합니다.
+  const drawings = /^\.(message|avatar|room-brief|trace|question-option|code-block|markdown|run-|review-head|live-task|inline-plan|plan-agent|execution-progress|task-|split-task|history|studio-run|diff-|mcp-badge|app-toast|connection-banner|workflow|agent-checklist|pb-|us-approval)|^#pb-totals/;
   // 휴대폰에서 16px보다 작은 입력란을 누르면 화면이 저절로 커집니다.
   const phoneFields = selector => selector.startsWith(':root :is(input, select, textarea)');
   const sizes = ['12px', '13px', '15px', '18px', '22px', '0', 'inherit', '1em'], weights = ['400', '500', '600', 'normal', 'inherit'];

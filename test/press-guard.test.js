@@ -196,6 +196,44 @@ test('화면이 초점을 준 입력창은 Enter가 0.35초 안에 이어지는 
   assert.equal(s.key(), draft);
 });
 
+// 목록에서 Enter로 고른 세션이 늦게 오면, 기다리다 한 번 더 누른 Enter가 대화가 온 직후에 전부터 있던 초안을 보냈습니다.
+test('대화가 늦게 오면 화면이 초점을 준 입력창은 온 때부터 다시 1초를 쉰다', t => {
+  for (const load of [1000, 1500, 3000]) {
+    const s = screen(t);
+    const draft = s.add('textarea');
+    s.given(draft);
+    s.wait(load);
+    s.guard.again(draft);
+    s.wait(150);
+    assert.equal(s.key(), null, `${load}ms`);
+    s.wait(1001);
+    assert.equal(s.key(), draft, '기다린 뒤');
+  }
+});
+
+test('그동안 글을 적었거나 누르거나 커서를 옮긴 입력창은 대화가 와도 다시 쉬지 않는다', t => {
+  const uses = { 글: (s, draft) => s.send('input', draft, { data: '가', inputType: 'insertText' }), 방향키: s => s.key('ArrowLeft'), 누름: (s, draft) => s.press(draft), '다른 곳에 다녀옴': (s, draft) => { s.key('Tab'); s.focus(s.add('button', '보내기')); s.key('Tab'); s.focus(draft); } };
+  for (const [name, use] of Object.entries(uses)) {
+    const s = screen(t);
+    const draft = s.add('textarea');
+    s.given(draft);
+    s.wait(500);
+    use(s, draft);
+    s.wait(1000);
+    s.guard.again(draft);
+    s.wait(250);
+    assert.equal(s.key(), draft, name);
+  }
+  // 줄을 마우스로 골라 받은 초점에서는 Enter가 처음부터 사용자의 것입니다.
+  const s = screen(t);
+  const row = s.add('button', '배송비 계산'), draft = s.add('textarea');
+  s.press(row, [50, 50], 'mouse');
+  s.focus(draft);
+  s.wait(1000);
+  s.guard.again(draft);
+  assert.equal(s.key(), draft);
+});
+
 // 세션을 열고 입력창을 누른 뒤 0.4초 만에 보낸 Enter를 버려, 한 번 더 눌러야 했습니다.
 test('화면이 초점을 준 입력창에서도 Shift+Enter는 줄을 바꾸고, 이어진 Enter는 여전히 보내지 않는다', t => {
   const s = screen(t);

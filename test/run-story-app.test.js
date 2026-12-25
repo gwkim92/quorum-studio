@@ -1326,7 +1326,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     byId: (list, id) => list.find(item => item.id === id), route: (id = context.room.id) => '/api/rooms/' + id, authUrl: url => url,
     running: () => ['running', 'stopping'].includes(context.room?.run?.status), staticPreview: false, studioPage: false,
     api: async (path, body) => { log.calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path) ?? {}; },
-    EventSource: Stream, Notification: Alert, setTimeout: () => 0, clearTimeout() {}, afterLiveRender: run => run(),
+    EventSource: Stream, Notification: Alert, setTimeout: () => 0, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, afterLiveRender: run => run(),
     statusText: (element, text) => { element.textContent = text; }, renderRooms() {}, scheduleLiveRender() {}, promptRoomRender: () => true,
     soundUi: { playAttention: () => log.sounds.push('attention'), playCompletion: () => log.sounds.push('completion') },
     sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
@@ -1340,7 +1340,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     + part('// 연결이 끊긴 동안 바뀐 세션은', 'async function fetchReputation()') + '\nObject.assign(globalThis, { connectRoom, renderAttention, offerNotifications, replaceRooms });', context);
   context.connectRoom(room.id);
   const toast = () => ($('app-toast').hidden ? null : { title: $('app-toast-title').textContent, body: $('app-toast-text').textContent, action: $('app-toast-view').hidden ? '' : $('app-toast-view').textContent });
-  return { context, log, place, saved, stream: streams[0], toast, press: id => $(id).dispatch('click'), said: () => $('announcer').textContent };
+  return { context, log, place, saved, stream: streams[0], streams, toast, press: id => $(id).dispatch('click'), said: () => $('announcer').textContent };
 }
 const sessionRow = (id, extra) => ({ id, name: id === 'other' ? '환불 화면' : '결제 화면', status: 'running', ...extra });
 const openSession = extra => ({ id: 'r', name: '결제 화면', messages: [], ...extra, run: { id: 'a', status: 'running', ...extra?.run } });
@@ -1368,16 +1368,61 @@ test('내용이 같은 갱신은 그리지 않고, 그사이 화면이 바뀌었
   assert.deepEqual([app.log.link.at(-1), composer, drawn], ['답', 0, 2]);
 });
 
-test('다른 세션을 여는 동안 앞 세션이 지워져도 여는 세션을 바꾸지 않고, 여는 세션이 지워지면 다음 세션으로 간다', t => {
+// 소식을 주는 연결이 오류로 답하면 쉬지 않고 다시 이어, 4.5초에 300번씩 물었습니다.
+test('소식을 주는 연결이 오류로 답하면 1초, 2초, 4초, 8초를 쉬고 다시 잇고, 그동안 대화와 목록을 5초마다 읽는다', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const reads = [];
+  let allowed = async () => true, offline = false;
+  const app = attentionApp(t, { room: openSession(), context: {
+    setTimeout, clearTimeout, setInterval, clearInterval, refreshNativeSession: () => allowed(), recoverLiveConnection: options => reads.push(options.rejoin),
+    hostLink: { open() {}, beat() {}, lost() {}, rest() {}, offline: () => offline },
+  } });
+  const { streams, context } = app;
+  const fail = () => { streams.at(-1).readyState = 2; streams.at(-1).onerror(); };
+  const wait = async ms => { t.mock.timers.tick(ms); for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+  for (const pause of [1000, 2000, 4000, 8000, 8000]) {
+    const count = streams.length;
+    fail();
+    await wait(pause - 1);
+    assert.equal(streams.length, count, pause + 'ms');
+    await wait(1);
+    assert.equal(streams.length, count + 1, pause + 'ms');
+  }
+  assert.deepEqual(reads, Array(4).fill(false), '23초 동안 네 번');
+  assert.equal(context.composerError, '');
+  streams.at(-1).onopen();
+  await wait(20_000);
+  assert.equal(reads.length, 4, '이어지면 그만 읽는다');
+  const count = streams.length;
+  fail();
+  await wait(1000);
+  assert.equal(streams.length, count + 1, '이어진 뒤에는 1초부터 다시 센다');
+  offline = true;
+  await wait(10_000);
+  assert.equal(reads.length, 4, '호스트에도 닿지 않으면 띠가 말하고 읽지 않는다');
+  offline = false;
+  allowed = async () => false;
+  fail();
+  await wait(2000);
+  assert.deepEqual([streams.length, context.composerError], [count + 1, '브라우저 연결이 해제됐습니다. 새로고침한 뒤 다시 연결하세요.']);
+  await wait(20_000);
+  assert.equal(reads.length, 4);
+});
+
+test('다른 세션을 여는 동안 앞 세션이 지워져도 여는 세션을 바꾸지 않고, 여는 세션이 지워지면 그 세션을 그만둔다', t => {
   const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r'), sessionRow('other')] });
   const next = [];
   app.context.openNextRoom = () => next.push(app.context.rooms.map(row => row.id));
+  app.context.openingGone = id => next.push('돌아감 ' + id);
   app.context.opening = { id: 'other' };
   app.stream.send('room-deleted', { id: 'r' });
   assert.deepEqual(next, []);
   app.stream.send('room-deleted', { id: 'other' });
-  assert.equal(next.length, 1);
+  assert.deepEqual(next, ['돌아감 other']);
   assert.equal(app.context.document.title, 'Quorum · Multi-Agent Studio', '없는 이름을 두 번 적지 않는다');
+  app.context.opening = null;
+  app.stream.send('room-deleted', { id: 'r' });
+  assert.deepEqual(next.slice(1), [[]], '보던 세션이 지워지면 다음 세션으로 간다');
 });
 
 // FLOW-10: 열지 않은 세션의 질문·실패·승인 요청은 사이드바를 볼 때까지 알 수 없었습니다.
