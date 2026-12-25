@@ -308,11 +308,14 @@ pub(in super::super) fn settles_checks(path: &str) -> bool {
 /// What a file is that stands in the text of a check.
 #[derive(Debug, PartialEq, Eq)]
 pub(in super::super) enum Named {
-    /// A part of the check. Settings are none if the check writes them, and
-    /// without an ending the content tells whether it is a script.
+    /// A part of the check. Settings are none if the check writes them.
     Part,
     Settings,
-    Program,
+    /// Only the content tells whether it is a script or a program that was
+    /// built. An ending that nobody knows counts if the place or the name says
+    /// so, or if the check starts it.
+    Unknown(bool),
+    /// What the check looks at.
     Other,
 }
 
@@ -322,38 +325,34 @@ pub(in super::super) enum Named {
 pub(in super::super) fn named_as(path: &str) -> Named {
     let lower = path.to_ascii_lowercase();
     let name = Name::of(&lower);
-    let part = match name.kind {
-        "sh" | "bash" | "zsh" | "fish" | "ksh" | "dash" | "bats" | "ps1" | "bat" | "cmd" => true,
+    match name.kind {
+        "sh" | "bash" | "zsh" | "fish" | "ksh" | "dash" | "bats" | "ps1" | "bat" | "cmd" => {
+            return Named::Part;
+        }
         "json" | "jsonc" | "json5" | "yaml" | "yml" | "toml" | "xml" | "ini" | "cfg" | "conf"
         | "config" | "properties" | "env" => return Named::Settings,
         _ if name.file.starts_with(".env") => return Named::Settings,
         kind if name.stem.is_empty() && kind.ends_with("rc") => return Named::Settings,
-        "" | "justfile" => match name.file.trim_start_matches('.') {
-            "makefile" | "gnumakefile" | "justfile" | "rakefile" | "dockerfile" => true,
-            _ => return Named::Program,
-        },
-        kind if !CODE.contains(&kind) => false,
-        _ if holds_tests(path) => {
-            let marked = TEST_MARKS.iter().any(|mark| name.stem.ends_with(mark));
-            name.stem.starts_with("run") && !marked
+        "" | "justfile" => {
+            return match name.file.trim_start_matches('.') {
+                "makefile" | "gnumakefile" | "justfile" | "rakefile" | "dockerfile" => Named::Part,
+                _ => Named::Unknown(true),
+            };
         }
-        _ => {
-            let file = path.rsplit('/').next().unwrap_or_default();
-            name.inside(TOOLS) || spoken(file).any(|word| CHECKS.contains(&word.as_str()))
-        }
+        _ => {}
+    }
+    let says = if holds_tests(path) {
+        let marked = TEST_MARKS.iter().any(|mark| name.stem.ends_with(mark));
+        name.stem.starts_with("run") && !marked
+    } else {
+        let file = path.rsplit('/').next().unwrap_or_default();
+        name.inside(TOOLS) || spoken(file).any(|word| CHECKS.contains(&word.as_str()))
     };
-    if part { Named::Part } else { Named::Other }
-}
-
-/// Whether an option or a variable names a place to write, for example
-/// `--outputFile`, `--junitxml` and `COVERAGE_REPORT`.
-pub(in super::super) fn names_an_output(name: &str) -> bool {
-    let says = |word: &str| match word {
-        "out" | "outfile" | "outdir" | "destination" | "log" | "logs" | "logfile" => true,
-        "report" | "reports" | "result" | "results" | "coverage" | "cache" => true,
-        _ => word.starts_with("output") || word.starts_with("junit"),
-    };
-    spoken(name).any(|word| says(&word))
+    match says {
+        _ if !CODE.contains(&name.kind) => Named::Unknown(says),
+        true => Named::Part,
+        false => Named::Other,
+    }
 }
 
 /// The words in a name like checkTypes.mjs or run-tests.py.
@@ -600,7 +599,7 @@ mod tests {
             assert_eq!(named_as(path), Named::Settings, "{path}");
         }
         for path in ["verify", "build/test_cart", "test/run"] {
-            assert_eq!(named_as(path), Named::Program, "{path}");
+            assert_eq!(named_as(path), Named::Unknown(true), "{path}");
         }
         for path in [
             "src/cart.js",
@@ -614,11 +613,18 @@ mod tests {
             "test/run.test.js",
             "test/cart.js",
             "cart_test.go",
-            // No program, no script and no settings.
-            "test.log",
-            "checks/result.dat",
         ] {
             assert_eq!(named_as(path), Named::Other, "{path}");
+        }
+        for (path, says) in [
+            ("tools/limits.dat", true),
+            ("ci/test.log", false),
+            ("check.log", true),
+            ("checks/result.dat", false),
+            ("coverage.out", false),
+            ("test/orders.dat", false),
+        ] {
+            assert_eq!(named_as(path), Named::Unknown(says), "{path}");
         }
     }
 

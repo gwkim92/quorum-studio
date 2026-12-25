@@ -135,24 +135,29 @@ async fn a_member_with_a_new_dependency_is_no_changed_check() {
     let web = |dependency: &str, test: &str| {
         json!({"dependencies":{dependency:"1"},"scripts":{"test":test}}).to_string()
     };
-    for (now, state) in [
-        (web("b", "node --test"), ("verified", "none")),
-        (web("a", "true"), ("unverified", "check_changed")),
+    let (web_file, fixture) = ("web/package.json", "tests/fixtures/app/package.json");
+    for (path, now, state) in [
+        (web_file, web("b", "node --test"), ("verified", "none")),
+        (web_file, web("a", "true"), ("unverified", "check_changed")),
+        // Nobody can tell whether a workspace holds this one, so it is named.
+        (fixture, web("b", "node --test"), ("verified", "none")),
+        (fixture, web("a", "true"), ("unverified", "check_changed")),
     ] {
         let Some(scene) = before_the_first_edit(true) else {
             return;
         };
+        scene.git(&["init", "-q"]);
         let top = json!({"workspaces":["web"],"scripts":{"test":CHECK}});
         scene.save("package.json", &top.to_string());
-        fs::create_dir(scene.project.join("web")).unwrap();
-        scene.save("web/package.json", &web("a", "node --test"));
+        fs::create_dir_all(scene.project.join(path).parent().unwrap()).unwrap();
+        scene.save(path, &web("a", "node --test"));
         scene.measure().await.unwrap();
-        scene.changes("web/package.json", &now);
+        scene.changes(path, &now);
         let round = scene.review(async |r| r.receipt()).await;
         assert!(round.passed(), "{}", round.step);
         let proof = scene.proof();
-        assert_eq!(result(&proof), state, "{now}: {proof}");
-        let told = scene.told().ends_with("바뀌었습니다: web/package.json");
+        assert_eq!(result(&proof), state, "{path} {now}: {proof}");
+        let told = scene.told().ends_with(&format!("바뀌었습니다: {path}"));
         assert_eq!(told, state.0 != "verified", "{proof}");
     }
 }

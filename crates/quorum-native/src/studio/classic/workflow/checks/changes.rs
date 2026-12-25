@@ -10,7 +10,7 @@ use std::{
 mod edits;
 mod kinds;
 pub(super) use edits::Edits;
-pub(super) use kinds::{Named, named_as, names_an_output, settles_checks};
+pub(super) use kinds::{Named, named_as, settles_checks};
 pub(crate) use kinds::{data, governs_checks, output};
 
 // Nobody reads a longer list, and a run of that size can be anywhere.

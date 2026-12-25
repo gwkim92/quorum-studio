@@ -8,7 +8,6 @@ use super::tally::{HIDDEN, holds_secret};
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::SystemTime;
 mod files;
 mod manifest;
 use files::Texts;
@@ -46,9 +45,10 @@ pub(crate) struct Declared {
     scripts: Digests,
     /// Files that are there and that nobody could read.
     unread: Names,
-    /// Digests of the settings in the manifests of the project folder and of
-    /// the members of its workspace.
+    /// Digests of the settings in the manifests of the project folder.
     settings: Digests,
+    /// The same for the manifests below it. None if Git cannot name them.
+    members: Option<Digests>,
     /// Digests of the files that decide what the checks mean, also of those
     /// that Git ignores.
     files: Digests,
@@ -117,8 +117,11 @@ impl Declared {
     /// The same with the files that its checks depend on. One of the checks can
     /// be the command from the settings of the room.
     pub(crate) async fn record(project: &Path, chosen: &Value) -> Self {
+        let listed = files::manifests(project).await;
         let (root, chosen) = (project.to_owned(), chosen.as_str().map(str::to_owned));
-        let read = super::super::super::project_read(move || Ok(Self::with_files(&root, &chosen)));
+        let read = super::super::super::project_read(move || {
+            Ok(Self::with_files(&root, &chosen, listed.as_deref()))
+        });
         read.await.unwrap_or_else(|_| Self::nobody_knows())
     }
 
@@ -129,14 +132,14 @@ impl Declared {
         }
     }
 
-    fn with_files(root: &Path, chosen: &Option<String>) -> Self {
+    fn with_files(root: &Path, chosen: &Option<String>, listed: Option<&[String]>) -> Self {
         let mut found = Self::at(root);
         let checks = found.checks(chosen);
         if !checks.is_empty() {
             let files = Reader::of(root);
             let texts = Texts::of(&files, &checks);
             found.files = texts.digests(&files);
-            found.settings.extend(texts.members(&files));
+            found.members = listed.map(|listed| texts.members(&files, listed));
         }
         found
     }
@@ -168,7 +171,7 @@ impl Declared {
             scripts: scripts.take(SCRIPTS).collect(),
             unread,
             settings,
-            files: Digests::new(),
+            ..Self::default()
         }
     }
 
@@ -199,23 +202,6 @@ impl Declared {
         let mut kept = before.tests.iter();
         let kept = kept.find_map(|old| self.tests.iter().find(|one| same(one, old)));
         kept.or(self.tests.first()).cloned()
-    }
-
-    /// The files that one run of a check created or wrote again, between this
-    /// record and the one after it.
-    pub(crate) fn written(&self, after: &Self, project: &Path, since: SystemTime) -> Names {
-        if self.blind() || after.blind() {
-            return Names::new();
-        }
-        let again = |path: &str| {
-            let saved = project.join(path).metadata().and_then(|m| m.modified());
-            saved.is_ok_and(|at| at >= since)
-        };
-        let all = self.files.keys().chain(after.files.keys());
-        let differs = |path: &str| self.files.get(path) != after.files.get(path);
-        all.filter(|path| *path != PROJECT && (differs(path) || again(path)))
-            .cloned()
-            .collect()
     }
 
     pub(super) fn before(run: &Value) -> Option<Self> {
@@ -254,8 +240,6 @@ pub(crate) struct Expected {
     // The check that the user set for the room.
     chosen: Option<String>,
     changed: Names,
-    /// What the check wrote while the host ran it.
-    written: Names,
 }
 
 impl Expected {
@@ -263,7 +247,6 @@ impl Expected {
         let declared = Declared::before(run);
         Self {
             changed: Edits::of(run).files.into_keys().collect(),
-            written: written(run),
             chosen: run["verifyCommand"].as_str().map(str::to_owned),
             known: declared.is_some(),
             declared: declared.unwrap_or_default(),
@@ -278,9 +261,10 @@ impl Expected {
     /// Compare with what the project names now. All of it is read in one step,
     /// so that nobody takes a failed look for a project without a change.
     pub(super) async fn look(&self, project: &Path) -> Lost {
+        let listed = files::manifests(project).await;
         let (root, before) = (project.to_owned(), self.clone());
         let read = super::super::super::project_read(move || {
-            let now = Declared::with_files(&root, &before.chosen);
+            let now = Declared::with_files(&root, &before.chosen, listed.as_deref());
             let changed = before.check_files(&root, &now);
             Ok((now, changed))
         });
@@ -321,7 +305,8 @@ impl Expected {
         if !self.known || checks.is_empty() {
             return Names::new();
         }
-        let texts = Texts::of(&Reader::of(root), &checks);
+        let reader = Reader::of(root);
+        let texts = Texts::of(&reader, &checks);
         let differs = |path: &&str| {
             let kept = was.settings.get(*path);
             kept != now.settings.get(*path) || kept.is_some_and(|kept| kept == files::UNKNOWN)
@@ -333,18 +318,21 @@ impl Expected {
             _ => texts.calls(&["pytest", "python", "python3"]) && differs(path),
         };
         let manifests = ["package.json"].iter().chain(MANIFESTS);
-        // A new member changes no check that was there.
-        let members = was.settings.keys().map(String::as_str);
-        let members = members.filter(|path| {
-            path.contains('/')
-                && differs(path)
-                && (!path.ends_with(".toml") || texts.calls(&["cargo"]))
-        });
-        let manifests = manifests.copied().filter(manifest).chain(members);
+        let manifests = manifests.copied().filter(manifest);
         let manifests: Names = manifests.map(str::to_owned).collect();
-        let mut changed: Names = files::moved(root, &was.files, &now.files)
-            .cloned()
-            .collect();
+        let members = match (&was.members, &now.members) {
+            // A new one changes no check that was there.
+            (Some(was), Some(now)) => files::moved(was, |path| now.get(path).cloned()),
+            // Only the run itself can tell.
+            _ => self.changed.clone(),
+        };
+        let members = members
+            .into_iter()
+            .filter(|path| path == PROJECT || texts.reads(path));
+        let mut changed = files::moved(&was.files, |path| match path {
+            PROJECT => now.files.get(path).cloned(),
+            path => texts.digest(&reader, path),
+        });
         // With other texts a check can name a file that was always there.
         let same_texts =
             !manifests.contains("package.json") && !changed.iter().any(|path| texts.recipes(path));
@@ -358,10 +346,7 @@ impl Expected {
             .filter(|path| texts.settle(path) || texts.name(path));
         let new = new.chain(own).filter(|path| !was.files.contains_key(*path));
         changed.extend(new.cloned());
-        // What the check writes itself is no part of it.
-        let own = |path: &String| self.changed.contains(path) || texts.settle(path);
-        changed.retain(|path| own(path) || !self.written.contains(path));
-        changed.extend(manifests);
+        changed.extend(manifests.into_iter().chain(members));
         changed
     }
 }
@@ -399,19 +384,6 @@ impl Lost {
 /// Keep what a project names before the first edit of this run.
 pub(crate) fn declare(run: &mut Value, declared: &Declared) {
     run["declaredBefore"] = json!(declared);
-}
-
-fn written(run: &Value) -> Names {
-    serde_json::from_value(run["checkFiles"].clone()).unwrap_or_default()
-}
-
-/// Remember what the check of this run writes.
-pub(crate) fn note_written(run: &mut Value, files: Names) {
-    let mut all = written(run);
-    all.extend(files);
-    if !all.is_empty() {
-        run["checkFiles"] = json!(all);
-    }
 }
 
 #[cfg(test)]
@@ -605,7 +577,7 @@ mod tests {
             "Makefile",
             "verify:\n\tsh ./verify.sh\nbuild:\n\tsh build.sh\n",
         );
-        let was = Declared::with_files(&root, &None);
+        let was = Declared::with_files(&root, &None, None);
         assert_eq!(was.tests, ["npm test", "cargo test"]);
         let bare = cargo("2.0.0", "a = { version = \"2\" }\nb = \"1\"", "");
         let harness = cargo("1.0.0", "a = \"1\"", "[lib]\ntest = false\n");
@@ -676,7 +648,6 @@ mod tests {
             ("src/cart.js", "export {};".into(), false),
             ("conftest.py", String::new(), false),
             ("tools/lib.mjs", String::new(), false),
-            ("web/package.json", r#"{"scripts":{}}"#.into(), false),
         ] {
             let old = fs::read(root.join(path)).ok();
             write(path, &text);
@@ -725,105 +696,208 @@ mod tests {
     /// The files of a project after an edit, without a list of what it changed.
     fn changed(root: &Path, was: &Declared, chosen: Option<&str>) -> Names {
         let before = before(was, chosen);
-        let now = Declared::with_files(root, &before.chosen);
+        let now = Declared::with_files(root, &before.chosen, None);
         before.check_files(root, &now)
     }
 
-    #[test]
-    fn the_manifests_of_the_members_count_like_the_one_at_the_top() {
+    fn save(root: &Path, path: &str, text: &str) {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let mut git = std::process::Command::new("git");
+        let git = git.args(args).current_dir(root);
+        assert!(git.status().unwrap().success());
+    }
+
+    /// What a run changed whose own list names these files.
+    async fn seen(root: &Path, was: &Declared, own: &[&str]) -> Names {
+        let run = json!({"declaredBefore":was,"recordsEdits":true,"steps":edits(own)});
+        Expected::of(&run).look(root).await.changed
+    }
+
+    #[tokio::test]
+    async fn every_manifest_that_git_knows_counts_like_the_one_at_the_top() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        let write = |path: &str, text: &str| {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
+        // Nobody reads these lists.
+        let top = |test: &str| {
+            json!({"workspaces":["packages/**","{web,api}"],"scripts":{"test":test}}).to_string()
         };
-        let top = json!({"workspaces":["./web","packages/*","gone"],
-            "scripts":{"test":"npm test --workspaces && cargo test"}});
-        write("package.json", &top.to_string());
-        write(
-            "Cargo.toml",
-            "[workspace]\nmembers = [\n  \"crates/*\",\n]\n",
+        save(
+            &root,
+            "package.json",
+            &top("npm test --workspaces && cargo test"),
         );
-        let web = json!({"version":"1.0.0","dependencies":{"a":"1"},"jest":{"bail":1},
+        let list = "[workspace]\nmembers = [ # all [\n  \"crates/{cart,pay}\"\n  , ]\n";
+        save(&root, "Cargo.toml", list);
+        let npm = json!({"version":"1.0.0","dependencies":{"a":"1"},"jest":{"bail":1},
             "scripts":{"start":"node .","test":"npm run unit","unit":"node --test"}});
         let cart = "[package]\nname = \"cart\"\nversion = \"1.0.0\"\n\n[dependencies]\na = \"1\"\n";
-        for path in ["web/package.json", "packages/api/package.json"] {
-            write(path, &web.to_string());
+        let (deep, web) = ("packages/deep/cart/package.json", "web/package.json");
+        let (fixture, pay) = ("tests/fixtures/app/package.json", "crates/pay/Cargo.toml");
+        let strange = [
+            "node_modules/a/package.json",
+            "vendor/a/Cargo.toml",
+            "out/package.json",
+        ];
+        for path in [deep, web, fixture, strange[0], strange[2]] {
+            save(&root, path, &npm.to_string());
         }
-        for path in ["crates/cart/Cargo.toml", "other/Cargo.toml"] {
-            write(path, cart);
+        for path in [pay, "other/Cargo.toml", strange[1], "target/a/Cargo.toml"] {
+            save(&root, path, cart);
         }
-        fs::create_dir(root.join("crates/notes")).unwrap();
+        save(&root, ".gitignore", "out/\n");
+        git(&root, &["init", "-q"]);
+        git(&root, &["add", "web", "crates", "vendor"]);
+        let record = async || Declared::record(&root, &Value::Null).await;
+        let was = record().await;
+        assert_eq!(seen(&root, &was, &[]).await, all(&[]));
         let with = |change: fn(&mut Value)| {
-            let mut web = web.clone();
-            change(&mut web);
-            web.to_string()
+            let mut npm = npm.clone();
+            change(&mut npm);
+            npm.to_string()
         };
-        let was = Declared::with_files(&root, &None);
-        assert_eq!(was.settings.len(), 5, "{was:?}");
+        let harness = format!("{cart}\n[lib]\ntest = false\n");
+        let broken = with(|p| p["scripts"]["test"] = json!("true"));
         for (path, text, counts) in [
+            (deep, broken.clone(), true),
+            (web, with(|p| p["scripts"]["unit"] = json!("true")), true),
+            (web, with(|p| p["scripts"]["pretest"] = json!("true")), true),
+            (web, with(|p| p["jest"] = json!({"bail":0})), true),
+            (web, "{".into(), true),
+            (web, with(|p| p["dependencies"] = json!({"b":"1"})), false),
             (
-                "crates/cart/Cargo.toml",
-                format!("{cart}b = {{ version = \"1\" }}\n"),
-                false,
-            ),
-            (
-                "crates/cart/Cargo.toml",
-                cart.replace("1.0.0", "2.0.0"),
-                false,
-            ),
-            (
-                "crates/cart/Cargo.toml",
-                format!("{cart}\n[lib]\ntest = false\n"),
-                true,
-            ),
-            // Nobody lists it.
-            ("other/Cargo.toml", "[lib]\ntest = false\n".into(), false),
-            // It was not there before.
-            ("crates/new/Cargo.toml", cart.into(), false),
-            (
-                "web/package.json",
-                with(|p| p["dependencies"] = json!({"b":"1"})),
-                false,
-            ),
-            (
-                "web/package.json",
+                web,
                 with(|p| p["scripts"]["start"] = json!("node app")),
                 false,
             ),
-            (
-                "web/package.json",
-                with(|p| p["scripts"]["test"] = json!("true")),
-                true,
-            ),
-            (
-                "packages/api/package.json",
-                with(|p| p["scripts"]["unit"] = json!("true")),
-                true,
-            ),
-            (
-                "packages/api/package.json",
-                with(|p| p["jest"] = json!({"bail":0})),
-                true,
-            ),
-            ("packages/api/package.json", "{".into(), true),
+            // Nobody can tell whether a workspace holds it.
+            (fixture, broken.clone(), true),
+            (pay, harness.clone(), true),
+            ("other/Cargo.toml", harness.clone(), true),
+            (pay, format!("{cart}b = {{ version = \"1\" }}\n"), false),
+            (pay, cart.replace("1.0.0", "2.0.0"), false),
+            // A new one changes no check that was there.
+            ("crates/new/Cargo.toml", harness.clone(), false),
+            (strange[0], broken.clone(), false),
+            (strange[1], harness.clone(), false),
+            (strange[2], broken.clone(), false),
         ] {
-            let old = fs::read(root.join(path)).ok();
-            write(path, &text);
-            let expected = if counts { all(&[path]) } else { all(&[]) };
-            assert_eq!(changed(&root, &was, None), expected, "{path} {text}");
+            let old = fs::read_to_string(root.join(path)).ok();
+            save(&root, path, &text);
+            for own in [&[path][..], &[]] {
+                let changed = seen(&root, &was, own).await;
+                assert_eq!(changed.contains(path), counts, "{path} {text}");
+                assert_eq!(changed.len(), usize::from(counts), "{changed:?}");
+            }
             match old {
-                Some(old) => fs::write(root.join(path), old).unwrap(),
+                Some(old) => save(&root, path, &old),
                 None => fs::remove_file(root.join(path)).unwrap(),
             }
         }
-        fs::remove_file(root.join("web/package.json")).unwrap();
-        assert_eq!(changed(&root, &was, None), all(&["web/package.json"]));
-        for n in 0..300 {
-            write(&format!("packages/{n}/package.json"), "{}");
+        fs::remove_file(root.join(web)).unwrap();
+        assert_eq!(seen(&root, &was, &[]).await, all(&[web]));
+        save(&root, web, &npm.to_string());
+
+        // Each counts for its own programs.
+        save(&root, "package.json", &top("npm test --workspaces"));
+        for (gone, changed) in [("Cargo.toml", deep), ("package.json", pay)] {
+            let text = fs::read_to_string(root.join(gone)).unwrap();
+            fs::remove_file(root.join(gone)).unwrap();
+            let was = record().await;
+            assert_eq!(was.tests.len(), 1, "{was:?}");
+            save(&root, deep, &broken);
+            save(&root, pay, &harness);
+            assert_eq!(seen(&root, &was, &[]).await, all(&[changed]));
+            save(&root, deep, &npm.to_string());
+            save(&root, pay, cart);
+            save(&root, gone, &text);
         }
-        assert_eq!(Declared::with_files(&root, &None).settings.len(), 202);
+    }
+
+    // Also if Git ignores it or cannot be asked.
+    #[tokio::test]
+    async fn a_manifest_that_a_check_names_counts_without_its_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (cart, test) = ("crates/cart/Cargo.toml", "cargo test --manifest-path");
+        let scripts = json!({"scripts":{"test":format!("{test} {cart}")}});
+        save(&root, "package.json", &scripts.to_string());
+        save(&root, ".gitignore", "crates/\n");
+        for with_git in [false, true] {
+            if with_git {
+                git(&root, &["init", "-q"]);
+            }
+            save(&root, cart, "[dependencies]\n");
+            let was = Declared::record(&root, &Value::Null).await;
+            save(&root, cart, "[dependencies]\na = \"1\"\n");
+            assert_eq!(seen(&root, &was, &[]).await, all(&[]));
+            save(&root, cart, "[dependencies]\n[lib]\ntest = false\n");
+            assert_eq!(seen(&root, &was, &[]).await, all(&[cart]));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_in_the_last_of_many_manifests_is_seen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        save(
+            &root,
+            "package.json",
+            r#"{"scripts":{"test":"npm test -ws"}}"#,
+        );
+        let path = |n: usize| format!("packages/{n:03}/package.json");
+        let web = r#"{"scripts":{"test":"node --test"}}"#;
+        for n in 0..=200 {
+            save(&root, &path(n), web);
+        }
+        git(&root, &["init", "-q"]);
+        let was = Declared::record(&root, &Value::Null).await;
+        assert!(json!(was).to_string().len() < 20_000);
+        let new = r#"{"dependencies":{"a":"1"},"scripts":{"test":"node --test"}}"#;
+        for n in [199, 200] {
+            save(&root, &path(n), new);
+        }
+        assert_eq!(seen(&root, &was, &[]).await, all(&[]));
+        save(&root, &path(200), r#"{"scripts":{"test":"true"}}"#);
+        assert_eq!(seen(&root, &was, &[]).await, all(&[PROJECT]));
+        save(&root, &path(200), web);
+        save(&root, &path(199), r#"{"scripts":{"test":"true"}}"#);
+        assert_eq!(seen(&root, &was, &[]).await, all(&[&path(199)]));
+    }
+
+    #[tokio::test]
+    async fn without_git_the_list_of_the_run_tells_about_the_manifests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let web = "web/package.json";
+        let own = [
+            web,
+            "web/Cargo.toml",
+            "node_modules/a/package.json",
+            "web/a.json",
+        ];
+        save(
+            &root,
+            "package.json",
+            r#"{"scripts":{"test":"npm test -ws"}}"#,
+        );
+        save(&root, web, "{}");
+        for known_before in [false, true] {
+            if known_before {
+                git(&root, &["init", "-q"]);
+            }
+            let was = Declared::record(&root, &Value::Null).await;
+            if known_before {
+                assert_eq!(seen(&root, &was, &own).await, all(&[]));
+                fs::rename(root.join(".git"), root.join("gone")).unwrap();
+            }
+            assert_eq!(seen(&root, &was, &own).await, all(&[web]));
+            assert_eq!(seen(&root, &was, &[]).await, all(&[]));
+        }
     }
 
     // A file that is gone, one that nobody can read and one that leads out of
@@ -844,7 +918,7 @@ mod tests {
         );
         write("ci/run.sh", b"node --test # \xe9");
         write(".npmrc", b"");
-        let was = Declared::with_files(&root, &None);
+        let was = Declared::with_files(&root, &None, None);
         let changes = || changed(&root, &was, None);
         assert_eq!(changes(), all(&[]));
         // Another byte in an old encoding is another text.
@@ -859,7 +933,7 @@ mod tests {
         assert_eq!(changes(), all(&[".npmrc"]));
         std::os::unix::fs::symlink("../npmrc", root.join(".npmrc")).unwrap();
         assert_eq!(changes(), all(&[".npmrc"]));
-        let linked = Declared::with_files(&root, &None);
+        let linked = Declared::with_files(&root, &None, None);
         assert_eq!(changed(&root, &linked, None), all(&[]));
         // A script that names another file says so itself.
         write("ci/other.sh", b"");
@@ -870,7 +944,7 @@ mod tests {
         // The command from the settings has files of its own.
         write("ci/all.sh", b"one");
         let chosen = "sh ci/all.sh";
-        let was = Declared::with_files(&root, &Some(chosen.into()));
+        let was = Declared::with_files(&root, &Some(chosen.into()), None);
         write("ci/all.sh", b"two");
         assert_eq!(changed(&root, &was, Some(chosen)), all(&["ci/all.sh"]));
 
@@ -878,7 +952,7 @@ mod tests {
         for n in 0..300 {
             write(&format!("rules-{n}.mk"), b"sk-0123456789012345678901");
         }
-        let was = Declared::with_files(&root, &None);
+        let was = Declared::with_files(&root, &None, None);
         assert_eq!(was.files.len(), 201);
         assert!(!json!(was).to_string().contains("sk-0"));
         assert_eq!(changed(&root, &was, None), all(&[]));

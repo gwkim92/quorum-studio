@@ -77,24 +77,6 @@ fn has_extras(line: &str) -> bool {
     plain() == Some(true)
 }
 
-/// The folders in the list `members` of a Cargo workspace.
-pub(super) fn members(manifest: &str) -> Vec<String> {
-    let (mut inside, mut open, mut list) = (false, false, String::new());
-    for (code, line) in manifest.lines().filter_map(bare) {
-        if !open && code.starts_with('[') {
-            inside = code == "[workspace]";
-            continue;
-        }
-        let key = code.split_once('=').map(|(key, _)| key.trim());
-        if open || inside && key == Some("members") {
-            list.push_str(line);
-            open = !code.contains(']');
-        }
-    }
-    let texts = list.split(['"', '\'']).skip(1).step_by(2);
-    texts.map(str::to_owned).collect()
-}
-
 /// The line without its comment, once with empty quotes and once as it is.
 /// None if the quotes hold a bracket or go on in the next line.
 fn bare(line: &str) -> Option<(String, &str)> {
@@ -238,15 +220,6 @@ mod tests {
             assert_ne!(now, base, "{to}");
             assert_eq!(settings(&now) == python, same, "{now}");
         }
-    }
-
-    #[test]
-    fn the_members_of_a_workspace_are_a_plain_list() {
-        let text = "[package]\nmembers = [\"no\"]\n[workspace] # all\nresolver = \"2\"\nmembers = [\n  \"a\", # one\n  'crates/*',\n]\nexclude = [\"b\"]\n[lib]\n";
-        assert_eq!(members(text), ["a", "crates/*"]);
-        let line = "[workspace]\nmembers = [\"a\", \"b\"]\ndefault-members = [\"c\"]\n";
-        assert_eq!(members(line), ["a", "b"]);
-        assert!(members("[workspace.package]\nmembers = [\"a\"]\n").is_empty());
     }
 
     // A reader that counts brackets inside of quotes would take the settings

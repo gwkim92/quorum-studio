@@ -158,7 +158,7 @@ pub(crate) use changes::{
     output, record_edits,
 };
 mod declared;
-pub(crate) use declared::{Declared, declare, note_written, quoted};
+pub(crate) use declared::{Declared, declare, quoted};
 mod limit;
 pub(crate) use limit::{check_minutes, check_seconds, choose_limit};
 mod project;

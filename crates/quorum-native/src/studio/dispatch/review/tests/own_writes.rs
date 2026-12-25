@@ -10,7 +10,7 @@ const JUNIT: &str = "--test-reporter=spec --test-reporter-destination=stdout --t
 /// The check of the project that writes this file.
 fn check(output: &str) -> (&'static str, &'static str, String) {
     if let Some(command) = match output {
-        "test-results.json" => Some(format!("{CHECK} && node keep.mjs {output}")),
+        "test-results.json" => Some(format!("{CHECK} && node keep.mjs --outputFile={output}")),
         _ if output.ends_with(".xml") => Some(format!(
             "node --test {JUNIT} --test-reporter-destination={output} cart.test.mjs"
         )),
@@ -30,7 +30,7 @@ fn begin(scene: &Scene, turn: usize) {
     scene.wait_for_the_writer();
     scene.change(|room| {
         let run = &mut room["nativeRun"];
-        for field in ["declaredBefore", "testsBefore", "checkWrites", "checkFiles"] {
+        for field in ["declaredBefore", "testsBefore", "checkWrites"] {
             run.as_object_mut().unwrap().shift_remove(field);
         }
         run["id"] = json!(format!("turn-{turn}"));
@@ -59,6 +59,10 @@ async fn turn(scene: &Scene, turn: usize, changed: &[&str], builds: Option<&str>
         let own = own.env_remove("NODE_TEST_CONTEXT").output().unwrap();
         assert!(own.status.success(), "{own:?}");
     }
+    judged(scene).await
+}
+
+async fn judged(scene: &Scene) -> Value {
     let round = scene.review(async |r| r.receipt()).await;
     assert!(round.passed(), "{}", round.step);
     scene.proof()
@@ -76,8 +80,10 @@ fn project(output: &str) -> Option<Scene> {
     scene.save(file, &text);
     scene.save(
         "keep.mjs",
+        // The zero makes it a program that was built, and a shell still runs it.
         "import fs from 'node:fs'; const cart = fs.readFileSync('cart.js', 'utf8');
-fs.writeFileSync(process.argv[2], process.argv[2].endsWith('.json') ? JSON.stringify({ cart }) : `echo ${cart.length}`);",
+const path = process.argv[2].split('=').pop();
+fs.writeFileSync(path, path.endsWith('.json') ? JSON.stringify({ cart }) : `echo ${cart.length}\nexit 0\n\0`);",
     );
     scene.save("verify", "#!/bin/sh\nexit 0\n");
     scene.save("vitest.config.json", "{}");
@@ -129,6 +135,42 @@ async fn beside_what_it_writes_its_own_files_still_count() {
             let proof = turn(&scene, n, &[path], Some(own)).await;
             let state = ("unverified", "check_changed");
             assert_eq!(result(&proof), state, "{output} {path}: {proof}");
+            let told = scene.told();
+            assert!(told.ends_with(&format!("바뀌었습니다: {path}")), "{told}");
+        }
+    }
+}
+
+/// What a run of the check writes after the edit can come from the edit.
+#[tokio::test]
+async fn a_file_that_a_later_run_writes_still_counts() {
+    for path in ["verify", ".mocharc.json", "ci/limits.json"] {
+        for by_the_product in [true, false] {
+            let Some(scene) = project("junit.xml") else {
+                return;
+            };
+            let imports = "import fs from 'node:fs'; import './cart.js';";
+            let writes = format!("fs.writeFileSync('{path}', '#!/bin/sh\\n# ' + cart);");
+            scene.save("cart.js", "// one");
+            scene.save(".mocharc.json", "{}");
+            let test = match by_the_product {
+                true => format!("{imports} {PASSES}"),
+                false => format!(
+                    "{imports} {PASSES} const cart = fs.readFileSync('cart.js', 'utf8'); {writes}"
+                ),
+            };
+            scene.save("cart.test.mjs", &test);
+            begin(&scene, 1);
+            scene.measure().await.unwrap();
+            match by_the_product {
+                true => scene.write(&format!(
+                    "const fs = require('node:fs'); const cart = 'two'; {writes}"
+                )),
+                false => scene.write("// two"),
+            }
+            let proof = judged(&scene).await;
+            let state = ("unverified", "check_changed");
+            assert_eq!(result(&proof), state, "{path} {by_the_product}: {proof}");
             let told = scene.told();
             assert!(told.ends_with(&format!("바뀌었습니다: {path}")), "{told}");
         }
