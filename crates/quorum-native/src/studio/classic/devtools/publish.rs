@@ -130,6 +130,16 @@ pub(super) async fn commit(c: &Call<'_>, root: PathBuf, turn: Place) -> Result<V
         identity(&root, "user.name"),
         identity(&root, "user.email")
     )?;
+    // The page may name the branch that it showed.
+    if c.body["branch"]
+        .as_str()
+        .is_some_and(|shown| shown != branch)
+    {
+        let text = format!(
+            "그사이 브랜치가 바뀌어 커밋하지 않았습니다. 지금 브랜치는 {branch}입니다. 이 브랜치가 맞으면 다시 커밋하세요."
+        );
+        return Err(refusal::explain("BRANCH_CHANGED", text));
+    }
     let (taken, left_out) = changes::selection(git::inspected(&root, &status).await?, c.body)?;
     for entry in &taken {
         if root.join(entry.path).symlink_metadata().is_err() != entry.deleted() {
@@ -458,6 +468,39 @@ mod tests {
         assert!(told.contains("다른 Git 작업이 이 저장소를"));
         let lock = lab.project.join(".git/index.lock");
         assert!(told.contains(lock.to_str().unwrap()), "{told}");
+    }
+
+    #[tokio::test]
+    async fn a_commit_goes_only_to_the_branch_that_the_page_named() {
+        let lab = Lab::new(&[("a.txt", "one\n")]).await;
+        lab.run(
+            json!({"id":"a","batch":"a","classic":true,"mode":"discuss","status":"done",
+            "steps":[]}),
+        );
+        let run = async |args: &[&str]| git(&lab.project, args).await.unwrap();
+        run(&["config", "user.name", "t"]).await;
+        run(&["config", "user.email", "t@localhost"]).await;
+        lab.write(&[("a.txt", "two\n")]);
+        let view = git::status(&lab.project, true, None).await.unwrap();
+        assert_eq!(
+            (&view["branch"], &view["checksBranch"]),
+            (&json!("main"), &json!(true))
+        );
+        run(&["checkout", "-q", "-b", "feature"]).await;
+        let mut body = json!({"message":"Save","files":["a.txt"],"branch":"main"});
+        let refused = lab.post("git-commit", body.clone());
+        let (code, details) = refusal::scope(refused).await.unwrap_err();
+        assert_eq!((code, crate::errors::status(code)), ("BRANCH_CHANGED", 409));
+        assert!(refusal::sentence("", &details).contains("feature"));
+        assert_eq!(run(&["log", "-1", "--format=%s"]).await, "all");
+        body["branch"] = json!("feature");
+        lab.post("git-commit", body).await.unwrap();
+        assert_eq!(run(&["log", "-1", "--format=%s"]).await, "Save");
+        // An older page names no branch.
+        lab.write(&[("a.txt", "three\n")]);
+        let body = json!({"message":"Again","files":["a.txt"]});
+        lab.post("git-commit", body).await.unwrap();
+        assert_eq!(run(&["log", "-1", "--format=%s"]).await, "Again");
     }
 
     #[test]

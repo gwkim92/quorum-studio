@@ -573,8 +573,14 @@ fn classify(
     let mut fields = body.as_object()?.clone();
     let list = if keys.contains(&"files") {
         fields.shift_remove("files");
-        // What the page saw of each file. The host only gets stricter by it.
-        if action == "git-commit" && !stamps(&body["files"], fields.shift_remove("stamps")) {
+        // What the page saw of each file, and the branch that it named. The host
+        // only gets stricter by them.
+        if action == "git-commit"
+            && !(stamps(&body["files"], fields.shift_remove("stamps"))
+                && fields
+                    .shift_remove("branch")
+                    .is_none_or(|branch| branch.is_string()))
+        {
             return None;
         }
         let files = picked(&body["files"])?;
@@ -934,6 +940,12 @@ mod tests {
         ] {
             assert_eq!(commit(stamps.clone()), None, "{stamps}");
         }
+        let onto = |branch: Value| {
+            let body = json!({"message":"Fix the login","files":files,"branch":branch});
+            post("git-commit", body)
+        };
+        assert_eq!(onto(json!("main")), plain);
+        assert_eq!(onto(json!(["main"])), None);
         // Without a choice it still says that everything goes into the commit.
         let all = question(post("git-commit", json!({"message":"test"})));
         assert!(all.contains("모든 변경 사항") && !all.contains("고른 파일"));

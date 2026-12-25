@@ -450,6 +450,8 @@ pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> 
     result["isGit"] = json!(true);
     // The rows carry stamps, and a commit takes them back.
     result["stamped"] = json!(true);
+    // A commit can name this branch too, and then goes to no other one.
+    result["checksBranch"] = json!(true);
     result["branch"] = json!(branch);
     if workflow {
         let (remotes, default_ref, upstream) = tokio::join!(
