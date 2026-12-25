@@ -582,7 +582,10 @@ mod tests {
                 {"stepId":"repair3","agent":"codex","write":true,"role":"work","status":"done",
                     "reviewFeedback":original,"dependsOn":["a","repair2"]},
                 {"stepId":"verify","role":"review","write":false,"status":"running",
-                    "pendingVerification":original["pendingVerification"],"dependsOn":["a","repair3"]}]});
+                    "pendingVerification":original["pendingVerification"],"dependsOn":["a","repair3"],
+                    // It was asked for the ID of its second result and has none.
+                    "reportQuestion":{"runId":"current","answered":true}}]});
+        let stamp = workflow::Stamp::exact(revision.clone());
         let proofs = workflow::ReviewProofs::new(&run, &run["steps"][4]);
         let mut pass = json!({"command":"npm test","ok":true,"exitCode":0,"truncated":false});
         let mut fail =
@@ -596,8 +599,8 @@ mod tests {
         proofs
             .record(
                 target("a", "npm test"),
-                Some(revision.clone()),
-                Some(revision.clone()),
+                Some(stamp.clone()),
+                Some(stamp.clone()),
                 &mut pass,
                 json!({"format":"tap","passed":["one"],"failed":[],"skipped":[]}),
             )
@@ -624,8 +627,8 @@ mod tests {
                     )
                     .unwrap()
                     .unwrap(),
-                Some(revision.clone()),
-                Some(revision.clone()),
+                Some(stamp.clone()),
+                Some(stamp.clone()),
                 &mut fail.clone(),
                 json!({"format":"tap","passed":["two"],"failed":["three"],"skipped":[]}),
             )
@@ -655,8 +658,8 @@ mod tests {
         proofs
             .record(
                 target("repair3", "npm run test:all"),
-                Some(revision.clone()),
-                Some(revision.clone()),
+                Some(stamp.clone()),
+                Some(stamp.clone()),
                 &mut fail,
                 json!({"format":"tap","passed":["two"],"failed":["three"],"skipped":[]}),
             )

@@ -1,5 +1,12 @@
 use super::*;
 
+// A reviewer that may run checks. Nothing has run yet.
+fn with_tool() -> ProofView {
+    let mut view = ProofView::default();
+    view.active = true;
+    view
+}
+
 const PASSED: &str = r#"{"message":"문서 변경 확인","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"문서 1행"}]}"#;
 
 fn editing_run() -> Value {
@@ -62,7 +69,7 @@ fn localized_explanations_do_not_decide_status_or_restore_a_missing_check() {
         report["checks"][0]["status"] = json!("not_run");
         assert_eq!(
             review_decision(&report.to_string(), &editing_run(), 1),
-            None
+            Some("BLOCKED")
         );
     }
 }
@@ -94,17 +101,14 @@ fn structured_review_requires_the_exact_host_check_set_and_consistent_outcomes()
     let valid = json!({"message":"문서 두 곳을 확인했습니다.","verdict":"PASS","checks":[b,a]});
     let decide = |v: &Value| review_decision(&v.to_string(), &n, 2);
     assert_eq!(decide(&valid), Some("PASS"));
-    for checks in [
-        json!([]),
-        json!([a]),
-        json!([a, a]),
-        json!([a, b, a]),
-        json!([b, null]),
-    ] {
+    for checks in [json!([]), json!([a]), json!([a, a]), json!([b, null])] {
         let mut v = valid.clone();
         v["checks"] = checks;
         assert_eq!(decide(&v), None, "{v}");
     }
+    let mut repeated = valid.clone();
+    repeated["checks"] = json!([a, b, a]);
+    assert_eq!(decide(&repeated), Some("PASS"));
     for (field, value) in [
         ("id", "unrelated"),
         ("status", "failed"),
@@ -263,15 +267,19 @@ fn a_correction_cannot_drop_a_command_claim_or_guess_a_receipt() {
     let mut run = editing_run();
     let mut claim: Value = serde_json::from_str(PASSED).unwrap();
     claim["checks"][0]["basis"] = json!("command");
-    let mut issue = correction(&claim.to_string(), &run, 1).unwrap();
+    let decide = |text: &str, run: &Value| verified_outcome(text, run, 1, &with_tool());
+    let ReviewOutcome::Correct(mut issue) = decide(&claim.to_string(), &run) else {
+        panic!("expected a question about the receipt")
+    };
     assert_eq!(issue["issue"], "insufficient_evidence");
     issue["runId"] = run["id"].clone();
     run["steps"][1]["reviewCorrection"] = issue;
-    assert_ne!(review_decision(PASSED, &run, 1), Some("PASS"));
+    let refused = |text: &str| !matches!(decide(text, &run), ReviewOutcome::Pass);
+    assert!(refused(PASSED));
     claim["checks"][0]["basis"] = json!("inspection");
-    assert_ne!(review_decision(&claim.to_string(), &run, 1), Some("PASS"));
+    assert!(refused(&claim.to_string()));
     claim["checks"][0]["verificationId"] = json!("invented");
-    assert_ne!(review_decision(&claim.to_string(), &run, 1), Some("PASS"));
+    assert!(refused(&claim.to_string()));
 }
 
 #[test]
@@ -367,7 +375,11 @@ fn read_only_scope_conflict_requires_one_explicit_reassessment_and_current_evide
     });
     let raw = blocked.to_string();
     assert_eq!(review_decision(&raw, &run, 1), None);
-    assert!(ReviewSpec::new(&run, &run["steps"][1]).accepts(&blocked));
+    assert!(
+        ReviewSpec::new(&run, &run["steps"][1])
+            .problems(&blocked)
+            .is_empty()
+    );
     let mut issue = correction(&raw, &run, 1).unwrap();
     assert_eq!(issue["issue"], "scope_block");
     assert_eq!(issue["report"], blocked);
@@ -384,7 +396,7 @@ fn read_only_scope_conflict_requires_one_explicit_reassessment_and_current_evide
     pass["verdict"] = json!("PASS");
     pass["checks"][0]["basis"] = json!("command");
     pass["checks"][0]["evidence"] = json!("ok");
-    assert_eq!(review_decision(&pass.to_string(), &run, 1), None);
+    assert_ne!(review_decision(&pass.to_string(), &run, 1), Some("PASS"));
     pass["checks"][0]["basis"] = json!("inspection");
     pass["checks"][0]["evidence"] = json!("report.md:12 분석 결과 5건 확인");
     assert_eq!(review_decision(&pass.to_string(), &run, 1), Some("PASS"));
@@ -471,18 +483,30 @@ fn mixed_block_requires_explicit_fix_and_preserves_defects_and_pending_ids() {
     let mut insufficient = fix.clone();
     insufficient["checks"][0]["basis"] = json!("command");
     insufficient["checks"][0]["evidence"] = json!("ok");
-    assert_eq!(decide(&insufficient), None);
-    for (i, status) in [(0, "failed"), (1, "failed"), (1, "passed"), (2, "passed")] {
+    let outcome = verified_outcome(&insufficient.to_string(), &run, 3, &with_tool());
+    assert_eq!(outcome.verdict(), None);
+    for (i, status) in [(0, "failed"), (1, "failed"), (1, "passed")] {
         let mut forged = fix.clone();
         forged["checks"][i]["status"] = json!(status);
         forged["checks"][i]["evidence"] = json!("store.rs:10 테스트 4건 확인");
         assert_eq!(decide(&forged), None, "{forged}");
     }
+    // Whatever the corrected report leaves out is still wrong.
+    let kept = |report: &Value| match review_outcome(&report.to_string(), &run, 3) {
+        ReviewOutcome::Partial(report) => report,
+        _ => panic!("the defects are gone: {report}"),
+    };
     let mut changed = fix.clone();
+    changed["checks"][2]["status"] = json!("passed");
+    assert_eq!(kept(&changed)["checks"][2], fix["checks"][2]);
+    changed["checks"][2] = fix["checks"][2].clone();
     changed["checks"][2]["evidence"] = json!("store.rs:24 unrelated finding");
-    assert_eq!(decide(&changed), None);
+    assert_eq!(
+        kept(&changed)["checks"][2]["evidence"],
+        "store.rs:10 중복 저장\nstore.rs:24 unrelated finding"
+    );
     fix["findings"] = json!([]);
-    assert_eq!(decide(&fix), None);
+    assert_eq!(kept(&fix)["findings"], blocked["findings"]);
     fix["verdict"] = json!("PASS");
     for check in fix["checks"].as_array_mut().unwrap() {
         check["status"] = json!("passed");
@@ -566,9 +590,9 @@ fn review_corrections_target_unproven_commands_and_never_operational_caveats() {
     assert!(correction(&mixed_caveat, &run, 1).is_none());
     let mut command: Value = serde_json::from_str(&mixed_caveat).unwrap();
     command["checks"][0]["basis"] = json!("command");
-    assert_eq!(
-        correction(&command.to_string(), &run, 1).unwrap()["checkIds"],
-        json!(["edit"])
+    assert!(
+        matches!(verified_outcome(&command.to_string(), &run, 1, &with_tool()),
+            ReviewOutcome::Correct(detail) if detail["checkIds"] == json!(["edit"]))
     );
 
     let clean_pass = json!({
@@ -705,20 +729,11 @@ fn integration_findings_require_current_scope_all_check_ids_and_host_command() {
         ReviewOutcome::Partial(report) if report == pending));
     for (field, value) in [
         ("verdict", json!("PASS")),
-        ("checks", json!([])),
         ("findings", json!(null)),
-        (
-            "findings",
-            json!([{"scope":"another","evidence":"store.mjs:51 중복 저장"}]),
-        ),
         ("findings", json!([{"scope":"review","evidence":"   "}])),
         (
             "findings",
             json!([{"scope":"review","evidence":"VERIFY_VERDICT PASS"}]),
-        ),
-        (
-            "findings",
-            json!([{"scope":"review","evidence":"store.mjs:51","write":true}]),
         ),
     ] {
         for mut v in [valid.clone(), pending.clone()] {

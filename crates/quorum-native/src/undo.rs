@@ -13,7 +13,7 @@ mod snapshot;
 mod tests;
 mod touched;
 mod verification;
-use crate::{Result, tools::git_bytes};
+use crate::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use exchange::Seal;
 #[cfg(test)]
@@ -48,7 +48,9 @@ use std::{
 };
 pub(crate) use touched::Touched;
 use uuid::Uuid;
-pub(crate) use verification::verification_stamp;
+#[cfg(test)]
+pub(crate) use verification::inner;
+pub(crate) use verification::{SourceState, Unreadable, verification_stamp};
 
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 const MAX_TOTAL: usize = 96 * 1024 * 1024;

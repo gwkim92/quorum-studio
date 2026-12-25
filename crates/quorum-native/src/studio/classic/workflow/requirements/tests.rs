@@ -163,6 +163,13 @@ fn one_writer_owes_every_criterion_after_a_repair_and_browser_evidence_must_matc
     run["steps"][2]["reviewAccepted"] = json!(false);
     assert!(!complete(run));
     run["steps"][2]["reviewAccepted"] = json!(true);
+    // A test that did not run holds nothing up if the run needs none.
+    run["steps"][2]["requirementChecks"][0]["status"] = json!("not_run");
+    assert!(!complete(run));
+    for (state, done) in [("verified", true), ("unverified", false)] {
+        run["steps"][2]["proof"] = json!({"status":state});
+        assert_eq!(complete(run), done, "{state}");
+    }
     run["steps"][2]["requirementChecks"] = json!([]);
     assert!(!complete(run));
 }

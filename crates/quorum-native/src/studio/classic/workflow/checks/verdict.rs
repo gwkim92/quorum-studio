@@ -1,31 +1,135 @@
 //! Bind review claims to this step's host-owned requirements. An agent
 //! observation never satisfies the separate project command gate.
+use super::claims;
+use super::question::{self, CONFLICT, RETRACTED, UNREADABLE};
 use super::receipts::ProofView;
+use super::report::Reading;
 use super::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 const SCOPE_BLOCK: &str = "scope_block";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Review {
-    message: String,
-    verdict: String,
-    checks: Vec<Check>,
+pub(super) struct Review {
+    pub(super) message: String,
+    pub(super) verdict: String,
+    pub(super) checks: Vec<Check>,
     // Older CLI replies predate integration findings. New schemas always
     // require the field, including an empty array when no defects remain.
     #[serde(default)]
-    findings: Vec<Finding>,
+    pub(super) findings: Vec<Finding>,
 }
 
-#[derive(Deserialize, Serialize)]
+/// Why a check stays open although its reviewer reported a pass.
+pub(super) const UNRECORDED: &str = "통과했다는 보고는 있지만 실행 기록이 없습니다.";
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Finding {
-    scope: String,
-    evidence: String,
+pub(super) struct Finding {
+    pub(super) scope: String,
+    pub(super) evidence: String,
+}
+
+impl Finding {
+    fn repeats(&self, other: &Self) -> bool {
+        self.scope == other.scope && self.evidence == other.evidence
+    }
 }
 
 impl Review {
+    pub(super) fn defects(&self) -> bool {
+        !self.findings.is_empty() || self.checks.iter().any(|c| c.status == "failed")
+    }
+
+    fn contradicts_itself(&self) -> bool {
+        self.verdict == "PASS" && self.defects()
+    }
+
+    // Missing inputs, denials and incomplete reports do not prove a defect. A
+    // command failed only if the host saw it fail. And a reviewer without a
+    // tool has no receipt for a command, so its claim stays open.
+    fn discount(&mut self, proofs: &ProofView) {
+        for check in &mut self.checks {
+            let unproven = match check.status.as_str() {
+                "failed" => {
+                    (check.basis == Some(Basis::Command) || proofs.missing(&check.id))
+                        && !proofs.saw_failure(&check.id)
+                }
+                "passed" => {
+                    !proofs.active
+                        && (check.needs_command() || !check.verification_id.is_empty())
+                        && !proofs.confirms(&check.id, &check.verification_id, false)
+                }
+                _ => false,
+            };
+            if unproven {
+                if check.status == "passed" {
+                    check.evidence = UNRECORDED.into();
+                }
+                check.status = "not_run".into();
+            }
+        }
+    }
+
+    /// A later report of the same review cannot lose what an earlier one found.
+    /// With `asked` the reviewer was told to confirm its defects, so a pass
+    /// withdraws them. Returns the texts it withdrew.
+    fn keep_defects(&mut self, earlier: &Review, asked: bool) -> Vec<String> {
+        let withdraw = asked && self.verdict == "PASS" && !self.defects();
+        let mut withdrawn = Vec::new();
+        for finding in &earlier.findings {
+            if withdraw {
+                withdrawn.push(finding.evidence.clone());
+            } else if !self.findings.iter().any(|now| now.repeats(finding)) {
+                self.findings.push(finding.clone());
+            }
+        }
+        for old in earlier.checks.iter().filter(|c| c.status == "failed") {
+            let Some(now) = self.checks.iter_mut().find(|c| c.id == old.id) else {
+                continue;
+            };
+            if withdraw && now.status == "passed" {
+                withdrawn.push(old.evidence.clone());
+            } else if old.basis != Some(Basis::Command) || now.status == "failed" {
+                let added = now.status == "failed" && !old.evidence.contains(&now.evidence);
+                let said = std::mem::replace(&mut now.evidence, old.evidence.clone());
+                if added {
+                    now.evidence = format!("{}\n{said}", old.evidence);
+                }
+                now.status.clone_from(&old.status);
+                now.basis = old.basis;
+            }
+        }
+        if withdraw && withdrawn.is_empty() && earlier.verdict == "FIX" {
+            withdrawn.push(earlier.message.clone());
+        }
+        withdrawn
+    }
+
+    /// A pass for which the host asked the ID of a result stays one of a command.
+    /// Calling it an inspection now would prove nothing.
+    fn keep_claims(&mut self, asked: &[Value]) {
+        for check in &mut self.checks {
+            if asked.contains(&json!(check.id)) {
+                check.basis = Some(Basis::Command);
+            }
+        }
+    }
+
+    /// Only the named checks were asked for again. The others keep their row,
+    /// unless the reviewer now reports a failure.
+    fn keep_settled(&mut self, earlier: &Review, asked: &[Value]) {
+        for old in &earlier.checks {
+            let now = self.checks.iter_mut().find(|c| c.id == old.id);
+            if let Some(now) = now.filter(|c| c.status != "failed" && !asked.contains(&json!(c.id)))
+            {
+                *now = old.clone();
+            }
+        }
+    }
+
     // An evidence correction cannot re-run other failed commands. Use the
     // frozen report for those failures, even if the reviewer paraphrased
     // them. Only a live, unchanged checkout and the same explicit FIX may
@@ -53,11 +157,7 @@ impl Review {
         }
         if retained {
             for finding in prior.findings {
-                if !self
-                    .findings
-                    .iter()
-                    .any(|f| f.scope == finding.scope && f.evidence == finding.evidence)
-                {
+                if !self.findings.iter().any(|now| now.repeats(&finding)) {
                     self.findings.push(finding);
                 }
             }
@@ -69,12 +169,12 @@ impl Review {
 // check is a claim about a host event and needs a matching live receipt.
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum Basis {
+pub(super) enum Basis {
     Inspection,
     Command,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Check {
     pub(super) id: String,
@@ -82,7 +182,7 @@ pub(super) struct Check {
     // Older structured reviews did not label inspections. They can never
     // satisfy an outstanding command or substitute for the project gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    basis: Option<Basis>,
+    pub(super) basis: Option<Basis>,
     #[serde(
         default,
         rename = "recheckCommand",
@@ -95,22 +195,61 @@ pub(super) struct Check {
         skip_serializing_if = "String::is_empty"
     )]
     pub(super) recheck_cwd: String,
-    evidence: String,
+    pub(super) evidence: String,
+    /// The tests of the host's list that failed before the run, if this failed
+    /// command is about nothing else.
+    #[serde(
+        default,
+        rename = "failedBefore",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub(super) failed_before: Vec<String>,
     #[serde(default, rename = "verificationId", skip_serializing)]
-    verification_id: String,
+    pub(super) verification_id: String,
 }
 
-pub(super) fn declared_roots(text: &str) -> impl Iterator<Item = String> {
-    reply::extract_review_json(text)
-        .and_then(|raw| serde_json::from_str::<Review>(raw).ok())
-        .into_iter()
-        .flat_map(|r| r.checks)
-        .filter(|c| {
-            c.status == "not_run"
-                && crate::terminal::review_check(&c.recheck_command)
-                && !crate::terminal::requests_inventory(&c.recheck_command)
-        })
-        .map(|c| c.recheck_cwd)
+impl Check {
+    pub(super) fn not_run(id: String, evidence: &str) -> Self {
+        Self {
+            id,
+            status: "not_run".into(),
+            basis: None,
+            recheck_command: String::new(),
+            recheck_cwd: String::new(),
+            evidence: evidence.into(),
+            failed_before: Vec::new(),
+            verification_id: String::new(),
+        }
+    }
+
+    /// Whether the reviewer left it out although the host can run its command.
+    pub(super) fn left_out(&self) -> bool {
+        self.status == "not_run"
+            && crate::terminal::review_check(&self.recheck_command)
+            && !crate::terminal::requests_inventory(&self.recheck_command)
+    }
+
+    /// Whether it takes a command to prove this check.
+    fn needs_command(&self) -> bool {
+        self.basis == Some(Basis::Command) || !self.recheck_command.is_empty()
+    }
+
+    /// Whether only the word of the reviewer stands for this pass. Checks that a
+    /// correction is not about keep their earlier result.
+    pub(super) fn only_claimed(&self, proofs: &ProofView, correction: &Value) -> bool {
+        let must_prove = rows(&correction["checkIds"])
+            .iter()
+            .any(|id| *id == self.id);
+        let settled = rows(&correction["report"]["checks"])
+            .iter()
+            .any(|check| check["id"] == self.id);
+        // Never infer whether a command ran from a sentence.
+        // Host failures are tracked even when no ID is cited.
+        let claims_command = self.needs_command() && !settled;
+        self.status == "passed"
+            && (!self.verification_id.is_empty() || must_prove || claims_command)
+            && !proofs.confirms(&self.id, &self.verification_id, false)
+    }
 }
 
 pub(in super::super) fn review_ids<'a>(run: &'a Value, step: &'a Value) -> Vec<&'a str> {
@@ -147,8 +286,8 @@ pub(in super::super) fn review_ids<'a>(run: &'a Value, step: &'a Value) -> Vec<&
 // The MCP submission tool and direct CLI output use the same host contract.
 #[derive(Clone)]
 pub(crate) struct ReviewSpec {
-    ids: Vec<String>,
-    scope: String,
+    pub(super) ids: Vec<String>,
+    pub(super) scope: String,
     read_only: bool,
 }
 
@@ -169,11 +308,12 @@ impl ReviewSpec {
 
     pub(crate) fn schema(&self) -> Value {
         let string = json!({"type":"string"});
+        let tests = json!({"type":"array","items":string});
         let check = reply::object(json!({
             "id":{"type":"string","enum":self.ids},
             "status":{"type":"string","enum":["passed","failed","not_run"]},
             "basis":{"type":"string","enum":["inspection","command"]},
-            "evidence":string, "verificationId":string,"recheckCommand":string,"recheckCwd":string
+            "evidence":string, "failedBefore":tests, "verificationId":string,"recheckCommand":string,"recheckCwd":string
         }));
         let finding = reply::object(json!({
             "scope":{"type":"string","enum":[self.scope]},
@@ -187,11 +327,26 @@ impl ReviewSpec {
         }))
     }
 
-    pub(crate) fn accepts(&self, v: &Value) -> bool {
-        // Keep correctable reports intact for the same bounded correction
-        // path as direct JSON. A tool submission alone never grants a pass.
-        serde_json::from_value(v.clone())
-            .is_ok_and(|report| !matches!(self.classify(report), ReviewOutcome::Invalid))
+    /// What a report submitted through a tool still lacks in form. An empty
+    /// list accepts the submission. It never grants a pass.
+    pub(crate) fn problems(&self, v: &Value) -> Vec<String> {
+        match self.read(&v.to_string(), &ProofView::default()) {
+            Some(mut reading) => {
+                if reading.report.contradicts_itself() {
+                    reading.problems.push(CONFLICT.into());
+                }
+                reading.problems
+            }
+            None => vec![UNREADABLE.into()],
+        }
+    }
+
+    pub(crate) fn ids(&self) -> &[String] {
+        &self.ids
+    }
+
+    pub(crate) fn reads(&self, text: &str) -> bool {
+        self.read(text, &ProofView::default()).is_some()
     }
 }
 
@@ -202,9 +357,9 @@ pub(crate) fn review_prompt(run: &Value, step: &Value) -> String {
 검토 결과는 message, verdict, checks, findings 네 필드만 포함한 JSON 객체 한 개로 반환하세요. 다음은 호스트가 정한 필수 검사 ID와 현재 검토 범위입니다.
 {required}
 이번 단계에 요구된 결과와 필수 검증을 기준으로 판정하세요. 조사·보고 단계라면 조사와 보고의 완료 여부를 확인하세요. 이번 단계에 포함되지 않은 배포·외부 변경 등 후속 작업은 실행하지 마세요. 후속 작업만 남았다면 이를 이유로 BLOCKED로 판정하지 마세요.
-message에는 요약을 적고 checks 배열에는 requiredCheckIds의 각 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, basis, evidence, verificationId, recheckCommand, recheckCwd가 필요합니다. not_run이면 recheckCommand에는 테스트 목록을 조회하는 명령을 제외하고 실제로 실행할 검증 명령만 넣으세요. 연결 저장소의 검사라면 recheckCwd에 해당 루트의 절대 경로를 넣고 주 프로젝트라면 빈 문자열을 넣으세요. 명령 안에 경로나 설명을 덧붙이지 마세요. 명령으로 확인할 수 없거나 이미 통과했으면 빈 문자열입니다. 이 필드만으로 명령이 실행되지 않습니다. 빌드·정적 검사·파일 해시도 재검증할 때는 quorum_run_command에 checkId를 지정하세요. quorum_run_command로 테스트를 실행했다면 해당 ID의 마지막 완전한 통과 결과(verification.complete=true 또는 verification.coverage.complete=true)에 있는 verification.id를 verificationId에 그대로 넣으세요. 그 외에는 빈 문자열입니다. 이전 호출의 ID를 재사용하지 마세요. 건너뛴 항목은 실제 통과를 확인할 때까지 not_run입니다. 별도로 통과한 검사는 passed로 기록하고 이전 시도의 경과는 message에 적으세요.
+message에는 요약을 적고 checks 배열에는 requiredCheckIds의 각 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, basis, evidence, failedBefore, verificationId, recheckCommand, recheckCwd가 필요합니다. not_run이면 recheckCommand에는 테스트 목록을 조회하는 명령을 제외하고 실제로 실행할 검증 명령만 넣으세요. 연결 저장소의 검사라면 recheckCwd에 해당 루트의 절대 경로를 넣고 주 프로젝트라면 빈 문자열을 넣으세요. 명령 안에 경로나 설명을 덧붙이지 마세요. 명령으로 확인할 수 없거나 이미 통과했으면 빈 문자열입니다. 이 필드만으로 명령이 실행되지 않습니다. 빌드·정적 검사·파일 해시도 재검증할 때는 quorum_run_command에 checkId를 지정하세요. quorum_run_command로 테스트를 실행했다면 해당 ID의 마지막 완전한 통과 결과(verification.complete=true 또는 verification.coverage.complete=true)에 있는 verification.id를 verificationId에 그대로 넣으세요. 그 외에는 빈 문자열입니다. 이전 호출의 ID를 재사용하지 마세요. 건너뛴 항목은 실제 통과를 확인할 때까지 not_run입니다. 별도로 통과한 검사는 passed로 기록하고 이전 시도의 경과는 message에 적으세요.
 각 항목에 basis도 넣으세요. 직접 파일·설계·산출물을 검토했다면 inspection입니다. 필수 명령이나 테스트를 검증한다면 command이고, 통과에는 이번 checkId로 발급된 verification.complete=true 또는 verification.coverage.complete=true인 결과의 verificationId가 필요합니다. 실행할 수 없는 검사를 inspection으로 대신하지 마세요. 이번에 실행한 필수 검사 중 하나라도 미완료이면 그 상태를 그대로 보고하세요.
-checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요. 조건 설명, 범위 밖 후속 작업과 필요한 승인, 이번 변경과 무관한 기존 실패는 message 본문에 분리해 적으세요.
+checks[].failedBefore는 빈 배열입니다. 명령으로 확인한 검사가 호스트의 작업 전 검사 기록에 있는 기존 실패 때문에만 통과하지 못했다면 그 테스트 이름을 넣으세요. checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요. 조건 설명, 범위 밖 후속 작업과 필요한 승인, 이번 변경과 무관한 기존 실패는 message 본문에 분리해 적으세요.
 필수 검사가 통과하지 못했다면 status를 failed 또는 not_run으로 표시하세요. 직접 확인한 실패에는 failed와 실패 위치·관찰 결과를, 실행하지 못한 검사에는 not_run과 그 이유를 적으세요. 미실행 자체를 결함으로 기록하지 마세요.
 승인된 변경을 통합해 검토하면서 새로 확인한 결함은 findings 배열에 한 건씩 기록하세요. 각 항목은 scope에 위 findingScope 값을 그대로 넣고 evidence에 파일·위치, 재현 조건, 실제 문제를 구체적으로 적으세요. 이전 수정이 통과했다면 해당 check는 passed로 유지하세요. 새 결함이 없으면 findings는 빈 배열입니다.
 필수 검사가 모두 통과하고 결함이 없을 때만 PASS입니다. 승인 범위 안에서 수정할 failed 항목이나 findings의 구체적인 결함이 있으면 다른 검사에 not_run이 있어도 FIX입니다. 미실행 항목은 not_run으로 남겨 다음 검토에서 다시 확인하세요. 수정할 결함 없이 미실행 검사만 남았거나 이번 단계의 필수 작업 자체에 추가 승인이 필요하면 BLOCKED입니다. 필수 작업을 수행하지 못한 항목은 반드시 not_run으로 표시하세요. 호스트가 승인한 검증 명령의 결과를 대신 보고하거나 변경하지 마세요."#
@@ -229,6 +384,9 @@ checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요
     if step["pendingVerification"].is_array() && step["reviewCorrection"]["runId"] != run["id"] {
         prompt.push_str(&format!("\n이전 작업에서 남은 검사입니다. 각 항목의 check를 checkId로 지정하고 해당 command와 cwd(생략 시 주 프로젝트)를 사용하세요. expectations는 과거 결과와 대조할 기준입니다. 동일한 명령은 같은 환경에서 한 번만 실행하세요. 여러 기준이 있어도 기록 수만큼 반복하지 마세요. 프로젝트에서 별도 환경을 요구하면 해당 환경도 검사하고, 건너뛴 검사 파일은 같은 checkId로 필요한 환경에서 추가 검증하세요. 과거 목록 조회 명령도 그대로 다시 호출하세요. discovery=true인 결과는 목록 확인용이며 통과 증명이 필요 없습니다. 같은 검사와 저장소에서 실제 테스트까지 통과하면 호스트가 이전 목록 기록을 정리합니다.\n{}", super::receipts::prompt_obligations(&step["pendingVerification"], None)));
     }
+    before::prompt(run, &mut prompt);
+    again::prompt(run, step, &mut prompt);
+    question::prompt(run, step, &mut prompt);
     let correction = &step["reviewCorrection"];
     if correction.is_object() && correction["runId"] == run["id"] {
         if correction["issue"] == "recheck" {
@@ -286,6 +444,10 @@ pub(crate) enum ReviewOutcome {
     Partial(Value),
     Blocked,
     Correct(Value),
+    // The report itself is the problem. The reviewer is asked once.
+    Ask(Value),
+    // Others changed these files. The review starts over once.
+    Again(BTreeSet<String>),
     Invalid,
 }
 
@@ -295,7 +457,7 @@ impl ReviewOutcome {
             Self::Pass => Some("PASS"),
             Self::Fix(_) | Self::Partial(_) => Some("FIX"),
             Self::Blocked => Some("BLOCKED"),
-            Self::Correct(_) | Self::Invalid => None,
+            Self::Correct(_) | Self::Ask(_) | Self::Again(_) | Self::Invalid => None,
         }
     }
 }
@@ -305,6 +467,16 @@ impl ReviewSpec {
         self.evaluate(report, &ProofView::default(), &Value::Null)
     }
 
+    // A stored report still answers the checks that are required now.
+    fn covers(&self, report: &Review) -> bool {
+        report.checks.len() == self.ids.len()
+            && self
+                .ids
+                .iter()
+                .all(|id| report.checks.iter().any(|c| c.id == *id))
+    }
+
+    // Every required check has exactly one row here, see `read`.
     fn evaluate(
         &self,
         mut report: Review,
@@ -312,77 +484,25 @@ impl ReviewSpec {
         correction: &Value,
     ) -> ReviewOutcome {
         use ReviewOutcome::*;
-        if report.message.trim().is_empty()
-            || has_marker(&report.message)
-            || self.ids.is_empty()
-            || report.checks.len() != self.ids.len()
-            || report.findings.iter().any(|finding| {
-                self.scope.is_empty()
-                    || finding.scope != self.scope
-                    || finding.evidence.trim().is_empty()
-                    || has_marker(&finding.evidence)
-            })
-        {
-            return Invalid;
-        }
-        let mut seen = std::collections::HashSet::new();
-        let mut failed = false;
+        report.discount(proofs);
         let mut incomplete = false;
         let mut bad_evidence = vec![];
         let mut recheck = vec![];
         let mut recovered = vec![];
-        // Missing inputs, denials and incomplete reports do not prove a
-        // defect. Only an observed failure can authorize a command-based fix.
-        if proofs.active {
-            for check in &mut report.checks {
-                if check.status == "failed"
-                    && (check.basis == Some(Basis::Command) || proofs.missing(&check.id))
-                    && !proofs.failed(&check.id)
-                {
-                    check.status = "not_run".into();
-                }
-            }
-        } else if report
-            .checks
-            .iter()
-            .any(|c| c.basis == Some(Basis::Command) && c.status == "failed")
-        {
-            return Blocked;
-        }
         let pending = proofs.obligations(&report.checks);
         for check in &report.checks {
-            if !self.ids.contains(&check.id)
-                || !seen.insert(&check.id)
-                || check.recheck_cwd.len() > 10000
-                || check.recheck_cwd.chars().any(char::is_control)
-                || check.recheck_command.len() > 300
-                || check.recheck_command.chars().any(char::is_control)
-                || has_marker(&check.evidence)
-                || check.evidence.trim().is_empty()
-            {
-                return Invalid;
-            }
             match check.status.as_str() {
                 "passed" => {
                     let receipt = &check.verification_id;
                     let must_prove = rows(&correction["checkIds"])
                         .iter()
                         .any(|id| id == &check.id);
-                    let old = rows(&correction["report"]["checks"])
+                    let settled = rows(&correction["report"]["checks"])
                         .iter()
-                        .find(|c| c["id"] == check.id);
-                    if !must_prove
-                        && old.is_some_and(|c| {
-                            c["status"] != "passed"
-                                || c["evidence"] != check.evidence
-                                || c["basis"] != json!(check.basis)
-                        })
-                    {
-                        return Invalid;
-                    }
+                        .any(|c| c["id"] == check.id);
                     let covered = proofs.confirms(&check.id, receipt, true)
                         || !must_prove
-                            && old.is_some()
+                            && settled
                             && rows(&correction["recovered"])
                                 .iter()
                                 .any(|id| id == &check.id);
@@ -392,29 +512,26 @@ impl ReviewSpec {
                     if proofs.missing(&check.id) {
                         recheck.push(&check.id);
                     }
-                    // Never infer whether a command ran from a sentence.
-                    // Host failures are tracked even when no ID is cited.
-                    let command_claim = (check.basis == Some(Basis::Command)
-                        || !check.recheck_command.is_empty())
-                        && old.is_none();
-                    if (!receipt.is_empty() || must_prove || command_claim)
-                        && !proofs.confirms(&check.id, receipt, false)
-                    {
+                    if check.only_claimed(proofs, correction) {
                         bad_evidence.push(&check.id);
                     }
                 }
-                "failed" => failed = true,
                 "not_run" => {
                     incomplete = true;
                     recheck.push(&check.id);
                 }
-                _ => return Invalid,
+                _ => {}
             }
         }
-        let defects = failed || !report.findings.is_empty();
+        let defects = report.defects();
         let key = proofs.recheck_key(&report.checks, &pending);
+        // Running a check again changes nothing if the host has compared its
+        // result with the one from before the run.
+        let compared =
+            |check: &Check| proofs.settled(&check.id).is_some() || proofs.answers(check).is_some();
+        let mut checks = report.checks.iter();
         if key.is_some()
-            && !recheck.is_empty()
+            && checks.any(|check| recheck.contains(&&check.id) && !compared(check))
             && recheck
                 .iter()
                 .all(|id| rows(&pending).iter().any(|s| s["check"] == **id))
@@ -439,12 +556,17 @@ impl ReviewSpec {
                 return Partial(partial);
             }
         }
-        if !recheck.is_empty() && report.verdict == "PASS" {
-            return Invalid;
-        }
         let issue = match report.verdict.as_str() {
-            "PASS" if defects || incomplete => return Invalid,
-            "FIX" if incomplete && !defects => "has_not_run",
+            // The rest is proven, but this can never be a pass.
+            "PASS" if defects || !recheck.is_empty() => return Blocked,
+            "FIX" if incomplete && !defects => {
+                // Without a tool the answer would be the same again.
+                let runnable = |c: &Check| c.status == "not_run" && !c.needs_command();
+                if !proofs.active && !report.checks.iter().any(runnable) {
+                    return Blocked;
+                }
+                "has_not_run"
+            }
             "FIX" if !defects => "missing_defect",
             "PASS" | "FIX" if !bad_evidence.is_empty() => "insufficient_evidence",
             "PASS" => return Pass,
@@ -461,10 +583,162 @@ impl ReviewSpec {
             }
             "BLOCKED" if incomplete && defects => "mixed_block",
             "BLOCKED" if self.read_only && !incomplete && !defects => SCOPE_BLOCK,
-            "BLOCKED" => return Blocked,
-            _ => return Invalid,
+            _ => return Blocked,
         };
         Correct(json!({"issue":issue,"checkIds":bad_evidence,"report":report,"pending":pending}))
+    }
+}
+
+/// What a report amounts to, together with the report as the host read it.
+pub(crate) struct Judgement {
+    pub(crate) outcome: ReviewOutcome,
+    /// Null when nothing could be read.
+    pub(crate) report: Value,
+    /// Checks that it calls passed although no result counts for them.
+    pub(crate) unproven: Vec<String>,
+    /// Defects that the reviewer took back when it was asked about them.
+    pub(crate) withdrawn: Vec<String>,
+    /// Failures from before the run that the reviewer still blamed on it.
+    pub(crate) overruled: Vec<String>,
+    /// The commands that it rests on.
+    pub(crate) cited: BTreeSet<String>,
+}
+
+impl Judgement {
+    /// The reviewer needed a test for this check, and it did not run.
+    pub(super) fn untested(&self, id: &str) -> bool {
+        let mut checks = rows(&self.report["checks"]).iter();
+        checks.any(|check| check["id"] == id && check["status"] == "not_run")
+    }
+}
+
+pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -> Judgement {
+    let step = &run["steps"][index];
+    let spec = ReviewSpec::new(run, step);
+    let Some(Reading {
+        mut report,
+        mut problems,
+    }) = spec.read(text, proofs)
+    else {
+        let outcome = if project_check_open(run, index) {
+            ReviewOutcome::Blocked
+        } else if question::possible(run, step) {
+            ReviewOutcome::Ask(question::unreadable(text))
+        } else {
+            ReviewOutcome::Invalid
+        };
+        return Judgement {
+            outcome,
+            report: Value::Null,
+            unproven: Vec::new(),
+            withdrawn: Vec::new(),
+            overruled: Vec::new(),
+            cited: BTreeSet::new(),
+        };
+    };
+    let earlier = |v: &Value| serde_json::from_value::<Review>(v["report"].clone()).ok();
+    let correction = Some(&step["reviewCorrection"]).filter(|c| c["runId"] == run["id"]);
+    let asked = question::asked(run, step);
+    let confirmed = asked.is_some_and(|question| question["confirm"] == true);
+    let mut withdrawn = Vec::new();
+    let mut retracted = false;
+    if let Some((correction, prior)) = correction.and_then(|c| Some((c, earlier(c)?))) {
+        if targeted_review(run, step) {
+            report.keep_settled(&prior, rows(&correction["checkIds"]));
+        }
+        withdrawn = report.keep_defects(&prior, confirmed);
+        // A repeated check answers the open item itself. Any other FIX needs a
+        // clear word before the same review can end as a pass.
+        retracted = correction["issue"] != "recheck"
+            && prior.verdict == "FIX"
+            && report.verdict == "PASS"
+            && !confirmed;
+    }
+    if let Some((question, prior)) = asked.and_then(|q| Some((q, earlier(q)?))) {
+        withdrawn.extend(report.keep_defects(&prior, confirmed));
+        report.keep_claims(rows(&question["unnamed"]));
+    }
+    let cited = proofs.cited(&report.checks);
+    let untested = claims::only_lacks_tests(&report, proofs);
+    claims::set_aside(&mut report, proofs);
+    claims::take_records(&mut report, proofs);
+    let overruled = claims::take_out_old_failures(&mut report, proofs);
+    let claims = claims::about_old_failures(&report, proofs);
+    let mut unnamed = Vec::new();
+    if question::possible(run, step) {
+        problems.extend(claims.iter().map(claims::Claim::question));
+        problems.extend(claims::about_open_results(&report, proofs));
+        // A correction already asks for new results.
+        if correction.is_none() {
+            let questions = claims::about_unnamed_results(&report, proofs);
+            let (checks, questions): (Vec<_>, Vec<_>) = questions.into_iter().unzip();
+            unnamed = checks;
+            problems.extend(questions);
+        }
+    } else {
+        claims::insist(&mut report, &claims);
+    }
+    report.discount(proofs);
+    let claimed = report.checks.iter();
+    let claimed = claimed.filter(|check| check.only_claimed(proofs, debt(run, step)));
+    let unproven = claimed.map(|check| check.id.clone()).collect();
+    let stored = json!(report);
+    let conflict = if report.contradicts_itself() {
+        Some(CONFLICT)
+    } else {
+        retracted.then_some(RETRACTED)
+    };
+    problems.extend(conflict.map(str::to_owned));
+    // Nobody repairs a test that failed before the run without a reason.
+    let failed = |check: &&Check| check.status == "failed";
+    let mut failed = report.checks.iter().filter(failed);
+    let blamed = |check: &Check| claims.iter().any(|claim| claim.blames(&check.id));
+    let actionable = report.verdict == "FIX"
+        && (!report.findings.is_empty() || failed.any(|check| !blamed(check)));
+    let needless = untested
+        && conflict.is_none()
+        && !project_check_open(run, index)
+        && rows(&step["pendingVerification"]).is_empty();
+    let mut outcome = if project_check_open(run, index) {
+        ReviewOutcome::Blocked
+    } else if !problems.is_empty() && !actionable && question::possible(run, step) {
+        ReviewOutcome::Ask(json!({"problems":problems,"confirm":conflict.is_some(),
+            "report":report,"unnamed":unnamed}))
+    } else if conflict.is_some() {
+        ReviewOutcome::Blocked
+    } else {
+        decide(report, run, index, &spec, proofs)
+    };
+    // The table decides that such a run is done. The tests stay `not_run`.
+    if needless && matches!(outcome, ReviewOutcome::Blocked) && proof::needs_no_test(run, proofs) {
+        outcome = ReviewOutcome::Pass;
+    }
+    Judgement {
+        outcome,
+        report: stored,
+        unproven,
+        withdrawn,
+        overruled,
+        cited,
+    }
+}
+
+#[cfg(test)]
+impl From<ReviewOutcome> for Judgement {
+    fn from(outcome: ReviewOutcome) -> Self {
+        let detail = match &outcome {
+            ReviewOutcome::Correct(detail) => detail.clone(),
+            _ => Value::Null,
+        };
+        let ids = rows(&detail["checkIds"]).iter().filter_map(Value::as_str);
+        Self {
+            outcome,
+            report: detail["report"].clone(),
+            unproven: ids.map(str::to_owned).collect(),
+            withdrawn: Vec::new(),
+            overruled: Vec::new(),
+            cited: BTreeSet::new(),
+        }
     }
 }
 
@@ -473,39 +747,59 @@ pub(crate) fn review_outcome(text: &str, run: &Value, index: usize) -> ReviewOut
     verified_outcome(text, run, index, &ProofView::default())
 }
 
+#[cfg(test)]
 pub(crate) fn verified_outcome(
     text: &str,
     run: &Value,
     index: usize,
     proofs: &ProofView,
 ) -> ReviewOutcome {
-    let step = &run["steps"][index];
-    // The final post-edit review owns the host gate. Require a successful
-    // exit from this run and step, even on replay or a recovered turn.
-    if run["classic"] == true && index + 1 == rows(&run["steps"]).len() {
-        let result = &run["verification"];
-        if run["quality"]["ok"] == false
-            || run["verifyCommand"].is_string()
-                && (!run["id"].is_string()
-                    || !step["stepId"].is_string()
-                    || result["runId"] != run["id"]
-                    || result["stepId"] != step["stepId"]
-                    || result["command"] != run["verifyCommand"]
-                    || verification_status(result) != Some("passed"))
-        {
-            return ReviewOutcome::Blocked;
-        }
+    judge(text, run, index, proofs).outcome
+}
+
+/// The project check passed in this run and for this review.
+pub(crate) fn project_check_passed(run: &Value, step: &Value) -> bool {
+    let result = &run["verification"];
+    run["id"].is_string()
+        && step["stepId"].is_string()
+        && result["runId"] == run["id"]
+        && result["stepId"] == step["stepId"]
+        && result["command"] == run["verifyCommand"]
+        && verification_status(result) == Some("passed")
+}
+
+// The final post-edit review owns the host gate. Require a successful exit from
+// this run and step, even on replay or a recovered turn.
+fn project_check_open(run: &Value, index: usize) -> bool {
+    run["classic"] == true
+        && index + 1 == rows(&run["steps"]).len()
+        && (run["quality"]["ok"] == false
+            || run["verifyCommand"].is_string() && !project_check_passed(run, &run["steps"][index]))
+}
+
+/// The correction in this run that has to bring results of its own.
+fn debt<'a>(run: &Value, step: &'a Value) -> &'a Value {
+    let correction = &step["reviewCorrection"];
+    let results = ["recheck", "insufficient_evidence"];
+    let due = results.iter().any(|issue| correction["issue"] == *issue);
+    if due && correction["runId"] == run["id"] {
+        correction
+    } else {
+        &Value::Null
     }
-    // Deserialize directly to reject duplicate and unknown fields.
-    let Some(mut report) =
-        reply::extract_review_json(text).and_then(|raw| serde_json::from_str(raw).ok())
-    else {
-        return ReviewOutcome::Invalid;
-    };
+}
+
+fn decide(
+    mut report: Review,
+    run: &Value,
+    index: usize,
+    spec: &ReviewSpec,
+    proofs: &ProofView,
+) -> ReviewOutcome {
+    let step = &run["steps"][index];
     if !proofs.active && !rows(&step["pendingVerification"]).is_empty() {
         return ReviewOutcome::Blocked;
     }
-    let spec = ReviewSpec::new(run, step);
     let correction = &step["reviewCorrection"];
     if correction["issue"] == "recheck" && correction["runId"] == run["id"] {
         // No cached pass can discharge a previous omission. Rebuild the
@@ -521,7 +815,7 @@ pub(crate) fn verified_outcome(
             || correction["revision"].as_str() != key
             || rows(required).is_empty()
             || !rows(&previous["findings"]).is_empty()
-            || matches!(spec.classify(prior), ReviewOutcome::Invalid)
+            || !spec.covers(&prior)
             || rows(&previous["checks"]).iter().any(|check| {
                 let missing = check["status"] == "not_run"
                     || rows(&correction["pending"])
@@ -560,22 +854,19 @@ pub(crate) fn verified_outcome(
     }
     // A fresh receipt is still required after an invalid one. Dropping the
     // ID or relabelling the check as an inspection cannot clear that debt.
-    let retry = correction["runId"] == run["id"] && correction["issue"] == "insufficient_evidence";
+    let debt = debt(run, step);
+    let retry = debt.is_object();
     if retry && proofs.active {
-        let Ok(prior) = serde_json::from_value::<Review>(correction["report"].clone()) else {
+        let Ok(prior) = serde_json::from_value::<Review>(debt["report"].clone()) else {
             return ReviewOutcome::Blocked;
         };
-        let key = proofs.recheck_key(&prior.checks, &correction["pending"]);
-        if key.is_none() || key != correction["revision"].as_str() {
+        let key = proofs.recheck_key(&prior.checks, &debt["pending"]);
+        if key.is_none() || key != debt["revision"].as_str() {
             return ReviewOutcome::Blocked;
         }
         report.retain_failed_commands(prior, proofs);
     }
-    let mut outcome = spec.evaluate(
-        report,
-        proofs,
-        if retry { correction } else { &Value::Null },
-    );
+    let mut outcome = spec.evaluate(report, proofs, debt);
     if let ReviewOutcome::Correct(detail) = &mut outcome {
         proofs.save_bindings(detail);
     }
@@ -588,21 +879,18 @@ pub(crate) fn verified_outcome(
         {
             return ReviewOutcome::Blocked;
         }
-        if matches!(outcome, ReviewOutcome::Pass) {
-            // Recheck the original report against the current requirements.
-            // A stored correction label alone must never clear a real block.
-            let allowed = if correction["issue"] == SCOPE_BLOCK {
-                run["id"].is_string()
-                    && serde_json::from_value(previous.clone()).is_ok_and(|report| {
-                        matches!(spec.classify(report), ReviewOutcome::Correct(detail)
-                            if detail["issue"] == SCOPE_BLOCK)
-                    })
-            } else {
-                previous["verdict"] == "PASS"
-            };
-            if !allowed {
-                return ReviewOutcome::Invalid;
-            }
+        // Recheck the original report against the current requirements. A
+        // stored correction label alone must never clear a real block. The
+        // defects of the other reports are back in this one, see `judge`.
+        if matches!(outcome, ReviewOutcome::Pass)
+            && correction["issue"] == SCOPE_BLOCK
+            && !(run["id"].is_string()
+                && serde_json::from_value(previous.clone()).is_ok_and(|report| {
+                    matches!(spec.classify(report), ReviewOutcome::Correct(detail)
+                        if detail["issue"] == SCOPE_BLOCK)
+                }))
+        {
+            return ReviewOutcome::Invalid;
         }
         if let ReviewOutcome::Fix(updated) | ReviewOutcome::Partial(updated) = &outcome {
             // A targeted command retry cannot inspect a new defect. In
@@ -614,12 +902,6 @@ pub(crate) fn verified_outcome(
                     .any(|finding| !rows(&previous["findings"]).contains(finding))
             {
                 return ReviewOutcome::Blocked;
-            }
-            if rows(&previous["findings"])
-                .iter()
-                .any(|finding| !rows(&updated["findings"]).contains(finding))
-            {
-                return ReviewOutcome::Invalid;
             }
             for check in rows(&updated["checks"]) {
                 let Some(old) = rows(&previous["checks"])
@@ -641,9 +923,11 @@ pub(crate) fn verified_outcome(
                 {
                     continue;
                 }
-                if old["status"] == "failed" && old["evidence"] != check["evidence"]
-                    || old["status"] != check["status"]
-                        && !(old["status"] == "passed" && check["status"] == "not_run")
+                let proven = check["status"] == "passed"
+                    && check["id"].as_str().is_some_and(|id| proofs.proven(id));
+                if old["status"] != check["status"]
+                    && !(old["status"] == "passed" && check["status"] == "not_run")
+                    && !proven
                 {
                     return ReviewOutcome::Invalid;
                 }

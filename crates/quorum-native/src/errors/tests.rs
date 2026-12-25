@@ -16,6 +16,7 @@ const INTERNAL: &[&str] = &[
     "HANDOFF_INTERRUPTED",
     "NATIVE_ONLY",
     "NEW_DIRECTORY_REQUIRED",
+    "NO_SCRIPT",
     "RESTORED",
     "RESUME_SILENT",
     "RETRY_UNSENT",

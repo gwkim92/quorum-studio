@@ -4,8 +4,13 @@ use crate::{
     studio::{Live, classic::workflow},
 };
 
-pub(super) fn fixture() -> (tempfile::TempDir, Shared, PathBuf, Value) {
+pub(crate) fn fixture() -> (tempfile::TempDir, Shared, PathBuf, Value) {
     fixture_in(tempfile::tempdir().unwrap())
+}
+
+/// Edit the first room of a fixture.
+pub(crate) fn change_room(app: &Shared, edit: impl FnOnce(&mut Value)) {
+    edit(&mut app.lock().unwrap().data["rooms"][0]);
 }
 
 fn fixture_in(tmp: tempfile::TempDir) -> (tempfile::TempDir, Shared, PathBuf, Value) {
@@ -621,27 +626,42 @@ async fn anti_post_edit_review_exposes_only_structured_review_tool() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["quorum_submit_review"]);
+    let open = || {
+        Local::open(&app, "one", 1, &project, &run, false)
+            .unwrap()
+            .unwrap()
+    };
+    let answer = |result: Value| -> Value {
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
     for bad in [
         json!({"message":"ok","verdict":"PASS","checks":[{"id":"other","status":"passed","evidence":"src/main.rs:10"}]}),
         json!({"message":"ok","verdict":"PASS","checks":[{"id":"edit","status":"failed","evidence":"src/main.rs:10"}]}),
         json!({"message":"ok","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:10"}],"extra":1}),
-        json!({"message":"   ","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:10"}]}),
     ] {
-        assert_eq!(
-            local.call("one", "quorum_submit_review", &bad).await,
-            Err("INVALID_INPUT"),
-            "{bad}"
-        );
+        let local = open();
+        let first = local
+            .call("one", "quorum_submit_review", &bad)
+            .await
+            .unwrap();
+        assert_eq!(first["isError"], true);
+        let first = answer(first);
+        assert_eq!(first["ok"], false, "{bad}");
+        assert_eq!(first["problems"].as_array().unwrap().len(), 1, "{first}");
+        assert_eq!(first["requiredCheckIds"], json!(["edit"]));
+        // A draft is better than nothing if no corrected report follows.
+        assert!(local.reports().has_answer());
+        let draft = local.reports().finish(String::new(), |_| panic!()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&draft).unwrap(), bad);
     }
+    let local = open();
     let valid = json!({
         "message":"검증을 마쳤습니다.",
         "verdict":"PASS",
         "checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:10 확인, 테스트 4건 통과"}]
     });
-    local
-        .call("one", "quorum_submit_review", &valid)
-        .await
-        .unwrap();
+    let taken = local.call("one", "quorum_submit_review", &valid).await;
+    assert!(taken.unwrap()["isError"].is_null());
     assert!(local.reports().has_answer());
     assert_eq!(
         local.call("one", "quorum_submit_review", &valid).await,

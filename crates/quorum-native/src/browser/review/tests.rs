@@ -197,7 +197,7 @@ fn command_correction_preserves_only_complete_matching_browser_evidence() {
     run["steps"][1]["browserProof"] = report;
     assert!(binding.previous(&run, &run["steps"][1]).is_none());
     run["steps"][1]["reviewCorrection"] = json!({"runId":"current","issue":"recheck",
-        "revision":revision,"checkIds":["edit"],"report":{"checks":[
+        "checkout":revision,"checkIds":["edit"],"report":{"checks":[
             {"id":"edit","status":"not_run"},{"id":"R1","status":"passed"},{"id":"R2","status":"passed"}]}});
     let previous = |run: &Value| Binding::read(run, 1, project)?.previous(run, &run["steps"][1]);
     let observations = previous(&run).unwrap();
@@ -211,7 +211,7 @@ fn command_correction_preserves_only_complete_matching_browser_evidence() {
             "/browserVerification/url",
             json!("http://localhost:52531/other"),
         ),
-        ("/steps/1/reviewCorrection/revision", json!("other")),
+        ("/steps/1/reviewCorrection/checkout", json!("other")),
         ("/steps/1/reviewCorrection/checkIds", json!(["R2"])),
         ("/steps/1/browserProof/checks/0/id", json!("R2")),
         ("/steps/1/browserProof/checks/0/clicks", json!(0)),
@@ -274,4 +274,111 @@ fn only_explicit_review_retry_can_open_a_fresh_browser_under_the_original_grant(
         invalid[field] = json!("old");
         assert!(Binding::read(&invalid, 1, project).is_none(), "{field}");
     }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_address_and_the_permission_may_come_after_the_run_has_ended() {
+    let project = Path::new("/project");
+    let mut ended = run();
+    ended["text"] = json!("Verify saving");
+    ended["mode"] = json!("work");
+    ended["browserVerification"] = Value::Null;
+    ended["nativeAccess"] = Value::Null;
+    ended["status"] = json!("failed");
+    ended["steps"][1]["status"] = json!("failed");
+    let room = json!({"id":"room","workspace":"/project","nativeClassicAccess":{"workspace":"/project",
+        "roomId":"room","fullAccess":false,"allowTestShell":false,"computerUse":true}});
+    workflow::look_again(&room, &mut ended, project, false, &json!(TARGET)).unwrap();
+    let mut next = ended;
+    for (path, value) in [
+        ("/id", json!("next")),
+        ("/status", json!("running")),
+        ("/steps/1/status", json!("running")),
+    ] {
+        *next.pointer_mut(path).unwrap() = value;
+    }
+    next["retry"] = json!(true);
+    let binding = Binding::read(&next, 1, project).unwrap();
+    assert_eq!((binding.url.as_str(), binding.ids.len()), (TARGET, 2));
+    assert_eq!(binding.run, "next");
+}
+
+fn seen(revision: &str) -> Observation {
+    Observation {
+        revision: Some(revision.to_owned()),
+        before: Some("b".repeat(64)),
+        digest: Some("c".repeat(64)),
+        clicks: 1,
+        inspected: true,
+        ..Observation::default()
+    }
+}
+
+#[test]
+fn an_answer_about_the_report_keeps_the_screen_only_on_the_same_checkout() {
+    let project = Path::new("/project");
+    let mut run = run();
+    let binding = Binding::read(&run, 1, project).unwrap();
+    let revision = "a".repeat(64);
+    let checks = binding.ids.iter();
+    let checks = checks.map(|id| seen(&revision).summary(id, Some(&revision)));
+    let mut proof = summary(
+        &binding.run,
+        &binding.step,
+        Some(&revision),
+        checks.collect(),
+    );
+    proof["seal"] = json!(binding.seal);
+    run["steps"][1]["browserProof"] = proof;
+    let kept = |question: Value| {
+        let mut run = run.clone();
+        run["steps"][1]["reportQuestion"] = question;
+        binding.previous(&run, &run["steps"][1]).is_some()
+    };
+    assert!(kept(json!({"runId":"current","checkout":revision})));
+    assert!(!kept(json!({"runId":"current","checkout":"other"})));
+    assert!(!kept(json!({"runId":"current"})));
+    assert!(!kept(json!({"runId":"earlier","checkout":revision})));
+    assert!(!kept(
+        json!({"runId":"current","checkout":revision,"answered":true})
+    ));
+}
+
+// The browser permission exists on macOS only.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_screen_counts_only_for_the_whole_checkout_it_was_seen_on() {
+    use crate::studio::local::{change_room, fixture};
+    let (_tmp, app, project, _) = fixture();
+    let access = json!({"workspace":project,"roomId":"one","computerUse":true,
+        "fullAccess":false,"allowTestShell":false});
+    let mut live = run();
+    live["nativeAccess"] = access.clone();
+    change_room(&app, |room| {
+        room["nativeClassicAccess"] = access;
+        room["nativeRun"] = live.clone();
+    });
+    let revision = verification_stamp(&project).await.unwrap();
+    let finish = async || {
+        let binding = Binding::read(&live, 1, &project).unwrap();
+        let mut session = Session::new("one", binding.ids.len());
+        session.observations = binding.ids.iter().map(|_| seen(&revision)).collect();
+        let review = Review {
+            app: app.clone(),
+            room: "one".into(),
+            project: project.clone(),
+            index: 1,
+            binding,
+            reused: false,
+            session: Arc::new(Mutex::new(session)),
+        };
+        review.finish().await.unwrap()
+    };
+    assert_eq!(finish().await["status"], "observed");
+    // A note is no file of the run, and the page may still show it.
+    std::fs::write(project.join("README.md"), "later").unwrap();
+    let stale = finish().await;
+    assert_eq!(stale["status"], "not_run");
+    assert_eq!(stale["reason"], STALE);
 }

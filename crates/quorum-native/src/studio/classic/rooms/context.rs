@@ -280,6 +280,15 @@ mod tests {
         assert!(out.contains("앞 규칙") && out.contains("뒤 규칙"));
         assert!(!out.contains("9f86d081884c7d65"));
         assert!(out.contains("비밀 값으로 보이는 1줄은 [redacted]로 바꿨습니다."));
+        for case in crate::source::measured() {
+            let rules = format!("앞 규칙\n{}\n뒤 규칙", case.text);
+            fs::write(root.join("CLAUDE.md"), rules).unwrap();
+            let out = project_context(&root, &Value::Null, true);
+            let mut secrets = case.secrets.iter();
+            let left = secrets.any(|secret| out.contains(secret.as_str()));
+            assert_eq!(left, case.harmless, "{}: {out}", case.name);
+            assert!(out.contains("앞 규칙") && out.contains("뒤 규칙"), "{out}");
+        }
     }
 
     #[test]

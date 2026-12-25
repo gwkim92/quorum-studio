@@ -1,4 +1,5 @@
 use super::*;
+use crate::terminal::Terminal;
 use tokio::sync::watch;
 
 #[cfg(test)]
@@ -105,7 +106,8 @@ pub(crate) async fn hooks(
                 "건너뜀 · {cmd} · 현재 프로젝트에서 승인되지 않았습니다."
             ));
         } else {
-            let verdict = match timed_check(project, cmd, rx.clone(), 60).await {
+            let checked = Terminal::project_check(project, cmd, false, 60, rx.clone()).await;
+            let verdict = match checked.map(|checked| check_result(cmd, &checked, None)) {
                 Ok(v) if v["ok"] == true => "통과".to_owned(),
                 Ok(v) if v["status"] == "not_run" => "미완료".to_owned(),
                 Ok(v) => format!("실패 (종료 코드 {})", v["exitCode"].as_i64().unwrap_or(1)),
@@ -138,19 +140,65 @@ pub(crate) fn targeted_review(run: &Value, step: &Value) -> bool {
         )
 }
 
+/// This turn of a review builds on the report of the turn before.
+pub(crate) fn continues(run: &Value, step: &Value) -> bool {
+    step["role"] == "review"
+        && run["id"].is_string()
+        && (step["reviewCorrection"]["runId"] == run["id"] || question::open(run, step).is_some())
+}
+
+mod again;
+pub(crate) use again::{restart_review, review_can_restart};
+mod before;
+mod claims;
+pub(crate) use before::{Before, Compared};
+mod changes;
+pub(crate) use changes::{
+    Ground, Moved, SourceWatch, always_written, data, governs_checks, note_writes, only_documents,
+    output, record_edits,
+};
+mod declared;
+pub(crate) use declared::{Declared, declare, quoted};
+mod limit;
+pub(crate) use limit::{check_minutes, check_seconds, choose_limit};
+mod project;
+pub(crate) use project::{
+    Hindrance, NO_SCRIPT, check_result, current_test, known_check, lacks_script,
+};
+mod proof;
+pub(super) use proof::started_by_itself;
+pub(crate) use proof::{outdate_proof, prove_project_check, prove_review, renew};
+mod question;
+pub(crate) use question::{
+    answered as question_answered, ask as ask_reviewer, open as open_question,
+};
+pub(crate) use report::claims_pass;
 mod receipts;
 pub(in crate::studio) use receipts::ProofView;
-pub(crate) use receipts::{ReviewCache, ReviewProofs};
+pub(crate) use receipts::{
+    Handover, Offer, Origin, Ran, ReviewCache, ReviewProofs, Stamp, Target, Unrun,
+};
+mod report;
+mod screen;
+#[cfg(test)]
+pub(crate) mod secrets;
+pub(crate) use screen::{browser_review, look_again};
+mod table;
+mod tally;
 mod verdict;
 pub(super) use verdict::has_marker;
 #[cfg(test)]
 pub(crate) use verdict::review_decision;
 pub(super) use verdict::review_ids;
+pub(crate) use verdict::{
+    Judgement, ReviewOutcome, ReviewSpec, judge, project_check_passed, review_prompt,
+};
 #[cfg(test)]
-pub(crate) use verdict::review_outcome;
-pub(crate) use verdict::{ReviewOutcome, ReviewSpec, review_prompt, verified_outcome};
+pub(crate) use verdict::{review_outcome, verified_outcome};
 mod review;
 pub(crate) use review::review_diff;
+mod witness;
+pub(crate) use witness::{Witness, witnessed};
 
 // A command failure occurs before independent review, so it cannot
 // supersede ANY review obligation. A validated review may replace checked
@@ -186,7 +234,12 @@ pub(crate) fn link_repair(
     review
         .as_object_mut()
         .ok_or("INVALID_PLAN")?
-        .shift_remove("reviewCorrection");
+        .retain(|key, _| {
+            !matches!(
+                key.as_str(),
+                "reviewCorrection" | "reportQuestion" | "reviewAgain"
+            )
+        });
     review["status"] = json!("waiting");
     review["dependsOn"] = Value::Array(dependencies);
     Ok(())

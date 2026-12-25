@@ -57,7 +57,7 @@ case "$*" in
       exit 1
     fi
     case "$*" in
-      *'"verdict"'*) printf '%s\n' '{"type":"result","structured_output":{"message":"문서 변경 확인","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"README.md:1"}]}}'; exit 0;;
+      *'"verdict"'*) printf '%s\n' '{"type":"result","structured_output":{"message":"문서 변경 확인","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"README.md:1"},{"id":"added-1","status":"passed","evidence":"README.md:1"}]}}'; exit 0;;
       *Read,Glob,Grep,Edit,Write*) printf '%s\n' '{"type":"result","structured_output":{"message":"문서 수정 완료","status":"done","reason":"none","need":""}}'; exit 0;;
     esac
     case "$(/bin/cat "$HOME/prompt")" in
@@ -163,6 +163,7 @@ test('quota recovery of an explicitly requested edit starts before planning and 
   const id = await dispatch();
   const room = await poll(classic, path, r => r.run?.id !== id && ['done','error'].includes(r.run?.status));
   assert.equal(room.run.status, 'done', room.run.error);
+  assert.equal(room.run.outcome.state, 'done');
   assert.equal(room.run.mode, 'work');
   assert.equal(room.run.write, true);
   assert.equal(room.limitRecovery.runId, id);
@@ -202,7 +203,7 @@ for (const [scenario, starts, delivered, status] of [
     const path = 'rooms/' + room.id;
     const {runId} = await classic(path + '/message', {body: {text: '@코덱 확인해 줘', mode: 'discuss'}, status: 202});
     const done = await poll(classic, path, r => r.run?.id === runId && ['done', 'error'].includes(r.run.status));
-    const calls = readFileSync(join(workspace, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const calls = readFileSync(join(workspace, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     assert.equal(calls.filter(row => row.method === 'thread/start').length, starts);
     assert.equal(calls.filter(row => row.method === 'turn/start').length, delivered);
     assert.equal(done.run.status, status, done.run.error);

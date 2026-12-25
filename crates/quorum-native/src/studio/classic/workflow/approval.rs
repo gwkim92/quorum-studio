@@ -23,13 +23,15 @@ pub(crate) async fn offer(
     project: &Path,
     named: Option<&str>,
 ) -> Result<Vec<String>> {
-    let configured = {
+    let (configured, run) = {
         let s = shared.lock().map_err(|_| "STATE")?;
         let room = rows(&s.data["rooms"]).iter().find(|room| room["id"] == id);
-        rooms::verification(room.ok_or("ROOM_NOT_FOUND")?).to_owned()
+        let room = room.ok_or("ROOM_NOT_FOUND")?;
+        let configured = rooms::verification(room).to_owned();
+        (configured, room["nativeRun"].clone())
     };
     let own = if configured.is_empty() {
-        project_test(project).await
+        current_test(&run, project).await
     } else {
         Some(configured)
     };
@@ -44,44 +46,6 @@ pub(crate) async fn offer(
 
 fn is_check(command: &str, project: &Path) -> bool {
     crate::terminal::is_read_only_verify_command(command, project) && !command.starts_with("git ")
-}
-
-/// The command that runs the tests of a project, if its own files declare one.
-async fn project_test(project: &Path) -> Option<String> {
-    let profile = pipeline::discover(project).await;
-    let environment = |file: &str| {
-        let mut files = rows(&profile["environment"]).iter();
-        files.find(|row| row["source"] == file)
-    };
-    let declared = rows(&profile["test"])
-        .iter()
-        .find(|row| row["script"] == "test" || row["target"] == "test");
-    let command = match declared.and_then(|row| row["source"].as_str()) {
-        Some("package.json") => match environment("package.json").and_then(package_manager) {
-            Some("pnpm") => "pnpm test",
-            Some("yarn") => "yarn test",
-            Some("bun") => "bun run test",
-            _ => "npm test",
-        },
-        Some("Makefile") => "make test",
-        Some(_) => "just test",
-        None if environment("Cargo.toml").is_some() => "cargo test",
-        None if environment("go.mod").is_some() => "go test ./...",
-        None => return None,
-    };
-    Some(command.to_owned())
-}
-
-fn package_manager(environment: &Value) -> Option<&str> {
-    let named = environment["packageManager"].as_str();
-    named.and_then(|text| text.split('@').next()).or_else(|| {
-        let locks = || rows(&environment["lockfiles"]).iter();
-        let used = |name: &&str| {
-            let mut files = locks().filter_map(Value::as_str);
-            files.any(|file| file.starts_with(name))
-        };
-        ["pnpm", "yarn", "bun"].into_iter().find(used)
-    })
 }
 
 /// The room permits tests from now on, so the rest of this turn may use them.

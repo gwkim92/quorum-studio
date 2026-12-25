@@ -1,7 +1,9 @@
 //! Publish method names and bounded labels only. Shell arguments, provider
 //! payloads, file contents and chain-of-thought never enter the activity log.
-use crate::studio::classic::integrations::Gate;
+//! The project's own check is the one command that is known by its name.
+use crate::studio::classic::{integrations::Gate, workflow::Witness};
 use serde_json::Value;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn classify(name: &str) -> (&'static str, &'static str) {
     match name {
@@ -20,7 +22,13 @@ fn classify(name: &str) -> (&'static str, &'static str) {
     }
 }
 
-pub(super) fn observe(gate: &Gate, agent: &str, session: Option<&str>, row: &Value) {
+pub(super) fn observe(
+    gate: &Gate,
+    witness: Option<&Witness>,
+    agent: &str,
+    session: Option<&str>,
+    row: &Value,
+) {
     let p = &row["params"];
     let tool = |name: &str| {
         let (kind, label) = classify(name);
@@ -50,6 +58,9 @@ pub(super) fn observe(gate: &Gate, agent: &str, session: Option<&str>, row: &Val
         }
         "codex" if p["threadId"].as_str() == session => {
             let item = &p["item"];
+            if let Some(witness) = witness.filter(|_| item["type"] == "commandExecution") {
+                watch_command(gate, witness, &row["method"], item);
+            }
             if row["method"] == "item/started" {
                 if let Some(
                     name @ ("fileChange"
@@ -72,6 +83,21 @@ pub(super) fn observe(gate: &Gate, agent: &str, session: Option<&str>, row: &Val
     }
 }
 
+// The witness needs the whole line to tell the project's own check from every
+// other command. It forgets the line at once.
+fn watch_command(gate: &Gate, witness: &Witness, method: &Value, item: &Value) -> Option<()> {
+    let id = item["id"].as_str()?;
+    if method == "item/started" {
+        let clock = item["startedAtMs"].as_u64().map(Duration::from_millis);
+        let start = clock.map_or_else(SystemTime::now, |since| UNIX_EPOCH + since);
+        witness.started(id, item["command"].as_str()?, item["cwd"].as_str()?, start);
+    } else if method == "item/completed" {
+        let output = item["aggregatedOutput"].as_str().unwrap_or_default();
+        witness.ended(id, item["exitCode"].as_i64()?, output, gate);
+    }
+    Some(())
+}
+
 pub(super) fn command(raw: &Value) -> Option<&str> {
     let mut result = None;
     for key in ["command", "Command", "commandLine", "CommandLine"] {
@@ -89,7 +115,56 @@ pub(super) fn command(raw: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio::local::{change_room, fixture};
     use serde_json::json;
+
+    // As the installed Codex 0.14x reports it.
+    fn row(method: &str, thread: &str, line: &str, end: Value) -> Value {
+        let mut item = json!({"type":"commandExecution","id":line,"command":line,
+            "cwd":"","source":"unifiedExecStartup","status":"inProgress","aggregatedOutput":null,
+            "exitCode":null,"durationMs":null,"startedAtMs":null});
+        for (key, value) in end.as_object().unwrap() {
+            item[key] = value.clone();
+        }
+        json!({"method":method,"params":{"item":item,"threadId":thread,"turnId":"turn"}})
+    }
+
+    #[tokio::test]
+    async fn the_projects_own_check_is_the_only_command_with_a_name() {
+        let (_tmp, app, project, run) = fixture();
+        let scripts = json!({"scripts":{"test":"node --test"}}).to_string();
+        std::fs::write(project.join("package.json"), scripts).unwrap();
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        let gate = Gate::open(&app, "one", 0, &project, true).unwrap().unwrap();
+        let output = "✔ 합계 (0.5ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\n";
+        let test = "/bin/zsh -lc 'npm test'";
+        let secret = "/bin/zsh -lc 'deploy --key abc123'";
+        for (thread, line, seen) in [
+            ("main", test, true),
+            // Another agent that Codex started itself.
+            ("helper", test, false),
+            ("main", secret, false),
+        ] {
+            let witness = Witness::new(&run, &project, None);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            let start = json!({"cwd":project,"startedAtMs":now.as_millis() as u64});
+            let end = json!({"cwd":project,"status":"completed","exitCode":0,
+                "aggregatedOutput":output});
+            let watch = |row: &Value| observe(&gate, Some(&witness), "codex", Some("main"), row);
+            watch(&row("item/started", thread, line, start));
+            watch(&row("item/completed", thread, line, end));
+            assert_eq!(witness.finish().await.is_some(), seen, "{thread} {line}");
+        }
+        let mut trace = Value::Null;
+        change_room(&app, |room| {
+            trace = room["nativeRun"]["steps"][0]["trace"].take();
+        });
+        assert_eq!(trace.as_array().map(Vec::len), Some(3), "{trace}");
+        assert_eq!(trace[0]["label"], "명령 실행");
+        assert_eq!(trace[1]["detail"], "npm test · 통과 1 · 실패 0 · 건너뜀 0");
+        assert!(!trace.to_string().contains("deploy"), "{trace}");
+    }
+
     #[test]
     fn command_must_be_unambiguous_and_complete() {
         assert_eq!(

@@ -31,7 +31,8 @@ else if(write){
   while(existsSync(join(home,'hold-'+id)))await wait(30);
   result='파일을 수정했습니다.';
 }else if(review){
-  if(existsSync(join(home,'change-review')))writeFileSync('extra.txt','changed during review');
+  const mark=join(home,'change-review');
+  if(existsSync(mark))writeFileSync(readFileSync(mark,'utf8'),'// changed during review\n');
   const schema=JSON.parse(process.argv[process.argv.indexOf('--json-schema')+1]);
   const checks=schema.properties.checks.items.properties.id.enum.map(id=>({id,status:'passed',evidence:'edited file'}));
   result=JSON.stringify({message:'파일 내용을 직접 확인했습니다.',verdict:'PASS',checks});

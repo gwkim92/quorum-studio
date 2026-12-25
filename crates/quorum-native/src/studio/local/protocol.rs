@@ -204,6 +204,8 @@ pub(crate) fn apply_brief(room: &mut Value, v: Value) -> Result<()> {
 struct State {
     summary_only: bool,
     report: Option<Value>,
+    // A review report with a slip in its form.
+    draft: Option<Value>,
     approved: Option<String>,
     brief: Option<Value>,
 }
@@ -254,7 +256,7 @@ impl Reports {
     // The message may quote a transport error. Only the CLI reports that error.
     pub(crate) fn has_answer(&self) -> bool {
         self.state.lock().is_ok_and(|s| {
-            s.report.as_ref().is_some_and(|r| {
+            s.report.as_ref().or(s.draft.as_ref()).is_some_and(|r| {
                 (r["status"].is_string() && r["message"].is_null())
                     || r["message"].as_str().is_some_and(|m| !m.trim().is_empty())
             })
@@ -289,7 +291,18 @@ impl Reports {
                 return Ok(json!({"ok":true}));
             }
             DECIDE if self.decision.as_ref().is_some_and(|d| d.accepts(v)) => v.clone(),
-            REVIEW if self.review.as_ref().is_some_and(|spec| spec.accepts(v)) => v.clone(),
+            REVIEW => {
+                let spec = self.review.as_ref().ok_or(INVALID)?;
+                let problems = spec.problems(v);
+                // Say once what is wrong. Keep this report in case no better
+                // one follows: it may hold the only words about a defect.
+                if !problems.is_empty() && state.report.is_none() && state.draft.is_none() {
+                    state.draft = Some(v.clone());
+                    return Ok(json!({"ok":false,"error":INVALID,"problems":problems,
+                        "requiredCheckIds":spec.ids()}));
+                }
+                v.clone()
+            }
             RESULT => result_report(v)?,
             PERMISSION
                 if matches!(
@@ -339,7 +352,10 @@ impl Reports {
         if let Some(board) = state.brief.take() {
             save(board)?;
         }
-        let Some(mut row) = state.report.take() else {
+        let spec = self.review.as_ref();
+        let draft = state.draft.take();
+        let draft = draft.filter(|_| !spec.is_some_and(|spec| spec.reads(&raw)));
+        let Some(mut row) = state.report.take().or(draft) else {
             return Ok(raw);
         };
         // Missing MCP fields cannot cancel an explicit request for a user
@@ -411,12 +427,13 @@ mod tests {
         let mut report = json!({"message":"결함 발견","verdict":"FIX",
             "checks":[{"id":"repair2","status":"passed","evidence":"repair.rs:9 확인"}],
             "findings":[{"scope":"other","evidence":"src/store.rs:7 중복 저장"}]});
-        assert_eq!(reports.submit(REVIEW, &report), Err(INVALID));
-        report["findings"][0]["scope"] = json!("final-review");
-        reports.submit(REVIEW, &report).unwrap();
+        // The host knows the scope, so a wrong one costs nothing.
+        assert_eq!(reports.submit(REVIEW, &report).unwrap()["ok"], true);
         let raw = reports.finish(String::new(), |_| unreachable!()).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), report);
         assert_eq!(workflow::review_decision(&raw, &run, 1), Some("FIX"));
+        let judged = workflow::judge(&raw, &run, 1, &Default::default());
+        report["findings"][0]["scope"] = json!("final-review");
+        assert_eq!(judged.report["findings"], report["findings"]);
     }
 
     #[test]

@@ -1346,7 +1346,8 @@ function runCardOptions(run) {
 const endedWell = run => run.status === 'done' && !(run.outcome?.state === 'unverified' && run.outcome.code);
 // 끝나지 않은 마지막 실행을 정리할 때까지 이어지는 것입니다. 앱의 호스트는 그때까지 예약 실행을 미루고, 한도로 멈춘 실행은 한도가 풀리면 스스로 이어갑니다.
 // 질문 뒤에 남아 있는 실행(openRun)은 목록에서 빼는 일만 할 수 있습니다. 예약과 이어가기는 마지막 실행만 봅니다.
-const isDropped = run => [room.acknowledgedFailureRunId, room.acknowledgedOpenRunId].includes(run.id);
+// 검토는 통과했고 테스트 결과만 없는 실행(quiet)은 처음부터 목록에 넣지 않습니다.
+const isDropped = run => run.outcome?.quiet === true || [room.acknowledgedFailureRunId, room.acknowledgedOpenRunId].includes(run.id);
 function unsettled(run) {
   const canSettle = Boolean(window.quorumNativeClassic);
   if (isDropped(run)) return {};
@@ -7705,6 +7706,11 @@ function openSettingsModal() {
   if (fields.outputFiles) fields.outputFiles.value = (room.outputFiles || []).join('\n');
   if (fields.smartRouting) fields.smartRouting.checked = room.smartRouting !== false;
   if (fields.verifyCommand) fields.verifyCommand.value = room.verifyCommand || '';
+  if (fields.verifyLimit) {
+    // 예전 호스트에는 이 설정이 없습니다.
+    $('settings-verify-limit-field').hidden = fields.verifyLimit.disabled = !room.verifyLimit;
+    fields.verifyLimit.value = room.verifyLimit || '';
+  }
   if (fields.autoReview) fields.autoReview.checked = Boolean(room.autoReview);
   if (fields.parallelWorktrees) fields.parallelWorktrees.checked = Boolean(room.parallelWorktrees);
   const canLinkRelated = Boolean(room.workspace && !room.demo && !busy);
@@ -7858,6 +7864,7 @@ $('settings-form').onsubmit = event => {
   event.preventDefault();
   const form = event.currentTarget;
   const payload = Object.fromEntries(new FormData(form));
+  if (payload.verifyLimit) payload.verifyLimit = Number(payload.verifyLimit);
   if (form.elements.allowTestShell) payload.allowTestShell = Boolean(form.elements.allowTestShell.checked);
   if (form.elements.fullAccess) payload.fullAccess = Boolean(form.elements.fullAccess.checked);
   if (form.elements.smartRouting) payload.smartRouting = form.elements.smartRouting.checked;

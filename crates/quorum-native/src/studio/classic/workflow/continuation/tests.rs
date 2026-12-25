@@ -118,11 +118,11 @@ async fn words_never_give_a_permission_but_use_one_that_the_user_gave() {
     let record = &run["openRecord"];
     assert_eq!(record["id"], "first");
     assert_eq!(record["cause"], "permission_tests");
-    assert_eq!(record["buttons"][0], "테스트 허용하고 이어서");
+    assert_eq!(record["buttons"][0], "테스트를 허용하고 확인");
     assert!(!can_continue(&run));
     let mut prompt = String::new();
     automatic_turn::prompt(&run, &mut prompt);
-    assert!(prompt.contains("테스트 허용하고 이어서"));
+    assert!(prompt.contains("테스트를 허용하고 확인"));
     let permitted = lab.look(|s| permitted(s, &lab_room(s), "allow_tests_retry"));
     assert!(!permitted);
 

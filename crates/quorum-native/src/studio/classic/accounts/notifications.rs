@@ -343,6 +343,9 @@ mod tests {
             "steps":[{"stepId":"edit","role":"work","write":true,"status":"done"}],
             "proof":{"status":"unverified"}}});
         assert_eq!(finished(&room), Some(Kind::Partial));
+        // The review passed, and only the tests have no result.
+        room["nativeRun"]["proof"]["reviewed"] = json!(true);
+        assert_eq!(finished(&room), Some(Kind::Done));
         room["nativeRun"] = json!({"id":"run","classic":true,"mode":"plan","status":"done","planId":"plan",
             "steps":[{"stepId":"plan","role":"plan","status":"done"}]});
         room["plan"] = json!({"id":"plan","status":"pending"});

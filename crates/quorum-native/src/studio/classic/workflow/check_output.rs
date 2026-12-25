@@ -10,7 +10,7 @@ const LOOK: usize = 64 * 1024;
 const ABOVE: usize = 16 * 1024;
 
 /// The ends of both streams. One that was cut has none.
-pub(super) fn ending(out: Option<&[u8]>, err: Option<&[u8]>) -> Option<String> {
+pub(crate) fn ending(out: Option<&[u8]>, err: Option<&[u8]>) -> Option<String> {
     let [out, err] = [out, err].map(|stream| stream.map(readable).unwrap_or_default());
     let spare = LAST.saturating_sub(out.chars().count());
     let err = last(&err, spare.max(LAST / 3));

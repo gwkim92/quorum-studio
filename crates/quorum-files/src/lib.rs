@@ -64,6 +64,15 @@ pub fn read(path: &Path) -> Result<String> {
 }
 
 pub fn read_bounded(path: &Path, limit: u64) -> Result<String> {
+    String::from_utf8(read_bytes(path, limit)?).map_err(|_| "INVALID_UTF8")
+}
+
+/// The same for a text whose encoding nobody knows. Other bytes are replaced.
+pub fn read_lossy(path: &Path, limit: u64) -> Result<String> {
+    read_bytes(path, limit).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let (dir, name) = parent(path)?;
     if regular(&dir, name)? > limit {
         return Err("TOO_LARGE");
@@ -73,14 +82,14 @@ pub fn read_bounded(path: &Path, limit: u64) -> Result<String> {
     if !file.metadata().map_err(io_code)?.is_file() {
         return Err("UNSAFE");
     }
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(io_code)?;
-    if text.len() as u64 > limit {
+    if bytes.len() as u64 > limit {
         return Err("TOO_LARGE");
     }
-    Ok(text)
+    Ok(bytes)
 }
 
 fn exclusive(dir: &Dir, name: &str) -> Result<File> {

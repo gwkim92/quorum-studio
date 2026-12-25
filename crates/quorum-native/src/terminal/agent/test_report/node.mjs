@@ -7,13 +7,17 @@ import { tap } from 'node:test/reporters';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 
+// Only this runner takes the reporter of the host. A program that a test
+// starts may name a reporter of its own.
+delete process.env.NODE_OPTIONS;
+
 export default async function* report(source) {
   let fd;
   try {
     fd = openSync(new URL('./node-events.json', import.meta.url), 'wx', 0o600);
   } catch (error) {
-    // A fixture can launch another Node test runner. Only the first runner
-    // owns this invocation's evidence; never overwrite or follow a link.
+    // A script can start more than one runner. Only the first one owns this
+    // invocation's evidence; never overwrite or follow a link.
     if (error.code !== 'EEXIST') throw error;
     yield* tap(source);
     return;
@@ -28,6 +32,8 @@ export default async function* report(source) {
   const cases = { passed: [], failed: [], skipped: [] };
   let valid = true;
   let total = 0;
+  let hidden = 0;
+  let bytes = 0;
   let counts;
 
   function observe({ type, data }) {
@@ -59,18 +65,23 @@ export default async function* report(source) {
       stack.push({ site, name });
       return;
     }
-    const labels = stack.map(item => item.name);
+    const label = stack.map(item => item.name).join(' > ');
     const id = sha(JSON.stringify(stack.map(item => item.site)));
-    if (stack.pop()?.site !== site || nesting !== stack.length || data.todo !== undefined) {
+    // TAP escapes control characters, so the host reads another name.
+    if (stack.pop()?.site !== site || nesting !== stack.length || /[\x00-\x1f\x7f]/.test(label)) {
       valid = false;
       return;
     }
-    if (data.details?.type === 'suite') return;
-    if (data.details?.type !== 'test' || ++total > 4096) {
+    const left = data.skip !== undefined || data.todo !== undefined;
+    if (data.details?.type === 'suite') {
+      if (!left) return;
+      // The tests of a skipped group stay unknown. It stands for them.
+      hidden++;
+    } else if (data.details?.type !== 'test' || ++total > 4096) {
       valid = false;
       return;
     }
-    const status = type === 'test:fail' ? 'failed' : data.skip !== undefined ? 'skipped' : 'passed';
+    const status = left ? 'skipped' : type === 'test:fail' ? 'failed' : 'passed';
     // Re-imports of the same source point retain the same ID and multiplicity.
     // Never use the runner's ordinal, which changes when selecting a subset.
     // Same site and hierarchy repeated within one entry cannot be
@@ -80,7 +91,7 @@ export default async function* report(source) {
       return;
     }
     entryIds.add(id);
-    cases[status].push([id, sha(labels.join(' > '))]);
+    cases[status].push([id, sha(label), path]);
     if (status === 'passed' && passedFiles.size < 64) passedFiles.add(sha(path));
     if (status === 'skipped' && files.size < 32) {
       if (path.length <= 256) files.add(path);
@@ -96,11 +107,13 @@ export default async function* report(source) {
   try {
     for await (const chunk of tap(observed())) {
       hash.update(chunk);
+      bytes += Buffer.byteLength(chunk);
       yield chunk;
     }
-    if (valid && counts?.tests === total && total > 0 &&
-        Object.keys(cases).every(key => counts[key] === cases[key].length)) {
-      writeFileSync(fd, JSON.stringify({ digest: hash.digest('hex'), ...cases, files: [...files], passed_files: [...passedFiles] }));
+    if (valid && counts?.tests === total && total > 0 && counts.passed === cases.passed.length &&
+        counts.failed + counts.cancelled === cases.failed.length &&
+        counts.skipped + counts.todo === cases.skipped.length - hidden) {
+      writeFileSync(fd, JSON.stringify({ digest: hash.digest('hex'), bytes, ...cases, files: [...files], passed_files: [...passedFiles] }));
     }
   } finally {
     closeSync(fd);

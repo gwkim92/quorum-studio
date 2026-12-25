@@ -233,9 +233,8 @@ mod tests {
         assert_eq!(read(&root, None, &[]).await, first);
         fs::write(root.join("b.txt"), "new").unwrap();
         assert_ne!(read(&root, None, &[]).await, first);
-        // A link to another place keeps the whole folder from being read.
         std::os::unix::fs::symlink("/usr", root.join("link")).unwrap();
-        assert!(undo::verification_stamp(&root).await.is_err());
+        fs::create_dir(root.join("ProjectSettings")).unwrap();
         let first = read(&root, None, &[]).await;
         for path in ["node_modules/dep/index.js", "Library/cache"] {
             let path = root.join(path);

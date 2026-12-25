@@ -1,65 +1,266 @@
-//! Keep named results, runner totals and opaque commands distinct. Aggregate
-//! counts cannot identify which skipped cases ran in a subsequent invocation.
+//! What test runners report. Names of tests, totals of a runner and opaque
+//! output stay distinct: a total cannot tell which test was skipped.
+mod libtest;
 mod node;
+mod script;
 mod summary;
+mod tap;
 
-pub(super) use node::NodeCoverage;
+pub(super) use node::{NodeCoverage, Run};
 
 use serde_json::{Value, json};
-use std::collections::HashSet;
-use std::iter::Peekable;
+use std::collections::{BTreeSet, HashSet};
 
-pub(crate) const TEST_REPORT_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const TEST_REPORT_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Default)]
-struct Report {
-    seen: HashSet<String>,
-    // Only a separately observed file/position stream can disambiguate
-    // repeated display labels. Plain TAP retains its strict uniqueness rule.
-    with_locations: bool,
-    ambiguous_labels: bool,
-    suites: usize,
-    passed: Vec<String>,
-    skipped: Vec<String>,
-    failed: Vec<String>,
-}
-
+#[derive(Clone, Copy)]
 enum Outcome {
     Pass,
     Skip,
     Fail,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Counts {
+    passed: usize,
+    skipped: usize,
+    failed: usize,
+}
+
+impl Counts {
+    fn add(&mut self, other: &Self) {
+        self.passed += other.passed;
+        self.skipped += other.skipped;
+        self.failed += other.failed;
+    }
+
+    fn total(&self) -> usize {
+        self.passed + self.skipped + self.failed
+    }
+
+    /// A counter can leave out tests that the report shows, for example those
+    /// of a skipped group. The shown failures have their groups among them.
+    fn or_worse(mut self, shown: &Self) -> Self {
+        self.skipped = self.skipped.max(shown.skipped);
+        if self.failed == 0 {
+            self.failed = shown.failed;
+        }
+        self
+    }
+}
+
+/// The totals at the end of a report of Node.
+struct Counters {
+    tests: usize,
+    suites: Option<usize>,
+    passed: usize,
+    // A cancelled test did not succeed, and one that is still to do proves
+    // nothing, whatever its body does.
+    failed: usize,
+    skipped: usize,
+}
+
+impl Counters {
+    /// Reads the totals at the start of these lines and how many they take.
+    fn read(lines: &[&str], mark: &str) -> Option<(Self, usize)> {
+        let mut used = 0;
+        let mut next = |key: &str| {
+            let (name, count) = lines.get(used)?.strip_prefix(mark)?.split_once(' ')?;
+            let count = (name == key && digits(count)).then(|| count.parse().ok())??;
+            used += 1;
+            Some(count)
+        };
+        let counters = Self {
+            tests: next("tests")?,
+            suites: next("suites"),
+            passed: next("pass")?,
+            failed: next("fail")? + next("cancelled")?,
+            skipped: next("skipped")? + next("todo")?,
+        };
+        let time = lines.get(used).and_then(|line| line.strip_prefix(mark));
+        used += usize::from(time.is_some_and(|text| text.starts_with("duration_ms ")));
+        Some((counters, used))
+    }
+
+    /// Nothing if they do not add up.
+    fn total(&self) -> Option<Counts> {
+        let counts = Counts {
+            passed: self.passed,
+            skipped: self.skipped,
+            failed: self.failed,
+        };
+        (counts.total() == self.tests).then_some(counts)
+    }
+}
+
+/// What the reports of one command say together.
+#[derive(Default)]
+struct Report {
+    formats: BTreeSet<&'static str>,
+    seen: HashSet<String>,
+    // Names that cannot tell one test from another, for example because two
+    // files have a test of the same name. Such tests still count.
+    unusable: HashSet<String>,
+    passed: Vec<String>,
+    skipped: Vec<String>,
+    failed: Vec<String>,
+    /// Tests that their runner only counted.
+    unnamed: Counts,
+    /// Whether every test that was skipped or failed has a name.
+    skips_unknown: bool,
+    failures_unknown: bool,
+    /// Packages that passed without a word about their tests.
+    packages: usize,
+    /// A report that began and did not end, or that contradicts itself.
+    damaged: bool,
+}
+
 impl Report {
+    /// Reads everything that a command printed to one stream.
+    fn read(&mut self, text: &str) {
+        let lines: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
+        let outside = tap::read(&lines, self);
+        libtest::read(&outside, self);
+        summary::read(&outside, self);
+    }
+
+    fn found(&self) -> bool {
+        self.damaged || !self.formats.is_empty()
+    }
+
     fn len(&self) -> usize {
         self.passed.len() + self.skipped.len() + self.failed.len()
     }
 
-    fn duplicate_label(&mut self) -> Option<()> {
-        self.ambiguous_labels = true;
-        self.with_locations.then_some(())
+    fn counts(&self) -> Counts {
+        let mut counts = self.unnamed;
+        counts.add(&Counts {
+            passed: self.passed.len(),
+            skipped: self.skipped.len(),
+            failed: self.failed.len(),
+        });
+        counts
     }
 
-    fn record(&mut self, name: String, outcome: Outcome) -> Option<()> {
-        if self.len() >= 4096 || name.len() > 1024 || super::checked(&name, 1024).ok()? != name {
-            return None;
-        }
-        if !self.seen.insert(name.clone()) {
-            self.duplicate_label()?;
+    fn record(&mut self, name: String, outcome: Outcome) {
+        let plain = super::checked(&name, 1024).is_ok_and(|text| text == name);
+        if !plain || !self.seen.insert(name.clone()) {
+            self.unusable.insert(name.clone());
         }
         match outcome {
             Outcome::Pass => self.passed.push(name),
             Outcome::Skip => self.skipped.push(name),
             Outcome::Fail => self.failed.push(name),
         }
-        Some(())
     }
 
-    fn named(&self, format: &str) -> Value {
-        json!({
-            "format": format, "passed": self.passed,
-            "skipped": self.skipped, "failed": self.failed,
-        })
+    /// Tests without a name.
+    fn count(&mut self, count: usize, outcome: Outcome) {
+        match outcome {
+            Outcome::Pass => self.unnamed.passed += count,
+            Outcome::Skip => {
+                self.unnamed.skipped += count;
+                self.skips_unknown |= count > 0;
+            }
+            Outcome::Fail => {
+                self.unnamed.failed += count;
+                self.failures_unknown |= count > 0;
+            }
+        }
+    }
+
+    /// Tests whose names a runner lists. An incomplete list names none.
+    fn listed(&mut self, count: usize, names: Vec<String>, outcome: Outcome) {
+        if names.len() == count {
+            names
+                .into_iter()
+                .for_each(|name| self.record(name, outcome));
+        } else {
+            self.count(count, outcome);
+        }
+    }
+
+    fn merge(&mut self, format: &'static str, other: Self) {
+        self.formats.insert(format);
+        for (names, outcome) in [
+            (other.passed, Outcome::Pass),
+            (other.skipped, Outcome::Skip),
+            (other.failed, Outcome::Fail),
+        ] {
+            names
+                .into_iter()
+                .for_each(|name| self.record(name, outcome));
+        }
+        self.unusable.extend(other.unusable);
+        self.unnamed.add(&other.unnamed);
+        self.skips_unknown |= other.skips_unknown;
+        self.failures_unknown |= other.failures_unknown;
+        self.packages += other.packages;
+        self.damaged |= other.damaged;
+    }
+
+    fn totals(&mut self, format: &'static str, counts: Counts) {
+        self.formats.insert(format);
+        self.count(counts.passed, Outcome::Pass);
+        self.count(counts.skipped, Outcome::Skip);
+        self.count(counts.failed, Outcome::Fail);
+    }
+
+    /// The names of the tests that did not pass, as far as each of them stands
+    /// for one test only.
+    fn names(&self) -> Value {
+        let mut names = json!({});
+        for (key, list, unknown) in [
+            ("skipped", &self.skipped, self.skips_unknown),
+            ("failed", &self.failed, self.failures_unknown),
+        ] {
+            let usable = list.iter().all(|name| !self.unusable.contains(name));
+            if !list.is_empty() && usable && !unknown {
+                names[key] = json!(list);
+            }
+        }
+        names
+    }
+
+    fn value(&self) -> Option<Value> {
+        let format = match self.formats.first() {
+            _ if self.damaged => return Some(incomplete()),
+            None => return None,
+            Some(format) if self.formats.len() == 1 => *format,
+            Some(_) => "summary",
+        };
+        let counts = self.counts();
+        if counts.total() == 0 {
+            let packages = json!({"format":"packages"});
+            return Some(if self.packages > 0 {
+                packages
+            } else {
+                incomplete()
+            });
+        }
+        // Packages that say nothing about their tests can have skipped some.
+        let silent = self.packages > 0;
+        let named = self.unnamed.total() == 0 && self.unusable.is_empty() && !silent;
+        if named && !matches!(format, "summary" | "packages") {
+            return Some(json!({
+                "format": format, "passed": self.passed,
+                "skipped": self.skipped, "failed": self.failed,
+            }));
+        }
+        let mut value = if format == "packages" {
+            json!({"format":"packages","counts":{"failed":counts.failed}})
+        } else {
+            json!({"format":"summary","counts":{"passed":counts.passed,
+                "skipped":counts.skipped,"failed":counts.failed}})
+        };
+        if silent && counts.skipped == 0 {
+            value["counts"].as_object_mut()?.shift_remove("skipped");
+        }
+        let names = self.names();
+        if names.as_object().is_some_and(|names| !names.is_empty()) {
+            value["names"] = names;
+        }
+        Some(value)
     }
 }
 
@@ -67,7 +268,14 @@ fn digits(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn tap_counter(line: &str) -> bool {
+fn duration(value: &str) -> Option<()> {
+    let mut parts = value.split('.');
+    (digits(parts.next()?) && parts.next().is_none_or(digits) && parts.next().is_none())
+        .then_some(())
+}
+
+/// One of the totals of Node, without the mark in front of it.
+fn is_counter(line: &str) -> bool {
     match line.split_once(' ') {
         Some(("tests" | "suites" | "pass" | "fail" | "cancelled" | "skipped" | "todo", count)) => {
             digits(count)
@@ -75,38 +283,6 @@ fn tap_counter(line: &str) -> bool {
         Some(("duration_ms", value)) => duration(value).is_some(),
         _ => false,
     }
-}
-
-fn tap_marker(line: &str) -> bool {
-    line.strip_prefix("TAP version ").is_some_and(digits)
-        || line.starts_with("Bail out!")
-        || line.starts_with("# Subtest: ")
-        || line.strip_prefix("# ").is_some_and(tap_counter)
-        || line.strip_prefix("1..").is_some_and(digits)
-        || line
-            .strip_prefix("ok ")
-            .or_else(|| line.strip_prefix("not ok "))
-            .and_then(|point| point.split_once(" - "))
-            .is_some_and(|(ordinal, _)| digits(ordinal))
-}
-
-// A protocol fragment must not fall back to a successful command. Keep plain
-// log lines (including "ok" and "running" messages) out of this decision.
-fn looks_like_report(stdout: &str) -> bool {
-    stdout.lines().any(|line| {
-        let line = line.trim_start();
-        tap_marker(line)
-            || line.starts_with("test result: ok. ")
-            || line.starts_with("test result: FAILED. ")
-            || line
-                .strip_prefix("running ")
-                .and_then(|header| header.split_once(' '))
-                .is_some_and(|(count, unit)| digits(count) && matches!(unit, "test" | "tests"))
-            || line
-                .strip_prefix("test ")
-                .and_then(|point| point.split_once(" ... "))
-                .is_some_and(|(_, result)| libtest_outcome(result).is_some())
-    })
 }
 
 fn incomplete() -> Value {
@@ -125,26 +301,18 @@ pub(crate) fn summarize_test_run(
     if truncated && super::review_test(command) {
         return Some(incomplete());
     }
-    let mut report = None;
+    let mut report = Report::default();
     for stream in [stdout, stderr] {
         let raw = String::from_utf8_lossy(&stream[..stream.len().min(TEST_REPORT_BYTES)]);
         if raw.contains(['\u{fffd}', '\0']) && super::review_test(command) {
             return Some(incomplete());
         }
-        let candidate = if looks_like_report(&raw) {
-            Some(parse(&raw).unwrap_or_else(incomplete))
-        } else {
-            summary::parse(command, &raw)
-        };
-        if let Some(candidate) = candidate {
-            // Separate streams have no shared ordering. Never combine two
-            // reports, or let an intact one obscure an incomplete second one.
-            if truncated || report.is_some() {
-                return Some(incomplete());
-            }
-            report = Some(candidate);
-        }
+        report.read(&raw);
     }
+    if truncated && report.found() {
+        return Some(incomplete());
+    }
+    let report = report.value();
     // Prefer actual runner evidence if a wrapper ignored the listing flag.
     // An inventory can never satisfy the project gate (zero executed cases).
     if report.is_none() && requests_inventory(command) && super::review_test(command) {
@@ -156,24 +324,22 @@ pub(crate) fn summarize_test_run(
     }
     // Direct test runners have a known report contract. Build-only modes,
     // empty output or custom reporters cannot stand in for a completed run.
-    report
-        .or_else(|| {
-            let mut words = command.split_ascii_whitespace();
-            matches!(
-                (words.next(), words.next(), words.next()),
-                (Some("node"), Some("--test"), _)
-                    | (Some("cargo" | "go"), Some("test"), _)
-                    | (Some("pytest" | "jest" | "vitest"), _, _)
-                    | (
-                        Some("python" | "python3"),
-                        Some("-m"),
-                        Some("pytest" | "unittest")
-                    )
-                    | (Some("npx"), Some("vitest" | "jest"), _)
-            )
-            .then(incomplete)
-        })
-        .filter(|r| r["format"] != "packages")
+    report.or_else(|| {
+        let mut words = command.split_ascii_whitespace();
+        matches!(
+            (words.next(), words.next(), words.next()),
+            (Some("node"), Some("--test"), _)
+                | (Some("cargo" | "go"), Some("test"), _)
+                | (Some("pytest" | "jest" | "vitest"), _, _)
+                | (
+                    Some("python" | "python3"),
+                    Some("-m"),
+                    Some("pytest" | "unittest")
+                )
+                | (Some("npx"), Some("vitest" | "jest"), _)
+        )
+        .then(incomplete)
+    })
 }
 
 // An inventory request is still subject to the normal test execution policy.
@@ -228,672 +394,10 @@ pub(super) fn review_report(
     truncated: bool,
 ) -> Option<Value> {
     summarize_test_run(command, stdout, stderr, truncated)
+        // Packages that passed say nothing about their tests.
+        .filter(|report| report["format"] != "packages" || report["counts"].is_object())
         .or_else(|| super::review_test(command).then(|| json!({"format":"opaque"})))
 }
 
-fn parse(stdout: &str) -> Option<Value> {
-    if stdout.len() > TEST_REPORT_BYTES || stdout.contains(['\u{fffd}', '\0']) {
-        return None;
-    }
-    let mut lines = stdout
-        .lines()
-        .filter(|line| !line.is_empty())
-        .skip_while(|line| line.starts_with("> "))
-        .peekable();
-    let mut report = Report::default();
-    let format = if lines.next_if_eq(&"TAP version 13").is_some() {
-        tap(lines, &mut report)?;
-        "tap"
-    } else {
-        libtest(lines, &mut report)?;
-        "libtest"
-    };
-    (!report.seen.is_empty()).then(|| report.named(format))
-}
-
-fn duration(value: &str) -> Option<()> {
-    let mut parts = value.split('.');
-    (digits(parts.next()?) && parts.next().is_none_or(digits) && parts.next().is_none())
-        .then_some(())
-}
-
-// Node escapes both '\' and '#' in names. Reject unescaped directives other
-// than an explicit SKIP, and compare the optional subtest label before decoding.
-fn tap_point(line: &str, ordinal: usize) -> Option<(&str, Outcome)> {
-    let (passed, point) = match line.strip_prefix("ok ") {
-        Some(point) => (true, point),
-        None => (false, line.strip_prefix("not ok ")?),
-    };
-    let (number, text) = point.split_once(" - ")?;
-    if number != ordinal.to_string() {
-        return None;
-    }
-    let (name, outcome) = match text.split_once(" # ") {
-        Some((name, flag))
-            if passed && (flag == "SKIP" || flag.starts_with("SKIP ")) && !flag.contains(" #") =>
-        {
-            (name, Outcome::Skip)
-        }
-        Some(_) => return None,
-        None if passed => (text, Outcome::Pass),
-        None => (text, Outcome::Fail),
-    };
-    Some((name, outcome))
-}
-
-// Match Node's TestContext.fullName. A suite and its child must not both
-// count as passed tests. The same leaf label may occur under distinct suites.
-fn tap_name(parent: &str, name: &str) -> Option<String> {
-    if name.len() > 2048 || name.trim() != name || name.is_empty() {
-        return None;
-    }
-    let mut decoded = if parent.is_empty() {
-        String::new()
-    } else {
-        format!("{parent} > ")
-    };
-    let mut chars = name.chars();
-    while let Some(c) = chars.next() {
-        decoded.push(match c {
-            '\\' => chars.next().filter(|c| matches!(c, '\\' | '#'))?,
-            '#' => return None,
-            _ => c,
-        });
-    }
-    (decoded.len() <= 1024 && super::checked(&decoded, 1024).is_ok()).then_some(decoded)
-}
-
-fn tap_group<'a>(
-    lines: &mut Peekable<impl Iterator<Item = &'a str>>,
-    report: &mut Report,
-    indent: &str,
-    parent: &str,
-) -> Option<()> {
-    if indent.len() > 64 {
-        return None;
-    }
-    let mut siblings = HashSet::new();
-    let mut count = 0;
-    let mut label = None;
-    loop {
-        // Node emits process stdout as column-zero TAP comments even
-        // between nested tests. Do not consume labels, plans or counters.
-        if !indent.is_empty()
-            && lines
-                .next_if(|line| {
-                    line.strip_prefix("# ").is_some_and(|body| {
-                        !tap_counter(body) && !body.starts_with("Subtest:") && !tap_marker(body)
-                    })
-                })
-                .is_some()
-        {
-            continue;
-        }
-        let line = lines.peek()?.strip_prefix(indent)?;
-        if let Some(comment) = line.strip_prefix("# ") {
-            lines.next()?;
-            if let Some(name) = comment.strip_prefix("Subtest: ") {
-                if label.replace(name).is_some() {
-                    return None;
-                }
-            } else if tap_counter(comment) || comment.starts_with("Subtest:") {
-                return None;
-            }
-            continue;
-        }
-        if line.starts_with("1..") {
-            lines.next()?;
-            return (label.is_none() && line == format!("1..{count}")).then_some(());
-        }
-        let nested = line.starts_with("    ");
-        let previous_failures = report.failed.len();
-        if nested {
-            let group = tap_name(parent, label?)?;
-            tap_group(lines, report, &format!("{indent}    "), &group)?;
-        }
-        let point = lines.next()?.strip_prefix(indent)?;
-        count += 1;
-        let (name, outcome) = tap_point(point, count)?;
-        if label.take().is_some_and(|s| s != name) {
-            return None;
-        }
-        if !siblings.insert(name) {
-            report.duplicate_label()?;
-        }
-        let full_name = tap_name(parent, name)?;
-        let failed = matches!(outcome, Outcome::Fail);
-        let mut kind = None;
-        if lines
-            .next_if(|s| s.strip_prefix(indent) == Some("  ---"))
-            .is_some()
-        {
-            loop {
-                let diagnostic = lines.next()?.strip_prefix(indent)?.strip_prefix("  ")?;
-                if diagnostic == "..." {
-                    break;
-                }
-                if tap_marker(diagnostic.trim_start())
-                    || !failed && diagnostic.starts_with("failureType:")
-                {
-                    return None;
-                }
-                if let Some(value) = diagnostic.strip_prefix("type:") {
-                    if kind.replace(value.trim()).is_some() {
-                        return None;
-                    }
-                }
-            }
-        }
-        let child_failed = report.failed.len() > previous_failures;
-        if child_failed && !failed || nested && matches!(outcome, Outcome::Skip) {
-            return None;
-        }
-        match kind {
-            Some("'suite'") => {
-                // A skipped suite hides the names of its skipped cases.
-                if matches!(outcome, Outcome::Skip)
-                    || failed != child_failed
-                    || report.suites >= 4096
-                {
-                    return None;
-                }
-                report.suites += 1;
-            }
-            Some("'test'") => report.record(full_name, outcome)?,
-            None if !nested => report.record(full_name, outcome)?,
-            _ => return None,
-        }
-    }
-}
-
-fn tap<'a>(lines: impl Iterator<Item = &'a str>, report: &mut Report) -> Option<()> {
-    let mut lines = lines.peekable();
-    tap_group(&mut lines, report, "", "")?;
-    if lines.next()? != format!("# tests {}", report.len()) {
-        return None;
-    }
-    if (report.suites != 0 || lines.peek()?.starts_with("# suites"))
-        && lines.next()? != format!("# suites {}", report.suites)
-    {
-        return None;
-    }
-    for (key, count) in [
-        ("pass", report.passed.len()),
-        ("fail", report.failed.len()),
-        ("cancelled", 0),
-        ("skipped", report.skipped.len()),
-        ("todo", 0),
-    ] {
-        if lines.next()? != format!("# {key} {count}") {
-            return None;
-        }
-    }
-    if let Some(line) = lines.next() {
-        duration(line.strip_prefix("# duration_ms ")?)?;
-    }
-    lines.next().is_none().then_some(())
-}
-
-fn libtest_outcome(result: &str) -> Option<Outcome> {
-    match result {
-        "ok" => Some(Outcome::Pass),
-        "FAILED" => Some(Outcome::Fail),
-        "ignored" => Some(Outcome::Skip),
-        _ if result.starts_with("ignored, ") => Some(Outcome::Skip),
-        _ => None,
-    }
-}
-
-// Cargo may run more than one test binary. Check each binary independently,
-// then require unambiguous names over the entire invocation.
-fn libtest<'a>(mut lines: impl Iterator<Item = &'a str>, report: &mut Report) -> Option<()> {
-    while let Some(header) = lines.next() {
-        let before = (
-            report.passed.len(),
-            report.failed.len(),
-            report.skipped.len(),
-        );
-        let mut failures = false;
-        let summary = loop {
-            let line = lines.next()?;
-            if let Some(summary) = line.strip_prefix("test result: ") {
-                break summary;
-            }
-            if let Some((name, result)) = line
-                .strip_prefix("test ")
-                .and_then(|point| point.split_once(" ... "))
-            {
-                let outcome = libtest_outcome(result)?;
-                let name = name.strip_suffix(" - should panic").unwrap_or(name);
-                report.record(name.to_owned(), outcome)?;
-            } else if line == "failures:" {
-                failures = true;
-            } else if looks_like_report(line) {
-                return None;
-            }
-            // --nocapture can interleave unrelated log lines with test points.
-        };
-        let passed = report.passed.len() - before.0;
-        let failed = report.failed.len() - before.1;
-        let skipped = report.skipped.len() - before.2;
-        let count = passed + failed + skipped;
-        let suffix = if count == 1 { "test" } else { "tests" };
-        let status = if failed == 0 { "ok" } else { "FAILED" };
-        let expected =
-            format!("{status}. {passed} passed; {failed} failed; {skipped} ignored; 0 measured; ");
-        if header != format!("running {count} {suffix}") || (failures && failed == 0) {
-            return None;
-        }
-        // Filtered-out tests are outside this invocation's selection. They
-        // supply no names and cannot cover a single case from another run.
-        let (filtered, time) = summary
-            .strip_prefix(&expected)?
-            .split_once(" filtered out; finished in ")?;
-        if filtered.parse::<usize>().ok()?.to_string() != filtered {
-            return None;
-        }
-        duration(time.strip_suffix('s')?)?;
-    }
-    Some(())
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const TAP: &str = r#"
-> app@1.0.0 test
-> node --test
-
-TAP version 13
-# (node:42) ExperimentalWarning: SQLite is an experimental feature
-# ok 1 - merely logged, never a result
-# Subtest: reads \#tag
-ok 1 - reads \#tag
-  ---
-  duration_ms: 0.123
-  type: 'test'
-  ...
-# Subtest: 서버 연결
-ok 2 - 서버 연결 # SKIP missing database
-# cleanup complete
-1..2
-# tests 2
-# suites 0
-# pass 1
-# fail 0
-# cancelled 0
-# skipped 1
-# todo 0
-# duration_ms 3.4
-"#;
-
-    const RUST: &str = "
-running 2 tests
-logging an unrelated message about test foo ... ok
-test io::read ... ok
-test io::write ... ignored, needs a database
-
-test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
-";
-
-    const NESTED: &str = r"TAP version 13
-# Subtest: API \#1
-    # Subtest: GET
-        # Subtest: status
-        ok 1 - status
-          ---
-          type: 'test'
-          ...
-        # diagnostic
-        ok 2 - retry # SKIP offline
-        1..2
-    ok 1 - GET
-      ---
-      type: 'suite'
-      ...
-    ok 2 - status
-    1..2
-ok 1 - API \#1
-  ---
-  type: 'suite'
-  ...
-ok 2 - status
-1..2
-# tests 4
-# suites 2
-# pass 3
-# fail 0
-# cancelled 0
-# skipped 1
-# todo 0
-# duration_ms 2.3
-";
-
-    #[test]
-    fn opaque_output_cannot_prove_named_coverage_or_change_an_ordinary_command() {
-        for log in [
-            "",
-            "all 42 tests passed\n0 skipped\nexit code 0",
-            "ok build finished\nrunning a second test phase\n# fail safely\n# skipped migrations",
-            "test configuration ... loading\n# tests took 8 seconds\n실패 없음",
-            "Tests:  human summary",
-            "Tests are being evaluated (10)",
-        ] {
-            assert_eq!(
-                summarize_test_run("npm test", log.as_bytes(), b"", false),
-                None
-            );
-            for command in ["npm test", "pnpm run test:unit"] {
-                assert_eq!(
-                    review_report(command, log.as_bytes(), b"", false),
-                    Some(json!({"format":"opaque"}))
-                );
-            }
-            for command in [
-                "cargo test --no-run",
-                "node --test",
-                "pytest -q",
-                "python3 -m pytest",
-                "python -m unittest",
-                "go test ./...",
-                "vitest run",
-                "jest --listTests",
-                "npx jest --listTests",
-                "npx vitest list",
-            ] {
-                assert_eq!(
-                    review_report(command, log.as_bytes(), b"", false),
-                    Some(incomplete()),
-                    "{command} {log}"
-                );
-            }
-            for command in ["npm run check", "cargo build", "npm run verify:graph"] {
-                assert_eq!(review_report(command, log.as_bytes(), b"", false), None);
-            }
-        }
-    }
-
-    #[test]
-    fn inventory_requires_an_option_and_intact_data_and_never_masks_test_results() {
-        let cmd = "npm test -- --list --filter module";
-        let data = "> suite@1 test\n> runner --list\n\n{\"파일\":[\"a.js\",\"b.js\"]}".as_bytes();
-        for (command, bytes) in [
-            (cmd, data),
-            ("npx jest --listTests", br#"["a.test.js"]"#.as_slice()),
-        ] {
-            assert_eq!(
-                review_report(command, bytes, b"", false),
-                Some(json!({"format":"inventory"}))
-            );
-            assert_eq!(review_report(command, bytes, b"", true), Some(incomplete()));
-            assert_eq!(
-                review_report(command, bytes, b"TAP version 13", false),
-                Some(incomplete())
-            );
-        }
-        for bytes in [
-            b"".as_slice(),
-            b"passed",
-            b"{}",
-            b"[1]",
-            b"[",
-            b"[]\0",
-            b"[] ERROR",
-        ] {
-            assert_eq!(review_report(cmd, bytes, b"", false), Some(incomplete()));
-        }
-        for command in [
-            "npm test -- file--list",
-            "npm run test:list",
-            "npm test -- --list-all",
-            "npm run build -- --list",
-        ] {
-            assert!(!requests_inventory(command));
-        }
-        let tap = b"TAP version 13\nok 1 - first # SKIP\nnot ok 2 - second\n1..2\n# tests 2\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 1\n# todo 0\n";
-        let report = review_report(cmd, tap, b"", false).unwrap();
-        assert_eq!(report["skipped"], json!(["first"]));
-        assert_eq!(report["failed"], json!(["second"]));
-    }
-
-    #[test]
-    fn direct_runners_require_real_results_but_accept_normal_default_output() {
-        assert_eq!(
-            review_report("npx jest --listTests", b"/tmp/test.js\n", b"", false),
-            Some(incomplete())
-        );
-        assert_eq!(
-            review_report("pytest", b"collected 2 items\n", b"", false),
-            Some(incomplete())
-        );
-        assert_eq!(
-            review_report("pytest -q", b"..\n2 passed in 0.58s", b"", false).unwrap()["counts"]["passed"],
-            2
-        );
-        assert_eq!(
-            review_report(
-                "go test ./...",
-                b"ok\tpkg/a\t0.008s\n?\tpkg/b\t[no test files]",
-                b"",
-                false
-            )
-            .unwrap()["format"],
-            "opaque"
-        );
-    }
-
-    #[test]
-    fn report_integrity_is_independent_of_command_alias_and_exit_status() {
-        for command in ["npm run check", "npm test"] {
-            for sample in [TAP, NESTED, RUST] {
-                let raw = sample.as_bytes();
-                let expected = parse(sample).unwrap();
-                assert_eq!(
-                    review_report(command, raw, b"warning", false),
-                    Some(expected.clone())
-                );
-                assert_eq!(review_report(command, b"", raw, false), Some(expected));
-                for (stdout, stderr, cut) in [
-                    (raw, raw, false),
-                    (raw, b"", true),
-                    (raw, b"TAP version 13\n1..0", false),
-                ] {
-                    assert_eq!(
-                        review_report(command, stdout, stderr, cut),
-                        Some(incomplete())
-                    );
-                }
-            }
-            for fragment in [
-                "TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0",
-                "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
-                "TAP version 13\nok 1 - unfinished",
-                "running 1 test\ntest crate::waiting ... ignored",
-                "# tests 1\n# pass 1\n# fail 0\n# skipped 0",
-            ] {
-                assert_eq!(
-                    summarize_test_run(command, fragment.as_bytes(), b"", false),
-                    Some(incomplete())
-                );
-            }
-        }
-        assert_eq!(
-            summarize_test_run("npm test", b"", b"", true),
-            Some(incomplete())
-        );
-        assert_eq!(
-            summarize_test_run("npm test", b"\xff", b"", false),
-            Some(incomplete())
-        );
-        assert_eq!(summarize_test_run("npm run build", b"", b"", true), None);
-    }
-
-    #[test]
-    fn protocol_comments_and_interleaved_logs_cannot_change_named_results() {
-        let tap = TAP.replace(
-            "# cleanup complete",
-            "# skipped cache\n# tests ready\n# fail fast",
-        );
-        let rust = RUST.replace(
-            "logging",
-            "test fixture ready\nrunning some test cases\nok ready\nlogging",
-        );
-        assert_eq!(parse(&tap), parse(TAP));
-        assert_eq!(parse(&rust), parse(RUST));
-    }
-
-    #[test]
-    fn nested_node_output_accepts_outer_diagnostics_but_keeps_protocol_boundaries() {
-        let raw = "TAP version 13\n# Subtest: batch\n    ok 1 - first\n# diagnostic message\n    ok 2 - second\n    1..2\nok 1 - batch\n  ---\n  type: 'test'\n  ...\n1..1\n# tests 3\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n";
-        assert_eq!(
-            parse(raw).unwrap()["passed"],
-            json!(["batch > first", "batch > second", "batch"])
-        );
-        for marker in [
-            "tests 3",
-            "pass 3",
-            "Subtest: foreign",
-            "1..1",
-            "TAP version 13",
-            "not ok 2 - wrong",
-        ] {
-            assert!(parse(&raw.replace("diagnostic message", marker)).is_none());
-        }
-    }
-
-    #[test]
-    fn nested_tap_keeps_full_names_and_reconciles_each_plan_and_suite() {
-        assert_eq!(
-            parse(NESTED).unwrap(),
-            json!({
-                "format":"tap",
-                "passed":["API #1 > GET > status","API #1 > status","status"],
-                "skipped":["API #1 > GET > retry"],
-                "failed":[]
-            })
-        );
-        for sample in [
-            NESTED.replacen("1..2", "1..1", 1),
-            NESTED.replacen("1..2", "", 1),
-            NESTED.replace("ok 1 - GET", "ok 2 - GET"),
-            NESTED.replace("ok 1 - GET", "not ok 1 - GET"),
-            NESTED.replace("ok 1 - GET", "ok 1 - GET # SKIP"),
-            NESTED.replace("# suites 2", "# suites 1"),
-            NESTED.replace("# tests 4", "# tests 6"),
-            NESTED.replace("# Subtest: GET", "# Subtest: POST"),
-            NESTED.replace("'suite'", "'test'"),
-            NESTED.replace(
-                "\nok 2 - status",
-                r"
-ok 2 - API \#1 > status",
-            ),
-        ] {
-            assert!(parse(&sample).is_none(), "{sample}");
-        }
-    }
-
-    #[test]
-    fn tap_preserves_exact_names_without_promoting_skips_or_diagnostics() {
-        assert_eq!(
-            parse(&TAP.replace('\n', "\r\n")).unwrap(),
-            json!({"format":"tap","passed":["reads #tag"],"skipped":["서버 연결"],"failed":[]})
-        );
-        let failed = TAP
-            .replace("ok 1 - reads", "not ok 1 - reads")
-            .replace("# pass 1", "# pass 0")
-            .replace("# fail 0", "# fail 1");
-        assert_eq!(parse(&failed).unwrap()["failed"], json!(["reads #tag"]));
-    }
-
-    #[test]
-    fn tap_rejects_ambiguous_incomplete_or_contradictory_results() {
-        for sample in [
-            TAP.replace("서버 연결", r"reads \#tag"),
-            TAP.replace("ok 2 -", "ok 3 -"),
-            TAP.replace("ok 2 -", "    ok 2 -"),
-            TAP.replace("# SKIP", "# TODO"),
-            TAP.replace("# SKIP", "# SKIP # TODO"),
-            TAP.replace("type: 'test'", "type: 'suite'"),
-            TAP.replace("type: 'test'", "failureType: 'testCodeFailure'"),
-            TAP.replace("# cleanup complete", "Bail out!"),
-            TAP.replace("1..2", "1..1"),
-            TAP.replace("# tests 2", "# tests 1"),
-            TAP.replace("# suites 0", "# suites 1"),
-            TAP.replace("# pass 1", "# pass 2"),
-            TAP.replace("# fail 0", "# fail 1"),
-            TAP.replace("# cancelled 0", "# cancelled 1"),
-            TAP.replace("# skipped 1", ""),
-            TAP.replace("# todo 0", "# todo 1"),
-            TAP.replace("# todo 0", "# todo 0\n# todo 0"),
-            TAP.replace("  ...", ""),
-            TAP.replace("reads", &"x".repeat(1025)),
-            TAP.split_once("1..2").unwrap().0.to_owned(),
-            TAP.split_once("# skipped").unwrap().0.to_owned(),
-            format!("{TAP}{TAP}"),
-        ] {
-            assert!(looks_like_report(&sample));
-            assert!(parse(&sample).is_none(), "{sample}");
-        }
-    }
-
-    #[test]
-    fn libtest_validates_each_binary_and_its_named_results() {
-        let failed = "
-running 1 test
-test api::write ... FAILED
-failures:
-    api::write
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
-";
-        assert_eq!(
-            parse(&format!("{RUST}{failed}")).unwrap(),
-            json!({"format":"libtest","passed":["io::read"],"skipped":["io::write"],"failed":["api::write"]})
-        );
-        for sample in [
-            RUST.replace("0 filtered", "-3 filtered"),
-            RUST.replace("running 2", "running 3"),
-            RUST.replace("logging", "  test missing ... FAILED\nlogging"),
-            RUST.replace("io::write", "io::read"),
-            RUST.replace("test io::read ... ok", ""),
-            RUST.replace("1 ignored", "0 ignored"),
-            RUST.replace(" ... ok", " ... FAILED"),
-            RUST.replace("ok. 1", "FAILED. 1"),
-            RUST.split_once("test result:").unwrap().0.to_owned(),
-            format!("{RUST}{RUST}"),
-            format!("{RUST}\nrunning 1 test\n"),
-        ] {
-            assert!(looks_like_report(&sample));
-            assert!(parse(&sample).is_none(), "{sample}");
-        }
-    }
-
-    #[test]
-    fn rust_filters_never_add_unnamed_tests_or_allow_an_empty_run() {
-        let filtered = RUST.replace("0 filtered", "317 filtered");
-        assert_eq!(
-            parse(&filtered).unwrap(),
-            json!({"format":"libtest","passed":["io::read"],"skipped":["io::write"],"failed":[]})
-        );
-        let empty = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 317 filtered out; finished in 0.00s\n";
-        assert!(parse(empty).is_none());
-        assert_eq!(parse(&format!("{empty}{filtered}")), parse(&filtered));
-        assert!(parse(&filtered.replace("1 passed", "318 passed")).is_none());
-    }
-
-    #[test]
-    fn prose_empty_suites_and_summary_only_output_have_no_named_coverage() {
-        assert!(!looks_like_report(
-            "compiled successfully, all tests passed"
-        ));
-        for sample in [
-            "",
-            "everything passed, exit code 0",
-            "TAP version 13\n1..0\n# tests 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0",
-            "# tests 1\n# pass 1\n# fail 0\n# skipped 0",
-            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s",
-        ] {
-            assert!(parse(sample).is_none(), "{sample}");
-        }
-    }
-}
+mod tests;

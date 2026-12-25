@@ -165,7 +165,7 @@ test('automatic messages prefer the saved lead, honor an explicit target and ski
   const fallback = await ask('codex');
   assert.equal(fallback.coordinator, 'anti');
   assert.deepEqual(fallback.run.pool, ['codex','claude']);
-  const log = readFileSync(join(dir, 'project', 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const log = readFileSync(join(dir, 'project', 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(log.filter(entry => entry.provider).map(entry => entry.provider), ['claude','codex','anti','codex']);
 });
 

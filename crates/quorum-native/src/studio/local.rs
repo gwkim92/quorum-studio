@@ -1,16 +1,20 @@
 //! The host exposes only approved, live tools for this exact work step.
 //! The MCP client never supplies a project, sender, command grant or run ID.
+mod checks;
 mod github;
 mod protocol;
 mod read_recovery;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{change_room, fixture};
 mod tfvars;
 use crate::Result;
 use crate::studio::{
     Shared,
     classic::{devtools, media, rooms, workflow},
 };
+pub(crate) use checks::Checks;
 pub(crate) use protocol::{Reports, apply_brief};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -196,6 +200,7 @@ impl Local {
             reports.proofs = workflow::ReviewProofs::new(run, &run["steps"][index]);
             if let Some(cache) = s.review_caches.get(room) {
                 reports.proofs.cache = cache.clone();
+                reports.proofs.resume(run, &run["steps"][index]);
             }
         }
         if review_shell && any_check {
@@ -408,6 +413,16 @@ impl Local {
         }
         Value::Array(tools)
     }
+    fn checks<'a>(&'a self, room: &'a str) -> Checks<'a> {
+        Checks {
+            app: &self.app,
+            room,
+            run_id: &self.run_id,
+            index: self.index,
+            project: &self.project,
+            proofs: &self.reports.proofs,
+        }
+    }
     pub(crate) async fn call(&self, room: &str, name: &str, args: &Value) -> Result<Value> {
         if self.reports.summary_only() {
             return Err("PERMISSION_REQUIRED");
@@ -492,147 +507,17 @@ impl Local {
             if !self.approved.is_empty() && !workflow::approval::covers(&self.approved, args) {
                 return Err("PERMISSION_REQUIRED");
             }
-            let proofs = &self.reports.proofs;
-            let target = if self.review_shell {
-                proofs.target(args, &self.project)?
+            if self.review_shell {
+                self.checks(room).run(args).await?
             } else {
-                None
-            };
-            if target.is_none()
-                && (args.get("testDatabase").is_some() || args.get("caseCoverage").is_some())
-            {
-                return Err("PERMISSION_REQUIRED");
+                let mut result = terminal
+                    .agent_call(&self.app, room, self.index, &self.project, name, args)
+                    .await?;
+                if let Some(fields) = result.as_object_mut() {
+                    fields.shift_remove("_testExecution");
+                }
+                result
             }
-            let file = args["command"]
-                .as_str()
-                .and_then(crate::terminal::review_checksum);
-            // Never fingerprint a path supplied by a model. Resolve the
-            // frozen review scope and recheck its live grant before each read.
-            let ensure_live = |root: &Path| -> Result<()> {
-                if root != self.project {
-                    let s = self.app.lock().map_err(|_| "STATE")?;
-                    if !devtools::linked_test_roots(&s, room, self.index, &self.project)?
-                        .iter()
-                        .any(|p| p == root)
-                    {
-                        return Err("PERMISSION_REQUIRED");
-                    }
-                }
-                Ok(())
-            };
-            let mut before = if let Some(check) = target.as_ref().filter(|_| file.is_none()) {
-                let root = check.root(&self.project);
-                if let Err(error) = ensure_live(root) {
-                    proofs.unexecuted(check.clone(), args)?;
-                    return Err(error);
-                }
-                crate::undo::verification_stamp(root).await.ok()
-            } else {
-                None
-            };
-            if let Some(reused) = target
-                .as_ref()
-                .and_then(|check| proofs.reused(check, before.as_deref(), &self.project))
-            {
-                // The checkout read can yield. Require the live grant again
-                // even though no second command will be launched.
-                let s = self.app.lock().map_err(|_| "STATE")?;
-                let (scope, _) =
-                    workflow::approval::command_grant(&s, room, self.index, &self.project, args)?;
-                if scope != devtools::CommandScope::ReadOnlyVerify {
-                    return Err("PERMISSION_REQUIRED");
-                }
-                if let Some(root) = target.as_ref().map(|check| check.root(&self.project)) {
-                    if root != self.project
-                        && !devtools::linked_test_roots(&s, room, self.index, &self.project)?
-                            .iter()
-                            .any(|p| p == root)
-                    {
-                        return Err("PERMISSION_REQUIRED");
-                    }
-                }
-                return Ok(json!({"content":[{"type":"text","text":reused.to_string()}]}));
-            }
-            let mut with_cases;
-            let args = if args.get("caseCoverage").is_none()
-                && target.as_ref().is_some_and(|t| {
-                    proofs.needs_cases(t, args["command"].as_str().unwrap_or_default())
-                }) {
-                with_cases = args.clone();
-                with_cases["caseCoverage"] = json!(true);
-                &with_cases
-            } else {
-                args
-            };
-            let started = std::time::Instant::now();
-            let response = terminal
-                .agent_call(&self.app, room, self.index, &self.project, name, args)
-                .await;
-            // Rejection, launch failure and timeout have no process report.
-            // Keep the obligation even if the reviewer later omits the ID.
-            let mut result = match response {
-                Ok(result) => result,
-                Err(error) => {
-                    if let Some(check) = target {
-                        proofs.unexecuted(check, args)?;
-                    }
-                    return Err(error);
-                }
-            };
-            if let Some(check) = target.as_ref() {
-                if let Err(error) = self
-                    .retry_load(
-                        room,
-                        args,
-                        check.root(&self.project),
-                        &mut before,
-                        &mut result,
-                        started,
-                    )
-                    .await
-                {
-                    proofs.unexecuted(check.clone(), args)?;
-                    return Err(error);
-                }
-            }
-            let report = result
-                .as_object_mut()
-                .and_then(|o| o.remove("_testExecution"));
-            if let Some(check) = target {
-                let root = check.root(&self.project);
-                if let Err(error) = ensure_live(root) {
-                    proofs.unexecuted(check, args)?;
-                    return Err(error);
-                }
-                if result["cwd"].as_str().map(Path::new) != Some(root) {
-                    proofs.unexecuted(check, args)?;
-                    return Err("STALE_RUN");
-                }
-                let report = report.unwrap_or_else(|| json!({"format":"command"}));
-                // A native checksum observes one file, which may be ignored by
-                // Git. Bind the exact bytes returned by the host, never stdout
-                // from a provider process, to a fresh read of that same path.
-                let (before, after) = if let Some(path) = file {
-                    (
-                        report["sha256"].as_str().map(str::to_owned),
-                        crate::terminal::checksum_digest(root, root, path)
-                            .await
-                            .ok(),
-                    )
-                } else {
-                    (before, crate::undo::verification_stamp(root).await.ok())
-                };
-                proofs.record(check, before, after, &mut result, report)?;
-            } else if let Some(hash) = report.as_ref().and_then(|r| r["sha256"].as_str()) {
-                let cwd = result["cwd"].as_str().ok_or("STATE")?;
-                let command = result["command"].as_str().ok_or("STATE")?;
-                if Path::new(cwd) == self.project {
-                    proofs.observe_file("", command, hash)?;
-                } else if proofs.linked_roots.iter().any(|p| p == Path::new(cwd)) {
-                    proofs.observe_file(cwd, command, hash)?;
-                }
-            }
-            result
         } else if (self.reports.deciding() || self.reports.reviewing() || self.direct)
             && protocol::allowed(self.reports.deciding(), self.reports.reviewing(), name)
         {
@@ -678,6 +563,11 @@ impl Local {
         if text.len() > 1024 * 1024 {
             return Err("OUTPUT_LIMIT");
         }
-        Ok(json!({"content":[{"type":"text","text":text}]}))
+        let mut answer = json!({"content":[{"type":"text","text":text}]});
+        // Some refusals say how to do it right. They are errors all the same.
+        if data["error"] == "INVALID_INPUT" {
+            answer["isError"] = json!(true);
+        }
+        Ok(answer)
     }
 }

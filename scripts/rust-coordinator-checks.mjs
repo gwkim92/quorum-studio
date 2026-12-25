@@ -269,7 +269,8 @@ test('a conflicting verdict cannot report completion or authorize repair', async
   await app.run({agents:['claude'],write:true});
   const held = await app.until(r=>r.run.status==='failed');
   assert.equal(held.run.error,'REVIEW_BLOCKED');
-  assert.deepEqual(ids(app.events()),['plan','edit','review']);
+  // The reviewer is asked once what it means.
+  assert.deepEqual(ids(app.events()),['plan','edit','review','review']);
 });
 
 test('a short investigation plans automatically and a forged write falls back without leaking the rejected plan', async t => {

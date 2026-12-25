@@ -357,6 +357,8 @@ pub(in crate::studio) struct Edits {
     pub(super) index: usize,
     pub(super) agent: Value,
     pub(super) record: Result<undo::Record>,
+    /// The names of the files, for the review.
+    pub(super) changed: Value,
     /// For the user, if nothing in the app takes the edits back.
     pub(super) note: Option<String>,
 }
@@ -399,7 +401,9 @@ impl Edits {
                 (json!(reason), Vec::new())
             }
         };
-        room["nativeRun"]["steps"][self.index]["undo"] = state;
+        let step = &mut room["nativeRun"]["steps"][self.index];
+        step["undo"] = state;
+        step["editedFiles"] = self.changed.clone();
         Ok(expired)
     }
 }

@@ -283,7 +283,8 @@ impl Request<'_> {
             }
             _ => {}
         }
-        match refusal::scope(dispatch(&c)).await {
+        // This future is large, and every caller around it would hold a copy.
+        match refusal::scope(Box::pin(dispatch(&c))).await {
             Ok(value) => {
                 let status = match (c.method, c.path, c.action) {
                     (

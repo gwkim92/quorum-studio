@@ -161,10 +161,10 @@ test('classic citations and attachments stay in context without selecting provid
   const send = async (raw, material = [], files = []) => {
     const {mode, text} = composerRequest(raw, {room, citations:material});
     writeFileSync(join(root, '.fixture'), mode === 'auto' && !raw.startsWith('/') ? 'decision' : 'normal');
-    writeFileSync(join(root, 'calls.jsonl'), '');
+    writeFileSync(join(root, 'calls.log'), '');
     const {runId} = await classic(path + '/message', {body:{mode, text, attachments:files}, status:202});
     const view = await finished(classic, path, runId);
-    const calls = readFileSync(join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const calls = readFileSync(join(root, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     const prompt = calls.find(row => row.prompt).prompt;
     assert.equal(view.run.write, false);
     assert.deepEqual(calls.map(row => row.provider).filter(Boolean), ['codex']);
@@ -217,7 +217,7 @@ test('classic provider sessions resume on the same host and reset without giving
   const send = (body, status = 202) => classic(path + '/message', {body, status});
   await send({text: '@코덱 파일을 수정해줘', mode: 'work'}, 403);
   await send({text: 'open', mode: 'discuss', computerUse: true}, 403);
-  assert.equal(existsSync(join(root, 'calls.jsonl')), false);
+  assert.equal(existsSync(join(root, 'calls.log')), false);
   for (const text of ['첫 요청', '다음 요청', '세션 초기화 후']) {
     if (text === '세션 초기화 후') await classic(path + '/reset-session', {body: {agent: 'codex'}});
     const request = await send({text: '@코덱 ' + text, mode: 'discuss'});
@@ -226,7 +226,7 @@ test('classic provider sessions resume on the same host and reset without giving
     assert.equal(view.messages.at(-1).text, '안녕 🧭');
     assert.ok(!JSON.stringify(view).includes('new-session'));
   }
-  const calls = readFileSync(join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const calls = readFileSync(join(root, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(calls.map(c => c.method).filter(m => m?.startsWith('thread/')), ['thread/start', 'thread/resume', 'thread/start']);
 });
 
@@ -261,7 +261,7 @@ test('classic stop and retry preserve the preceding request, steering and permis
   const {home, projects, start} = fixture(t);
   const root = projects[1].root;
   const scenario = join(root, '.fixture');
-  const calls = join(root, 'calls.jsonl');
+  const calls = join(root, 'calls.log');
   writeFileSync(scenario, 'hang');
   const fake = readFileSync(new URL('./fixtures/provider-cli.mjs', import.meta.url), 'utf8')
     .replace('#!/usr/bin/env node', '#!' + process.execPath);
@@ -308,7 +308,7 @@ printf 'checked' > verification.txt
 /bin/cat >/dev/null
 case "$*" in
   *Read,Glob,Grep,Edit,Write*)
-    printf 'edited' > local-fixture.txt
+    printf 'edited' > local-fixture.js
     printf '%s\\n' '{"type":"result","session_id":"private-edit","structured_output":{"message":"변경 완료","status":"done","reason":"none","need":""}}'
     ;;
   *Read,Glob,Grep*)
@@ -336,7 +336,7 @@ esac
   assert.equal(done.run.verification.status, 'passed');
   assert.equal(done.run.verification.tests, undefined);
   assert.equal(readFileSync(join(root, 'verification.txt'), 'utf8'), 'checked');
-  assert.equal(readFileSync(join(root, 'local-fixture.txt'), 'utf8'), 'edited');
+  assert.equal(readFileSync(join(root, 'local-fixture.js'), 'utf8'), 'edited');
   const next = await send({mode: 'discuss', taskId: task.id, text: '작업 대화에서만 확인'});
   const result = await finished(classic, path, next.runId);
   assert.equal(result.tasks[0].messages.length, task.messages.length + 2);
@@ -481,13 +481,13 @@ function autoProvider() {
     return emit({type:'result', structured_output:decision});
   }
   if (stage === 'write') {
-    fs.appendFileSync('result.txt', 'written\n');
+    fs.appendFileSync('result.js', 'written\n');
     return emit({type:'result', structured_output:{message:'문서 수정 완료',status:'done',reason:'none',need:''}});
   }
   if (stage === 'answer') return emit({type:'result', structured_output:{message:'직접 답변'}});
-  if (!fs.readFileSync('result.txt', 'utf8').endsWith('written\n')) process.exit(3);
-  const checks = schema.properties.checks.items.properties.id.enum.map(id => ({id,status:'passed',evidence:'result.txt:1'}));
-  emit({type:'result',structured_output:{message:'result.txt에서 추가한 줄 확인',verdict:'PASS',checks}});
+  if (!fs.readFileSync('result.js', 'utf8').endsWith('written\n')) process.exit(3);
+  const checks = schema.properties.checks.items.properties.id.enum.map(id => ({id,status:'passed',evidence:'result.js:1'}));
+  emit({type:'result',structured_output:{message:'result.js에서 추가한 줄 확인',verdict:'PASS',checks}});
 }
 
 const autoAnswer = {
@@ -496,14 +496,14 @@ const autoAnswer = {
 };
 const autoWork = {
   ...autoAnswer, action:'work', write:true, message:'수정합니다.',
-  tasks:[{agent:'claude',stepId:'edit',title:'문서 변경',instruction:'result.txt에 한 줄을 추가하세요.',
+  tasks:[{agent:'claude',stepId:'edit',title:'문서 변경',instruction:'result.js에 한 줄을 추가하세요.',
     phase:'implement',scope:'workspace',dependsOn:[],computerUse:false}],
 };
 
 async function providerRoom(t, edits) {
   const {home, projects, start} = fixture(t);
   const {root:workspace} = projects.find(project => project.edits === edits);
-  const result = join(workspace, 'result.txt');
+  const result = join(workspace, 'result.js');
   writeFileSync(result, 'original\n');
   writeFileSync(join(home, 'claude'), '#!' + process.execPath + '\n(' + autoProvider.toString() + ')();\n', {mode:0o700});
   const {classic} = await start();
@@ -520,7 +520,7 @@ function providerCalls(home) {
   return readFileSync(join(home, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
 }
 
-test('project verification preserves completed work on incomplete reports and never publishes test output', async t => {
+test('project verification preserves completed work on incomplete reports and only shows the names of open tests', async t => {
   const {classic, path, home, workspace, result} = await providerRoom(t, true);
   await classic(path + '/settings', {body: {
     name:'자동 작업', workspace, enabledAgents:['claude'], verifyCommand:'npm test',
@@ -530,28 +530,33 @@ test('project verification preserves completed work on incomplete reports and ne
     '# cancelled 0', '# skipped ' + skipped, '# todo 0', '',
   ].join('\n');
   const pass = tap('ok 1 - PRIVATE_CASE', 1, 0, 0);
-  const skip = tap('ok 1 - PRIVATE_CASE # SKIP PRIVATE_REASON', 0, 0, 1);
-  const fail = tap('not ok 1 - PRIVATE_CASE', 0, 1, 0);
+  const skip = tap('ok 1 - OPEN_CASE # SKIP PRIVATE_REASON', 0, 0, 1);
+  const fail = tap('not ok 1 - OPEN_CASE', 0, 1, 0);
+  // The host also runs the check before the edit, where every test passes.
+  const edited = "require('node:fs').readFileSync('result.js', 'utf8').includes('written')";
   const setReport = ({out = '', err = 'PRIVATE_LOG', padding = 0, spec}) => {
     if (spec) {
       writeFileSync(join(home, 'npm'), '#!' + process.execPath + ' --test-reporter=spec\n' + `
         const {test} = require('node:test');
         test('PRIVATE_CASE', () => {});
-        if (${spec === 'skip'}) test.skip('PRIVATE_REASON', () => {});
+        if (${spec === 'skip'} && ${edited}) test.skip('OPEN_CASE', () => {});
       `, {mode:0o700});
       return;
     }
     writeFileSync(join(home, 'npm'), '#!' + process.execPath + '\n' + `
       if (process.argv.slice(2).join(' ') !== 'test') process.exit(9);
-      process.stdout.write(${JSON.stringify(out)} + '\\n'.repeat(${padding}));
-      process.stderr.write(${JSON.stringify(err)});
+      const report = ${edited} ? ${JSON.stringify([out, err])} : ${JSON.stringify([pass, ''])};
+      process.stdout.write(report[0] + '\\n'.repeat(${padding}));
+      process.stderr.write(report[1]);
     `, {mode:0o700});
   };
+  let round = 0;
   const run = async (report, status, counts) => {
     setReport(report);
+    writeFileSync(result, `round ${++round}\n`);
     writeFileSync(join(home, 'calls'), '');
     const {runId} = await classic(path + '/message', {
-      body:{mode:'work',text:'@클로 result.txt에 한 줄을 추가하세요.'},status:202,
+      body:{mode:'work',text:'@클로 result.js에 한 줄을 추가하세요.'},status:202,
     });
     const ok = status === 'passed';
     const room = await finished(classic, path, runId, status === 'failed' ? 'blocked' : 'done');
@@ -561,7 +566,7 @@ test('project verification preserves completed work on incomplete reports and ne
     assert.equal(gate.status, status);
     const board = await classic('projects/board?roomId=' + room.id);
     assert.equal(board.rooms.find(row => row.id === room.id).check, status);
-    assert.deepEqual(gate.tests, {passed:0, skipped:0, failed:0, complete:ok, ...counts});
+    assert.deepEqual(gate.tests, {passed:0, skipped:0, failed:0, complete:ok && !counts?.skipped, ...counts});
     const [state, code] = {
       passed:['done', null], not_run:['unverified', 'VERIFY_INCOMPLETE'], failed:['needs_fix', 'VERIFY_FAILED'],
     }[status];
@@ -572,6 +577,9 @@ test('project verification preserves completed work on incomplete reports and ne
     // Only the agent that repairs a failed check reads how its output ends.
     const told = calls.filter(call => output.test(JSON.stringify(call)));
     assert.deepEqual(told, status === 'failed' ? calls.filter(c => c.stage === 'write').slice(1) : []);
+    // A check that lost all of its tests says that instead.
+    const named = Boolean(counts?.failed || counts?.passed && counts.skipped);
+    assert.equal(JSON.stringify(gate).includes('OPEN_CASE'), named);
     if (ok) assert.deepEqual(calls.map(c => c.stage), ['write', 'review']);
     else if (status === 'not_run') assert.deepEqual(calls.map(c => c.stage), ['write']);
     else assert.ok(calls.filter(c => c.stage === 'write').length > 1);
@@ -579,7 +587,7 @@ test('project verification preserves completed work on incomplete reports and ne
   };
 
   const held = await run({out:skip}, 'not_run', {skipped:1});
-  assert.equal(readFileSync(result, 'utf8'), 'original\nwritten\n');
+  assert.equal(readFileSync(result, 'utf8'), 'round 1\nwritten\n');
   const notice = held.messages.find(m => m.runId === held.run.id && m.failure?.retryable);
   assert.ok(notice);
   setReport({out:pass});
@@ -588,15 +596,16 @@ test('project verification preserves completed work on incomplete reports and ne
   assert.equal(done.run.verification.status, 'passed');
   assert.deepEqual(done.run.verification.tests, {passed:1, skipped:0, failed:0, complete:true});
   assert.deepEqual(providerCalls(home).map(c => c.stage), ['write', 'review']);
-  assert.equal(readFileSync(result, 'utf8'), 'original\nwritten\n');
+  assert.equal(readFileSync(result, 'utf8'), 'round 1\nwritten\n');
   assert.doesNotMatch(JSON.stringify(done), /PRIVATE_(CASE|REASON|LOG)/u);
 
   await run({err:skip}, 'not_run', {skipped:1});
-  await run({out:pass, err:skip}, 'not_run');
+  // The result counts a skipped test beside those that passed.
+  await run({out:pass, err:skip}, 'passed', {passed:1, skipped:1});
   await run({out:'TAP version 13\nok 1 - PRIVATE_CASE\n'}, 'not_run');
   await run({out:'running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'}, 'not_run');
-  await run({out:pass, padding:2 * 1024 * 1024}, 'not_run');
-  await run({spec:'skip'}, 'not_run', {passed:1, skipped:1});
+  await run({out:pass, padding:8 * 1024 * 1024}, 'not_run');
+  await run({spec:'skip'}, 'passed', {passed:1, skipped:1});
   await run({spec:'pass'}, 'passed', {passed:1});
   await run({out:fail}, 'failed', {failed:1});
 });
@@ -856,7 +865,7 @@ test('classic revoking full access denies auto delivery and keeps a prepared /wo
 
 test('classic auto sends edits and varied follow-ups through a read-only coordinator before granting the writer', async t => {
   const send = await autoRoom(t);
-  const first = 'result.txt 파일을 수정해줘';
+  const first = 'result.js 파일을 수정해줘';
   const quoted = '‘수정하지 말고 검토만 해줘’';
   const requests = [first, '진행', '계속해', quoted + '라는 문장도 추가해 줄래?', '방금 말한 방식으로 한 줄 더 부탁해', 'One more like that, please.'];
   for (const [i, text] of requests.entries()) {
@@ -1015,7 +1024,8 @@ test('Claude and Codex review schemas bind the actual writer and reject conflict
     await classic(path+'/settings',{body:{name, workspace, enabledAgents:[agent]}});
     writeFileSync(join(workspace,'.fixture'), JSON.stringify(changes));
     const {runId} = await classic(path+'/message',{body:{mode:'work',text:'@'+agent+' 문서 수정'},status:202});
-    const held = Object.keys(changes).length > 0;
+    // The report of the last case has a field that nobody asked for.
+    const held = Boolean(changes.status || changes.id);
     const room = await finished(classic,path,runId,'done');
     // Without a status the written file decides that the review can look at it.
     assert.equal(room.tasks.at(-1).status,'done');
@@ -1033,12 +1043,15 @@ test('ship retries a failed check and an explicit FIX, runs approved hooks and r
   const workspace = projects[0].root;
   const name = 'Ship 검증';
   mkdirSync(join(workspace,'.quorum'));
+  writeFileSync(join(workspace,'package.json'), JSON.stringify({scripts:{test:'node --test'}}));
   writeFileSync(join(workspace,'.quorum','hooks.json'), JSON.stringify({
     postEdit:['npm run lint','npm run lint && exit 1'], preVerify:['npm run typecheck'], postRun:['npm run check']
   }));
+  // The host also runs the check before the first edit, where it passes. Its
+  // mark is a log, because the host repeats a check while files are saved.
   writeFileSync(join(home,'npm'), String.raw`#!/bin/sh
 printf '%s\n' "$*" >> checks.log
-if [ "$*" = test ] && [ ! -f first ]; then printf '1' > first; exit 1; fi
+if [ "$*" = test ] && [ -f changes.log ] && [ ! -f first.log ]; then printf '1' > first.log; exit 1; fi
 exit 0
 `, {mode:0o700});
   writeFileSync(join(home,'claude'), String.raw`#!/bin/sh
@@ -1049,7 +1062,7 @@ case "$*" in
     case "$*" in
       *Read,Glob,Grep,Edit,Write*) printf 'change\n' >> changes.log
         printf '%s\n' '{"type":"result","result":"기록 수정\nHABLYU_RESULT done"}' ;;
-      *) if [ ! -f reviewed ]; then printf '1' > reviewed
+      *) if [ ! -f "$HOME/reviewed" ]; then printf '1' > "$HOME/reviewed"
           printf '%s\n' '{"type":"result","structured_output":{"message":"변경 이력에 검사 결과를 추가하세요.","verdict":"FIX","checks":[{"id":"execute","status":"passed","evidence":"changes.log:1 확인"},{"id":"repair-quality-1","status":"failed","evidence":"result.txt:1"}]}}'
         else printf '%s\n' '{"type":"result","structured_output":{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"repair1","status":"passed","evidence":"result.txt:1"}]}}'; fi ;;
     esac ;;
@@ -1586,9 +1599,9 @@ test('automatic plan approval requires an explicit subset of the current visible
 test('team inspection reconciles only a scope conflict and never runs the post-edit command', async t => {
   const {classic, path, home, workspace, result} = await providerRoom(t, true);
   const plan = {message:'검토만 합니다.',tasks:[{agent:'claude',stepId:'audit',phase:'verify',scope:'workspace',
-    title:'결과 확인',instruction:'result.txt의 내용만 확인합니다.',dependsOn:[]}]};
+    title:'결과 확인',instruction:'result.js의 내용만 확인합니다.',dependsOn:[]}]};
   const report = {message:'결과 확인. 외부 배포는 보류했습니다.',verdict:'BLOCKED',findings:[],
-    checks:[{id:'audit',status:'passed',evidence:'result.txt:1 original'}]};
+    checks:[{id:'audit',status:'passed',evidence:'result.js:1 original'}]};
   const script = join(home, 'claude');
   writeFileSync(script, '#!' + process.execPath + '\n' + `
     const fs = require('node:fs');

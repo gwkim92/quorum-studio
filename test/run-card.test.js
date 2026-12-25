@@ -16,7 +16,7 @@ const unverified = outcome({
   state: 'unverified', cause: 'permission_tests', code: 'REVIEW_BLOCKED', detail: 'npm test 실행이 허용되지 않았습니다.', files,
   open: [{ id: 'R1', kind: 'requirement', label: '할인이 상품 금액에만 적용된다', evidence: 'npm test 실행이 허용되지 않아 확인하지 못했습니다.', command: 'npm test' }],
   notes: ['예전부터 실패하던 검사 2건'], checks: { command: 'npm test', passed: 12, failed: 0, skipped: 1, source: 'host' },
-  actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }, { id: 'view_changes' }],
+  actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'commit' }, { id: 'accept' }, { id: 'view_changes' }],
 });
 const soon = new Date(Date.now() + 3 * 3600_000).toISOString();
 const run = extra => ({ id: 'run-1', status: 'done', agents: ['claude', 'codex'], outcome: outcome(), ...extra });
@@ -38,8 +38,40 @@ test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파
     assert.ok(text.includes(part), part);
   }
   assert.equal(card().querySelectorAll('.run-card-actions .primary').length, 1, '기본 버튼은 하나');
-  assert.equal(card().querySelector('.primary').textContent, RUN_ACTIONS.allow_tests_retry.label);
-  assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['테스트 허용하고 이어서', '이대로 완료', '변경 보기']);
+  // 일은 끝났고 확인만 남았습니다. 커밋은 확인하지 않은 채로도 바로 할 수 있습니다.
+  assert.equal(card().querySelector('.primary').textContent, '테스트를 허용하고 확인');
+  assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['테스트를 허용하고 확인', '커밋', '이대로 완료', '변경 보기']);
+  assert.ok(text.includes(RUN_ACTIONS.allow_tests_retry.effect), '눌러서 켠 권한은 계속 켜져 있다');
+});
+
+test('바뀐 파일을 모르는 완료도 검사 결과가 있으면 카드로 남긴다', () => {
+  const checks = { command: 'npm test', passed: 2, failed: 0, skipped: 0, source: 'host' };
+  assert.deepEqual(runCard(run({ outcome: outcome({ checks }) }), { current: true }).checks, { command: 'npm test', text: '2개 통과' });
+  assert.equal(runCard(run({ outcome: outcome() }), { current: true }), null, '보일 것이 없으면 카드도 없다');
+});
+
+test('남은 항목에 적은 명령은 검사 결과에서 되풀이하지 않는다', () => {
+  const line = open => runCard(run({ outcome: { ...unverified, open } }), { current: true }).checks;
+  assert.deepEqual(line(unverified.open), { command: '', text: '검사 결과: 12개 통과 · 1개 건너뜀' });
+  assert.deepEqual(line([{ ...unverified.open[0], command: 'npm run lint' }]), { command: 'npm test', text: '12개 통과 · 1개 건너뜀' });
+});
+
+test('작업 전부터 실패한 테스트는 이번 실패와 다른 말로 적는다', () => {
+  const checks = extra => checksText({ command: 'npm test', passed: 11, failed: 1, skipped: 0, source: 'host', ...extra });
+  assert.equal(checks({ failedBefore: 1 }), '테스트 11개 통과 · 작업 전부터 실패 1개');
+  assert.equal(checks({ failedBefore: 1, skipped: 2 }), '테스트 11개 통과 · 작업 전부터 실패 1개 · 2개 건너뜀');
+  assert.equal(checks({ passed: 0, failedBefore: 1 }), '작업 전부터 실패 1개');
+  // 작업 사본에서 실패한 테스트가 프로젝트에서도 실패하는지는 알 수 없습니다.
+  assert.equal(checks({ failedBefore: 1, inCopy: true }), '테스트 11개 통과 · 작업 사본에서 작업 전부터 실패 1개');
+  assert.equal(checks(), '11개 통과 · 1개 실패');
+  assert.equal(checks({ passed: 0, failed: 0 }), '결과 없음');
+});
+
+test('작업이 멈춘 결과에서는 테스트를 허용하고 남은 작업을 이어간다', () => {
+  const actions = [{ id: 'allow_tests_retry', primary: true }];
+  const label = state => runCard(run({ outcome: outcome({ state, cause: 'permission_tests', actions }) }), { current: true }).actions[0].label;
+  assert.equal(label('blocked'), '테스트 허용하고 이어서');
+  assert.equal(label('unverified'), '테스트를 허용하고 확인');
 });
 
 test('검증 안 됨 카드는 테스트를 하지 못했다는 말을 되풀이하지 않는다', () => {
@@ -332,7 +364,9 @@ test('완료한 실행도 변경 보기, 커밋, 되돌리기를 같은 카드�
 });
 
 test('지난 실행의 카드는 테두리와 이어가기 버튼 없이 변경 보기만 남긴다', () => {
-  const model = runCard(run({ outcome: unverified }), { current: false });
+  // 호스트는 지난 실행의 커밋을 권하지 않습니다.
+  const actions = unverified.actions.filter(({ id }) => id !== 'commit');
+  const model = runCard(run({ outcome: { ...unverified, actions } }), { current: false });
   assert.equal(model.boxed, false);
   assert.deepEqual(model.actions.map(action => action.id), ['view_changes']);
 });

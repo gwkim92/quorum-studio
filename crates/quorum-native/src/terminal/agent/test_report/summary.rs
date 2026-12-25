@@ -1,359 +1,278 @@
-//! Runner totals do not contain test identities. Keep them separate from
-//! named reports, including when a package script invokes the runner.
-use super::{Value, digits, duration, incomplete, json, tap_counter};
+//! Reads runners that count their tests but name only some of them.
+mod go;
+mod names;
 
-#[derive(Default)]
-struct Counts {
-    passed: u32,
-    skipped: u32,
-    failed: u32,
-}
+use super::{Counters, Counts, Outcome, Report, digits, duration};
 
-impl Counts {
-    fn finish(self, expected: Option<u32>) -> Value {
-        let Self {
-            passed,
-            skipped,
-            failed,
-        } = self;
-        let total = passed
-            .checked_add(skipped)
-            .and_then(|n| n.checked_add(failed));
-        if total.is_none_or(|n| n == 0 || expected.is_some_and(|tests| tests != n)) {
-            return incomplete();
-        }
-        json!({"format":"summary","counts":{"passed":passed,"skipped":skipped,"failed":failed}})
-    }
-}
-
-fn spec<'a>(mut counters: impl Iterator<Item = &'a str>) -> Option<Value> {
-    let mut next = |key: &str| counters.next()?.strip_prefix(key)?.parse::<u32>().ok();
-    let tests = next("tests ")?;
-    next("suites ")?;
-    let passed = next("pass ")?;
-    let failed = next("fail ")?;
-    let cancelled = next("cancelled ")?;
-    let skipped = next("skipped ")?;
-    let todo = next("todo ")?;
-    if cancelled != 0 || todo != 0 {
-        return None;
-    }
-    if let Some(last) = counters.next() {
-        duration(last.strip_prefix("duration_ms ")?)?;
-    }
-    counters.next().is_none().then(|| {
-        Counts {
-            passed,
-            skipped,
-            failed,
-        }
-        .finish(Some(tests))
-    })
-}
-
-fn fields<'a>(parts: impl Iterator<Item = &'a str>, expected: Option<u32>) -> Option<Value> {
-    let mut counts = Counts::default();
-    let mut seen = std::collections::HashSet::new();
-    for part in parts {
-        let (number, key) = part.split_once(' ')?;
-        if !seen.insert(key) {
-            return None;
-        }
-        let count = number.parse::<u32>().ok()?;
-        match key {
-            "passed" => counts.passed = count,
-            "skipped" => counts.skipped = count,
-            "failed" | "error" | "errors" => counts.failed = counts.failed.checked_add(count)?,
-            "warning" | "warnings" | "deselected" if expected.is_none() => {}
-            _ => return None,
+/// Adds the totals of every runner that printed something in these lines.
+pub(super) fn read(lines: &[&str], report: &mut Report) {
+    for read in [spec, javascript, bun, mocha, pytest, unittest, go::read] {
+        if read(lines, report).is_none() {
+            report.damaged = true;
         }
     }
-    Some(counts.finish(expected))
 }
 
-fn pytest(line: &str) -> Option<Value> {
-    let (results, elapsed) = line.trim_matches('=').trim().rsplit_once(" in ")?;
-    if results != "no tests ran" && !digits(results.split_ascii_whitespace().next()?) {
-        return None;
+// The usual output of newer versions of Node: a tree of all tests, then totals.
+fn spec(lines: &[&str], report: &mut Report) -> Option<()> {
+    let mut start = 0;
+    let first = |start: usize| (start..lines.len()).find(|&i| lines[i].starts_with("ℹ tests "));
+    while let Some(at) = first(start) {
+        let (counters, length) = Counters::read(&lines[at..], "ℹ ")?;
+        let total = counters.total()?;
+        let tree = names::spec(&lines[start..at]);
+        // Skipped groups are listed, but no counter has them.
+        let groups = tree.skips.saturating_sub(total.skipped);
+        let known = groups <= counters.suites.unwrap_or_default();
+        let total = total.or_worse(&Counts {
+            passed: 0,
+            skipped: tree.skips,
+            failed: tree.failures,
+        });
+        let mut own = Report::default();
+        own.count(total.passed, Outcome::Pass);
+        own.listed(
+            total.skipped,
+            tree.skipped.into_iter().filter(|_| known).collect(),
+            Outcome::Skip,
+        );
+        // A test fails with its children, whose names say it all. A group
+        // looks like such a test, but it does not count.
+        let parents = total.failed.checked_sub(tree.failed.len());
+        match parents.filter(|_| !tree.failed.is_empty() && total.failed <= tree.failures) {
+            Some(parents) => {
+                own.listed(tree.failed.len(), tree.failed, Outcome::Fail);
+                own.unnamed.failed += parents;
+            }
+            None => own.count(total.failed, Outcome::Fail),
+        }
+        report.merge("summary", own);
+        start = at + length;
     }
-    duration(elapsed.split_ascii_whitespace().next()?.strip_suffix('s')?)?;
-    Some(fields(results.split(", "), None).unwrap_or_else(incomplete))
+    Some(())
 }
 
-fn js_tests(line: &str) -> Option<Value> {
-    let line = line.trim_start();
-    let (parts, total, delimiter) = if let Some(row) = line.strip_prefix("Tests:") {
+// `Tests:  1 failed, 2 passed, 3 total` or `Tests  1 failed | 2 passed (3)`.
+fn javascript(lines: &[&str], report: &mut Report) -> Option<()> {
+    let totals: Vec<_> = lines
+        .iter()
+        .filter_map(|line| javascript_total(line))
+        .collect();
+    if totals.is_empty() {
+        return Some(());
+    }
+    let mut all = Counts::default();
+    for total in totals {
+        all.add(&total?);
+    }
+    let failures = names::javascript(lines);
+    let mut own = Report::default();
+    own.count(all.passed, Outcome::Pass);
+    own.count(all.skipped, Outcome::Skip);
+    // A file that did not even load has no test in the totals.
+    own.listed(all.failed + failures.files, failures.names, Outcome::Fail);
+    report.merge("summary", own);
+    Some(())
+}
+
+fn javascript_total(line: &str) -> Option<Option<Counts>> {
+    // Jest indents what a test prints, but not its own totals.
+    let (parts, total, separator) = if let Some(row) = line.strip_prefix("Tests:") {
         let row = row.trim().strip_suffix(" total")?;
-        if row == "0" {
-            return Some(incomplete());
-        }
-        let (parts, total) = row.rsplit_once(", ")?;
+        let (parts, total) = row.rsplit_once(", ").unwrap_or(("", row));
         (parts, total, ", ")
     } else {
-        let row = line.strip_prefix("Tests ")?.trim().strip_suffix(')')?;
+        let row = line.trim_start().strip_prefix("Tests ")?;
+        let row = row.trim().strip_suffix(')')?;
         let (parts, total) = row.rsplit_once(" (")?;
         (parts, total, " | ")
     };
-    if !digits(parts.split_ascii_whitespace().next()?) {
+    let first = parts.split(' ').next().unwrap_or_default();
+    if !digits(total) || !parts.is_empty() && !digits(first) {
         return None;
     }
-    let total = total.parse().ok()?;
-    Some(fields(parts.split(delimiter), Some(total)).unwrap_or_else(incomplete))
+    let parts = parts.split(separator).filter(|part| !part.is_empty());
+    let counts = fields(parts).filter(|counts| total.parse() == Ok(counts.total()));
+    Some(counts)
 }
 
-fn unittest(text: &str) -> Option<Value> {
-    let mut lines = text.lines().rev().filter(|s| !s.is_empty());
-    let status = lines.next()?;
-    let (tests, elapsed) = lines.next()?.strip_prefix("Ran ")?.split_once(" in ")?;
-    duration(elapsed.strip_suffix('s')?)?;
-    let total = tests
-        .strip_suffix(" tests")
-        .or_else(|| tests.strip_suffix(" test"))?
-        .parse::<u32>()
-        .ok()?;
-    let skipped = if status == "OK" {
-        0
-    } else if let Some(n) = status
-        .strip_prefix("OK (skipped=")
-        .and_then(|s| s.strip_suffix(')'))
-        .and_then(|s| s.parse().ok())
-    {
-        n
-    } else {
-        return Some(incomplete());
-    };
-    Some(
-        Counts {
-            passed: total.saturating_sub(skipped),
-            skipped,
-            failed: 0,
-        }
-        .finish(Some(total)),
-    )
-}
-
-// go test -json interleaves packages. A terminal event only covers the
-// corresponding start in this invocation, never a different package's test.
-fn go_json(text: &str) -> Option<Value> {
-    use super::{HashSet, Outcome, Report};
-    let mut packages = HashSet::new();
-    let mut pending = HashSet::new();
-    let mut report = Report::default();
-    for line in text.lines().filter(|line| !line.is_empty()) {
-        let event: Value = serde_json::from_str(line).ok()?;
-        let action = event["Action"].as_str()?;
-        if matches!(action, "build-output" | "build-fail") {
-            if action == "build-fail" {
-                return None;
+/// Counts with their words. A word that is unknown spoils the sum.
+fn fields<'a>(parts: impl Iterator<Item = &'a str>) -> Option<Counts> {
+    let mut counts = Counts::default();
+    for part in parts {
+        let (number, word) = part.trim().split_once(' ')?;
+        let number = number.parse::<usize>().ok()?;
+        match word {
+            "passed" | "xpassed" => counts.passed += number,
+            "failed" | "error" | "errors" | "subtests failed" => counts.failed += number,
+            // A test that is known to fail proves nothing.
+            "skipped" | "todo" | "xfailed" | "expected fail" | "subtests skipped" => {
+                counts.skipped += number;
             }
-            continue;
-        }
-        let package = event["Package"].as_str()?;
-        let test = event["Test"].as_str();
-        if package.is_empty() || test == Some("") {
-            return None;
-        }
-        if action == "start" && test.is_none() {
-            if packages.len() >= 4096 || !packages.insert(package.to_owned()) {
-                return None;
-            }
-            continue;
-        }
-        if !packages.contains(package) {
-            return None;
-        }
-        let Some(name) = test else {
-            match action {
-                "output" => continue,
-                "pass" | "skip" | "fail" => {
-                    if pending.iter().any(|(p, _): &(String, String)| p == package)
-                        || action == "fail" && report.failed.is_empty()
-                    {
-                        return None;
-                    }
-                    packages.remove(package);
-                    continue;
-                }
-                _ => return None,
-            }
-        };
-        let key = (package.to_owned(), name.to_owned());
-        match action {
-            "run" if pending.len() < 4096 && pending.insert(key.clone()) => {}
-            "output" | "pause" | "cont" if pending.contains(&key) => {}
-            "pass" | "fail" | "skip" if pending.remove(&key) => {
-                let outcome = match action {
-                    "pass" => Outcome::Pass,
-                    "fail" => Outcome::Fail,
-                    _ => Outcome::Skip,
-                };
-                report.record(format!("{package}::{name}"), outcome)?;
-            }
+            "warning" | "warnings" | "deselected" | "rerun" | "subtests passed" => {}
             _ => return None,
         }
     }
-    (packages.is_empty() && pending.is_empty() && !report.seen.is_empty()).then(|| {
-        json!({
-            "format":"go", "passed":report.passed, "failed":report.failed, "skipped":report.skipped
-        })
-    })
+    Some(counts)
 }
 
-// Non-verbose Go reports describe packages, not individual tests. Never
-// turn package counts into case counts or penalize a mixed workspace for a
-// package containing no tests.
-fn go(text: &str, json: bool) -> Option<Value> {
-    if json {
-        return text
-            .trim_start()
-            .starts_with('{')
-            .then(|| go_json(text).unwrap_or_else(incomplete));
-    }
-    let (mut empty, mut tested) = (false, false);
-    for line in text.lines().map(str::trim_start) {
-        if line.starts_with("--- SKIP: ") || line.starts_with("--- FAIL: ") {
-            return Some(incomplete());
+// ` 3 pass`, ` 1 skip` and so on, then `Ran 4 tests across 2 files. [9.00ms]`.
+fn bun(lines: &[&str], report: &mut Report) -> Option<()> {
+    let count = |line: &str, word: &str| {
+        let (number, unit) = line.strip_prefix(' ')?.split_once(' ')?;
+        (unit == word).then(|| number.parse::<usize>().ok())?
+    };
+    let mut start = 0;
+    for (at, line) in lines.iter().enumerate() {
+        let Some(ran) = bun_total(line) else {
+            continue;
+        };
+        let own = &lines[start..at];
+        let totals = &own[own.iter().rposition(|line| count(line, "pass").is_some())?..];
+        let sum = |word| totals.iter().filter_map(|line| count(line, word)).sum();
+        let (passed, skipped, failed): (usize, usize, usize) =
+            (sum("pass"), sum("skip") + sum("todo"), sum("fail"));
+        if passed + skipped + failed != ran {
+            return None;
         }
-        let mut words = line.split_ascii_whitespace();
-        match (words.next(), words.next(), words.next()) {
-            (Some("?"), Some(_), _) if line.ends_with("[no test files]") => empty = true,
-            (Some("ok"), Some(_), Some(_)) if line.ends_with("[no tests to run]") => empty = true,
-            (Some("ok"), Some(_), Some(time))
-                if time == "(cached)" || time.strip_suffix('s').and_then(duration).is_some() =>
-            {
-                tested = true
+        let tests = names::bun(own);
+        let mut own = Report::default();
+        own.count(passed, Outcome::Pass);
+        own.listed(skipped, tests.skipped, Outcome::Skip);
+        own.listed(failed, tests.failed, Outcome::Fail);
+        report.merge("summary", own);
+        start = at + 1;
+    }
+    Some(())
+}
+
+fn bun_total(line: &str) -> Option<usize> {
+    let (count, rest) = line.strip_prefix("Ran ")?.split_once(' ')?;
+    let files = ["tests across ", "test across "]
+        .iter()
+        .find_map(|start| rest.strip_prefix(start))?;
+    let files = files.split(' ').next()?;
+    (digits(files) && line.ends_with("s]")).then(|| count.parse().ok())?
+}
+
+// The pending tests of a skipped suite are in the totals, too.
+fn mocha(lines: &[&str], report: &mut Report) -> Option<()> {
+    let count = |line: &str, word: &str| {
+        let (number, rest) = line.strip_prefix("  ")?.split_once(' ')?;
+        let rest = rest.strip_prefix(word)?;
+        (digits(number) && (rest.is_empty() || rest.starts_with(" (")))
+            .then(|| number.parse::<usize>().ok())
+            .flatten()
+    };
+    let mut start = 0;
+    let first = |start: usize| (start..lines.len()).find(|&i| count(lines[i], "passing").is_some());
+    while let Some(at) = first(start) {
+        let next = |at: usize, word| lines.get(at).and_then(|line| count(line, word));
+        let mut own = Report::default();
+        own.count(next(at, "passing")?, Outcome::Pass);
+        start = at + 1;
+        if let Some(pending) = next(start, "pending") {
+            own.count(pending, Outcome::Skip);
+            start += 1;
+        }
+        if let Some(failing) = next(start, "failing") {
+            start += 1;
+            own.listed(
+                failing,
+                names::mocha(&lines[start..], failing),
+                Outcome::Fail,
+            );
+        }
+        report.merge("summary", own);
+    }
+    Some(())
+}
+
+// `=== 1 failed, 2 passed in 0.12s ===`, or without the frame when quiet.
+fn pytest(lines: &[&str], report: &mut Report) -> Option<()> {
+    let mut start = 0;
+    for (at, line) in lines.iter().enumerate() {
+        let framed = line.starts_with("==") && line.ends_with("==");
+        let Some(results) = pytest_results(line.trim_matches('=').trim()) else {
+            continue;
+        };
+        // Without its frame the line has to name at least one result. Others
+        // write "12 modules in 0.35s".
+        let results = results.split(", ").filter(|part| *part != "no tests ran");
+        if !framed && !results.clone().any(is_test_count) {
+            continue;
+        }
+        let counts = fields(results)?;
+        let mut own = Report::default();
+        own.count(counts.passed, Outcome::Pass);
+        own.count(counts.skipped, Outcome::Skip);
+        own.listed(
+            counts.failed,
+            names::pytest(&lines[start..at]),
+            Outcome::Fail,
+        );
+        report.merge("summary", own);
+        start = at + 1;
+    }
+    Some(())
+}
+
+fn is_test_count(part: &str) -> bool {
+    fields([part].into_iter()).is_some_and(|counts| counts.total() > 0)
+}
+
+fn pytest_results(line: &str) -> Option<&str> {
+    let (results, elapsed) = line.rsplit_once(" in ")?;
+    let starts = results == "no tests ran" || digits(results.split(' ').next()?);
+    duration(elapsed.split(' ').next()?.strip_suffix('s')?)?;
+    starts.then_some(results)
+}
+
+// `Ran 4 tests in 0.002s`, then `OK (skipped=1)` or `FAILED (failures=1)`.
+fn unittest(lines: &[&str], report: &mut Report) -> Option<()> {
+    let mut start = 0;
+    for (at, line) in lines.iter().enumerate() {
+        let Some(ran) = unittest_total(line) else {
+            continue;
+        };
+        let status = lines.get(at + 1)?;
+        let (status, rest) = status.split_once(" (").unwrap_or((*status, ""));
+        let mut own = Report::default();
+        let (mut failed, mut skipped) = (0, 0);
+        for part in rest
+            .trim_end_matches(')')
+            .split(", ")
+            .filter(|p| !p.is_empty())
+        {
+            let (word, number) = part.split_once('=')?;
+            let number = number.parse::<usize>().ok()?;
+            match word {
+                "failures" | "errors" | "unexpected successes" => failed += number,
+                "skipped" | "expected failures" => skipped += number,
+                _ => return None,
             }
-            _ => {}
         }
+        let known = matches!(status, "OK" | "FAILED" | "NO TESTS RAN");
+        if !known || (status == "FAILED") != (failed > 0) {
+            return None;
+        }
+        // Classes and parts of a test can be skipped without being counted.
+        let seen = names::unittest_passes(&lines[start..at]).min(ran);
+        let passed = ran.saturating_sub(failed + skipped).max(seen);
+        own.count(passed, Outcome::Pass);
+        own.count(skipped, Outcome::Skip);
+        own.listed(failed, names::unittest(&lines[start..at]), Outcome::Fail);
+        report.merge("summary", own);
+        start = at + 1;
     }
-    if tested {
-        Some(json!({"format":"packages"}))
-    } else {
-        empty.then(incomplete)
-    }
+    Some(())
 }
 
-pub(super) fn parse(command: &str, text: &str) -> Option<Value> {
-    let mut counters = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("ℹ "))
-        .filter(|line| tap_counter(line))
-        .peekable();
-    if counters.peek().is_some() {
-        return Some(spec(counters).unwrap_or_else(incomplete));
-    }
-    let mut words = command.split_ascii_whitespace();
-    let last = text.trim_end().lines().next_back()?;
-    match (words.next()?, words.next(), words.next()) {
-        ("pytest", ..) | ("python" | "python3", Some("-m"), Some("pytest")) => pytest(last),
-        ("python" | "python3", Some("-m"), Some("unittest")) => unittest(text),
-        ("go", Some("test"), _) => go(text, command.split_ascii_whitespace().any(|s| s == "-json")),
-        ("jest" | "vitest" | "npx" | "npm" | "pnpm" | "yarn" | "bun", ..) => {
-            let mut summaries = text.lines().filter_map(js_tests);
-            let report = summaries.next()?;
-            Some(if summaries.next().is_some() {
-                incomplete()
-            } else {
-                report
-            })
-        }
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn go_json_requires_every_test_and_package_to_finish() {
-        let stream = r#"{"Action":"start","Package":"a"}
-{"Action":"start","Package":"b"}
-{"Action":"run","Package":"a","Test":"TestOne"}
-{"Action":"run","Package":"b","Test":"TestOne"}
-{"Action":"pass","Package":"a","Test":"TestOne"}
-{"Action":"pass","Package":"a"}
-{"Action":"skip","Package":"b","Test":"TestOne"}
-{"Action":"pass","Package":"b"}"#;
-        let cmd = "go test -json ./...";
-        assert_eq!(
-            parse(cmd, stream),
-            Some(
-                json!({"format":"go","passed":["a::TestOne"],"skipped":["b::TestOne"],"failed":[]})
-            )
-        );
-        assert_eq!(
-            parse(cmd, &stream.replace("skip", "pass")).unwrap()["passed"],
-            json!(["a::TestOne", "b::TestOne"])
-        );
-        for invalid in [
-            stream.rsplit_once('\n').unwrap().0.to_owned(),
-            stream.replace("skip", "output"),
-            stream.replace("run", "pass"),
-            stream.replace("TestOne", ""),
-        ] {
-            assert_eq!(parse(cmd, &invalid), Some(incomplete()));
-        }
-    }
-
-    #[test]
-    fn spec_counts_stay_unnamed_and_must_reconcile() {
-        let spec = "✔ sample (1.3ms)\nℹ tests 2\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 1.5";
-        let observed = parse("npm test", spec).unwrap();
-        assert_eq!(
-            observed,
-            json!({"format":"summary","counts":{"passed":1,"skipped":1,"failed":0}})
-        );
-        for invalid in [
-            spec.replace("tests 2", "tests 0"),
-            spec.replace("fail 0", "fail 1"),
-            spec.replace("skipped 1", "skipped 0"),
-            spec.replace("ℹ todo 0", ""),
-            spec.replace("cancelled 0", "cancelled 1"),
-            format!("{spec}\n{spec}"),
-        ] {
-            assert_eq!(parse("npm test", &invalid), Some(incomplete()));
-        }
-    }
-
-    #[test]
-    fn runner_summaries_distinguish_skips_empty_selections_and_normal_build_logs() {
-        let counts = json!({"format":"summary","counts":{"passed":3,"skipped":1,"failed":0}});
-        for (command, output) in [
-            (
-                "pytest",
-                "===== 3 passed, 1 skipped, 2 warnings in 0.07s =====",
-            ),
-            ("python -m pytest -q", "3 passed, 1 skipped in 0.12s"),
-            ("npx jest", "Tests:       1 skipped, 3 passed, 4 total"),
-            ("vitest run", "     Tests  3 passed | 1 skipped (4)"),
-            (
-                "python3 -m unittest",
-                "...s\n---\nRan 4 tests in 0.002s\n\nOK (skipped=1)\n",
-            ),
-        ] {
-            assert_eq!(parse(command, output), Some(counts.clone()));
-            assert_eq!(parse("cargo build", output), None);
-        }
-        for (command, output) in [
-            ("pytest", "no tests ran in 0.04s"),
-            ("pytest", "1 deselected in 0.03s"),
-            ("python3 -m unittest", "Ran 0 tests in 0.000s\n\nOK"),
-            ("go test ./...", "?   pkg/path  [no test files]"),
-            ("go test -v", "--- SKIP: TestCase (0.00s)\nPASS"),
-            (
-                "go test -json",
-                r#"{"Action":"skip","Package":"p","Test":"TestA"}"#,
-            ),
-            ("go test -json", r#"{"Action":"pass","Package":"p"}"#),
-            ("npm test", "Tests:  0 total"),
-            ("npm test", "Tests:  1 skipped, 3 passed, 3 total"),
-        ] {
-            assert_eq!(parse(command, output), Some(incomplete()));
-        }
-        assert_eq!(
-            parse("go test ./...", "? pkg/a [no test files]\nok pkg/b 0.123s"),
-            Some(json!({"format":"packages"}))
-        );
-    }
+fn unittest_total(line: &str) -> Option<usize> {
+    let (count, elapsed) = line.strip_prefix("Ran ")?.split_once(" in ")?;
+    duration(elapsed.strip_suffix('s')?)?;
+    let count = count
+        .strip_suffix(" tests")
+        .or_else(|| count.strip_suffix(" test"))?;
+    count.parse().ok()
 }

@@ -3,8 +3,8 @@
 //! merges and schedules read it. Only this projection tells missing proof
 //! apart from a failure.
 use super::{
-    Value, checks_possible, commit, enabled, failures, json, permits_tests, request_message,
-    reviewer, rooms, rows, steering, verification_status, vote,
+    Value, checks_possible, commit, enabled, failures, json, only_documents, permits_tests,
+    request_message, reviewer, rooms, rows, steering, verification_status, vote,
 };
 use crate::studio::dispatch::copies::beyond;
 use crate::{
@@ -33,6 +33,10 @@ pub(super) struct Verdict {
     open: Vec<Value>,
     notes: Vec<String>,
     checks: Value,
+    /// The review passed, and only a result of the tests is missing.
+    pub reviewed: bool,
+    /// Nor is anything else left that the user has to do.
+    pub quiet: bool,
 }
 
 impl Verdict {
@@ -215,8 +219,10 @@ fn finished(room: &Value, n: &Value) -> Verdict {
     if n["awaitingReply"] == true || !edits(n) {
         return Verdict::new("answered", None);
     }
-    let verdict = proven(n);
+    let mut verdict = proven(n);
     let (state, cause, detail) = if verdict.state != "done" {
+        verdict.reviewed = n["proof"]["reviewed"] == true && !commit::unfounded(room, n);
+        verdict.quiet = verdict.reviewed && commit::left(room, n).is_none();
         return verdict;
     } else if let Some(detail) = commit::left(room, n) {
         ("blocked", "user_action", detail)
@@ -477,10 +483,12 @@ fn executed(step: &Value) -> bool {
         .any(|key| step["reviewStats"][*key].as_u64().unwrap_or_default() > 0)
 }
 
-// The writer could not run the tests, and nobody did it afterwards either.
+// The writer could not run the tests, and nobody did it afterwards either. A
+// change of documents needs none.
 fn untested(n: &Value) -> bool {
     let steps = rows(&n["steps"]);
     steps.iter().any(|s| s["untested"] == true)
+        && !only_documents(n)
         && !steps.iter().any(executed)
         && verification_status(&n["verification"]) != Some("passed")
 }
@@ -709,15 +717,17 @@ fn passed_check(n: &Value) -> Option<String> {
     whole_command(check["command"].as_str()?).map(|command| format!("{command} 통과"))
 }
 
-const CAUSES: [&str; 27] = [
+const CAUSES: [&str; 29] = [
     "permission_tests",
     "permission_full",
     "unanswered",
     "tests_unavailable",
+    "tests_unread",
     "report_incomplete",
     "source_changed",
     "defect",
     "check_failed",
+    "check_changed",
     "browser_check",
     "quota",
     "login",
@@ -786,6 +796,7 @@ fn proof(n: &Value) -> Option<Verdict> {
         checks: proof["checks"]
             .as_object()
             .map_or(Value::Null, |_| proof["checks"].clone()),
+        ..Verdict::default()
     })
 }
 
@@ -1085,6 +1096,11 @@ pub(super) fn attach(room: &Value, n: &Value, back: &Undone, out: &mut Value) {
         "resetAt":n["quotaResetAt"].as_str().filter(|_| verdict.cause == Some("quota")),
         "actions":[],
     });
+    for (key, applies) in [("reviewed", verdict.reviewed), ("quiet", verdict.quiet)] {
+        if applies {
+            out["outcome"][key] = json!(true);
+        }
+    }
 }
 
 #[cfg(test)]

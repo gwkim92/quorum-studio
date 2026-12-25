@@ -26,7 +26,7 @@ pub(in crate::studio) use continuity::Binding;
 pub(super) use continuity::has_work_session;
 mod check_output;
 pub(crate) mod commit;
-pub(crate) use check_output::{check_feedback, keep_output, repairs_check};
+pub(crate) use check_output::{check_feedback, ending, keep_output, repairs_check};
 mod delivery;
 mod earlier_files;
 pub(crate) mod edit_result;
@@ -81,11 +81,17 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, hooks, link_repair, project_hooks,
-    quality_repair, review_diff, review_prompt, targeted_review, verified_outcome,
+    Before, Compared, Declared, Ground, Handover, Hindrance, Judgement, Moved, NO_SCRIPT, Offer,
+    Origin, Ran, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp, Target,
+    Unrun, Witness, always_written, ask_reviewer, browser_review, check_minutes, check_result,
+    check_seconds, choose_limit, claims_pass, continues, current_test, data, declare,
+    governs_checks, hooks, judge, known_check, lacks_script, link_repair, look_again, note_writes,
+    only_documents, open_question, outdate_proof, output, project_check_passed, project_hooks,
+    prove_project_check, prove_review, quality_repair, question_answered, quoted, renew,
+    restart_review, review_can_restart, review_diff, review_prompt, targeted_review, witnessed,
 };
 #[cfg(test)]
-pub(crate) use checks::{review_decision, review_outcome};
+pub(crate) use checks::{review_decision, review_outcome, secrets, verified_outcome};
 pub(crate) use reply::{
     Form, RESULT_NEEDS, ask_plan, draft_step, internal_step, mark_discussion, plan_question,
     readable, result_error, review_schema, schema as result_schema, stored_report, task_result,
@@ -228,13 +234,24 @@ pub(super) fn end_state<'a>(room: &Value, n: &'a Value) -> Option<&'a str> {
         .or_else(|| current().map(|v| v.state))
 }
 
+/// Whether other work has to wait until somebody has looked at this result.
+/// Only a missing result of the tests, or a changed check, holds nothing up
+/// after a review that passed.
+pub(super) fn holds_others(room: &Value, n: &Value) -> bool {
+    matches!(end_state(room, n), Some("unverified" | "needs_fix"))
+        && match &n["outcome"] {
+            Value::Null => outcome::verdict(room, n).is_some_and(|v| !v.reviewed),
+            told => told["reviewed"] != true,
+        }
+}
+
 /// The work exists, but it is not proven, not right, or not merged or
 /// committed yet. A run that was stopped is no news for the user.
 pub(super) fn needs_review(room: &Value) -> bool {
     let n = &room["nativeRun"];
     n["status"] != "stopped"
         && outcome::verdict(room, n).is_some_and(|v| {
-            matches!(v.state, "unverified" | "needs_fix" | "merge_pending")
+            matches!(v.state, "unverified" | "needs_fix" | "merge_pending") && !v.quiet
                 || v.state == "blocked" && n["status"] == "done"
         })
 }
@@ -1488,12 +1505,15 @@ fn submit_draft(
     if r["followup"]["status"] == "started" {
         n["followupId"] = r["followup"]["id"].clone();
     }
-    n["id"] = json!(uuid());
+    renew(&mut n, json!(uuid()));
     accept::bind(&mut n);
     // Retries replace the attempt ID, but keep the one user message that
     // owns these inputs. Bind it before any attempt can be interrupted.
     if !retry && n["planId"].is_null() && !rows(&n["attachments"]).is_empty() {
         n["attachmentRunId"] = n["id"].clone();
+    }
+    if !retry {
+        checks::record_edits(&mut n);
     }
     n["startedAt"] = json!(now());
     n["status"] = json!("running");
@@ -1570,6 +1590,12 @@ fn admit_turn(
 
 fn bind_browser_verification(n: &mut Value, body: &Value) -> Result<()> {
     if body["browserVerification"].is_null() {
+        return Ok(());
+    }
+    // A retry has already taken the address for its own look at the screen.
+    if n["browserRetry"].is_object()
+        && n["browserRetry"]["url"] == body["browserVerification"]["url"]
+    {
         return Ok(());
     }
     if n["retry"] == true
@@ -1739,7 +1765,11 @@ fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
             "작업 결과를 지금 프로젝트에 다시 반영합니다."
         } else {
             let action = continued["action"].as_str().unwrap_or_default();
-            outcome::announced(&r["nativeRun"], action, run_action::notice(action))
+            let text = match action {
+                "allow_tests_retry" if n["checkedAgain"] == true => run_action::CHECKS,
+                _ => run_action::notice(action),
+            };
+            outcome::announced(&r["nativeRun"], action, text)
         },
     );
     notice["runId"] = n["id"].clone();
@@ -2223,7 +2253,8 @@ pub(super) fn relaunch(
 ) -> Result<Value> {
     let r = find(&mut next, id)?;
     plan_choice::narrow(r, &mut n, body)?;
-    rearm(s, r, &mut n, retry_shell.as_deref())?;
+    let page = &body["browserVerification"]["url"];
+    rearm(s, r, &mut n, retry_shell.as_deref(), page)?;
     let mcp = n["mcp"].as_str().map(String::from);
     submit(s, shared, next, id, n, body, mcp)
 }
@@ -2240,7 +2271,13 @@ pub(super) fn forget_attempt(n: &mut Value) {
 
 /// Open the unfinished steps of a stored run again, without anything that
 /// belonged only to its last attempt.
-fn rearm(s: &Studio, r: &Value, n: &mut Value, retry_shell: Option<&str>) -> Result<()> {
+fn rearm(
+    s: &Studio,
+    r: &Value,
+    n: &mut Value,
+    retry_shell: Option<&str>,
+    page: &Value,
+) -> Result<()> {
     inspection::narrow_access(n);
     let accepted = accept::repeated(n);
     forget_attempt(n);
@@ -2252,19 +2289,7 @@ fn rearm(s: &Studio, r: &Value, n: &mut Value, retry_shell: Option<&str>) -> Res
         fields.insert("retry".into(), json!(true));
         return Ok(());
     }
-    if browser_review(n) {
-        if s.remote_room(r) {
-            return Err(SHARED);
-        }
-        let grant = browser_grant(r, n, &s.project).ok_or("RETRY_GRANT")?;
-        let index = rows(&n["steps"]).len() - 1;
-        n["nativeAccess"] = grant.clone();
-        n["browserRetry"] = json!({"prior":n["id"],"stepId":n["steps"][index]["stepId"],"url":n["browserVerification"]["url"],"grant":grant});
-        n["steps"][index]
-            .as_object_mut()
-            .ok_or("INVALID_STORE")?
-            .shift_remove("browserProof");
-    }
+    look_again(r, n, &s.project, s.remote_room(r), page)?;
     let pool = enabled(r);
     for st in array(&mut n["steps"])? {
         if st["status"] != "done" {
@@ -2285,29 +2310,6 @@ fn rearm(s: &Studio, r: &Value, n: &mut Value, retry_shell: Option<&str>) -> Res
     }
     n["retry"] = json!(true);
     Ok(())
-}
-
-/// Only the final check in the browser is left.
-fn browser_review(n: &Value) -> bool {
-    rows(&n["steps"])
-        .split_last()
-        .is_some_and(|(step, earlier)| {
-            step["browserRequired"] == true
-                && step["role"] == "review"
-                && matches!(step["status"].as_str(), Some("failed" | "stopped"))
-                && earlier.iter().all(|s| s["status"] == "done")
-        })
-}
-
-/// What that check may use when the user starts it again. The browser itself
-/// must have been part of the original admission and must still be allowed.
-fn browser_grant(r: &Value, n: &Value, project: &Path) -> Option<Value> {
-    let grant = held_access(r, n, project);
-    (grant["computerUse"] == true
-        && n["retryScope"].is_null()
-        && n["quotaRetryOf"].is_null()
-        && browser_target(n).as_deref() == n["browserVerification"]["url"].as_str())
-    .then_some(grant)
 }
 
 fn materialize_assignment(r: &mut Value, n: &mut Value) -> Result<()> {
@@ -2457,6 +2459,18 @@ fn duplicate_error(r: &Value, n: &Value, st: &Value, author: &str) -> bool {
                 && m["taskId"] == st["taskId"]
                 && m["stepId"] == st["stepId"]
         })
+}
+
+/// The agents of these steps begin only now. The host measured the project's
+/// check first, and that is none of their time.
+pub(crate) fn start_clock(r: &mut Value, steps: &[usize]) -> Result<()> {
+    for &index in steps {
+        let id = r["nativeRun"]["steps"][index]["taskId"].clone();
+        if let Ok(task) = task(r, &id) {
+            task["startedAt"] = json!(now());
+        }
+    }
+    Ok(())
 }
 
 // Run transitions are applied in the same transaction as visible messages.
@@ -3787,6 +3801,10 @@ pub(crate) fn verification_status(result: &Value) -> Option<&'static str> {
     {
         return Some("not_run");
     }
+    // The host has compared it with the time before the first edit.
+    if result["status"] == "passed" && result["outcome"].is_string() {
+        return Some("passed");
+    }
     let tests = &result["tests"];
     if result["status"] == "failed"
         || result["exitCode"].as_i64().is_some_and(|code| code != 0)
@@ -3828,146 +3846,6 @@ fn unavailable_check(result: &Value) -> bool {
         }
         _ => false,
     }
-}
-
-/// The result, and how the output ends if the check failed.
-pub(crate) async fn verify_project(
-    project: &Path,
-    command: &str,
-    stop: tokio::sync::watch::Receiver<bool>,
-) -> Result<(Value, Option<String>)> {
-    run_check(project, command, stop, 300).await
-}
-pub(crate) async fn timed_check(
-    project: &Path,
-    command: &str,
-    stop: tokio::sync::watch::Receiver<bool>,
-    seconds: u64,
-) -> Result<Value> {
-    let (result, _) = run_check(project, command, stop, seconds).await?;
-    Ok(result)
-}
-async fn run_check(
-    project: &Path,
-    command: &str,
-    mut stop: tokio::sync::watch::Receiver<bool>,
-    seconds: u64,
-) -> Result<(Value, Option<String>)> {
-    use crate::terminal::{TEST_REPORT_BYTES, read_bounded, summarize_test_run};
-    use quorum_process::child;
-    use tokio::{
-        process::Command,
-        time::{Duration, Instant, timeout},
-    };
-    if *stop.borrow() {
-        return Err("STOPPED");
-    }
-    if !verification_command(command) {
-        return Err("PERMISSION_REQUIRED");
-    }
-    let mut argv = command.split_ascii_whitespace();
-    let tool = argv.next().ok_or(INVALID)?;
-    let program = crate::tools::locate(tool)?;
-    let args: Vec<_> = argv.map(str::to_owned).collect();
-    let mut cmd = Command::new(&program);
-    let home = tempfile::tempdir().map_err(|_| "DATA_DIR")?;
-    if project.canonicalize().as_deref().ok() != Some(project)
-        || program
-            .canonicalize()
-            .map_err(|_| "CLI_START")?
-            .starts_with(project)
-    {
-        return Err("WRONG_PROJECT");
-    }
-    cmd.env_clear()
-        .env("PATH", crate::tools::cli_path())
-        .env("HOME", home.path())
-        .env("LANG", "C")
-        .env("CI", "1")
-        .env("GIT_TERMINAL_PROMPT", "0");
-    // cargo may be the rustup proxy. Locate the installed toolchain without
-    // restoring the user's HOME, Cargo credentials or automatic downloads.
-    if tool == "cargo" {
-        let rustup = std::env::var_os("RUSTUP_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| crate::tools::home().ok().map(|h| h.join(".rustup")));
-        if let Some(dir) =
-            rustup.filter(|d| d.is_absolute() && d.is_dir() && !d.starts_with(project))
-        {
-            cmd.env("RUSTUP_HOME", dir);
-        }
-        cmd.env("RUSTUP_AUTO_INSTALL", "0");
-    }
-    let start = Instant::now();
-    let child::AgentChild {
-        stdin,
-        stdout,
-        stderr,
-        mut guard,
-    } = child::spawn_command(cmd, &args, project).map_err(|_| "CLI_START")?;
-    drop(stdin);
-    // Drain both pipes while the child runs. Keep the readers scoped to this
-    // invocation even if an inherited pipe outlives the command group.
-    let capture = async {
-        tokio::join!(
-            read_bounded(stdout, TEST_REPORT_BYTES),
-            read_bounded(stderr, TEST_REPORT_BYTES)
-        )
-    };
-    let wait = async {
-        let outcome = tokio::select! {
-            biased;
-            _ = stop.changed() => Err("STOPPED"),
-            status = timeout(Duration::from_secs(seconds), guard.leader()) => status
-                .map_err(|_| "TIMEOUT").and_then(|v| v.map_err(|_| "CLI_EXIT")),
-        };
-        guard.stop().await.map_err(|_| "CLEANUP")?;
-        outcome
-    };
-    tokio::pin!(capture, wait);
-    let (outcome, output) = tokio::select! {
-        status = &mut wait => (status?, timeout(Duration::from_secs(2), capture).await.ok()),
-        data = &mut capture => (wait.await?, Some(data)),
-    };
-    let (report, ending) = match output {
-        Some(((out, out_cut), (err, err_cut))) => {
-            let ending = check_output::ending(
-                Some(&out[..]).filter(|_| !out_cut),
-                Some(&err[..]).filter(|_| !err_cut),
-            );
-            let report = summarize_test_run(command, &out, &err, out_cut || err_cut);
-            (report, ending)
-        }
-        None => (Some(json!({"format":"incomplete"})), None),
-    };
-    // Opaque project checks retain their exit-code contract. Only counts
-    // from a recognized report may reach the room, never raw test names.
-    // The end of the output is for the agent that repairs the failure.
-    let mut result = json!({"command":command,"exitCode":outcome.code(),"ok":outcome.success(),
-        "at":now(),"durationMs":start.elapsed().as_millis()});
-    if let Some(report) = report {
-        let count = |field: &str| {
-            if report["format"] == "summary" {
-                report["counts"][field].as_u64().unwrap_or_default()
-            } else {
-                rows(&report[field]).len() as u64
-            }
-        };
-        let passed = count("passed");
-        let skipped = count("skipped");
-        let failed = count("failed");
-        let complete = outcome.success()
-            && report["format"] != "incomplete"
-            && passed > 0
-            && skipped == 0
-            && failed == 0;
-        result["tests"] = json!({"passed":passed,"skipped":skipped,"failed":failed,
-            "complete":complete});
-    }
-    let status = verification_status(&result).unwrap_or("not_run");
-    result["ok"] = json!(status == "passed");
-    result["status"] = json!(status);
-    Ok((result, ending.filter(|_| status == "failed")))
 }
 
 #[cfg(test)]

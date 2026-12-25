@@ -1,7 +1,10 @@
 //! Retry only a failing read-only test invocation, never a task, shell script
 //! from a message, or a previously accepted review. The normal grant, source
 //! stamp and proof checks still decide whether the new result can be used.
-use super::*;
+use super::{
+    checks::{Call, Read, read},
+    *,
+};
 use std::time::{Duration, Instant};
 
 fn loader_error(args: &Value, result: &Value) -> bool {
@@ -103,62 +106,65 @@ fn loader_error(args: &Value, result: &Value) -> bool {
     }
 }
 
-impl Local {
+impl Checks<'_> {
     pub(super) async fn retry_load(
         &self,
-        room: &str,
         args: &Value,
         root: &Path,
-        before: &mut Option<String>,
-        result: &mut Value,
+        before: &mut Read,
+        call: &mut Call,
         started: Instant,
     ) -> Result<()> {
-        if !self.review_shell
-            || result["cwd"].as_str().map(Path::new) != Some(root)
-            || !loader_error(args, result)
-        {
+        let Ok(result) = &mut call.result else {
+            return Ok(());
+        };
+        if result["cwd"].as_str().map(Path::new) != Some(root) || !loader_error(args, result) {
             return Ok(());
         }
         result["sourceReadError"] = json!(true);
-        let limit = Duration::from_millis(args["timeoutMs"].as_u64().unwrap_or(300_000));
+        let limit = crate::terminal::time_limit(self.app, self.room, args)?;
+        let limit = Duration::from_millis(limit);
         if limit.saturating_sub(started.elapsed()) < Duration::from_secs(2)
-            || !self.reports.proofs.reserve_read_retry()?
+            || !self.proofs.reserve_read_retry()?
         {
             return Ok(());
         }
         let validate = || {
             let s = self.app.lock().map_err(|_| "STATE")?;
             let (scope, live) =
-                workflow::approval::command_grant(&s, room, self.index, &self.project, args)?;
+                workflow::approval::command_grant(&s, self.room, self.index, self.project, args)?;
             if scope != devtools::CommandScope::ReadOnlyVerify
                 || !s.data["rooms"].as_array().is_some_and(|rooms| {
                     rooms
                         .iter()
-                        .any(|r| r["id"] == room && r["nativeRun"]["id"] == self.run_id)
+                        .any(|r| r["id"] == self.room && r["nativeRun"]["id"] == self.run_id)
                 })
                 || (root != self.project
-                    && !devtools::linked_test_roots(&s, room, self.index, &self.project)?
+                    && !devtools::linked_test_roots(&s, self.room, self.index, self.project)?
                         .iter()
                         .any(|p| p == root))
             {
                 return Err("STALE_RUN");
             }
-            Ok((s.terminal.clone(), live))
+            Ok(live)
         };
-        let (terminal, mut live) = validate()?;
+        let mut live = validate()?;
         tokio::select! {
             _ = live.changed() => return Err("STOPPED"),
             _ = tokio::time::sleep(Duration::from_millis(450))=> {}
         }
         validate()?;
-        let Ok(fresh) = crate::undo::verification_stamp(root).await else {
+        let Ok(fresh) = read(root).await else {
             return Ok(());
         };
-        if before.as_ref().is_some_and(|old| old != &fresh) {
+        if before
+            .as_ref()
+            .is_ok_and(|old| old.revision() != fresh.revision())
+        {
             return Ok(());
         }
         let seconds = limit.saturating_sub(started.elapsed()).as_secs();
-        if seconds == 0 || !live.same_channel(&validate()?.1) {
+        if seconds == 0 || !live.same_channel(&validate()?) {
             return Ok(());
         }
         let mut retry = args.clone();
@@ -169,10 +175,10 @@ impl Local {
         }
         retry["timeoutMs"] = json!(seconds * 1000);
         if let Some(gate) = crate::studio::classic::integrations::Gate::open(
-            &self.app,
-            room,
+            self.app,
+            self.room,
             self.index,
-            &self.project,
+            self.project,
             false,
         )? {
             gate.trace(
@@ -181,23 +187,16 @@ impl Local {
                 "같은 검증 명령을 한 번 다시 실행합니다.",
             );
         }
-        *result = terminal
-            .agent_call(
-                &self.app,
-                room,
-                self.index,
-                &self.project,
-                "quorum_run_command",
-                &retry,
-            )
-            .await?;
-        if !live.same_channel(&validate()?.1) {
+        *before = Ok(fresh);
+        *call = self.call(&retry, root, before).await;
+        if !live.same_channel(&validate()?) {
             return Err("STALE_RUN");
         }
-        *before = Some(fresh);
-        result["readRetry"] = json!(true);
-        if loader_error(args, result) {
-            result["sourceReadError"] = json!(true);
+        if let Ok(result) = &mut call.result {
+            result["readRetry"] = json!(true);
+            if loader_error(args, result) {
+                result["sourceReadError"] = json!(true);
+            }
         }
         Ok(())
     }
@@ -206,6 +205,8 @@ impl Local {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::undo::SourceState;
+    use std::sync::Arc;
 
     fn loader() -> (Value, Value) {
         let args = json!({"command":"node --test alpha.test.mjs beta.test.mjs", "checkId":"work"});
@@ -310,34 +311,31 @@ mod tests {
         assert!(local.review_shell);
         let (args, mut failure) = loader();
         failure["cwd"] = json!(project);
-        let mut before = None;
+        let mut before = read(&project).await;
+        let call = |result: &Value| Call {
+            result: Ok(result.clone()),
+            after: Ok(Arc::new(SourceState::clone(before.as_ref().unwrap()))),
+            moved: Default::default(),
+        };
+        let (mut stale, mut denied) = (call(&failure), call(&failure));
+        let (mut restored, mut failed) = (call(&failure), call(&failure));
+        std::fs::write(project.join("saved.txt"), "later").unwrap();
         // Never run the failed command on a new revision or after revocation.
-        let mut stale = failure.clone();
         open()
-            .retry_load(
-                "one",
-                &args,
-                &project,
-                &mut Some("different".into()),
-                &mut stale,
-                Instant::now(),
-            )
+            .checks("one")
+            .retry_load(&args, &project, &mut before, &mut stale, Instant::now())
             .await
             .unwrap();
+        let stale = stale.result.unwrap();
+        before = read(&project).await;
         assert_eq!(stale["sourceReadError"], true);
         assert!(stale["readRetry"].is_null());
         let revoked = open();
         app.lock().unwrap().data["rooms"][0]["nativeClassicAccess"] = Value::Null;
         assert_eq!(
             revoked
-                .retry_load(
-                    "one",
-                    &args,
-                    &project,
-                    &mut before,
-                    &mut failure.clone(),
-                    Instant::now()
-                )
+                .checks("one")
+                .retry_load(&args, &project, &mut before, &mut denied, Instant::now())
                 .await,
             Err("PERMISSION_REQUIRED")
         );
@@ -352,33 +350,23 @@ mod tests {
             )
             .unwrap();
         }
-        let mut restored = failure.clone();
+        before = read(&project).await;
         local
-            .retry_load(
-                "one",
-                &args,
-                &project,
-                &mut before,
-                &mut restored,
-                Instant::now(),
-            )
+            .checks("one")
+            .retry_load(&args, &project, &mut before, &mut restored, Instant::now())
             .await
             .unwrap();
+        let restored = restored.result.unwrap();
         assert_eq!(restored["readRetry"], true, "{restored}");
         assert_eq!(restored["ok"], true, "{restored}");
-        assert!(before.is_some());
+        assert!(before.is_ok());
         assert!(restored["sourceReadError"].is_null());
         local
-            .retry_load(
-                "one",
-                &args,
-                &project,
-                &mut before,
-                &mut failure,
-                Instant::now(),
-            )
+            .checks("one")
+            .retry_load(&args, &project, &mut before, &mut failed, Instant::now())
             .await
             .unwrap();
+        let failure = failed.result.unwrap();
         assert!(failure["readRetry"].is_null());
         assert_eq!(failure["sourceReadError"], true);
         assert_eq!(

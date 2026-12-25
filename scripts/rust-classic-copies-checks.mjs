@@ -140,6 +140,35 @@ test('an automatic copy leaves no commit, and its result can be undone and broug
   assert.equal(s.text('beta.txt'),'beta\n');
 });
 
+test('a copy that nobody could test comes into the project and says so', async t => {
+  const s = await studio(t);
+  // The project has tests, but the user did not allow them.
+  s.put('package.json',JSON.stringify({scripts:{test:'node --test'}}));
+  s.git('add','.');
+  s.git('-c','user.name=Fixture','-c','user.email=local@example.invalid','commit','-qm','tests');
+  const id = await s.room('수정');
+  s.job('beta',{'shared.txt':'changed\n','beta.js':'export {};\n'});
+  const run = await inCopy(s,id,'beta');
+  assert.equal(s.text('shared.txt'),'changed\n');
+  assert.equal(s.text('beta.js'),'export {};\n');
+  const row = (await s.api('rooms/' + id)).run;
+  assert.equal(row.id,run);
+  assert.deepEqual([row.status,row.outcome.state,row.outcome.cause],['done','unverified','permission_tests']);
+  assert.equal(row.outcome.open[0].command,'npm test');
+  // The copy is gone. The user can commit the result as it is, and the next
+  // work in the project is tested as soon as that is allowed.
+  assert.match(row.outcome.detail,/다음 작업부터/u);
+  assert.deepEqual(row.outcome.actions.map(action => action.id),['commit','accept','view_changes','undo']);
+  assert.ok(!row.outcome.actions.some(action => action.primary));
+
+  // Only texts changed, and there is nothing that a test could look at.
+  const notes = await s.room('문서');
+  s.job('gamma',{'README.md':'more\n'});
+  await inCopy(s,notes,'gamma');
+  assert.equal(s.text('README.md'),'more\n');
+  assert.equal((await s.api('rooms/' + notes)).run.outcome.state,'done');
+});
+
 test('commits are made only for the explicit choice, and undo gives the files back beside them', async t => {
   const s = await studio(t);
   const id = await s.room('커밋하며 작업');

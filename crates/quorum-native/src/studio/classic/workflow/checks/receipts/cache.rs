@@ -3,28 +3,100 @@
 use super::*;
 
 #[derive(Clone, Default)]
-pub(crate) struct ReviewCache(Arc<Mutex<Vec<Pass>>>);
+pub(crate) struct ReviewCache(Arc<Mutex<Entries>>);
+
+#[derive(Default)]
+struct Entries {
+    passes: Vec<Pass>,
+    turns: Vec<(Owner, Turn)>,
+    // The project's own check before the current review of this run.
+    offer: Option<(String, Offer)>,
+}
+
+/// What a review knew at the end of a turn that another one continues.
+#[derive(Clone)]
+pub(crate) struct Turn {
+    pub(crate) state: Arc<SourceState>,
+    pub(super) view: ProofView,
+}
+
+/// The run and the step of a review.
+type Owner = [String; 2];
+
+fn owner(run: &Value, step: &Value) -> Option<Owner> {
+    Some([
+        run["id"].as_str()?.to_owned(),
+        step["stepId"].as_str()?.to_owned(),
+    ])
+}
 
 struct Pass {
     request: [u8; 32],
     suite: Suite,
+    all: String,
     count: u64,
     recorded: std::time::Instant,
 }
 
 impl ReviewCache {
-    pub(super) fn observe(&self, suite: &Suite, request: Option<[u8; 32]>, count: Option<u64>) {
+    /// Keep what a review knows until its next turn.
+    pub(crate) fn hold(&self, run: &Value, step: &Value, state: Arc<SourceState>, view: ProofView) {
+        if let (Some(owner), Ok(mut entries)) = (owner(run, step), self.0.lock()) {
+            entries.turns.retain(|(held, _)| *held != owner);
+            entries.turns.push((owner, Turn { state, view }));
+        }
+    }
+
+    /// The turn before this one, if this review continues it.
+    pub(crate) fn continued(&self, run: &Value, step: &Value) -> Option<Turn> {
+        if !continues(run, step) {
+            return None;
+        }
+        let owner = owner(run, step)?;
+        let entries = self.0.lock().ok()?;
+        let turn = entries.turns.iter().find(|(held, _)| *held == owner)?;
+        Some(turn.1.clone())
+    }
+
+    pub(crate) fn offer(&self, run: &Value) -> Option<Offer> {
+        let entries = self.0.lock().ok()?;
+        let (held, offer) = entries.offer.as_ref()?;
+        (run["id"] == *held).then(|| offer.clone())
+    }
+
+    pub(crate) fn keep_offer(&self, run: &Value, offer: Offer) {
+        if let (Some(run), Ok(mut entries)) = (run["id"].as_str(), self.0.lock()) {
+            entries.offer = Some((run.to_owned(), offer));
+        }
+    }
+
+    /// A new project check may contradict a pass that is kept here.
+    pub(crate) fn forget_passes(&self) {
+        if let Ok(mut entries) = self.0.lock() {
+            entries.passes.clear();
+        }
+    }
+
+    pub(super) fn observe(
+        &self,
+        suite: &Suite,
+        all: Option<String>,
+        request: Option<[u8; 32]>,
+        count: Option<u64>,
+    ) {
         let Ok(mut entries) = self.0.lock() else {
             return;
         };
+        let entries = &mut entries.passes;
         entries.retain(|p| p.suite.cwd != suite.cwd || p.suite.command != suite.command);
-        if let (Some(request), Some(count)) = (request, count) {
+        if let (Some(all), Some(request), Some(count)) = (all, request, count) {
             if entries.len() >= 64 {
                 entries.remove(0);
             }
             entries.push(Pass {
                 request,
                 suite: suite.clone(),
+                all,
                 count,
                 recorded: std::time::Instant::now(),
             });
@@ -35,7 +107,7 @@ impl ReviewCache {
         &self,
         view: &mut ProofView,
         target: &Target,
-        stamp: &str,
+        stamp: &Stamp,
         primary: &Path,
     ) -> Option<Value> {
         if !target.cwd.is_empty()
@@ -46,21 +118,34 @@ impl ReviewCache {
         }
         let entries = self.0.lock().ok()?;
         let request = target.request?;
-        let pass = entries.iter().find(|p| {
+        let pass = entries.passes.iter().find(|p| {
             p.request == request
-                && p.suite.check == target.check
-                && p.suite.revision == stamp
+                && p.suite.revision == stamp.revision
+                && p.all == stamp.all
                 && p.recorded.elapsed().as_secs() < 900
         })?;
-        let suite = pass.suite.clone();
-        if view.failures.iter().any(|s| s.same_command(&suite)) {
+        let mut suite = pass.suite.clone();
+        suite.check.clone_from(&target.check);
+        if view.failures.iter().any(|s| s.same_run(&suite)) {
             return None;
         }
         // Issue a new invocation-local ID, never a recovery of a skipped case.
         let id = uuid();
         let verification = json!({"complete":true,"recovered":false,"id":id,"reason":"","passed":pass.count,"failed":0,"skipped":0});
         let result = json!({"command":suite.command,"cwd":primary,"reused":true,"ok":true,"exitCode":0,"verification":verification});
+        let tally = Tally::all_passed(pass.count);
+        view.latest.insert(suite.place(), tally.clone());
         view.receipts.retain(|r| !r.suite.same_command(&suite));
+        view.executions.insert(
+            view.slot(&suite),
+            Execution {
+                id: id.clone(),
+                after: Some(stamp.clone()),
+                args: target.args.clone(),
+                failed: false,
+                tally,
+            },
+        );
         view.receipts.push(Receipt {
             id,
             suite,

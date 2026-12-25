@@ -150,6 +150,28 @@ test('세션 설정은 네 묶음이고 설명은 자기 칸 바로 아래에 �
   }
 });
 
+test('테스트 제한 시간은 이 설정이 있는 호스트에서만 보이고 숫자로 저장된다', () => {
+  const settings = dialogOf('settings-dialog');
+  assert.match(settings, /<div class="setting" id="settings-verify-limit-field" hidden>/);
+  assert.match(settings, /name="verifyLimit"[^>]*type="number" min="1" max="60"/);
+  assert.match(settings, /id="settings-verify-command-hint">[^<]*비워 두면 프로젝트의 테스트를 찾아 실행합니다/, '비워 두어도 테스트를 실행한다');
+
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const part = (head, end) => app.slice(app.indexOf(head), app.indexOf(end, app.indexOf(head)) + end.length);
+  const show = verifyLimit => {
+    const block = { hidden: true };
+    const fields = { verifyLimit: { value: '', disabled: false } };
+    runPart('(() => {' + part('if (fields.verifyLimit) {', '\n  }') + '})()', { fields, room: { verifyLimit }, $: () => block });
+    return [block.hidden, fields.verifyLimit.disabled, fields.verifyLimit.value];
+  };
+  assert.deepEqual(show(12), [false, false, 12]);
+  assert.deepEqual(show(undefined), [true, true, ''], '숨긴 칸은 저장을 막지도, 값을 보내지도 않는다');
+
+  const payload = { verifyLimit: '12' };
+  runPart('(() => {' + part('if (payload.verifyLimit)', ';') + '})()', { payload });
+  assert.equal(payload.verifyLimit, 12);
+});
+
 test('사이드바 바닥은 한 줄이다: 에이전트 상태, 켜져 있을 때만 원격, 설정', () => {
   const footer = html.slice(html.indexOf('<div class="sidebar-footer">'), html.indexOf('</aside>'));
   const ids = [...footer.matchAll(/<button[^>]*id="([\w-]+)"/g)].map(match => match[1]);

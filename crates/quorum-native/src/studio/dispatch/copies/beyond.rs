@@ -283,6 +283,7 @@ mod tests {
             index: 0,
             agent: json!("claude"),
             record: Ok(record),
+            changed: Value::Null,
             note: None,
         };
         edits.save(&world.app, "r").unwrap();

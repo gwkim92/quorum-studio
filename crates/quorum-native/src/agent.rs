@@ -1071,7 +1071,8 @@ impl Link {
                 watch.observe(agent, session.as_deref(), &row);
             }
             if let Some(gate) = &self.options.gate {
-                activity::observe(gate, agent, session.as_deref(), &row);
+                let witness = self.options.witness.as_deref();
+                activity::observe(gate, witness, agent, session.as_deref(), &row);
             }
             self.options
                 .touched
@@ -1355,6 +1356,7 @@ pub struct Options {
     pub output_schema: Option<Value>,
     pub gate: Option<crate::studio::classic::integrations::Gate>,
     pub watchdog: Option<std::sync::Arc<child::watchdog::TurnWatch>>,
+    pub(crate) witness: Option<std::sync::Arc<crate::studio::classic::workflow::Witness>>,
     pub(crate) reports: Option<crate::studio::local::Reports>,
     // Where a finished turn leaves programs that go on.
     pub(crate) programs: Option<crate::terminal::RoomPrograms>,

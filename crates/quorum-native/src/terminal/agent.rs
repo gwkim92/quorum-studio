@@ -1,7 +1,9 @@
 //! The provider receives only a private per-step socket. Session identity,
 //! project, edit permission and lifetime come from the host.
 mod database;
+mod missed;
 mod options;
+mod shell;
 mod syntax;
 mod test_report;
 mod verification;
@@ -12,15 +14,21 @@ use crate::studio::classic::{
     workflow,
 };
 pub(crate) use database::workflow_document;
+pub(crate) use missed::{NOT_COPIED, in_copy, misses_unnamed, names_program, no_program, programs};
+pub(crate) use shell::script_of;
 use std::path::Path;
-pub(crate) use test_report::{TEST_REPORT_BYTES, requests_inventory, summarize_test_run};
+use test_report::TEST_REPORT_BYTES;
+pub(crate) use test_report::{requests_inventory, summarize_test_run};
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
-    time::{sleep, timeout},
+    time::{sleep, timeout, timeout_at},
 };
 pub(crate) use verification::checksum_digest;
 use verification::{Check, resolve_command_cwd, split_git_c};
+
+// Codex gives up on a tool of the host a few seconds later.
+const LONGEST_CALL: u64 = 1_500_000;
 
 pub(crate) fn agent_tools() -> Vec<Value> {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
@@ -42,7 +50,8 @@ pub(crate) fn agent_tools() -> Vec<Value> {
         tool(
             "quorum_run_command",
             "Run a workspace test, build or check. Use cwd for a linked repository. It supports Git inspection (including git ls-files), bash -n FILE.sh and tofu/terraform fmt -check [-diff] FILE.tf. Parser results show line ranges only. Return exitCode, stdout and stderr.",
-            json!({"command":text(1000),"cwd":text(2500),"timeoutMs":{"type":"integer","minimum":1000,"maximum":900000,"default":300000}}),
+            json!({"command":text(1000),"cwd":text(2500),"timeoutMs":{"type":"integer","minimum":1000,"maximum":LONGEST_CALL,
+            "description":"Leave it out to use the limit that the user has set for checks."}}),
             &["command"],
         ),
         tool(
@@ -132,6 +141,18 @@ fn number(args: &Value, key: &str, default: u64, min: u64, max: u64) -> Result<u
             .filter(|n| (min..=max).contains(n))
             .ok_or(INVALID)
     })
+}
+
+/// How long a command of an agent may run, in milliseconds.
+pub(crate) fn time_limit(app: &Shared, room: &str, args: &Value) -> Result<u64> {
+    let usual = workflow::check_seconds(app, room)? * 1000;
+    number(
+        args,
+        "timeoutMs",
+        usual.min(LONGEST_CALL),
+        1000,
+        LONGEST_CALL,
+    )
 }
 
 fn checked_command(raw: &str, max: usize) -> Result<&str> {
@@ -517,6 +538,35 @@ fn scrub_output(bytes: &[u8]) -> String {
     crate::source::hide_credentials(&String::from_utf8_lossy(bytes)).0
 }
 
+/// What an agent and the user read of a text, and whether a part of it is left
+/// out. A secret can begin in that part, so it has to be hidden before.
+fn shortened(text: &str) -> (String, bool) {
+    let mut output = text.trim_end().as_bytes().to_vec();
+    let long = leave_out_middle(&mut output);
+    (String::from_utf8_lossy(&output).into_owned(), long)
+}
+
+/// Keeps the start of a long output and more of its end, where most tools tell
+/// what went wrong.
+fn leave_out_middle(output: &mut Vec<u8>) -> bool {
+    if output.len() <= OUTPUT_BYTES {
+        return false;
+    }
+    let head = &output[..OUTPUT_BYTES / 4];
+    let head = head
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |at| at + 1);
+    let tail = output.len() - (OUTPUT_BYTES - OUTPUT_BYTES / 4);
+    let tail = output[tail..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(tail, |at| tail + at + 1);
+    let note = format!("[... {} bytes left out ...]\n", tail - head);
+    output.splice(head..tail, note.into_bytes());
+    true
+}
+
 struct TestRun {
     cases: bool,
     database: Option<database::Database>,
@@ -602,6 +652,13 @@ fn migration_check(project: &Path, script: &str) -> Result<Check> {
     ))
 }
 
+// The processes have ended, so only a busy machine can delay the rest.
+async fn printed(output: tokio::task::JoinHandle<(Vec<u8>, bool)>) -> (Vec<u8>, bool) {
+    let output = timeout(Duration::from_secs(10), output).await;
+    let output = output.ok().and_then(std::result::Result::ok);
+    output.unwrap_or_else(|| (Vec::new(), true))
+}
+
 async fn run_read_only_verify(
     project: &Path,
     command: &str,
@@ -613,6 +670,7 @@ async fn run_read_only_verify(
     if *stop.borrow() {
         return Err("STOPPED");
     }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
     let argv = match &check {
         Check::Command(argv) | Check::ListFiles(argv) | Check::Syntax { argv, .. } => argv,
     };
@@ -691,13 +749,16 @@ async fn run_read_only_verify(
             db.pin_migration(&mut cmd)?;
         }
     }
-    let coverage = if test.is_some_and(|t| t.cases) && review_test(command) {
-        Some(test_report::NodeCoverage::prepare(
-            &mut cmd,
-            home.path(),
-            project,
-            command,
-        )?)
+    // Go only shows its tests, and the skipped ones among them, when asked to.
+    cmd.env("GOFLAGS", "-v");
+    let coverage = if test.is_some_and(|t| t.cases) {
+        let run = test_report::Run {
+            checkout: project,
+            home: home.path(),
+            offline: baseline,
+            deadline,
+        };
+        test_report::NodeCoverage::prepare(&run, &mut cmd, command, &mut stop).await?
     } else {
         None
     };
@@ -739,21 +800,13 @@ async fn run_read_only_verify(
     let outcome = tokio::select! {
         biased;
         _ = stop.changed() => Err("STOPPED"),
-        status = timeout(Duration::from_secs(seconds), guard.leader()) => status
+        status = timeout_at(deadline, guard.leader()) => status
             .map_err(|_| "TIMEOUT")
             .and_then(|v| v.map_err(|_| "CLI_EXIT")),
     };
     guard.stop().await.map_err(|_| "CLEANUP")?;
-    let (mut stdout_bytes, out_cut) = timeout(Duration::from_secs(2), out_task)
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .unwrap_or_else(|| (Vec::new(), true));
-    let (mut stderr_bytes, err_cut) = timeout(Duration::from_secs(2), err_task)
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .unwrap_or_else(|| (Vec::new(), true));
+    let (mut stdout_bytes, out_cut) = printed(out_task).await;
+    let (mut stderr_bytes, err_cut) = printed(err_task).await;
     let outcome = outcome?;
     // Parse before truncating the public preview. Raw names never leave
     // the host and cannot be replaced by the agent's description.
@@ -781,16 +834,19 @@ async fn run_read_only_verify(
             }
         }
     }
-    let out_cut = out_cut || stdout_bytes.len() > OUTPUT_BYTES;
-    let err_cut = err_cut || stderr_bytes.len() > OUTPUT_BYTES;
-    stdout_bytes.truncate(OUTPUT_BYTES);
-    stderr_bytes.truncate(OUTPUT_BYTES);
+    let [plain_out, plain_err] = [&stdout_bytes, &stderr_bytes].map(|bytes| scrub_output(bytes));
+    let missed = (inspect && !outcome.success())
+        .then(|| missed::missed(home.path(), [&plain_out, &plain_err]))
+        .flatten();
+    let mut truncated = out_cut || err_cut;
+    let mut shown = |text: &str| {
+        let (text, long) = shortened(text);
+        truncated |= long;
+        text
+    };
     let (stdout, stderr) = match check {
-        Check::Command(_) => (scrub_output(&stdout_bytes), scrub_output(&stderr_bytes)),
-        Check::ListFiles(_) => (
-            verification::listed_files(&stdout_bytes),
-            scrub_output(&stderr_bytes),
-        ),
+        Check::Command(_) => (shown(&plain_out), shown(&plain_err)),
+        Check::ListFiles(_) => (verification::listed_files(&stdout_bytes), shown(&plain_err)),
         Check::Syntax { .. } => syntax::output(&stdout_bytes, &stderr_bytes, outcome.code()),
     };
     let mut result = json!({
@@ -799,10 +855,13 @@ async fn run_read_only_verify(
         "cwd": project,
         "exitCode": outcome.code(),
         "durationMs": start.elapsed().as_millis(),
-        "truncated": out_cut || err_cut,
+        "truncated": truncated,
         "stdout": stdout,
         "stderr": stderr,
     });
+    if let Some(missed) = missed {
+        result["environment"] = json!(missed);
+    }
     if let Some(report) = report {
         result["_testExecution"] = report;
     }
@@ -846,7 +905,57 @@ async fn probe((port, path): &(u16, String)) -> bool {
     socket.read_exact(&mut prefix).await.is_ok() && &prefix == b"HTTP/"
 }
 
+/// One execution of a project check by the host.
+pub(crate) struct Checked {
+    pub(crate) exit: Option<i64>,
+    pub(crate) ms: u64,
+    /// What the test runner reported, or null.
+    pub(crate) report: Value,
+    pub(crate) truncated: bool,
+    /// How its output ends, without secrets.
+    pub(crate) output: String,
+    /// What it looked for in vain in the environment of the host.
+    pub(crate) missed: Option<String>,
+}
+
+fn printed_last(result: &Value) -> String {
+    let [out, err] = ["stdout", "stderr"].map(|key| result[key].as_str().map(str::as_bytes));
+    workflow::ending(out, err).unwrap_or_default()
+}
+
 impl Terminal {
+    /// Run a check of the project like a reviewer would, in the same
+    /// environment. With `named` every test is reported by its name if its
+    /// runner can do that.
+    pub(crate) async fn project_check(
+        project: &Path,
+        command: &str,
+        named: bool,
+        seconds: u64,
+        stop: watch::Receiver<bool>,
+    ) -> Result<Checked> {
+        if !workflow::verification_command(command) {
+            return Err("PERMISSION_REQUIRED");
+        }
+        let argv = command.split_ascii_whitespace().map(str::to_owned);
+        let check = Check::Command(argv.collect());
+        let test = TestRun {
+            cases: named,
+            database: None,
+            baseline: false,
+        };
+        let mut result =
+            run_read_only_verify(project, command, check, stop, seconds, Some(&test)).await?;
+        Ok(Checked {
+            exit: result["exitCode"].as_i64(),
+            ms: result["durationMs"].as_u64().unwrap_or_default(),
+            report: result["_testExecution"].take(),
+            truncated: result["truncated"] == true,
+            output: printed_last(&result),
+            missed: result["environment"].as_str().map(str::to_owned),
+        })
+    }
+
     pub(crate) fn baseline_allowed(command: &str) -> bool {
         offline_runner().is_some() && review_test(command) && !requests_inventory(command)
     }
@@ -940,7 +1049,7 @@ impl Terminal {
                 return Err("PERMISSION_REQUIRED");
             }
             let command = checked(command, 300)?;
-            let seconds = number(args, "timeoutMs", 300000, 1000, 900000)?.div_ceil(1000);
+            let seconds = time_limit(app, room, args)?.div_ceil(1000);
             let git_c = split_git_c(command);
             if git_c.is_some() && requested_cwd.is_some() {
                 return Err("PERMISSION_REQUIRED");
@@ -1005,7 +1114,9 @@ impl Terminal {
             } else if scope == CommandScope::ChecksOnly && workflow::verification_command(command) {
                 gate.trace("executing", "검증 명령", command);
                 recheck()?;
-                return workflow::timed_check(project, command, lifetime, seconds).await;
+                let checked =
+                    Self::project_check(project, command, false, seconds, lifetime).await?;
+                return Ok(workflow::check_result(command, &checked, None));
             } else if scope != CommandScope::ChecksOnly
                 && is_read_only_verify_command(command, &target)
             {
@@ -1175,7 +1286,7 @@ impl Terminal {
         let limit = if daemon {
             Duration::from_secs(8 * 3600)
         } else {
-            Duration::from_millis(number(args, "timeoutMs", 300000, 1000, 900000)?)
+            Duration::from_millis(time_limit(app, room, args)?)
         };
         let account = gate.gh_account()?;
         if host && (gh_guard::is_direct_gh(command) || gh_guard::invokes_gh(command)) {
@@ -1395,6 +1506,13 @@ mod tests {
         let result = execute("node --test review.test.mjs").await.unwrap();
         assert_eq!(result["exitCode"], 0);
         assert_eq!(result["truncated"], true);
+        // The totals stand at the end.
+        assert!(
+            result["stdout"]
+                .as_str()
+                .unwrap()
+                .contains("\n# skipped 1\n")
+        );
         assert_eq!(
             result["_testExecution"],
             json!({
@@ -1417,6 +1535,196 @@ mod tests {
         assert_eq!(failed["ok"], false);
         assert_ne!(failed["exitCode"], 0);
         assert_eq!(failed["_testExecution"]["failed"], json!(["third"]));
+    }
+
+    #[test]
+    fn a_long_output_keeps_its_start_and_its_end() {
+        let lines = |count: usize| {
+            (0..count)
+                .map(|n| format!("line {n}\n"))
+                .collect::<String>()
+        };
+        let mut short = lines(20).into_bytes();
+        leave_out_middle(&mut short);
+        assert_eq!(short, lines(20).into_bytes());
+        for text in [lines(50_000), "가".repeat(OUTPUT_BYTES)] {
+            let mut output = text.clone().into_bytes();
+            leave_out_middle(&mut output);
+            assert!(output.len() <= OUTPUT_BYTES + 64);
+            let output = String::from_utf8_lossy(&output);
+            assert!(output.contains(" bytes left out ...]\n"));
+            assert!(output.ends_with(&text[text.len() - 9..]));
+        }
+        let mut output = lines(50_000).into_bytes();
+        leave_out_middle(&mut output);
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.starts_with("line 0\nline 1\n"));
+        assert!(output.lines().all(|line| line.starts_with(['l', '['])));
+    }
+
+    #[test]
+    fn a_secret_that_begins_in_the_part_left_out_stays_hidden() {
+        let line = "MIIEvQ+/ab9fK2\n";
+        let key = line.repeat(2 * OUTPUT_BYTES / line.len());
+        let start = "line\n".repeat(OUTPUT_BYTES / 16);
+        let output =
+            format!("{start}-----BEGIN PRIVATE KEY-----\n{key}-----END PRIVATE KEY-----\ndone\n");
+        let (text, long) = shortened(&scrub_output(output.as_bytes()));
+        assert!(long && !text.contains("MIIEvQ"));
+        assert!(text.starts_with("line\n") && text.ends_with("\ndone"));
+        assert_eq!(shortened("a\nb"), ("a\nb".into(), false));
+    }
+
+    #[test]
+    fn no_output_shows_a_secret_in_a_form_that_was_once_shown() {
+        for case in crate::source::measured() {
+            let output = format!("ok 1 - first\n{}\nnot ok 2 - last\n", case.text);
+            let (text, _) = shortened(&scrub_output(output.as_bytes()));
+            let mut secrets = case.secrets.iter();
+            let left = secrets.any(|secret| text.contains(secret.as_str()));
+            assert_eq!(left, case.harmless, "{}: {text}", case.name);
+            assert!(text.starts_with("ok 1 - first\n"), "{text}");
+            assert!(text.ends_with("\nnot ok 2 - last"), "{text}");
+        }
+    }
+
+    // Main cuts an output before it hides the lines of secrets.
+    #[test]
+    fn no_output_shows_more_of_a_secret_than_before() {
+        let home = tempfile::tempdir().unwrap();
+        for (at, text) in workflow::secrets::texts().enumerate() {
+            // Only a few of them stand beside a part that is left out.
+            let long = if at % 100 == 0 { 2 * OUTPUT_BYTES } else { 26 };
+            let filler = "ok 1 - first\n".repeat(long / 13);
+            for output in [
+                text.text.clone(),
+                format!("{filler}{}\n", text.text),
+                format!("{}\n{filler}", text.text),
+            ] {
+                let (shown, _) = shortened(&scrub_output(output.as_bytes()));
+                text.assert_hidden(&shown);
+                for result in [
+                    json!({"stdout":shown,"stderr":""}),
+                    json!({"stdout":"","stderr":shown}),
+                ] {
+                    text.assert_hidden(&printed_last(&result));
+                }
+            }
+            for output in [
+                format!("{} is not set", text.text),
+                format!("Error: spawn {} ENOENT", text.text),
+                format!("sh: {}: command not found", text.text),
+                format!("open '{}/{}'", home.path().display(), text.text),
+            ] {
+                let plain = scrub_output(output.as_bytes());
+                let missed = missed::missed(home.path(), [&plain, ""]);
+                let text = text.within(output);
+                text.assert_hidden(&missed.unwrap_or_default());
+            }
+        }
+    }
+
+    /// A package whose tests and scripts leave a mark for every start.
+    struct Package {
+        root: tempfile::TempDir,
+    }
+
+    impl Package {
+        fn new(script: &str, test: &str) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let mark = "import { appendFileSync } from 'node:fs'; import test from 'node:test';\n";
+            let package = json!({"scripts":{"test":script}}).to_string();
+            for (name, text) in [
+                ("package.json", package.as_str()),
+                (
+                    "build.mjs",
+                    &format!("{mark}appendFileSync('builds', 'x');"),
+                ),
+                (
+                    "a.test.mjs",
+                    &format!("{mark}appendFileSync('starts', 'x');\n{test}"),
+                ),
+            ] {
+                std::fs::write(root.path().join(name), text).unwrap();
+            }
+            Self { root }
+        }
+
+        fn marks(&self, name: &str) -> usize {
+            std::fs::read(self.root.path().join(name)).map_or(0, |marks| marks.len())
+        }
+
+        /// Runs `npm test` the way the review does when it follows single cases.
+        async fn run(&self) -> Value {
+            let root = self.root.path().canonicalize().unwrap();
+            let (_sender, stop) = watch::channel(false);
+            let check = Check::Command(vec!["npm".into(), "test".into()]);
+            let run = TestRun {
+                cases: true,
+                database: None,
+                baseline: false,
+            };
+            run_read_only_verify(&root, "npm test", check, stop, 60, Some(&run))
+                .await
+                .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_reporter_of_the_host_never_turns_a_green_suite_red() {
+        let twice = "for (const n of [1, 2]) test('works', () => {});";
+        // This test starts a runner that names a reporter of its own.
+        let nested =
+            "import { spawnSync } from 'node:child_process'; import assert from 'node:assert';
+            test('one', () => { const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+              const args = ['--test', '--test-reporter=spec', 'build.mjs'];
+              assert.equal(spawnSync(process.execPath, args, { env }).status, 0); });
+            test('two', () => {});";
+        for (script, test, builds) in [
+            ("node --test", twice, 0),
+            ("node --test --test-reporter=spec", twice, 0),
+            (
+                "node build.mjs && node --test --test-reporter=spec",
+                twice,
+                1,
+            ),
+            ("node --test a.test.mjs", nested, 1),
+        ] {
+            let package = Package::new(script, test);
+            let result = package.run().await;
+            assert_eq!(result["exitCode"], 0, "{script}: {result}");
+            let report = &result["_testExecution"];
+            let listed = report["passed"].as_array().map(|names| json!(names.len()));
+            let passed = listed.unwrap_or_else(|| report["counts"]["passed"].clone());
+            assert_eq!(passed, 2, "{script}: {result}");
+            assert_eq!(package.marks("starts"), 1, "{script}");
+            assert_eq!(package.marks("builds"), builds, "{script}");
+        }
+    }
+
+    // A second run could hide what the first one found.
+    #[tokio::test]
+    async fn a_failing_suite_runs_once_and_stays_failed() {
+        let failing = "test('old', () => { throw Error('failed'); });";
+        let printing = "console.error(\"node: --test-reporter= is not allowed in NODE_OPTIONS\");
+            console.log(\"The argument '--test-reporter' must match\");
+            test('old', () => { throw Error('--test-reporter-destination'); });";
+        let once = "import { existsSync, writeFileSync } from 'node:fs';
+            test('flaky', () => { const seen = existsSync('seen'); writeFileSync('seen', '');
+              if (!seen) throw Error('first'); });";
+        for script in [
+            "node --test",
+            "node --test --test-reporter=spec",
+            "node build.mjs && node --test --test-reporter=spec",
+        ] {
+            for test in [failing, printing, once] {
+                let package = Package::new(script, test);
+                let result = package.run().await;
+                assert_eq!(result["ok"], false, "{script}: {result}");
+                assert_eq!(package.marks("starts"), 1, "{script}: {test}");
+                assert!(package.marks("builds") <= 1, "{script}: {test}");
+            }
+        }
     }
 
     #[test]

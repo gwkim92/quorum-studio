@@ -1,10 +1,25 @@
 use super::*;
 
+mod shared;
+
+impl From<&str> for Stamp {
+    fn from(revision: &str) -> Self {
+        Self::exact(revision.to_owned())
+    }
+}
+
 fn primary(check: &str) -> Target {
+    asked(check, "")
+}
+
+fn asked(check: &str, command: &str) -> Target {
     Target {
         request: None,
         check: check.to_owned(),
         cwd: String::new(),
+        args: json!({"command":command}),
+        receipt: None,
+        origin: Origin::Reviewer,
     }
 }
 
@@ -48,9 +63,7 @@ fn record(
 }
 
 fn evaluate(run: &Value, proofs: &ReviewProofs, revision: &str, report: &Value) -> ReviewOutcome {
-    let mut view = proofs.state.lock().unwrap().clone();
-    view.primary.revision = Some(revision.into());
-    verified_outcome(&report.to_string(), run, 2, &view)
+    verified_outcome(&report.to_string(), run, 2, &proofs.view_at(revision))
 }
 
 fn schedule(run: &mut Value, proofs: &ReviewProofs, report: &Value) -> ReviewProofs {
@@ -100,15 +113,17 @@ fn a_missing_requirement_receipt_rechecks_only_that_id_and_keeps_the_full_report
         evaluate(&run, &retry, "rev1", &report),
         ReviewOutcome::Pass
     ));
+    // Other words for a settled check change nothing.
     report["checks"][0]["evidence"] = json!("different");
     assert!(matches!(
         evaluate(&run, &retry, "rev1", &report),
-        ReviewOutcome::Blocked
+        ReviewOutcome::Pass
     ));
+    // Without the row that was asked for, the reviewer is asked for it.
     report["checks"].as_array_mut().unwrap().remove(1);
     assert!(matches!(
         evaluate(&run, &retry, "rev1", &report),
-        ReviewOutcome::Blocked
+        ReviewOutcome::Ask(_)
     ));
 }
 
@@ -150,21 +165,17 @@ fn recheck_preserves_only_unchanged_recovered_evidence_and_requires_a_fresh_rece
         evaluate(&run, &retry, "rev2", &report),
         ReviewOutcome::Blocked
     ));
-    for (index, field, value) in [
-        (0usize, "evidence", json!("app.rs:18")),
-        (0, "verificationId", recovered["id"].clone()),
-        (1, "verificationId", recovered["id"].clone()),
-        (1, "verificationId", json!("")),
+    for (index, field, value, settled) in [
+        (0usize, "evidence", json!("app.rs:18"), true),
+        (0, "verificationId", recovered["id"].clone(), true),
+        (1, "verificationId", recovered["id"].clone(), false),
+        (1, "verificationId", json!(""), false),
     ] {
         let mut altered = report.clone();
         altered["checks"][index][field] = value;
-        assert!(
-            matches!(
-                evaluate(&run, &retry, "rev1", &altered),
-                ReviewOutcome::Blocked
-            ),
-            "{altered}"
-        );
+        let outcome = evaluate(&run, &retry, "rev1", &altered);
+        assert_eq!(matches!(outcome, ReviewOutcome::Pass), settled, "{altered}");
+        assert!(settled || matches!(outcome, ReviewOutcome::Blocked));
     }
 }
 
@@ -463,9 +474,7 @@ fn host_results_take_precedence_over_the_same_report_in_any_language() {
 fn an_unexecuted_check_cannot_authorize_a_repair_or_be_hidden_by_an_observation() {
     let run = run();
     let proofs = ReviewProofs::new(&run, &run["steps"][2]);
-    proofs
-        .unexecuted(primary("B"), &json!({"command":TYPECHECK}))
-        .unwrap();
+    proofs.unexecuted(asked("B", TYPECHECK), "DENIED").unwrap();
     let mut report = report();
     report["checks"][1] =
         json!({"id":"B","basis":"command","status":"failed","evidence":"test refused"});
@@ -681,7 +690,7 @@ async fn linked_recheck_preserves_each_checkout_and_revalidates_its_grant_and_st
         )
         .unwrap()
         .unwrap();
-    let linked = crate::undo::verification_stamp(&related).await.unwrap();
+    let linked = Stamp::exact(verification_stamp(&related).await.unwrap());
     retry
         .record(target, Some(linked.clone()), Some(linked), &mut result, tap)
         .unwrap();
@@ -697,6 +706,29 @@ async fn linked_recheck_preserves_each_checkout_and_revalidates_its_grant_and_st
 }
 
 #[tokio::test]
+async fn a_linked_repository_keeps_its_name_when_a_report_adds_a_slash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let [root, linked] = ["project", "linked"].map(|name| home.join(name));
+    for path in [&root, &linked] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let run = run();
+    let mut proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    proofs.linked_roots.push(linked.clone());
+    let mut report = report();
+    report["checks"][1]["recheckCommand"] = json!("node --test");
+    report["checks"][1]["recheckCwd"] = json!(format!("{}/", linked.display()));
+    let text = report.to_string();
+    let live = proofs.linked_roots.clone();
+    let view = proofs.finish_review(&root, &text, &live).await.unwrap();
+    let ReviewOutcome::Correct(detail) = verified_outcome(&text, &run, 2, &view) else {
+        panic!("expected recheck");
+    };
+    assert_eq!(detail["pending"][0]["cwd"], json!(linked));
+}
+
+#[tokio::test]
 async fn linked_only_recheck_preserves_no_other_pass_when_primary_is_unavailable() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap();
@@ -704,7 +736,9 @@ async fn linked_only_recheck_preserves_no_other_pass_when_primary_is_unavailable
     let related = home.join("linked");
     std::fs::create_dir(&root).unwrap();
     std::fs::create_dir(&related).unwrap();
-    std::os::unix::fs::symlink(&related, root.join("external")).unwrap();
+    // Nobody knows which folder this will be a moment later.
+    std::fs::remove_dir(&root).unwrap();
+    std::os::unix::fs::symlink(&related, &root).unwrap();
     let run = run();
     let mut proofs = ReviewProofs::new(&run, &run["steps"][2]);
     proofs.linked_roots.push(related.clone());
@@ -983,16 +1017,15 @@ async fn tap_coverage_stays_with_its_check_checkout_and_revision() {
         let mut proofs = ReviewProofs::new(&run, &run["steps"][2]);
         proofs.linked_roots.push(other.clone());
         let target = Target {
-            request: None,
-            check: check.into(),
             cwd: cwd.into(),
+            ..primary(check)
         };
         let mut result = json!({"command":"node --test","ok":true,"exitCode":0,"truncated":false});
         proofs
             .record(
                 target,
-                Some(stamp.clone()),
-                Some(stamp.clone()),
+                Some(stamp.as_str().into()),
+                Some(stamp.as_str().into()),
                 &mut result,
                 tap_cases(&["two"], &[], &[]),
             )
@@ -1124,10 +1157,10 @@ async fn repaired_inventory_must_prove_each_old_name_when_adding_regressions() {
         let mut run = repaired_run(&[&hash]);
         run["repaired"] = json!(repaired);
         let proofs = ReviewProofs::new(&run, &run["steps"][2]);
-        assert_eq!(proofs.needs_cases(&primary("B"), "npm test"), repaired);
-        assert!(!proofs.needs_cases(&primary("A"), "npm test"));
-        assert!(!proofs.needs_cases(&primary("B"), "npm test -- --list"));
-        assert!(!proofs.needs_cases(&primary("B"), "node --test --test-reporter=spec"));
+        assert_eq!(proofs.needs_cases(&asked("B", "npm test")), repaired);
+        assert!(!proofs.needs_cases(&asked("A", "npm test")));
+        assert!(!proofs.needs_cases(&asked("B", "npm test -- --list")));
+        assert!(!proofs.needs_cases(&asked("B", "node --test --test-reporter=spec")));
         let last = record(&proofs, "B", "npm test", &rev, tap_cases(cases, &[], &[]));
         assert_eq!(accepts_tap(&run, &proofs, &root, &last).await, allowed);
     }
@@ -1530,7 +1563,7 @@ fn an_unpinned_evidence_correction_can_reveal_a_fresh_failure_for_that_check_onl
     };
     blocked(&proofs, "rev1");
     let denied = retry();
-    denied.unexecuted(target.clone(), &args).unwrap();
+    denied.unexecuted(target.clone(), "DENIED").unwrap();
     blocked(&denied, "rev1");
     let mut invented = reply.clone();
     invented["findings"] = json!([{"scope":"review","evidence":"new unverified defect"}]);
@@ -1606,6 +1639,40 @@ fn an_unpinned_evidence_correction_can_reveal_a_fresh_failure_for_that_check_onl
 }
 
 #[test]
+fn a_part_of_a_command_is_no_record_of_a_claim_that_names_the_whole() {
+    let run = run();
+    for (ran, named, counts) in [
+        ("npm test", "npm test", true),
+        ("npm run test", "npm test", true),
+        ("npm test -- cart.test.mjs", "npm test", false),
+        ("npm test -- -t cart", "npm test", false),
+        ("npm test -- --grep cart", "npm test", false),
+        ("npm test --workspace=web", "npm test", false),
+        ("npm test -w web", "npm test", false),
+        ("cargo test cart", "cargo test", false),
+        ("cargo test -p shop", "cargo test", false),
+        ("npm test", "npm run lint", false),
+        ("npm test", "", false),
+    ] {
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        let tests = json!({"format":"tap","passed":["a"]});
+        let receipt = record(&proofs, "B", ran, "rev1", tests);
+        assert_eq!(receipt["complete"], true, "{ran} {receipt}");
+        let mut claim = report();
+        claim["verdict"] = json!("PASS");
+        claim["checks"][1] = json!({"id":"B","status":"passed","basis":"command",
+            "evidence":"it passed","verificationId":"","recheckCommand":named});
+        let done = matches!(evaluate(&run, &proofs, "rev1", &claim), ReviewOutcome::Pass);
+        assert_eq!(done, counts, "{ran} for {named}");
+        // Not for the files from after a later edit.
+        assert!(!matches!(
+            evaluate(&run, &proofs, "rev2", &claim),
+            ReviewOutcome::Pass
+        ));
+    }
+}
+
+#[test]
 fn wrong_receipt_cannot_be_replaced_by_running_an_unrelated_green_command() {
     let mut run = run();
     let mut reply = report();
@@ -1620,6 +1687,8 @@ fn wrong_receipt_cannot_be_replaced_by_running_an_unrelated_green_command() {
     );
     pass(&mut reply, &json!({"id":"not-the-live-id"}));
     reply["checks"][1]["basis"] = json!("command");
+    // It was told the right ID and still names another one.
+    run["steps"][2]["reportQuestion"] = json!({"runId":run["id"],"answered":true});
     let ReviewOutcome::Correct(mut detail) = evaluate(&run, &proofs, "rev1", &reply) else {
         panic!()
     };
@@ -1692,8 +1761,8 @@ fn scoped_reuse_requires_an_identical_request_live_stamp_and_unrevoked_pass() {
     let mut report = report();
     report["checks"][1]["recheckCommand"] = json!(command);
     let initial = ReviewProofs::new(&run, &run["steps"][2]);
-    assert!(initial.needs_cases(&primary("B"), command));
-    assert!(!initial.needs_cases(&primary("B"), "node --test --test-reporter=spec"));
+    assert!(initial.needs_cases(&asked("B", command)));
+    assert!(!initial.needs_cases(&asked("B", "node --test --test-reporter=spec")));
     let ReviewOutcome::Correct(mut detail) = evaluate(&run, &initial, "rev1", &report) else {
         panic!()
     };
@@ -1712,10 +1781,10 @@ fn scoped_reuse_requires_an_identical_request_live_stamp_and_unrevoked_pass() {
             json!({"format":"tap","passed":["one"]}),
         )
         .unwrap();
-    let cached = retry.reused(&target, Some("rev1"), root).unwrap();
+    let cached = retry.reused(&target, Some(&"rev1".into()), root).unwrap();
     assert_eq!(cached["verification"]["id"], result["verification"]["id"]);
     assert!(!cached.to_string().contains("private"));
-    assert!(retry.reused(&target, Some("rev2"), root).is_none());
+    assert!(retry.reused(&target, Some(&"rev2".into()), root).is_none());
     for extra in [json!({"caseCoverage":true}), json!({"testDatabase":{}})] {
         let mut changed = args.clone();
         changed
@@ -1723,10 +1792,10 @@ fn scoped_reuse_requires_an_identical_request_live_stamp_and_unrevoked_pass() {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         let other = retry.target(&changed, root).unwrap().unwrap();
-        assert!(retry.reused(&other, Some("rev1"), root).is_none());
+        assert!(retry.reused(&other, Some(&"rev1".into()), root).is_none());
     }
-    retry.unexecuted(target.clone(), &args).unwrap();
-    assert!(retry.reused(&target, Some("rev1"), root).is_none());
+    retry.unexecuted(target.clone(), "DENIED").unwrap();
+    assert!(retry.reused(&target, Some(&"rev1".into()), root).is_none());
 }
 
 #[test]
@@ -1743,21 +1812,27 @@ fn live_primary_pass_survives_reviewer_changes_but_not_a_new_launch_or_failure()
     first
         .record(
             target.clone(),
-            Some(stamp.clone()),
-            Some(stamp.clone()),
+            Some(stamp.as_str().into()),
+            Some(stamp.as_str().into()),
             &mut result,
             json!({"format":"tap","passed":["private_name"],"skipped":[],"failed":[]}),
         )
         .unwrap();
     let mut second = one();
-    assert!(second.reused(&target, Some(&stamp), root).is_none());
+    assert!(
+        second
+            .reused(&target, Some(&stamp.as_str().into()), root)
+            .is_none()
+    );
     second.cache = first.cache.clone();
     assert!(
         second
-            .reused(&target, Some(&"b".repeat(64)), root)
+            .reused(&target, Some(&"b".repeat(64).as_str().into()), root)
             .is_none()
     );
-    let reused = second.reused(&target, Some(&stamp), root).unwrap();
+    let reused = second
+        .reused(&target, Some(&stamp.as_str().into()), root)
+        .unwrap();
     assert_eq!(reused["reused"], true);
     assert_ne!(reused["verification"]["id"], result["verification"]["id"]);
     assert!(!reused.to_string().contains("SECRET") && !reused.to_string().contains("private_name"));
@@ -1768,24 +1843,31 @@ fn live_primary_pass_survives_reviewer_changes_but_not_a_new_launch_or_failure()
         assert!(view.confirms("B", id, false));
         assert!(!view.confirms("B", id, true));
         assert_eq!(
-            view.statistics(&run, &run["steps"][2], &ReviewOutcome::Pass)["reused"],
+            view.statistics(&run, &run["steps"][2], &ReviewOutcome::Pass.into())["reused"],
             1
         );
         assert_eq!(
-            view.statistics(&run, &run["steps"][2], &ReviewOutcome::Pass)["executed"],
+            view.statistics(&run, &run["steps"][2], &ReviewOutcome::Pass.into())["executed"],
             0
         );
     }
     let mut must_run = one();
     must_run.correction = Some(Vec::new());
     must_run.cache = first.cache.clone();
-    assert!(must_run.reused(&target, Some(&stamp), root).is_none());
+    assert!(
+        must_run
+            .reused(&target, Some(&stamp.as_str().into()), root)
+            .is_none()
+    );
     let mut third = one();
     third.cache = first.cache.clone();
-    third.unexecuted(target.clone(), &args).unwrap();
+    third.unexecuted(target.clone(), "DENIED").unwrap();
     let mut last = one();
     last.cache = first.cache.clone();
-    assert!(last.reused(&target, Some(&stamp), root).is_none());
+    assert!(
+        last.reused(&target, Some(&stamp.as_str().into()), root)
+            .is_none()
+    );
 }
 
 #[test]
@@ -1798,8 +1880,8 @@ fn only_scoped_named_failures_can_schedule_a_single_base_comparison() {
     proofs
         .record(
             primary("A"),
-            Some(stamp.clone()),
-            Some(stamp.clone()),
+            Some(stamp.as_str().into()),
+            Some(stamp.as_str().into()),
             &mut result,
             report.clone(),
         )
@@ -1831,10 +1913,10 @@ fn review_counts_include_unchanged_passes_and_missing_check_without_a_command() 
     let step = &n["steps"][2];
     let view = ProofView::default();
     let correction = ReviewOutcome::Correct(json!({"report":report(),"checkIds":["B"]}));
-    let current = view.statistics(&n, step, &correction);
+    let current = view.statistics(&n, step, &correction.into());
     assert_eq!(current["passed"], 1);
     assert_eq!(current["pending"], 1);
-    let result = view.statistics(&n, step, &ReviewOutcome::Pass);
+    let result = view.statistics(&n, step, &ReviewOutcome::Pass.into());
     assert_eq!(result["passed"], 2);
     assert_eq!(result["pending"], 0);
 }
@@ -1907,7 +1989,7 @@ fn read_recovery_preserves_real_obligations_and_never_creates_a_pass() {
     assert_eq!(failure["verification"]["complete"], false);
     assert_eq!(failure["verification"]["reason"], "SOURCE_UNREADABLE");
     let view = proofs.state.lock().unwrap().clone();
-    let stats = view.statistics(&run, &run["steps"][2], &ReviewOutcome::Blocked);
+    let stats = view.statistics(&run, &run["steps"][2], &ReviewOutcome::Blocked.into());
     assert_eq!(stats["sourceReadError"], true);
     assert_eq!(stats["failed"], 0);
     run["steps"][2]["reviewStats"] = stats;
@@ -1973,10 +2055,81 @@ fn legacy_entry_point_failures_need_passing_cases_in_every_input() {
         }
         run["steps"][2]["pendingVerification"] = json!(pending);
         let proofs = ReviewProofs::new(&run, &run["steps"][2]);
-        assert_eq!(proofs.needs_cases(&primary("B"), command), names == &files);
+        assert_eq!(proofs.needs_cases(&asked("B", command)), names == &files);
         let mut result = tap_cases(&["one", "two"], if skipped { &["skip"] } else { &[] }, &[]);
         result["passedFileIds"] = ids;
         record(&proofs, "B", command, "new", result);
         assert_eq!(proofs.state.lock().unwrap().pending.is_empty(), clear);
     }
+}
+
+// A reviewer tries a program by both of its names.
+#[test]
+fn a_command_that_did_not_start_needs_no_word_if_its_check_ran() {
+    let (old, new) = ("python -m pytest", "python3 -m pytest");
+    for (copy, ran, named) in [
+        (true, &[(old, 127)][..], &[old][..]),
+        (true, &[(old, 127), (new, 127)], &[old, new]),
+        (true, &[(old, 127), (new, 0)], &[]),
+        (true, &[(new, 1), (old, 127)], &[]),
+        (true, &[(old, 127), ("python3 -m unittest", 0)], &[old]),
+        (true, &[(old, 127), ("npm test", 1)], &[old]),
+        // A result says something, and so does the project's own check.
+        (true, &[(old, 126)], &[]),
+        (true, &[("npm test", 127)], &[]),
+        (false, &[(old, 127)], &[]),
+    ] {
+        let mut run = run();
+        run["isolated"] = json!(copy);
+        let silent = json!({"format":"command"});
+        run["testsBefore"] = json!(Before::measured("npm test", Some(1), &silent));
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        let mut ids = BTreeMap::new();
+        for (command, exit) in ran {
+            let mut result =
+                json!({"command":command,"ok":*exit == 0,"exitCode":exit,"truncated":false});
+            let stamp = || Some("rev".into());
+            proofs
+                .record(primary("B"), stamp(), stamp(), &mut result, silent.clone())
+                .unwrap();
+            ids.insert(*command, result["verification"]["id"].take());
+        }
+        let view = proofs.view_at("rev");
+        let left: Vec<_> = view.unstarted().into_iter().collect();
+        assert_eq!(left, named, "{ran:?} {copy}");
+        // A report rests on one of them by its result or by its name.
+        let cited = |id: &Value, command: &str, cwd: &str| {
+            let check = json!({"id":"B","status":"passed","evidence":"","verificationId":id,
+                "recheckCommand":command,"recheckCwd":cwd});
+            view.cited(&[serde_json::from_value(check).unwrap()])
+        };
+        let (first, _) = ran[0];
+        let only = BTreeSet::from([first.to_owned()]);
+        assert_eq!(cited(&ids[first], "", ""), only);
+        assert_eq!(cited(&json!(""), first, ""), only);
+        assert!(cited(&json!(""), first, "web").is_empty());
+        assert!(cited(&json!("another"), "", "").is_empty());
+    }
+}
+
+/// The report can leave out a command that the host refused, and the next turn
+/// only corrects the report.
+#[test]
+fn a_refused_command_waits_for_its_item_until_it_runs() {
+    let (run, refused) = (run(), "node tools/types.mjs");
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let args = |command: &str| json!({"command":command,"checkId":"B"});
+    proofs.note_refused(&args(refused));
+    // Without the ID nobody knows whom it was for.
+    proofs.note_refused(&json!({"command":"ls src"}));
+    let view = proofs.view_at("rev");
+    assert_eq!(view.open_command("B"), Some(refused));
+    assert_eq!(view.open_command("A"), None);
+    let mut next = ProofView::default();
+    next.take_over(view);
+    assert_eq!(next.open_command("B"), Some(refused));
+
+    // The check of the project can have the same form, and the host runs that.
+    record(&proofs, "A", refused, "rev", json!({"format":"command"}));
+    assert_eq!(proofs.view_at("rev").open_command("B"), None);
 }

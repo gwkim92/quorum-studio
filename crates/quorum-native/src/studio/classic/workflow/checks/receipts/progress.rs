@@ -236,6 +236,21 @@ impl Progress {
         self.excluding(view, &[])
     }
 
+    pub(super) fn indexed(&self, view: &ProofView) -> Value {
+        if !view.active || view.invalid || self.overflow {
+            return json!([]);
+        }
+        let current = self.latest.iter().filter(|s| view.current(&s.suite));
+        current
+            .filter_map(|s| {
+                let mut row = s.row();
+                let last = view.executions.get(&view.slot(&s.suite))?;
+                row["revision"] = json!(last.after.as_ref()?.all);
+                Some(row)
+            })
+            .collect()
+    }
+
     pub(super) fn excluding(&self, view: &ProofView, excluded: &[Value]) -> Value {
         if !view.active || view.invalid || self.overflow {
             return json!([]);

@@ -874,7 +874,7 @@ impl Studio {
         run["stage"] = json!("queued");
         run["startedAt"] = json!(now());
         classic::projects::pin(run, admission);
-        run["id"] = json!(run_id);
+        classic::workflow::renew(run, json!(run_id));
         run["error"] = Value::Null;
         automation::sync_status(r);
         s.launch(shared, next, id)?;

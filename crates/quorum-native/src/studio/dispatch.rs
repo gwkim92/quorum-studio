@@ -928,10 +928,7 @@ fn leave_out(room: &mut Value, run: &Value, index: usize, reason: &str) -> Resul
 // Writers and project gates can change ignored build outputs without
 // changing the Git source stamp. End the previous cache generation first.
 fn clear_review_cache(shared: &Shared, id: &str) -> Result<()> {
-    let mut s = shared.lock().map_err(|_| "STATE")?;
-    if let Some(cache) = s.review_caches.get_mut(id) {
-        *cache = Default::default();
-    }
+    review::review_cache(shared, id)?.forget_passes();
     Ok(())
 }
 
@@ -1114,6 +1111,7 @@ async fn run_waves(
             }
             workflow::deliver(room, &indices, workflow::editing::may_join(s, room))?;
             let run = &mut room["nativeRun"];
+            workflow::outdate_proof(run, &indices);
             run["stage"] = json!(role);
             for &idx in &indices {
                 let step = &mut run["steps"][idx];
@@ -1139,6 +1137,8 @@ async fn run_waves(
                 prepared.ensure(shared, id, index, path, rx).await?;
             }
         }
+        let path = paths.get(&first).map_or(project, PathBuf::as_path);
+        review::before::measure(shared, id, &run, &indices, path, rx).await?;
         let mut reused_tree = None;
         if role == "review"
             && run["classic"] == true
@@ -1151,8 +1151,7 @@ async fn run_waves(
                         .any(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done")
             })
         {
-            let prior = &run["steps"][first]["reviewCorrection"];
-            let rechecking = workflow::targeted_review(&run, &run["steps"][first]);
+            let rechecking = workflow::continues(&run, &run["steps"][first]);
             reused_tree = correction_tree(&run, first, async {
                 let main = shared.lock().map_err(|_| "STATE")?.project();
                 isolation::seal(&main, data, &run["worktree"]).await
@@ -1173,74 +1172,22 @@ async fn run_waves(
             }
             if run["verifyCommand"].is_string() {
                 let command = field(&run, "verifyCommand", 300)?;
-                {
-                    let s = shared.lock().map_err(|_| "STATE")?;
-                    let room = s.data["rooms"]
-                        .as_array()
-                        .and_then(|rows| rows.iter().find(|r| r["id"] == id))
-                        .ok_or("ROOM_NOT_FOUND")?;
-                    // The permission is still there. Sharing began meanwhile.
-                    if s.remote_room(room) {
-                        return Err("ROOM_SHARED");
-                    }
-                    if !s.edits
-                        || run["automationId"].is_string()
-                        || run["followupId"].is_string()
-                        || classic::rooms::verification(room) != command
-                    {
-                        return Err("RETRY_GRANT");
-                    }
-                }
+                review::gate::allow(shared, id, &run, command)?;
                 // The independent project gate belongs to this exact run,
                 // step and tree. A read-only recheck cannot replay its hooks.
-                let previous = &run["verification"];
-                if rechecking && reused_tree.is_none() {
-                    let current = crate::undo::verification_stamp(project)
-                        .await
-                        .map_err(|_| "REVIEW_BLOCKED")?;
-                    if previous["runId"] != run["id"]
-                        || previous["stepId"] != run["steps"][first]["stepId"]
-                        || previous["command"] != command
-                        || workflow::verification_status(previous) != Some("passed")
-                        || previous["revision"] != current
-                        || prior["revision"] != current
-                    {
-                        return Err("REVIEW_BLOCKED");
-                    }
-                } else if reused_tree.is_none() {
-                    clear_review_cache(shared, id)?;
-                    stage(shared, id, "verification")?;
-                    let (mut result, ending) =
-                        workflow::verify_project(project, command, rx.clone()).await?;
-                    result["runId"] = run["id"].clone();
-                    result["stepId"] = run["steps"][first]["stepId"].clone();
-                    let ok = result["ok"] == true;
-                    if ok && run["isolated"] != true {
-                        result["revision"] =
-                            json!(crate::undo::verification_stamp(project).await.ok());
-                    }
+                let checked = match reused_tree {
+                    Some(_) => None,
+                    None => review::gate::check(shared, id, &run, first, project, rx).await?,
+                };
+                if let Some((result, ending)) = checked {
                     update(shared, id, |room| {
-                        let mut row = message(
-                            "system",
-                            &format!(
-                                "자동 검증 {} · {command} · exit {}",
-                                if ok {
-                                    "통과"
-                                } else if result["status"] == "not_run" {
-                                    "미완료"
-                                } else {
-                                    "실패"
-                                },
-                                result["exitCode"]
-                            ),
-                        );
-                        row["runId"] = run["id"].clone();
-                        row["commandGate"] = json!(true);
+                        let row = review::gate::row(&run, &result);
                         room["messages"]
                             .as_array_mut()
                             .ok_or("INVALID_STORE")?
                             .push(row);
                         room["nativeRun"]["verification"] = result;
+                        workflow::prove_project_check(&mut room["nativeRun"]);
                         workflow::keep_output(&mut room["nativeRun"], ending);
                         room["nativeRun"]["stage"] = json!("review");
                         Ok(())
@@ -1270,6 +1217,7 @@ async fn run_waves(
                 continue;
             }
         }
+        review::briefing::offer(shared, id, &run, &indices, project, rx).await?;
         if role == "review" && run["isolated"] == true {
             let main = shared.lock().map_err(|_| "STATE")?.project();
             let seal = match reused_tree {
@@ -1482,6 +1430,7 @@ impl Attempt<'_> {
     async fn finish_snapshot(
         &self,
         before: Option<Result<undo::Snapshot>>,
+        source: &workflow::SourceWatch,
         store: &Path,
         touched: &undo::Touched,
     ) -> Result<bool> {
@@ -1511,11 +1460,13 @@ impl Attempt<'_> {
                 .is_some_and(|a| !a.is_empty());
             (files || *unchanged).then_some(files)
         });
+        let changed = source.edits(run, self.step, project).await;
         let edits = copies::Edits {
             run: run["id"].clone(),
             index,
             agent: json!(agent),
             record: snapshot.map(|(record, _)| record),
+            changed,
             note,
         };
         edits.save(shared, id)?;
@@ -1618,6 +1569,7 @@ async fn execute_attempt(
         .map(|_| attempt.confirmation_dir())
         .transpose()?;
     let mut setup = attempt.setup(empty.is_some())?;
+    let source = attempt.watch_source().await?;
     let (mut prompt, impact) = if confirmation.is_some() {
         (String::new(), Value::Null)
     } else {
@@ -1677,7 +1629,12 @@ async fn execute_attempt(
         .ending_after(attempt.silence_limit()?);
     let watch = Arc::new(watch);
 
-    let (reports, browser_review) = attempt.local_tools(&mut prompt, &mut setup, &watch).await?;
+    let (mut reports, browser_review) =
+        attempt.local_tools(&mut prompt, &mut setup, &watch).await?;
+    attempt
+        .brief_reviewer(&source, &mut reports, browser_review.as_ref(), &mut prompt)
+        .await?;
+    let witness = attempt.witness(&source, &mut prompt).await;
     let access::Setup {
         mut options,
         session_binding,
@@ -1720,6 +1677,7 @@ async fn execute_attempt(
     } else {
         let mut options = options;
         options.watchdog = Some(watch.clone());
+        options.witness = witness.clone();
         attempt.open_gate(&mut options, empty.is_some(), session_binding.as_ref())?;
         let invocation = agent::execute(
             agent,
@@ -1752,11 +1710,14 @@ async fn execute_attempt(
     let resolution = attempt
         .resolve_conflict(fallback, &result, &reports, &history, before.as_ref())
         .await;
-    let unchanged = attempt.finish_snapshot(before, &store, &touched).await?;
+    let unchanged = attempt
+        .finish_snapshot(before, &source, &store, &touched)
+        .await?;
     if let Some(stamp) = stamp {
         let now = undo::verification_stamp(project).await.ok();
         attempt.note_edit(now.map(|now| now != stamp))?;
     }
+    attempt.keep_witnessed(witness, &reports).await?;
     let answer = attempt
         .check_result(&retry, &watch, result, unchanged, latest, elapsed)
         .await?;
@@ -1782,6 +1743,7 @@ async fn execute_attempt(
                 answer,
                 reports,
                 browser_review,
+                source,
                 root: &root,
                 impact,
                 session_binding,
@@ -2108,6 +2070,7 @@ mod tests {
         let args = json!({"command":"npm test","checkId":"edit"});
         let target = proofs.target(&args, project).unwrap().unwrap();
         let revision = crate::undo::verification_stamp(project).await.unwrap();
+        let revision = workflow::Stamp::exact(revision);
         let mut result = json!({"command":"npm test","exitCode":1,"ok":false,"truncated":false});
         proofs
             .record(
@@ -2364,8 +2327,10 @@ mod tests {
             {"id":"edit","status":"failed","evidence":"app.rs:12"}
         ],"observedProgress":[{"scope":"a".repeat(64),"revision":"b".repeat(64),
             "inventory":"c".repeat(64),"failed":["d".repeat(64)],"skipped":[]}]});
-        assert!(!submit_review(&mut run, 1, &report));
-        assert_eq!(run, editing_run());
+        assert!(submit_review(&mut run, 1, &report));
+        let feedback = &run["steps"][1]["reviewFeedback"];
+        assert_eq!(feedback["checks"], report["checks"]);
+        assert!(feedback["observedProgress"].is_null());
     }
 
     #[tokio::test]

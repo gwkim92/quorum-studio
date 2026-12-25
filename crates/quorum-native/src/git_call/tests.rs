@@ -296,6 +296,8 @@ fn every_start_of_git_and_every_look_at_the_files_is_known() {
         "studio/classic/workflow/lab.rs",
         "terminal/agent/verification.rs",
         "tools.rs",
+        // Only asks where Git is.
+        "undo/verification.rs",
     ];
     assert_eq!(starts, expected, "a new place starts Git");
     let expected = [
@@ -320,6 +322,8 @@ fn every_start_of_git_and_every_look_at_the_files_is_known() {
         "tools.rs diff status",
         "undo/listing.rs status",
         "undo/snapshot.rs diff",
+        // Builds a project for tests.
+        "undo/verification/inner.rs add",
     ];
     assert_eq!(looks, expected, "a new place looks at the files");
 }

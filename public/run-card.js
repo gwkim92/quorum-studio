@@ -122,8 +122,19 @@ function filesView(files, state) {
 
 export function checksText(checks) {
   if (!checks) return '';
-  const counts = [[checks.passed, '통과'], [checks.failed, '실패'], [checks.skipped, '건너뜀']].filter(([n]) => n > 0).map(([n, word]) => n + '개 ' + word);
-  return (counts.join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
+  // 작업 전에도 실패한 테스트는 이번 작업의 실패와 다른 말로 적습니다.
+  const old = checks.failedBefore || 0;
+  const passed = checks.passed > 0 && (old ? '테스트 ' : '') + checks.passed + '개 통과';
+  const others = [[checks.failed - old, '실패'], [checks.skipped, '건너뜀']].filter(([n]) => n > 0).map(([n, word]) => n + '개 ' + word);
+  // 작업 사본에는 Git이 무시하는 파일이 없을 수 있어, 거기서 실패한 테스트가 프로젝트에서도 실패한다고 말할 수 없습니다.
+  const place = checks.inCopy ? '작업 사본에서 ' : '';
+  return ([passed, old && `${place}작업 전부터 실패 ${old}개`, ...others].filter(Boolean).join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
+}
+
+// 남은 항목이 이미 부른 명령은 되풀이하지 않습니다.
+function checksLine(checks, open) {
+  const named = checks.command && open.slice(0, openLimit).some(({ command }) => command === checks.command);
+  return named ? { command: '', text: '검사 결과: ' + checksText(checks) } : { command: checks.command || '', text: checksText(checks) };
 }
 
 const resumesItself = '한도가 풀리면 자동으로 이어서 진행합니다.';
@@ -143,7 +154,9 @@ export const savedActions = saved => (saved?.actions || []).map(({ id }) => ({ i
 // 서버가 고른 동작에서는 무엇인지(id)와 기본인지(primary)만 받습니다. 버튼의 이름과 되묻기는 화면이 정합니다.
 // enable은 이 실행이 멈춘 까닭인 권한을 켜고 이어가는 버튼의 이름입니다. 켜기 전에는 이어가도 다시 멈추므로 기본 동작이 됩니다.
 function hostActions(outcome, enable) {
-  const sent = (outcome.actions || []).filter(({ id }) => Object.hasOwn(RUN_ACTIONS, id)).map(({ id, primary }) => ({ id, primary: primary === true && !enable }));
+  const named = id => outcome.state === 'unverified' && RUN_ACTIONS[id].unverified;
+  const sent = (outcome.actions || []).filter(({ id }) => Object.hasOwn(RUN_ACTIONS, id))
+    .map(({ id, primary }) => ({ id, primary: primary === true && !enable, ...(named(id) && { label: named(id) }) }));
   return enable ? [{ id: 'enable_retry', label: enable, primary: true }, ...sent] : sent;
 }
 
@@ -338,7 +351,7 @@ export function runCard(run, { current = false, actions, committable = true, age
   const outcome = run.outcome || legacyOutcome(run, reported);
   const files = filesView(outcome.files, state);
   const told = (outcome.notes || []).filter(text => !wayNotes.has(text));
-  const facts = Boolean(files || outcome.commits?.length || run.undo?.undone || told.length);
+  const facts = Boolean(files || outcome.commits?.length || run.undo?.undone || told.length || outcome.checks);
   const given = offered(run, { current, actions, committable, saved, enable });
   const settle = canSettle ? settleActions(run, state, given, { autoResume, heldJobs }) : [];
   const { list: allowed, macText } = reachable([...given, ...settle], run, remote);
@@ -349,8 +362,8 @@ export function runCard(run, { current = false, actions, committable = true, age
   if (!facts && (state === 'done' || state === 'answered' && !(current && list.length))) return null;
   const refused = run.refusedRequests || [];
   // 전체 권한을 켜는 버튼은 이름이 다르고, 누르면 따로 묻습니다.
-  const { label: testsLabel, effect } = RUN_ACTIONS.allow_tests_retry;
-  const allows = list.some(({ label }) => label === testsLabel);
+  const { label: testsLabel, unverified: checkLabel, effect } = RUN_ACTIONS.allow_tests_retry;
+  const allows = list.some(({ label }) => [testsLabel, checkLabel].includes(label));
   // 켜야 할 권한(enable)이 따로 있으면 그 권한이 까닭입니다.
   const reason = outcome.cause === 'stopped_user' ? null : current && state === 'blocked' && asked.length ? PAGE_CAUSES.question : over ? PAGE_CAUSES.limit_over
     : causeInfo({ cause: outcome.cause, state }, enable ? { status: run.status } : run);
@@ -381,7 +394,7 @@ export function runCard(run, { current = false, actions, committable = true, age
     runId: run.id, state: shownState, boxed: current && needsUser(state), dropped: current && dropped, busy, title,
     ask, halted: byLimit ? haltedText(run, limited, files) : '', detail: open.length || ask.length ? '' : reasons.find(text => text && ![title, cause?.title || ''].some(said => sameText(text, said))) || '',
     next: [advice, limitEnds && shownState !== 'limited' && resetText(outcome.resetAt), byLimit && !over && autoResume && resumesItself, connect, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
-    open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
+    open, files, checks: outcome.checks && state !== 'reverted' ? checksLine(outcome.checks, open) : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
     notes: [
       heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',

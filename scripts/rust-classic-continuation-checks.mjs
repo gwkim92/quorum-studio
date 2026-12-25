@@ -163,6 +163,9 @@ async function studio(t,replies = {},{git = false,npm} = {}) {
 }
 
 const note = (room,text) => room.messages.find(m => m.steering && m.text === text);
+// With this file the project has a test, and a check without its script has not
+// failed. Nobody has allowed the test yet.
+const TESTED = JSON.stringify({scripts:{test:'node --test'}});
 
 test('a note sent during the last edit is carried out and checked before the one review',async t => {
   const s = await studio(t);
@@ -183,6 +186,7 @@ test('a note sent during the last edit is carried out and checked before the one
 
 test('a note sent during a review survives a review that cannot pass',async t => {
   const s = await studio(t,{review:[{verdict:'BLOCKED',status:'not_run',command:'npm test'}]});
+  writeFileSync(join(s.workspace,'package.json'),TESTED);
   s.hold('review');
   const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
   await s.started('review');
@@ -253,12 +257,17 @@ test('an edit that could not be tested is reviewed and offers the missing permis
     write:[{edit:'cart.js',status:'blocked',reason:'permission',need:'testShell'}],
     review:[{verdict:'BLOCKED',status:'not_run',command:'npm test'}],
   });
-  const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
-  const {run,tasks} = await s.ended(runId);
+  // A project that has no tests waits for none, and no permission helps it.
+  const none = await s.ended((await s.post('message',{mode:'auto',text:'합계를 고쳐줘'})).runId);
   assert.deepEqual(s.kinds(),['decide','write','review']);
+  assert.deepEqual([none.run.outcome.state,none.run.outcome.cause],['done',null]);
+  assert.ok(!actions(none.run).includes('allow_tests_retry'));
+
+  writeFileSync(join(s.workspace,'package.json'),TESTED);
+  const {run,tasks} = await s.ended((await s.post('message',{mode:'auto',text:'할인도 고쳐줘'})).runId);
   assert.deepEqual([run.outcome.state,run.outcome.cause],['unverified','permission_tests']);
   assert.equal(actions(run)[0],'allow_tests_retry');
-  assert.equal(tasks[0].status,'done');
+  assert.equal(tasks.at(-1).status,'done');
 });
 
 test('a step that waits for the user does not hold up independent work',async t => {
@@ -315,6 +324,7 @@ test('an answer without a result is asked once and then decided by the files',as
 
 test('looking at a result takes it out of the count and decides nothing',async t => {
   const s = await studio(t,{review:[{verdict:'BLOCKED',status:'not_run',command:'npm test'}]});
+  writeFileSync(join(s.workspace,'package.json'),TESTED);
   const row = async () => (await s.classic('rooms'))[0];
   s.hold('review');
   const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
@@ -578,9 +588,10 @@ test('words around a decision never start an edit',async t => {
 });
 
 test('a retry uses the project check that is configured now',async t => {
-  const s = await studio(t,{},{npm:'echo "$@" >> npm-calls; [ "$1" != test ]'});
+  const s = await studio(t,{},{npm:'echo "$@" >> ../npm-calls; [ "$1" != test ] || ! /usr/bin/grep -q edited cart.js'});
   const check = verifyCommand => s.classic(s.path+'/settings',{body:{name:'장바구니',verifyCommand}});
-  const calls = () => readFileSync(join(s.workspace,'npm-calls'),'utf8').trim().split('\n');
+  const calls = () => readFileSync(join(s.workspace,'../npm-calls'),'utf8').trim().split('\n');
+  writeFileSync(join(s.workspace,'package.json'),TESTED);
   await check('npm test');
   const failed = await s.ended((await s.post('message',{mode:'auto',text:'합계를 고쳐줘'})).runId);
   assert.equal(failed.run.outcome.cause,'check_failed');
@@ -598,6 +609,7 @@ test('a retry uses the project check that is configured now',async t => {
 // right to run it. Nobody else gets it, and it is gone when it was repaired.
 test('a repair sees how the output of the failed project check ends',async t => {
   const npm = `[ "$1" = test ] && [ ! -e fixed ] || exit 0
+/usr/bin/grep -q edited cart.js || exit 0
 i=0; while [ $i -lt 400 ]; do echo "ok $i - 장바구니 $i"; i=$((i+1)); done
 printf '\\033[31mnot ok 401 - 할인 합계\\033[0m\\n'
 echo 'expected 18000, got 17100'
@@ -605,6 +617,7 @@ echo 'token=q8Zk2LmN4pRt' >&2
 exit 1`;
   for (const text of ['합계를 고쳐줘','@클로드 합계를 고쳐줘']) {
     const s = await studio(t,{},{npm});
+    writeFileSync(join(s.workspace,'package.json'),TESTED);
     await s.classic(s.path+'/settings',{body:{name:'장바구니',verifyCommand:'npm test'}});
     const seen = (prompt,say) => {
       assert.match(prompt,/not ok 401 - 할인 합계/u,say);
@@ -757,9 +770,8 @@ test('a check that a review left out in the project folder is asked for once mor
     s.reply('review',report,{run:[cartTest]});
     const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
     const {run} = await s.ended(runId);
-    const elsewhere = folder === '/';
-    assert.deepEqual(s.kinds(),['decide','write','review',...elsewhere ? [] : ['review']],left);
-    assert.equal(run.outcome.state,elsewhere ? 'unverified' : 'done',left+' '+JSON.stringify(run.outcome));
+    assert.deepEqual(s.kinds(),['decide','write','review','review'],left);
+    assert.equal(run.outcome.state,'done',left+' '+JSON.stringify(run.outcome));
   }
 });
 

@@ -189,6 +189,8 @@ pub(super) fn direct(s: &Studio, room: &Value, body: &Value) -> Option<(Value, S
         || room["plan"]["status"] == "pending"
         || room["followup"]["status"] == "started"
         || !run_action::open(room, run)
+        // Nothing has stopped, so these words are about something else.
+        || run["status"] == "done"
     {
         return None;
     }
@@ -327,11 +329,12 @@ fn record(s: &Studio, room: &Value, run: &Value) -> Value {
     record["checks"] = result["checks"].clone();
     commit::inherit(&mut record, run);
     record["continue"] = Value::Array(ways(s, room, run, &result, &offers));
+    let state = result["state"].as_str().unwrap_or_default();
     record["buttons"] = rows(&offers)
         .iter()
         .filter_map(|a| a["id"].as_str())
         .filter(|id| *id != WITH_TESTS || !permitted(s, room, id))
-        .filter_map(run_action::label)
+        .filter_map(|id| run_action::label(id, state))
         .collect();
     record
 }
@@ -443,7 +446,7 @@ pub(super) fn resume(s: &Studio, room: &mut Value, id: &str, n: &Value) -> Resul
         run["verifyOnly"] = json!(true);
     }
     run_action::prepare(s, room, &mut run, action, &Value::Null)?;
-    rearm(s, room, &mut run, None)?;
+    rearm(s, room, &mut run, None, &Value::Null)?;
     reset_retry(room, &mut run)?;
     follow(&mut run, n["text"].as_str().unwrap_or_default(), |_| true)?;
     bind_providers(s, room, &mut run, &Value::Null)?;

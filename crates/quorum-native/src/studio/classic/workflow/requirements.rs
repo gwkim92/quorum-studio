@@ -593,7 +593,9 @@ pub(crate) fn status(run: &Value, item: &Value) -> &'static str {
     if check["status"] == "failed" {
         return "failed";
     }
-    if check["status"] != "passed" {
+    // A run that needs no test is done although one did not run.
+    let done = step["reviewAccepted"] == true && step["proof"]["status"] == "verified";
+    if check["status"] != "passed" && !done {
         return "not_run";
     }
     if item["browser"] == true {

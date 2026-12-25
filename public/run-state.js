@@ -33,7 +33,7 @@ export const RUN_STATES = {
 const STAGES = {
   preparing: '준비 중', connecting: '연결 중', queued: '차례 기다리는 중', decide: '할 일 정하는 중',
   steer: '추가 지시 확인 중', plan: '계획 세우는 중', work: '작업 중', write: '작업 중', discuss: '의견 나누는 중',
-  opinion: '의견 나누는 중', consensus: '의견 모으는 중', summary: '정리하는 중', verification: '검사 중',
+  opinion: '의견 나누는 중', consensus: '의견 모으는 중', summary: '정리하는 중', baseline: '작업 전 검사 중', verification: '검사 중',
   verify: '검사 중', review: '검토 중', mergeWait: '반영 차례 기다리는 중', merging: '변경 합치는 중',
   cleanup: '정리 중', done: '완료', stopped: '중단함',
 };
@@ -62,7 +62,9 @@ export const RUN_CAUSES = {
   permission_tests: { title: '테스트 실행이 허용되지 않아 확인하지 못했습니다', next: '테스트 실행을 허용하면 검토만 이어서 합니다.', again: '테스트 실행을 허용한 뒤 요청을 다시 보내세요.' },
   permission_full: { title: '이 작업에 필요한 권한이 없습니다', next: '필요한 권한을 허용한 뒤 이어서 진행하세요.', again: '필요한 권한을 허용한 뒤 요청을 다시 보내세요.' },
   unanswered: { title: '확인 요청에 답이 없어 멈췄습니다', next: '이어서 진행하세요.', again: resend },
-  tests_unavailable: { title: '실행할 수 있는 테스트가 없어 확인하지 못했습니다', next: lookText },
+  tests_unavailable: { title: '테스트 결과를 확인하지 못했습니다', next: lookText },
+  tests_unread: { title: '프로젝트의 테스트를 모두 확인하지 못했습니다', next: lookText },
+  check_changed: { title: '바뀐 검사로 확인한 결과입니다', next: lookText },
   report_incomplete: { title: '검토 보고가 완전하지 않습니다', next: '검토만 다시 실행하세요.', again: resend },
   source_changed: { title: '검토하는 동안 파일이 바뀌었습니다', next: '지금 파일로 검사를 다시 실행하세요.', again: resend },
   defect: { title: '검토에서 고칠 점을 찾았습니다', next: '지적된 부분을 고친 뒤 다시 검토하세요.', again: '지적된 부분을 고쳐 달라고 요청하세요.' },
@@ -106,8 +108,9 @@ export const PAGE_CAUSES = {
 
 // 카드 버튼입니다. 서버가 outcome.actions로 보낸 id만 그립니다. path가 없는 동작은 화면 안에서 처리합니다.
 // effect는 누르면 달라지지만 버튼의 이름이 말하지 않는 것입니다. 카드에 함께 적습니다.
+// unverified는 일은 끝났고 확인만 남은 결과에서 쓰는 이름입니다.
 export const RUN_ACTIONS = {
-  allow_tests_retry: { label: '테스트 허용하고 이어서', path: 'run-action', effect: '허용하면 이 세션에서 테스트·빌드 실행을 계속 켜 둡니다. 세션 설정에서 다시 끌 수 있습니다.' },
+  allow_tests_retry: { label: '테스트 허용하고 이어서', unverified: '테스트를 허용하고 확인', path: 'run-action', effect: '허용하면 이 세션에서 테스트·빌드 실행을 계속 켜 둡니다. 세션 설정에서 다시 끌 수 있습니다.' },
   retry_review: { label: '검토만 다시', path: 'run-action' },
   fix_findings: { label: '고치고 다시 검토', path: 'run-action' },
   resume: { label: '이어서 진행', path: 'run-action' },
@@ -251,11 +254,12 @@ function runningSide(room, { person, elapsed }) {
 
 // 목록 한 줄의 오른쪽 글입니다. 기다리는 세션은 언제인지보다 까닭이 먼저이고, 그때 시각(time)은 도움말(title)로 갑니다.
 // filtered면 확인할 세션만 보는 중이라 나머지 줄도 상태를 적습니다. person(id)는 에이전트의 이름, elapsed(at)은 그때부터 걸린 시간입니다.
+// 검토는 통과했고 테스트 결과만 없는 세션(quiet)은 볼 일이 아니어도 그 말을 조용히 적습니다. 무엇이 그런지는 호스트가 정합니다.
 export function sessionSide(room, { filtered = false, time = '', person = () => '', elapsed = () => '' } = {}) {
   const { word, short = word, tone } = stateInfo(sessionStateKey(room));
   const open = isOpen(room);
   if (room.progress && !open && !room.demo) return runningSide(room, { person, elapsed });
-  const told = (open || filtered) && word;
+  const told = (open || filtered || room.quiet) && word;
   const left = room.uncommitted > 0 && !open && `커밋하지 않은 파일 ${room.uncommitted}개`;
   const text = room.demo ? '데모' : told ? short : left ? '커밋 전' : time;
   return { text, title: [room.name, word, left, (told || left) && time].filter(Boolean).join(' · '), tone: open ? tone : 'quiet' };

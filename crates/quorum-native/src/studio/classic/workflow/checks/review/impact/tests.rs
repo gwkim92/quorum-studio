@@ -266,6 +266,25 @@ fn truncated_or_relabelled_checkpoint_metadata_cannot_hide_a_later_edit() {
 }
 
 #[tokio::test]
+async fn an_edit_in_an_inner_repository_leaves_the_plan_open() {
+    let project = crate::undo::inner::Inner::new();
+    let head = crate::tools::git_bytes(&project.root, &["rev-parse", "HEAD"], 100).await;
+    let head = String::from_utf8(head.unwrap().0).unwrap();
+    project.edit(200);
+    fs::write(project.root.join("cart.js"), "two\n").unwrap();
+    let changes = isolated_changes(&project.root, head.trim()).await.unwrap();
+    assert_eq!(project.started(), [""; 0]);
+    assert_eq!(changes.edits.keys().collect::<Vec<_>>(), ["cart.js"]);
+    let run = |edited: Value| json!({"steps":[{"role":"work","write":true,"editedFiles":edited}]});
+    let (own, inner) = (
+        json!({"path":"cart.js","status":"M"}),
+        json!({"path":"sub/part.txt","status":"M"}),
+    );
+    assert!(!changes.leave_out(&run(json!([own]))));
+    assert!(changes.leave_out(&run(json!([own, inner]))));
+}
+
+#[tokio::test]
 async fn isolated_diff_uses_the_pinned_base_and_includes_new_nonignored_tests() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
