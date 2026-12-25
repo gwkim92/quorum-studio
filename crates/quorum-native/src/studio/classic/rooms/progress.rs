@@ -28,6 +28,11 @@ pub(super) fn of(r: &Value, run: &Value) -> Option<Value> {
         out["index"] = json!(at.map_or(started.max(1), |at| at + 1));
         out["count"] = json!(tasks.len());
     }
+    if run["check"].is_object() {
+        out["startedAt"] = run["check"]["startedAt"].clone();
+        out["command"] = public_value(&run["check"]["command"]);
+        return Some(out);
+    }
     if let Some(task) = task {
         out["title"] = public_value(&task["title"]);
     }
@@ -120,6 +125,33 @@ mod tests {
         let row = of(&between, &run).unwrap();
         assert_eq!((&row["index"], &row["count"]), (&json!(2), &json!(3)));
         assert_eq!(row["title"], Value::Null);
+    }
+
+    /// The next agent has not started yet, and its last silence is no news.
+    #[test]
+    fn a_check_of_the_host_names_its_command_and_no_agent() {
+        let row = |stage: &str| {
+            let mut room = three();
+            let steps = json!([{"taskId":"a","agent":"claude","status":"done"},
+                {"taskId":"b","agent":"claude","status":"running","health":"stalled"}]);
+            room["nativeRun"] = json!({"id":"r","batch":"r","classic":true,"status":"running",
+                "mode":"work","stage":stage,"startedAt":"2026-01-01T00:00:00Z","steps":steps,
+                "check":{"command":"npm test","startedAt":"2026-01-01T00:03:00Z","minutes":2,"limit":5}});
+            of(&room, &super::run(&room)).unwrap()
+        };
+        for stage in ["baseline", "verification"] {
+            assert_eq!(
+                row(stage),
+                json!({"stage":stage,"startedAt":"2026-01-01T00:03:00Z","index":2,"count":2,
+                    "command":"npm test"})
+            );
+        }
+        // The record of the last check stays, and the row speaks of the work again.
+        let work = row("work");
+        assert_eq!(
+            (&work["agent"], &work["command"]),
+            (&json!("claude"), &Value::Null)
+        );
     }
 
     #[test]

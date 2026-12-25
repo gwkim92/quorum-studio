@@ -40,8 +40,45 @@ impl Scene {
 
     /// What happens before the writer starts.
     pub(super) async fn measure(&self) -> Result<()> {
-        let run = self.run();
-        before::measure(&self.app, "one", &run, &[0], &self.project, &self.rx).await
+        self.measure_in("one").await
+    }
+
+    pub(super) async fn measure_in(&self, id: &str) -> Result<()> {
+        let run = run_record(&self.app, id)?;
+        before::measure(&self.app, id, &run, &[0], &self.project, &self.rx).await
+    }
+
+    /// Another request that has not edited anything yet.
+    pub(super) fn next_run(&self, id: &str) {
+        self.change(|room| {
+            let run = &mut room["nativeRun"];
+            for key in ["id", "batch"] {
+                run[key] = json!(id);
+            }
+            let writer = &mut run["steps"][0];
+            writer["status"] = json!("waiting");
+            writer.as_object_mut().unwrap().shift_remove("editedFiles");
+            let run = run.as_object_mut().unwrap();
+            run.shift_remove("testsBefore");
+            run.shift_remove("measuredFrom");
+        });
+    }
+
+    /// The user stops it, and it goes on later.
+    pub(super) async fn is_stopped_while_it_is_measured(&mut self) {
+        let hangs = "if (fs.readFileSync(new URL('runs.log', import.meta.url)).length < 2)
+            setTimeout(() => {}, 60_000);";
+        self.save("cart.test.mjs", &format!("{MIXED}{hangs}"));
+        let stop = async {
+            while self.runs() == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            self.stop.send(true).unwrap();
+        };
+        let (measured, ()) = tokio::join!(self.measure(), stop);
+        assert_eq!(measured, Err("STOPPED"));
+        (self.stop, self.rx) = watch::channel(false);
+        self.change(|room| room["nativeRun"]["retry"] = json!(true));
     }
 
     pub(super) fn write(&self, text: &str) {
@@ -578,18 +615,6 @@ async fn every_run_measures_its_check_once() {
     let Some(scene) = Scene::mixed(true) else {
         return;
     };
-    let next = |id: &str| {
-        scene.change(|room| {
-            let run = &mut room["nativeRun"];
-            for key in ["id", "batch"] {
-                run[key] = json!(id);
-            }
-            let writer = &mut run["steps"][0];
-            writer["status"] = json!("waiting");
-            writer.as_object_mut().unwrap().shift_remove("editedFiles");
-            run.as_object_mut().unwrap().shift_remove("testsBefore");
-        });
-    };
     let known = || scene.run()["testsBefore"].is_object();
     scene.measure().await.unwrap();
     // Another attempt of this run keeps the record.
@@ -597,7 +622,7 @@ async fn every_run_measures_its_check_once() {
     assert!(known());
     assert_eq!(scene.runs(), 1);
     // Another run takes nothing from it.
-    next("two");
+    scene.next_run("two");
     assert!(!known());
     scene.measure().await.unwrap();
     assert!(known());
@@ -606,23 +631,45 @@ async fn every_run_measures_its_check_once() {
 
 #[tokio::test]
 async fn the_user_can_stop_a_run_while_it_is_measured() {
-    let Some(scene) = Scene::mixed(true) else {
+    let Some(mut scene) = Scene::mixed(true) else {
         return;
     };
-    scene.save(
-        "cart.test.mjs",
-        "import fs from 'node:fs'; fs.writeFileSync(new URL('runs.log', import.meta.url), 'x');
-        setTimeout(() => {}, 60_000);",
-    );
-    let stop = async {
-        while scene.runs() == 0 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        scene.stop.send(true).unwrap();
-    };
-    let (measured, ()) = tokio::join!(scene.measure(), stop);
-    assert_eq!(measured, Err("STOPPED"));
+    scene.is_stopped_while_it_is_measured().await;
     assert!(scene.run()["testsBefore"].is_null());
+}
+
+// The edits decide, not the mark of another attempt.
+#[tokio::test]
+async fn a_run_that_was_stopped_before_its_first_edit_is_measured_when_it_goes_on() {
+    let Some(mut scene) = Scene::mixed(true) else {
+        return;
+    };
+    scene.is_stopped_while_it_is_measured().await;
+    scene.measure().await.unwrap();
+    assert_eq!(scene.runs(), 2);
+    scene.write("two");
+    let result = scene.check().await.unwrap().unwrap();
+    assert_eq!(result["status"], "passed", "{result}");
+    assert_eq!(result["outcome"], "old");
+
+    // Its result would not say what was there before the run.
+    type Change = fn(&Scene);
+    let started: Change = |scene| {
+        scene.change(|room| room["nativeRun"]["steps"][0]["editedFiles"] = json!("unknown"));
+    };
+    let saved: Change = |scene| scene.save("cart.js", "two");
+    // Of a run from an earlier version nobody knows what it edited.
+    let older: Change = |scene| {
+        scene.change(|room| room["nativeRun"]["recordsEdits"] = Value::Null);
+    };
+    for change in [started, saved, older] {
+        let mut scene = Scene::mixed(true).unwrap();
+        scene.is_stopped_while_it_is_measured().await;
+        change(&scene);
+        scene.measure().await.unwrap();
+        assert_eq!(scene.runs(), 1);
+        assert!(scene.run()["testsBefore"].is_null());
+    }
 }
 
 #[tokio::test]
@@ -640,11 +687,8 @@ async fn nothing_is_measured_without_a_permission_or_a_need() {
     scene.change(|room| {
         room["nativeClassicAccess"] = allowed.clone();
         room["nativeRun"]["nativeAccess"] = allowed;
-        room["nativeRun"]["retry"] = json!(true);
     });
-    scene.measure().await.unwrap();
     scene.write("two");
-    scene.change(|room| room["nativeRun"]["retry"] = json!(false));
     scene.measure().await.unwrap();
     assert_eq!(scene.runs(), 0);
     assert!(scene.run()["testsBefore"].is_null());

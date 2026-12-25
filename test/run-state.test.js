@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, RUN_STATES, isOpen, isSettled, isUnread, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStateKey, rowIcon, sessionSide, sessionStateKey, stageText, stateInfo } from '../public/run-state.js';
+import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, RUN_STATES, isCheck, isOpen, isSettled, isUnread, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStateKey, rowIcon, runStageText, sessionSide, sessionStateKey, stageText, stateInfo } from '../public/run-state.js';
 
 test('실행 단계 값은 화면에 영어로 나오지 않는다', () => {
   assert.equal(stageText('work'), '작업 중');
@@ -19,7 +19,7 @@ test('Rust 호스트가 쓰는 단계 값에는 모두 이름이 있다', () => 
   const missing = new Set();
   for (const file of files) {
     const source = readFileSync(join(decodeURIComponent(root), file), 'utf8');
-    for (const match of source.matchAll(/\["stage"\] = json!\("([^"]+)"\)|\bstage\(shared, \w+, "([^"]+)"\)/gu)) {
+    for (const match of source.matchAll(/\["stage"\] = json!\("([^"]+)"\)|\b(?:stage\(shared, \w+, |begins\()"([^"]+)"\)/gu)) {
       const id = match[1] || match[2];
       if (stageText(id) === '진행 중') missing.add(id);
     }
@@ -174,11 +174,11 @@ test('실행 중인 줄은 하는 단계를 정해 둔 일곱 가지 말로만 �
   const root = new URL('../crates/quorum-native/src/studio', import.meta.url).pathname;
   const sources = readdirSync(decodeURIComponent(root), { recursive: true }).filter(file => file.endsWith('.rs')).map(file => readFileSync(join(decodeURIComponent(root), file), 'utf8'));
   const sent = new Set(['plan', 'discuss', 'consensus', 'something-new']);
-  for (const source of sources) for (const [, a, b] of source.matchAll(/\["stage"\] = json!\("([^"]+)"\)|\bstage\(shared, \w+, "([^"]+)"\)/gu)) sent.add(a || b);
+  for (const source of sources) for (const [, a, b] of source.matchAll(/\["stage"\] = json!\("([^"]+)"\)|\b(?:stage\(shared, \w+, |begins\()"([^"]+)"\)/gu)) sent.add(a || b);
   const allowed = ['준비 중', '계획 중', '작업 중', '검토 중', '검사 중', '정리 중', '대기 중'];
   for (const stage of sent) assert.ok(allowed.includes(sessionSide(running({ stage })).text), stage);
-  const words = Object.fromEntries(['preparing', 'decide', 'work', 'review', 'verification', 'cleanup', 'queued'].map(stage => [stage, sessionSide(running({ stage })).text]));
-  assert.deepEqual(words, { preparing: '준비 중', decide: '계획 중', work: '작업 중', review: '검토 중', verification: '검사 중', cleanup: '정리 중', queued: '대기 중' });
+  const words = Object.fromEntries(['preparing', 'decide', 'baseline', 'work', 'verification', 'review', 'cleanup', 'queued'].map(stage => [stage, sessionSide(running({ stage })).text]));
+  assert.deepEqual(words, { preparing: '준비 중', decide: '계획 중', baseline: '검사 중', work: '작업 중', verification: '검사 중', review: '검토 중', cleanup: '정리 중', queued: '대기 중' });
   assert.equal(sessionSide(running({ stage: 'work' }, { status: 'stopping', state: 'stopping' })).text, '정리 중');
   const one = running({ stage: 'work', title: '할인 계산 수정', agent: 'claude', startedAt: '2026-01-01T00:00:00Z' });
   assert.deepEqual(sessionSide(one, { ...told, time: '방금' }), { text: '작업 중', title: '초성 검색 · 작업 중 · 할인 계산 수정 · 클로 · 2분 12초', tone: 'quiet' });
@@ -193,6 +193,32 @@ test('작업이 여럿이면 몇 번째인지를 적고, 도움말이 나머지�
   // 열이 넘으면 수만 적어 이름의 자리를 지킵니다. 팀은 셋까지라 두 자리 수는 팀의 수로 읽히지 않습니다.
   const many = running({ stage: 'work', index: 3, count: 14 });
   assert.deepEqual(sessionSide(many, told), { text: '3/14', title: '초성 검색 · 작업 3/14 · 작업 중', tone: 'quiet' });
+});
+
+test('호스트가 검사하는 동안에는 작업이 여럿이어도 검사 중이라고 적고, 도움말이 명령과 걸린 시간을 말한다', () => {
+  const check = { command: 'npm test', startedAt: '2026-01-01T00:00:00Z' };
+  for (const stage of ['baseline', 'verification']) {
+    assert.deepEqual(sessionSide(running({ stage, ...check }), told), { text: '검사 중', title: '초성 검색 · 검사 중 · npm test · 2분 12초', tone: 'quiet' });
+    const many = running({ stage, ...check, index: 1, count: 3 });
+    assert.deepEqual(sessionSide(many, told), { text: '검사 중', title: '초성 검색 · 작업 1/3 · 검사 중 · npm test · 2분 12초', tone: 'quiet' });
+  }
+});
+
+test('검사인지는 한 함수가 정하고, 문장으로 온 단계도 검사로 읽는다', () => {
+  for (const stage of ['baseline', 'verification', 'verify', '검사 중 · npm test · 1분 경과 (최대 5분)']) {
+    assert.equal(isCheck(stage), true, stage);
+    assert.equal(sessionSide(running({ stage })).text, '검사 중', stage);
+  }
+  for (const stage of ['work', 'review', '작업 중', '', undefined]) assert.equal(isCheck(stage), false, stage);
+});
+
+test('탭과 표시줄은 검사가 1분을 넘으면 명령과 지난 시간을 적고, 검사가 끝나면 적지 않는다', () => {
+  const check = { command: 'npm test', limit: 5 };
+  const text = (stage, more) => runStageText({ stage, mode: 'work', check: { ...check, ...more } });
+  assert.equal(text('verification'), '검사 중');
+  assert.equal(text('verification', { minutes: 2 }), '검사 중 · npm test · 2분 경과 (최대 5분)');
+  assert.equal(text('baseline'), '작업 전 검사 중');
+  assert.equal(text('review', { minutes: 2 }), '검토 중');
 });
 
 test('답을 기다리는 줄은 하던 말을 지키고, 응답이 끊긴 줄은 주의색으로 알린다', () => {

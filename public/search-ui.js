@@ -28,7 +28,7 @@ function stateWord(room, needle) {
   const key = sessionStateKey(room), asked = joined(needle);
   if (Number(room.uncommitted) > 0 && asked === '커밋전') return '커밋 전';
   const live = ['running', 'stopping'].includes(key);
-  if (asked.length < 2 || room.settled || !needsUser(key) && !live) return '';
+  if (asked.length < 2 || room.settled && !room.quiet || !needsUser(key) && !live) return '';
   const { word, short = word } = stateInfo(key), side = sessionSide(room, { filtered: true }).text;
   return [side, short, alsoCalled[key], ...(live ? runningWords(room) : [])].some(text => text && joined(text).startsWith(asked)) ? side : '';
 }

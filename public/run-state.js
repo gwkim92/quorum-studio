@@ -44,9 +44,13 @@ export function stageText(stage, { ended = false } = {}) {
   if (/[가-힣]/u.test(value)) return value.replace(/하위 세션에서 /u, '').replace(/하위 (?:세션|작업)/u, '작업');
   return ended ? '' : '진행 중';
 }
+// 호스트가 프로젝트 검사를 돌리는 단계입니다. 그동안 일하는 에이전트는 없습니다. 목록, 표시줄, 탭이 모두 이 함수로 가립니다.
+export const isCheck = stage => /^(작업 전 )?검사 중/u.test(stageText(stage));
 // 진행 중인 실행이 지금 하는 일입니다. 서버는 논의와 계획도 작업 단계(work)로 보내므로 요청한 방식을 함께 봅니다.
 const workStages = { plan: 'plan', discuss: 'discuss', consensus: 'consensus' };
 export function runStageText(run) {
+  const { command, minutes, limit } = run?.check || {};
+  if (minutes && isCheck(run.stage)) return stageText(run.stage) + ' · ' + command + ' · ' + minutes + '분 경과 (최대 ' + limit + '분)';
   if (run?.stage !== 'work' || !Object.hasOwn(workStages, run.mode || '')) return stageText(run?.stage);
   const alone = run.mode === 'discuss' && Object.keys(run.progress || {}).length < 2;
   return alone ? '답변 준비 중' : stageText(workStages[run.mode]);
@@ -238,18 +242,18 @@ export const isUnread = (room, since) => room.seen === false && !room.demo
 // 실행 중인 줄에 적는 단계입니다. 입력창 위 표시줄의 말(STAGES)보다 짧고, 목록에는 이 일곱 가지만 씁니다. 여기에 없는 단계는 일하는 중입니다.
 const listSteps = {
   preparing: '준비 중', connecting: '준비 중', queued: '대기 중', mergeWait: '대기 중', decide: '계획 중', steer: '계획 중', plan: '계획 중',
-  verification: '검사 중', verify: '검사 중', review: '검토 중', summary: '정리 중', merging: '정리 중', cleanup: '정리 중',
+  review: '검토 중', summary: '정리 중', merging: '정리 중', cleanup: '정리 중',
 };
-const runningStep = room => (room.status === 'stopping' ? '정리 중' : listSteps[room.progress.stage] || '작업 중');
+const runningStep = ({ status, progress: { stage } }) => (status === 'stopping' ? '정리 중' : isCheck(stage) ? '검사 중' : listSteps[stage] || '작업 중');
 // 차례에는 '작업'을 붙입니다. 수만 있으면 상단 바의 '팀 2/3'과 같은 뜻으로 읽힙니다. 작업이 열 이상이면 이름의 자리를 지키려고 수만 적습니다. 팀은 셋까지입니다.
 const runningPlace = ({ index, count }) => (count > 1 ? index + '/' + count : '');
 function runningSide(room, { person, elapsed }) {
-  const { count, title, agent, startedAt, quietSince } = room.progress;
+  const { stage, count, title, agent, command, startedAt, quietSince } = room.progress;
   const step = runningStep(room), place = runningPlace(room.progress);
   const time = quietSince ? elapsed(quietSince) + '째 응답이 없습니다' : elapsed(startedAt);
   return {
-    text: quietSince ? '응답 없음' : place ? (count > 9 ? '' : '작업 ') + place : step,
-    title: [room.name, place && '작업 ' + place, (!place || !title) && step, title, person(agent), time].filter(Boolean).join(' · '),
+    text: quietSince ? '응답 없음' : place && !isCheck(stage) ? (count > 9 ? '' : '작업 ') + place : step,
+    title: [room.name, place && '작업 ' + place, (!place || !title) && step, title, person(agent), command, time].filter(Boolean).join(' · '),
     tone: quietSince ? 'attention' : 'quiet',
   };
 }

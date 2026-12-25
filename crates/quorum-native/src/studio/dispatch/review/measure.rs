@@ -1,8 +1,12 @@
 //! One result of the project's own check, for the files that it ran on.
 use super::*;
 use crate::terminal::{Checked, Terminal, in_copy};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use workflow::{Before, Compared, Ground, Handover, Hindrance, Moved, Offer, Origin, Ran, Unrun};
+
+// The first edit waits for this long at most.
+pub(super) const BEFORE_THE_EDIT: u64 = 60;
+const MINUTE: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 60_000 });
 
 pub(super) struct Measured {
     /// As it is stored with the run.
@@ -140,22 +144,35 @@ impl<'a> OwnCheck<'a> {
         })
     }
 
+    /// The screen says from now on that this check runs.
+    pub(super) fn begins(&self, stage: &str) -> Result<()> {
+        update(self.shared, self.id, |room| {
+            let run = &mut room["nativeRun"];
+            run["stage"] = json!(stage);
+            run["check"] = json!({"command":self.command,"startedAt":now(),
+                "limit":self.seconds.div_ceil(60)});
+            Ok(())
+        })
+    }
+
     /// One execution. The screen shows how long it has been running.
     pub(super) async fn execute(&self) -> Result<Checked> {
         let stop = self.rx.clone();
         let check = Terminal::project_check(self.project, &self.command, true, self.seconds, stop);
-        let mut checked = with_clock(check, Duration::from_secs(60), |minutes| {
-            let limit = self.seconds.div_ceil(60);
-            if minutes >= limit {
-                return;
+        let started = Instant::now();
+        let mut checked = with_clock(check, MINUTE, |minutes| {
+            if minutes < self.seconds.div_ceil(60) {
+                let _ = update(self.shared, self.id, |room| {
+                    room["nativeRun"]["check"]["minutes"] = json!(minutes);
+                    Ok(())
+                });
             }
-            let text = format!(
-                "검사 중 · {} · {minutes}분 경과 (최대 {limit}분)",
-                self.command
-            );
-            let _ = stage(self.shared, self.id, &text);
         })
         .await?;
+        if started.elapsed() < Duration::from_secs(BEFORE_THE_EDIT) {
+            let mut s = self.shared.lock().map_err(|_| "STATE")?;
+            s.slow_checks.retain(|(slow, _)| *slow != self.command);
+        }
         if self.in_copy() {
             checked.missed = checked.missed.as_deref().map(in_copy);
         }

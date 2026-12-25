@@ -30,7 +30,12 @@ fn begin(scene: &Scene, turn: usize) {
     scene.wait_for_the_writer();
     scene.change(|room| {
         let run = &mut room["nativeRun"];
-        for field in ["declaredBefore", "testsBefore", "checkWrites"] {
+        for field in [
+            "declaredBefore",
+            "testsBefore",
+            "measuredFrom",
+            "checkWrites",
+        ] {
             run.as_object_mut().unwrap().shift_remove(field);
         }
         run["id"] = json!(format!("turn-{turn}"));
