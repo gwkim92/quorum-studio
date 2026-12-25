@@ -571,6 +571,17 @@ test('the command from the settings does not run for documents',async t => {
   }
 });
 
+test('a failure that only the host saw is told once and can be repaired',async t => {
+  const lint = "import {readFileSync} from 'node:fs';\nprocess.exitCode = readFileSync('src/cart.js','utf8').includes('edited') ? 1 : 0;\n";
+  const claim = {verdict:'PASS',status:'passed',basis:'command',message:'npm test가 통과했습니다.',evidence:'npm test가 통과했습니다.'};
+  const s = await shop(t,{review:[claim]},{allowed:true,files:{'package.json':manifest({test:'node lint.mjs'}),'lint.mjs':lint}});
+  const run = await s.say(FIX);
+  assert.deepEqual([run.outcome.state,run.outcome.cause],['needs_fix','check_failed'],told(run));
+  assert.deepEqual(run.outcome.open.map(item => [item.evidence,item.command]),
+    [['통과했다는 보고와 달리 Quorum이 실행한 검사는 실패했습니다.','npm test']],told(run));
+  assert.equal(actions(run)[0],'fix_findings');
+});
+
 test('the time before the edit belongs to the check and not to the agent',async t => {
   const slow = PASSES + 'await new Promise(next => setTimeout(next,1500));\n';
   const s = await shop(t,{},{allowed:true,tests:slow});
