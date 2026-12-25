@@ -1639,6 +1639,40 @@ fn an_unpinned_evidence_correction_can_reveal_a_fresh_failure_for_that_check_onl
 }
 
 #[test]
+fn a_part_of_a_command_is_no_record_of_a_claim_that_names_the_whole() {
+    let run = run();
+    for (ran, named, counts) in [
+        ("npm test", "npm test", true),
+        ("npm run test", "npm test", true),
+        ("npm test -- cart.test.mjs", "npm test", false),
+        ("npm test -- -t cart", "npm test", false),
+        ("npm test -- --grep cart", "npm test", false),
+        ("npm test --workspace=web", "npm test", false),
+        ("npm test -w web", "npm test", false),
+        ("cargo test cart", "cargo test", false),
+        ("cargo test -p shop", "cargo test", false),
+        ("npm test", "npm run lint", false),
+        ("npm test", "", false),
+    ] {
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        let tests = json!({"format":"tap","passed":["a"]});
+        let receipt = record(&proofs, "B", ran, "rev1", tests);
+        assert_eq!(receipt["complete"], true, "{ran} {receipt}");
+        let mut claim = report();
+        claim["verdict"] = json!("PASS");
+        claim["checks"][1] = json!({"id":"B","status":"passed","basis":"command",
+            "evidence":"it passed","verificationId":"","recheckCommand":named});
+        let done = matches!(evaluate(&run, &proofs, "rev1", &claim), ReviewOutcome::Pass);
+        assert_eq!(done, counts, "{ran} for {named}");
+        // Not for the files from after a later edit.
+        assert!(!matches!(
+            evaluate(&run, &proofs, "rev2", &claim),
+            ReviewOutcome::Pass
+        ));
+    }
+}
+
+#[test]
 fn wrong_receipt_cannot_be_replaced_by_running_an_unrelated_green_command() {
     let mut run = run();
     let mut reply = report();

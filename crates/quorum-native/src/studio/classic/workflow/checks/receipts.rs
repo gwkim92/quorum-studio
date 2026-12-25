@@ -760,10 +760,10 @@ impl ProofView {
             .collect()
     }
 
-    /// The last of them for the command that this check names.
+    /// The last of them for the whole command that this check names.
     pub(super) fn record(&self, check: &Check) -> Option<&str> {
         let same = |r: &&Receipt| {
-            runs(&check.recheck_command, &r.suite.command) && r.suite.cwd == check.recheck_cwd
+            runs(&r.suite.command, &check.recheck_command) && r.suite.cwd == check.recheck_cwd
         };
         let mut known = self.receipts.iter().rev().filter(same);
         let known = known.find(|r| self.confirms(&check.id, &r.id, false));
