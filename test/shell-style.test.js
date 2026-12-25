@@ -98,7 +98,8 @@ test('펼치는 줄, 체크 상자의 이름, 줄 끝의 링크는 글자가 작
     assert.match(bodyOf(selector), /min-height: 24px;/, selector);
     assert.match(bodyOf(selector), /align-items: center;/, selector + ': 글자는 가운데에 둔다');
   }
-  assert.match(css, /dialog :is\(summary, [^)]*\.create-participant-toggle\) \{ min-height: var\(--touch-h-sub\); \}/, '휴대폰에서는 40px');
+  // 휴대폰의 창에서만 40px이던 것을 손가락으로 누르는 모든 곳에서 44px로 올렸습니다.
+  assert.match(css, /:root :is\(button, select, summary, [^{]*\.create-participant-toggle, \.remote-sleep-toggle, [^{]*\.connection-link, \.storage-backup-item a, [^{]*\{ min-height: var\(--hit-h\); \}/);
 });
 
 test('알림과 경고는 왼쪽 색 막대로 꾸미지 않는다', () => {

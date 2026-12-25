@@ -445,10 +445,8 @@ test('HTTP settings: 폴더 붙이기는 확인 값·경로·기존 폴더·데�
 
 test('좁은 화면(620px 이하)에서 폴더 붙이기 확인 단계를 포함한 설정 창 버튼은 44px 이상이고, 넓은 화면 규칙은 그대로다', () => {
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
-  const start = css.indexOf('@media (max-width: 620px)');
-  assert.notEqual(start, -1);
-  const narrow = css.slice(start, css.indexOf('\n}\n', start));
-  assert.match(narrow, /dialog \.primary, \.dialog-actions > button \{ min-height: var\(--touch-h\); \}/, '모든 창의 단추 줄이 같은 규칙을 쓴다');
+  // 창마다 적던 높이를 손가락과 좁은 창의 규칙 하나가 대신합니다(test/touch-sizes.test.js가 그 규칙의 범위를 확인합니다).
+  assert.match(css, /\n@media \(pointer: coarse\), \(max-width: 620px\) \{[^@]*:root :is\(button, [^{]*\{ min-height: var\(--hit-h\); \}/, '모든 창의 단추 줄이 같은 규칙을 쓴다');
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /<dialog id="settings-dialog"[\s\S]*id="settings-attach-confirm"[\s\S]*<div class="dialog-actions">[\s\S]*id="settings-attach-save"[\s\S]*<\/dialog>/,
     '확인 단계의 버튼은 설정 창의 dialog-actions 안에 있다');

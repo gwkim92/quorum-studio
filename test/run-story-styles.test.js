@@ -66,7 +66,8 @@ test('카드 안에 나란히 선 버튼은 높이가 같다', () => {
   assert.ok(text + 2 * size(row['padding-block']) + 2 <= size(row['min-height']), '글과 여백이 그 높이를 넘지 않아야 버튼마다 달라지지 않는다');
   // 휴대폰에서는 기본 버튼이 한 줄을 다 쓰고 나머지가 그 아래 줄을 똑같이 나눕니다.
   const each = style(phone, '.run-card > .run-card-actions > button');
-  assert.deepEqual([each.flex, each['min-width'], each['min-height']], ['1 1 0', 'max-content', 'var(--touch-h)']);
+  // 44px은 손가락과 좁은 창의 규칙 하나가 정합니다(test/touch-sizes.test.js).
+  assert.deepEqual([each.flex, each['min-width'], each['min-height']], ['1 1 0', 'max-content', undefined]);
   assert.equal(style(phone, '.run-card > .run-card-actions > .primary')['flex-basis'], '100%');
 });
 
@@ -86,7 +87,7 @@ test('휴대폰의 맨 아래로는 오른쪽의 44px 화살표이고, 이름은
 });
 
 test('찾아간 메시지는 요약 띠와 떠 있는 알림 아래에 놓인다', () => {
-  assert.equal(style(css.slice(0, css.indexOf('@media (max-width: 620px)')), '.conversation-stage > .conversation-scroll')['scroll-padding-top'], 'calc(var(--touch-h-sub) + 16px)');
+  assert.equal(style(css.slice(0, css.indexOf('@media (max-width: 620px)')), '.conversation-stage > .conversation-scroll')['scroll-padding-top'], 'calc(var(--brief-h) + 16px)');
   assert.ok(parseFloat(style(phone, '.conversation-stage > .conversation-scroll')['scroll-padding-top']) >= 80);
   assert.equal(style(css, ':is(.show-inspector, .show-rooms) .app-toast-place').visibility, 'hidden', '덮은 목록 위로 나오지 않는다');
   const top = parseFloat(style(phone, '.conversation-inner').padding) + parseFloat(style(phone, '.messages:not(:empty)')['padding-top']);
@@ -126,9 +127,12 @@ test('표시줄의 안내는 낱말 사이에서 줄이 바뀐다', () => {
 });
 
 // 검사 명령이 여럿이거나 길면 카드가 높이 제한(휴대폰 340px)을 넘어, 허용 버튼이 화면 밖으로 밀렸습니다.
-test('승인 요청 카드가 길어도 거절과 허용 버튼은 늘 보인다', () => {
-  const actions = style(story, '.mcp-permission > .mcp-permission-actions');
+// 400%로 확대한 작은 창만 다릅니다. 거기서 버튼이 자리를 지키면 명령이 가려져, 읽지 못한 명령에 답하게 됩니다.
+test('승인 요청 카드가 길어도 거절과 허용 버튼은 늘 보이고, 명령을 가릴 만큼 작은 창에서만 카드와 함께 구른다', () => {
+  const buttons = '.mcp-permission > .mcp-permission-actions', media = /@media ([^{]+?) \{\n([\s\S]*?)\n\}/gu;
+  const actions = style(story.replace(media, ''), buttons);
   assert.deepEqual([actions.position, actions.bottom, actions.background], ['sticky', '0', 'var(--surface)']);
+  assert.deepEqual([...css.matchAll(media)].filter(([, , body]) => style(body, buttons).position).map(([, when, body]) => [when, style(body, buttons).position]), [['(max-width: 620px) and (max-height: 300px)', 'static']]);
 });
 
 // 요청 카드의 규칙이 파일 뒤쪽으로 오면서, 이름을 하나씩만 쓴 프로젝트 MCP 카드의 규칙을 덮었습니다. 서버 목록과 버튼이 카드 밖으로 밀려 승인도 거절도 할 수 없었습니다.

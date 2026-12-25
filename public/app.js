@@ -1,4 +1,4 @@
-import { copyText, renderMarkdown } from './markdown.js';
+import { copyText, renderMarkdown, watchWide } from './markdown.js';
 import { api as sendRequest, authUrl, awayText, confirmNativeSession, nativeBrowserAvailable, nativeBrowserRequest, refreshNativeSession, studioPage, watchConnection } from './api-client.js';
 import { createLocalAuthGate } from './local-auth-ui.js';
 import { createProjectMcpController } from './project-mcp-ui.js';
@@ -46,7 +46,7 @@ import { connectProjectBoard, projectCheckLabel } from './project-board.js';
 import { connectPreflight } from './project-recovery.js';
 import {
   createDrawers, createMessageKeys, createSettingsHub, createSidebarController, defaultSessionName, detectTestCommand,
-  keepFocus, moveFocus, panelRoom, sessionName, watchPanelPlace,
+  keepFocus, moveFocus, panelRoom, roomsDrawer, sessionName, watchKeyboard, watchPanelPlace,
 } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
 import { pressGuard, redrawn, startedTime } from './press-guard.js';
@@ -81,6 +81,8 @@ if (commandKey !== '⌘') {
 const narrowScreen = matchMedia('(max-width: 620px)');
 // 손가락으로 쓰는 화면에서는 입력창에 초점을 옮기면 자판이 올라와 화면을 가립니다.
 const touchScreen = matchMedia('(pointer: coarse)');
+// 누르는 것이 44px인 화면입니다. styles.css가 --hit-h를 키우는 조건과 같습니다.
+const largeTargets = matchMedia('(pointer: coarse), (max-width: 620px)');
 const fieldSizing = CSS.supports('field-sizing', 'content');
 
 // 입력란 높이: CSS field-sizing으로 1~8줄 사이에서 내용에 맞춥니다. 지원하지 않는 브라우저에서는 rows 속성으로 맞춥니다.
@@ -274,6 +276,11 @@ function savedTheme() {
 
 function applyTheme(mode = savedTheme()) {
   document.documentElement.dataset.theme = mode;
+  // 브라우저의 위쪽 띠입니다. 테마를 골랐으면 기기가 어느 쪽이든 그 테마의 바탕색을 씁니다.
+  for (const tag of document.querySelectorAll('meta[name="theme-color"]')) {
+    const scheme = mode === 'system' ? (tag.media.includes('dark') ? 'dark' : 'light') : mode;
+    tag.content = { light: '#ffffff', dark: '#111113' }[scheme];
+  }
   for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
     const active = btn.dataset.themeChoice === mode;
     btn.classList.toggle('is-active', active);
@@ -357,6 +364,12 @@ function svgIcon(kind) {
   return svg;
 }
 
+// 키보드가 창을 줄이면 dialog는 제목부터 단추까지 함께 구르고(styles.css), 굴린 자리는 맨 위로 돌아갑니다. 쓰던 칸을 다시 보이는 곳에 둡니다.
+const keepField = new ResizeObserver(() => {
+  const field = document.activeElement;
+  if (touchScreen.matches && field?.matches('dialog :is(input, textarea)')) field.scrollIntoView({ block: 'nearest' });
+});
+
 function openModal(dialog) {
   if (!dialog || dialog.open) return;
   if (dialog.getAttribute('role') === 'tabpanel') {
@@ -365,6 +378,7 @@ function openModal(dialog) {
   }
   const opener = document.activeElement;
   dialog.showModal();
+  keepField.observe(dialog);
   if (!dialog.querySelector('[autofocus]')) dialog.focus({ preventScroll: true });
   dialog.addEventListener('close', () => returnFocus(opener), { once: true });
 }
@@ -980,18 +994,6 @@ function customProjectName(workspace) {
   return project?.hasCustomName ? project.name : '';
 }
 
-// 620px 이하의 사용자 말풍선은 ⋯ 버튼을 쉬는 상태에서 숨기고, 말풍선을 누르거나 키보드 초점이 가면 보입니다(5차 A).
-// 누른 말풍선에 is-revealed를 붙이고, 그 메시지 밖을 누르면 뗍니다. 버튼은 늘 탭 순서·화면 읽기 프로그램에 남습니다.
-function revealUserActions(article) {
-  for (const other of document.querySelectorAll('.message.user.is-revealed')) if (other !== article) other.classList.remove('is-revealed');
-  article.classList.add('is-revealed');
-}
-document.addEventListener('click', event => {
-  for (const article of document.querySelectorAll('.message.user.is-revealed')) {
-    if (!article.contains(event.target)) article.classList.remove('is-revealed');
-  }
-});
-
 // A provider checklist is informational. Its state never increments Quorum's completion count.
 function renderAgentPlan(anchor, plan) {
   let box = anchor.parentElement.querySelector(':scope > .agent-checklist');
@@ -1155,8 +1157,6 @@ function messageNode(item, enableActions = false, shownTask) {
   }
 
   const body = node('div', 'message-body');
-  // 글자를 고르는 중이면(선택 영역이 있으면) 동작 버튼을 띄우지 않습니다.
-  if (enableActions && item.author === 'user') body.addEventListener('click', () => { if (!String(getSelection?.() || '')) revealUserActions(article); });
   content.append(head, body);
   article.append(avatar(item.author), content);
   if (fromTask) {
@@ -4402,8 +4402,8 @@ function syncBriefFade() {
 $('room-brief-body').addEventListener('scroll', syncBriefFade, { passive: true });
 new ResizeObserver(syncBriefFade).observe($('room-brief-body'));
 
-// 접힌 띠의 높이입니다(styles.css의 --touch-h-sub와 선 1px).
-const briefHeight = 41;
+// 접힌 띠의 높이입니다(styles.css의 --brief-h와 선 1px).
+const briefHeight = () => (largeTargets.matches ? 45 : 41);
 const inBriefLine = text => unquoted(String(text || '')).split(/\s+/u).filter(word => word && !word.startsWith('@')).join(' ');
 
 // 띠에 적을 요청입니다. 위로 지나간 요청 가운데 마지막 것이므로, 띠 바로 아래에 보이는 답을 시킨 말입니다.
@@ -4413,7 +4413,7 @@ function passedRequest() {
   const items = [...$('messages').querySelectorAll('.message.user[data-id]')];
   const index = items.findLastIndex((item, order) => {
     const box = item.getBoundingClientRect();
-    return box.height > 0 && box.bottom - top <= (order ? briefHeight : Math.min(24, box.height / 2));
+    return box.height > 0 && box.bottom - top <= (order ? briefHeight() : Math.min(24, box.height / 2));
   });
   // 글 없이 파일만 보낸 요청이면 그 앞의 것을 적습니다.
   for (const item of items.slice(0, index + 1).reverse()) {
@@ -5168,7 +5168,23 @@ function taskReplies(entries) {
 }
 function renderFullAccessToggle() {
   permissionMenu?.sync();
+  syncPermissionRow();
 }
+// 입력창이 한 줄이면 권한 단추가 없으므로 + 단추의 표시와 그 목록의 줄이 지금 권한을 알립니다. 넓은 권한은 색과 점으로 함께 알립니다.
+function syncPermissionRow() {
+  const from = $('composer-full-access'), plus = $('composer-tools-trigger');
+  $('permission-row').hidden = from.hidden;
+  $('permission-row-state').textContent = $('composer-full-access-label').textContent;
+  for (const mark of ['is-on', 'needs-check']) plus.classList.toggle(mark, !from.hidden && from.classList.contains(mark));
+  plus.setAttribute('aria-description', from.hidden ? '' : from.getAttribute('aria-label') || '');
+}
+$('permission-row').onclick = () => {
+  const plus = $('composer-tools-trigger');
+  closeComposerTools();
+  // 고르거나 닫은 뒤 초점이 돌아올 자리입니다.
+  plus.focus();
+  $('permission-menu').showPopover({ source: plus });
+};
 
 function syncTerminalToggle() {
   const btn = $('toggle-terminal');
@@ -5274,6 +5290,14 @@ function render(force = false) {
   draw('요약', renderBrief);
   updateJumpLatest();
 }
+
+// 키보드가 올라와 대화가 짧아져도, 끝을 보고 있었으면 마지막 줄을 계속 보여 줍니다. 마우스로 창을 줄일 때는 보던 곳을 옮기지 않습니다.
+let chatHeight = 0;
+new ResizeObserver(([{ target }]) => {
+  const lost = chatHeight - target.clientHeight;
+  chatHeight = target.clientHeight;
+  if (lost > 0 && touchScreen.matches && target.scrollHeight - target.scrollTop - chatHeight - lost < 80) target.scrollTop = target.scrollHeight;
+}).observe($('scroll'));
 
 function updateJumpLatest() {
   const btn = $('chat-jump-latest');
@@ -7385,7 +7409,14 @@ function setSidebarOpen(open) {
 }
 
 $('collapse-sidebar').onclick = () => (drawers.current() ? drawers.close() : setSidebarOpen(false));
-$('toggle-rooms').onclick = () => (narrowScreen.matches ? togglePanel('rooms') : setSidebarOpen(true));
+const listDrawer = matchMedia(roomsDrawer);
+$('toggle-rooms').onclick = () => (listDrawer.matches ? togglePanel('rooms') : setSidebarOpen(true));
+// 눕히거나 세워 목록이 제자리로 돌아가면 그 서랍을 닫습니다. 돌린 뒤에도 서랍이면 연 채로 둡니다. 작업 패널은 아래 watchPanelPlace가 맡습니다.
+listDrawer.addEventListener('change', () => {
+  if (drawers.current() === 'rooms') drawers.close();
+});
+watchKeyboard();
+watchWide(document.querySelector('.settings-nav'));
 $('toggle-terminal').onclick = () => terminalUi.toggle();
 $('toggle-inspector').onclick = () => setInspectorOpen(!inspectorOpen());
 // 변경 보기를 닫으면 그것을 연 버튼으로 돌아갑니다. 서랍은 스스로 돌려줍니다.
@@ -7398,9 +7429,10 @@ $('close-inspector').onclick = closeInspector;
 $('close-panels').onclick = () => drawers.close();
 watchPanelPlace(over => {
   // 열어 둔 패널은 창을 넓혀 옆에 놓일 때에도 열어 둡니다. 좁아져서 숨을 때는 안에 있던 초점을 여는 단추로 옮깁니다.
-  if (!over && drawers.current() === 'inspector') setInspectorOpen(true);
+  const drawn = drawers.current() === 'inspector';
+  if (!over && drawn) setInspectorOpen(true);
   if (over && $('inspector').contains(document.activeElement)) $('toggle-inspector').focus();
-  drawers.close();
+  if (drawn) drawers.close();
   syncInspectorToggle();
 });
 syncInspectorToggle();
@@ -8007,6 +8039,8 @@ async function askTests(created) {
   $('create-test-command').textContent = command;
   $('create-form').hidden = true;
   $('create-tests').hidden = false;
+  // 낮은 창에서는 창 전체가 구르므로, 눌렀던 단추의 자리가 아니라 질문부터 보입니다.
+  $('create-dialog').scrollTop = 0;
   // 방금 누른 Enter가 이어져도 허용되지 않도록 초점은 단추가 아니라 질문에 둡니다.
   $('create-tests').focus({ preventScroll: true });
   const answer = await new Promise(resolve => {
@@ -8389,9 +8423,9 @@ $('split-task-draft').addEventListener('input', () => {
 });
 
 // 화면 폭이 620px 경계를 넘으면 입력란 안내 문구를 다시 고르고, 좁은 화면용 목록(입력 도구·메시지 동작·더 보기)이 열려 있으면 닫습니다.
+// 서랍은 닫지 않습니다. 휴대폰을 돌려도 보던 세션 목록과 변경 보기가 그대로 있습니다.
 narrowScreen.addEventListener('change', () => {
   for (const open of document.querySelectorAll(':popover-open')) open.hidePopover();
-  drawers.close();
   renderComposer();
 });
 // 목록은 고르면 닫히므로, 설명은 목록을 연 ⋯ 단추에 붙여 열고 초점도 그 단추로 돌려줍니다.

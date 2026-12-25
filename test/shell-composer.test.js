@@ -118,7 +118,8 @@ test('좁은 창에서는 GitHub 계정을 + 목록에서 고르고, 도구 줄�
   choice.onchange({ currentTarget: choice });
   assert.deepEqual([JSON.stringify(saved), closed], ['[{"ghAccount":"reader"}]', 1]);
   assert.match(html, /<label class="computer-option target-option" id="gh-account-row" hidden>/);
-  assert.match(css, /@media \(max-width: 820px\) \{\n[^\n]*\n {2}\.composer-toolbar \.gh-account-toggle \{ display: none; \}/);
+  // 낮은 창의 입력창은 한 줄이라 계정도 + 목록으로 갑니다.
+  assert.match(css, /@media \(max-width: 820px\), \(max-height: 480px\) \{\n[^\n]*\n {2}\.composer-toolbar \.gh-account-toggle \{ display: none; \}/);
 });
 
 test('중단은 나타난 뒤 0.6초 동안 누르지 않은 것으로 본다', () => {

@@ -18,10 +18,10 @@ const block = (source, head) => {
 };
 const narrowCss = () => block(css, '@media (max-width: 620px)');
 
-test('B: 620px 이하에서 팀 창은 아래쪽 목록으로 열리고 에이전트 줄과 진행자 선택은 44px이다', () => {
+test('B: 620px 이하에서 팀 창은 아래쪽 목록으로 열리고 팀 단추가 없는 폭에서는 ⋯ 목록에서 연다', () => {
   const narrow = narrowCss();
+  // 에이전트 줄과 진행자 선택의 44px은 손가락과 좁은 창의 규칙 하나가 정합니다(test/touch-sizes.test.js).
   assert.match(narrow, /\.anchored:popover-open[^{]*\{ position: fixed; inset: auto 10px/);
-  assert.match(narrow, /\.room-model-btn, \.coordinator-chip select \{ min-height: var\(--touch-h\); \}/);
   assert.match(html, /class="mobile-only"[^>]*popovertarget="team-popover"|popovertarget="team-popover"[^>]*class="mobile-only"/, '팀 단추가 없는 폭에서는 ⋯ 목록에서 연다');
 });
 

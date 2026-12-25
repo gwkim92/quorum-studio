@@ -77,7 +77,8 @@ test('C1: 받는 곳이 있어도 도구 줄은 어느 폭에서나 한 줄이�
   assert.doesNotMatch(css, /\.composer-left-tools:not\(:has\([^}]*display: none;/);
   // 줄을 나누면 중단이 나타날 때 입력창의 높이가 바뀌므로, 좁은 창에서도 나누지 않습니다.
   assert.doesNotMatch(css, /\.composer-toolbar[^{}]*\{[^}]*flex-wrap: wrap;/);
-  assert.match(css, /@media \(max-width: 820px\) \{\n {2}body:not\(\.native-ready\) \.composer-target \{ display: none; \}/);
+  // 낮은 창의 입력창은 한 줄이라 받는 곳도 + 목록으로 갑니다.
+  assert.match(css, /@media \(max-width: 820px\), \(max-height: 480px\) \{\n {2}body:not\(\.native-ready\) \.composer-target \{ display: none; \}/);
   assert.match(html, /<label class="computer-option target-option" id="target-task-row" hidden><span>받는 곳<\/span><span class="select-chevron"><select id="target-task-menu"><\/select><\/span><\/label>/);
   assert.match(app, /\$\('open-target-task'\)\.hidden = !task;/);
   assert.match(app, /\$\('clear-target-task'\)\.hidden = !task;/);

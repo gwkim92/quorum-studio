@@ -117,10 +117,64 @@ function mediaPreview(placeholder, path, context, inline) {
 for (const rule of ['th_open', 'td_open']) {
   markdown.renderer.rules[rule] = (tokens, index, options, _env, renderer) => {
     const token = tokens[index];
+    if (rule === 'th_open') token.attrSet('scope', 'col');
     const style = token.attrIndex('style');
     if (style >= 0) token.attrs[style] = ['class', 'markdown-' + token.attrs[style][1].split(':')[1]];
     return renderer.renderToken(tokens, index, options);
   };
+}
+
+// 옆으로 넘치는 자리를 지켜봅니다. 더 있는 동안에는 끝을 흐리고(styles.css의 has-more-right), 이름(name)이 있으면 키보드로 밀 수 있게 초점과 이름을 줍니다.
+// 크기가 정해지거나 바뀐 뒤에만 재므로 긴 대화를 그릴 때 배치를 다시 계산하지 않습니다.
+const wideAreas = new WeakMap();
+const areaSizes = typeof ResizeObserver === 'function' ? new ResizeObserver(changed => { for (const { target } of changed) wideAreas.get(target)(); }) : null;
+export function watchWide(area, { name = '', onWide } = {}) {
+  const look = () => {
+    const wide = area.scrollWidth > area.clientWidth + 1;
+    area.classList.toggle('has-more-right', wide && area.scrollLeft + area.clientWidth < area.scrollWidth - 1);
+    onWide?.(wide);
+    if (!name || wide === area.hasAttribute('tabindex')) return;
+    for (const [key, value] of [['role', 'region'], ['tabindex', '0'], ['aria-label', name]]) {
+      if (wide) area.setAttribute(key, value);
+      else area.removeAttribute(key);
+    }
+    // 메시지 목록은 탭 한 번에 메시지 하나입니다. 뒤늦게 초점을 받게 된 표도 그 차례에 넣도록 알립니다(sidebar-ui.js의 createMessageKeys).
+    area.dispatchEvent(new Event('reachchange', { bubbles: true }));
+  };
+  area.addEventListener('scroll', look, { passive: true });
+  wideAreas.set(area, look);
+  areaSizes?.observe(area);
+}
+
+// 긴 줄을 바꿀지는 변경 보기(changes-ui.js)와 같은 설정입니다. 고른 적이 없으면 코드 블록은 바꾸지 않습니다.
+const wrapKey = 'quorum:diff-wrap';
+const wrapsCode = () => { try { return localStorage.getItem(wrapKey) === '1'; } catch { return false; } };
+function showWrap(block, wrap) {
+  const toggle = block.querySelector('.code-wrap');
+  block.classList.toggle('is-wrapped', wrap);
+  toggle.setAttribute('aria-pressed', String(wrap));
+  toggle.lastElementChild.textContent = wrap ? '켬' : '끔';
+}
+function wrapToggle(block, pre, code) {
+  const toggle = document.createElement('button'), state = document.createElement('span');
+  toggle.type = 'button';
+  toggle.className = 'code-wrap quiet-button';
+  toggle.hidden = true;
+  state.setAttribute('aria-hidden', 'true');
+  toggle.append('줄바꿈 ', state);
+  toggle.addEventListener('click', () => {
+    const wrap = !block.classList.contains('is-wrapped');
+    try { localStorage.setItem(wrapKey, wrap ? '1' : '0'); } catch {}
+    for (const item of document.querySelectorAll('.code-block')) showWrap(item, wrap);
+  });
+  // 바꾼 줄이 있으면 되돌릴 수 있게 남깁니다. 줄이 모두 짧은 코드에는 두지 않습니다.
+  const folded = () => {
+    const { lineHeight, paddingTop, paddingBottom } = getComputedStyle(pre), line = parseFloat(lineHeight);
+    const lines = code.textContent.replace(/\n$/u, '').split('\n').length;
+    return pre.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom) > (lines + .5) * line;
+  };
+  watchWide(pre, { onWide: wide => { toggle.hidden = !wide && !(block.classList.contains('is-wrapped') && folded()); } });
+  return toggle;
 }
 
 export function renderMarkdown(container, text, context) {
@@ -161,9 +215,10 @@ export function renderMarkdown(container, text, context) {
     });
     copyButton.className = 'code-copy quiet-button';
     copyButton.classList.add('us-copy-btn');
-    header.append(label, copyButton);
+    header.append(label, wrapToggle(block, pre, code || pre), copyButton);
     pre.replaceWith(block);
     block.append(header, pre);
+    showWrap(block, wrapsCode());
   }
 
   for (const fileSpan of fragment.querySelectorAll('.markdown-file[title]')) {
@@ -215,6 +270,7 @@ export function renderMarkdown(container, text, context) {
     wrapper.className = 'markdown-table';
     table.replaceWith(wrapper);
     wrapper.append(table);
+    watchWide(wrapper, { name: '표, 옆으로 스크롤' });
   }
 
   container.replaceChildren(fragment);

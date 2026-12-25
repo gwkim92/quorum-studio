@@ -153,7 +153,7 @@ async function startWith({ stored = {}, typed, saved = typed, choose, folderErro
   const formBox = doc.element('form', { id: 'create-form' });
   formBox.append(...['workspace', 'request', 'allowTests'].map(name => doc.element('input', { name })), doc.element('select', { name: 'coordinator' }), doc.element('button', { type: 'submit' }));
   doc.body.append(formBox, ...['create-tests', 'create-test-command', 'create-tests-allow', 'create-tests-skip', 'create-error', 'create-connection-action', 'create-connection-status', 'create-options-summary']
-    .map(id => doc.element('button', { id })), doc.element('dialog', { id: 'create-dialog' }));
+    .map(id => doc.element('button', { id })), Object.assign(doc.element('dialog', { id: 'create-dialog' }), { scrollTop: 386 }));
   const scope = {
     $: doc.getElementById, document: doc, testAnswers: new Map(Object.entries(stored)), testsChosen: false, agentIds: [], links: [], byId: () => undefined, people: { '': { name: '클로' } }, studioPage: false,
     statusText: (element, text) => { element.textContent = text; }, newSessionPayload: () => ({ workspace: typed }), resolveSessionFolder: async () => { if (folderError) throw Error(folderError); }, listNewSession() {},
@@ -171,6 +171,7 @@ async function startWith({ stored = {}, typed, saved = typed, choose, folderErro
   const done = submit({ preventDefault() {}, currentTarget: formBox });
   await new Promise(resolve => setImmediate(resolve));
   const asked = doc.getElementById('create-tests').hidden === false && Boolean(doc.getElementById('create-tests-allow').onclick);
+  if (asked) assert.equal(doc.getElementById('create-dialog').scrollTop, 0, '함께 구르는 낮은 창에서도 단추가 아니라 질문부터 보인다');
   return { scope, doc, done, asked, answers: Object.fromEntries(scope.testAnswers) };
 }
 
