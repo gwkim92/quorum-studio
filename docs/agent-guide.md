@@ -33,19 +33,35 @@ During a correction, submit the full review and run only the checks listed in `c
 
 Within one correction, an identical request for a completed named test can return `reused: true` with the original verification ID and no process output. The host checks the source stamp and current grant. Requests for a disposable database always run separately.
 
-Automatic reviews normally allow up to three repairs. Further repairs require a host-observed failure to pass on a changed revision with matching test identities, command, repository and environment. Every unresolved suite must remain comparable, with no new failures or skips. Completed suites can drop out of the comparison. Repeated failures can stop the loop earlier. The plan limit includes all repair steps. This comparison never changes access or replaces a required project check. Only what the host measured before the first edit can excuse a failure: the same named tests failed then, and no other one fails now. The result says so in a note. Every check and finding of the report has a `failedBefore` list with the exact names of such tests, empty for anything else. The host drops the entry only if it measured each of these names as failed before the run and sees no other failure after it. Nobody reads the prose for that. After a run that ended without a proof, only failures from before that run are old ones. The others stay open until they pass or the user accepts the result.
+Automatic reviews normally allow up to three repairs. Further repairs require a host-observed failure to pass on a changed revision with matching test identities, command, repository and environment. Every unresolved suite must remain comparable, with no new failures or skips. Completed suites can drop out of the comparison. Repeated failures can stop the loop earlier. The plan limit includes all repair steps. This comparison never changes access or replaces a required project check. Only what the host measured before the first edit of the same run can excuse a failure: the same named tests failed then, and no other one fails now. The result names them. Every check of the report has a `failedBefore` list with the exact names of such tests, empty for anything else. The host drops a failed check only if its basis is `command`, it measured each of these names as failed before the run, and it sees no other failure after it. Nobody reads the prose for that, and a finding is always a defect.
 
 ### How the host resolves conflicting results
 
 | Decision | Required observation |
 | --- | --- |
-| Configured project check | The same run, step and command, a successful exit and a consistent result. A recognized test report also needs positive coverage without skipped or failed cases. |
+| Configured project check | The same run, step and command and a consistent result: a successful exit, or only named failures from before the run. |
 | Recheck | Same requirement, command and source. A repair permits a new source revision. Named reports must cover the same cases. Totals-only reports must retain the observed total and cannot prove individual case identity. |
-| Project tests without a result | A review that only reads proves a change of text or of a project without tests. Otherwise the run ends `unverified` and names the command. A test command that the run took away or replaced stays open, whatever the request says. If the run changed a file that decides how the check starts its tests (`package.json`, `.npmrc`, recipes, shell files, settings of test programs, or any file that the check names), every test from before the run has to pass by its name. A `package.json` or recipe file that is there but cannot be read leaves the run `unverified` too. The result names every declared test command that did not run. The user can commit such a result at once. Permitting the tests repeats only the last review. |
+| Project checks | The host runs them where the user allows it and states what came out. The table below decides the state of the run. The user can commit an `unverified` result at once. Permitting the tests repeats only the last review. |
 | Unavailable check | Execution denied, executable missing, timeout, cancellation or an incomplete recognized report leaves verification open. A custom script without a recognized report can establish its own exit status only. It cannot clear a previously skipped test suite. |
 | Independent review | Structured findings and blockers must agree across channels. A protocol error, quoted diagnostic or model summary alone cannot grant a pass or a repair. |
 | CI repair | The failed job and step must belong to the relevant commit and run attempt. Existing permissions and branch checks still apply. |
 | Board and handoff | Stored results must have a consistent status and exit code. Missing evidence stays unverified. |
+
+A check of the project is a test command that its folder declares, or the command from the session settings. "Before" is what the host measured in the same run before the first edit. The first row that fits decides (`checks/table.rs`). Nothing is carried from one run to the next, and no wording of a request or report is read for it. A defect that the reviewer reports means `needs_fix` in every row.
+
+| What the host knows | State |
+| --- | --- |
+| The run changed only documents | `done`, without a word about tests |
+| A check from before the run is gone or cannot be found any more | `unverified`, `tests_unavailable`, with its command |
+| No check has a usable result: not permitted, program missing, cut off, file unreadable | `unverified` with that cause |
+| A check fails, and it passed before, was not measured, or has a new failure by name | `needs_fix` |
+| A check fails as before, and one side does not name all failed tests | `unverified`, `check_failed` |
+| The run changed a file of the check | `unverified`, `check_changed`, with the result and the files |
+| Only tests that failed before still fail | `done`, with their number and names |
+| Every check that ran passed | `done`; a check without a result and an unreadable file are notes |
+| No test command was found in the project folder | `done`, and the result says that it rests on reading |
+
+The files of a check are a closed list: its script in `package.json` with `pre`, `post` and the scripts that it names, the test settings in that file, `.npmrc`, `.yarnrc*`, `.pnpmfile.cjs`, `pnpm-workspace.yaml`, its recipe file and `*.mk`, the settings of known test programs, compilers and linters, `Cargo.toml` and `pyproject.toml` without dependencies and version, and a file whose path stands in the check, its script or its recipe. Tests themselves do not count. Known limit: the host does not follow these files into others, so a check that was emptied more deeply still counts as passed.
 
 The development server also requires observed command results for command-based reviews. Older messages remain readable. A verdict tag alone does not complete a new review. External deployments still require their own service or pipeline checks. A successful local command cannot establish the state of an unrelated remote service.
 

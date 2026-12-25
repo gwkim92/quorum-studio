@@ -58,7 +58,7 @@ async function provider() {
         phase:'implement',scope:'workspace',dependsOn:[],computerUse:false}],
       requirements:[{id:'R1',source:'S1',criterion:'요청한 부분이 수정되었다.',stepIds:['edit'],browser:false}]};
     if (kind === 'write') {
-      fs.appendFileSync('src/cart.js','// edited\n');
+      if (!reply.only) fs.appendFileSync('src/cart.js','// edited\n');
       for (const [name,text] of Object.entries(reply.files ?? {})) {
         fs.mkdirSync(path.dirname(name),{recursive:true});
         // Nothing instead of a text takes the file away.
@@ -75,9 +75,10 @@ async function provider() {
     const known = JSON.parse(/"failedBefore":(\[[^\]]*\])/u.exec(prompt)?.[1] ?? '[]');
     const failedBefore = reply.old ? known : [];
     const scope = /"findingScope":"([^"]+)"/u.exec(prompt)?.[1] ?? '';
+    const blames = fields.findings.items.properties.failedBefore && {failedBefore};
     return {message:reply.message ?? '검토했습니다.',verdict:reply.verdict ?? 'PASS',
-      findings:(reply.findings ?? []).map(evidence => ({scope,evidence,failedBefore})),
-      checks:ids.map(id => ({id,status:reply.status ?? 'passed',basis:given || reply.status ? 'command' : 'inspection',
+      findings:(reply.findings ?? []).map(evidence => ({scope,evidence,...blames})),
+      checks:ids.map(id => ({id,status:reply.status ?? 'passed',basis:reply.basis ?? (given || reply.status ? 'command' : 'inspection'),
         evidence:reply.evidence ?? 'src/cart.js를 확인했습니다.',failedBefore,verificationId:given,
         recheckCommand:reply.status ? 'npm test' : '',recheckCwd:''}))};
   }
@@ -229,13 +230,21 @@ for (const evidence of [
 
 test('a reviewer that names only old failures holds nothing up and repairs nothing',async t => {
   const evidence = '할인 테스트가 실패합니다.';
-  for (const review of [{...old,verdict:'FIX',evidence,old:true},{verdict:'FIX',findings:[evidence],old:true}]) {
-    const s = await shop(t,{review:[review]},{allowed:true,tests:BROKEN});
-    const run = await s.say(FIX);
-    assert.deepEqual(kinds(s),['decide','write','review']);
-    assert.equal(run.outcome.state,'done',told(run));
-    assert.ok(run.outcome.notes.join('\n').includes(evidence),told(run));
-  }
+  const s = await shop(t,{review:[{...old,verdict:'FIX',evidence,old:true}]},{allowed:true,tests:BROKEN});
+  const run = await s.say(FIX);
+  assert.deepEqual(kinds(s),['decide','write','review']);
+  assert.equal(run.outcome.state,'done',told(run));
+  assert.ok(run.outcome.notes.join('\n').includes(evidence),told(run));
+});
+
+for (const [what,review] of [
+  ['a finding',{verdict:'FIX',findings:['src/cart.js:3 adds the shipping costs twice.'],old:true}],
+  ['a check by reading',{...old,verdict:'FIX',basis:'inspection',evidence:'src/cart.js:3 adds the shipping costs twice.',old:true}],
+]) test('the name of an old failure takes no defect away from ' + what,async t => {
+  const s = await shop(t,{review:[review]},{allowed:true,tests:BROKEN});
+  const run = await s.say(FIX);
+  assert.equal(run.outcome.state,'needs_fix',told(run));
+  assert.match(open(run),/shipping costs twice/u);
 });
 
 test('without the names the same words are a defect that is repaired',async t => {
@@ -331,11 +340,9 @@ for (const [what,scripts,before,after] of [
   ['a shell file',{test:'sh ./check.sh'},{'check.sh':shell(CHECK)},{'check.sh':shell('true')}],
   ['a recipe',{test:'make -s verify'},{Makefile:recipe('verify',CHECK)},{Makefile:recipe('verify','true')}],
   ['another file with recipes',null,{Makefile:recipe('test',CHECK)},{GNUmakefile:recipe('test','true')}],
-  ['a file that the recipes include',null,
-    {Makefile:'include rules/all\n.PHONY: test\ntest: verify\n','rules/all':recipe('verify',CHECK)},
-    {'rules/all':recipe('verify','true')}],
-  ['the package of another folder',{test:'npm --prefix web test'},
-    {'web/package.json':manifest({test:'node ../check.mjs'})},{'web/package.json':manifest({test:'true'})}],
+  ['the recipes that it includes',null,
+    {Makefile:'include rules.mk\n.PHONY: test\ntest: verify\n','rules.mk':recipe('verify',CHECK)},
+    {'rules.mk':recipe('verify','true')}],
   ['the program behind the script',{test:CHECK},{},{'check.mjs':'// Nothing left.\n'}],
   ['the shell of npm',{test:CHECK},{},{'.npmrc':'script-shell=/usr/bin/true\n'}],
 ]) test('a good end proves nothing after a change of ' + what,async t => {
@@ -346,9 +353,9 @@ for (const [what,scripts,before,after] of [
     unproven(run,what);
     assert.equal(run.outcome.cause,'check_changed',told(run));
   }
-  // The same check proves the usual work, unless nobody can follow it.
+  // The same check proves the usual work.
   const usual = await (await shop(t,{},{allowed:true,files})).say(FIX);
-  assert.equal(usual.outcome.state,what.endsWith('include') ? 'unverified' : 'done',told(usual));
+  assert.equal(usual.outcome.state,'done',told(usual));
 });
 
 const counts = 'TAP version 13\nok 1 - a\nok 2 - b\n1..2\n# tests 2\n# pass 2\n# fail 0\n# skipped 0\n';
@@ -363,9 +370,10 @@ for (const [what,script,files] of [
   assert.equal(run.outcome.cause,'check_changed',told(run));
 });
 
-// The first run breaks a test, and nobody has proven it.
+// The first run breaks a test, and nobody has proven it. The next one is not
+// to blame for that, but its result names the test.
 for (const look of [false,true]) {
-  test(`a failure of an unproven run stays open${look ? ' after another look at it' : ''}`,async t => {
+  test(`a failure of an unproven run is told by its name${look ? ' after another look at it' : ''}`,async t => {
     const files = {'package.json':manifest({test:'node --test'})};
     const s = await shop(t,{write:[{files:{'test/cart.test.js':BROKEN}},{}]},{files});
     const first = await s.say(FIX);
@@ -374,15 +382,10 @@ for (const look of [false,true]) {
     else await s.set({allowTestShell:true});
     for (const text of ['배송비 문구를 바꿔 줘','버튼 색을 바꿔 줘']) {
       const next = await s.say(text);
-      assert.notEqual(next.outcome.state,'done',told(next));
-      assert.match(open(next),/할인/u,told(next));
-      assert.doesNotMatch(told(next),/예전부터/u);
+      assert.equal(next.outcome.state,'done',told(next));
+      assert.match(next.outcome.notes.join('\n'),/작업 전부터 실패한 테스트: 할인/u);
+      assert.deepEqual([next.outcome.checks.passed,next.outcome.checks.failedBefore],[1,1]);
     }
-    // The user takes it as it is, and from then on it is an old one.
-    await s.act((await s.room()).run,'accept');
-    const last = await s.say('배너 문구를 바꿔 줘');
-    assert.equal(last.outcome.state,'done',told(last));
-    assert.match(last.outcome.notes.join('\n'),/예전부터 실패하던 검사 1건: 할인/u);
   });
 }
 
@@ -406,11 +409,150 @@ for (const [what,files,cause] of [
 }
 
 test('the result names every check of the project that did not run',async t => {
-  const s = await shop(t,{write:[{files:{'broken.txt':'yes'}}]},
-    {allowed:true,files:{Makefile:'test:\n\ttest ! -f broken.txt\n'}});
+  const s = await shop(t,{},{allowed:true,files:{Makefile:'test:\n\ttest ! -f broken.txt\n'}});
   const run = await s.say(FIX);
+  assert.equal(run.outcome.state,'done',told(run));
   assert.equal(run.outcome.checks.command,'npm test');
-  assert.ok(run.outcome.notes.includes('실행하지 않은 프로젝트 검사: make test'),told(run));
+  assert.ok(run.outcome.notes.includes('결과를 확인하지 못한 프로젝트 검사: make test'),told(run));
+});
+
+// The state of a run by what the host has seen before and after the edit. A
+// reviewer that starts the check itself changes nothing about that.
+const reviewers = {'starts it':{ask:['npm test']},'only reads':{basis:'inspection'}};
+const types = "import {readFileSync} from 'node:fs';\n"
+  + "const wrong = readFileSync('src/cart.js','utf8').split('\\n').filter(line => line.includes('wrong'));\n"
+  + "wrong.forEach((line,i) => console.log(`src/cart.js(${i + 1},1): error TS2322: ${line}`));\n"
+  + 'process.exitCode = wrong.length && 2;\n';
+for (const [how,look] of Object.entries(reviewers)) {
+  test(`more errors of a check that already failed are no end of the work, the reviewer ${how}`,async t => {
+    const files = {'package.json':manifest({test:'node tools/types.mjs'}),'tools/types.mjs':types,
+      'src/cart.js':'const a = "wrong 1";\n'};
+    const more = {'src/cart.js':'const a = "wrong 1";\nconst b = "wrong 2";\nconst c = "wrong 3";\n'};
+    const s = await shop(t,{decide:[{agent:'codex'}],write:[{files:more}],review:[look]},{allowed:true,files});
+    const run = await s.say(FIX);
+    unproven(run,how);
+    assert.equal(run.outcome.cause,'check_failed');
+    assert.match(open(run),/npm test는 작업 전에도 실패했습니다\. 이번 변경으로 더 나빠졌는지 알 수 없습니다\./u);
+  });
+
+  test(`a check without its program is no end of the work, the reviewer ${how}`,async t => {
+    const s = await shop(t,{decide:[{agent:'codex'}],write:[{files:{'src/cart.js':'export const total = ;\n'}}],
+      review:[look]},{allowed:true,files:{'package.json':manifest({test:'jest'})}});
+    const run = await s.say(FIX);
+    unproven(run,how);
+    assert.equal(run.outcome.cause,'tests_unavailable');
+    assert.match(told(run),/jest/u);
+    assert.ok(run.outcome.open.some(item => item.command === 'npm test'),told(run));
+  });
+}
+
+// The runner names no tests, so nobody could compare them.
+const totals = "await import('../src/cart.js');\nconsole.log('Tests:       2 passed, 2 total');\n";
+test('a change of a check only stays with the run that made it',async t => {
+  const start = extra => ({'package.json':manifest({test:'node tools/run.mjs' + extra})});
+  const s = await shop(t,{write:[{files:start(' --all')},{}]},{allowed:true,files:{...start(''),'tools/run.mjs':totals}});
+  const first = await s.say(FIX);
+  unproven(first,'first');
+  assert.equal(first.outcome.cause,'check_changed');
+  for (const text of ['배송비 문구를 바꿔 줘','버튼 색을 바꿔 줘','배너 문구를 바꿔 줘']) {
+    const run = await s.say(text);
+    assert.equal(run.outcome.state,'done',told(run));
+    assert.doesNotMatch(told(run),/package\.json/u);
+  }
+});
+
+const library = scripts => ({'package.json':manifest(scripts,{dependencies:{'shop-math':'1.0.0'}})});
+for (const [what,tests,script] of [
+  ['a skipped test',PASSES + "test('나중',{skip:true},() => {});\n",'node --test'],
+  ['an old failure',BROKEN,'node --test'],
+  ['a runner that names no tests',PASSES,'node tools/run.mjs'],
+]) test('a new library needs no other proof beside ' + what,async t => {
+  const files = {'package.json':manifest({test:script}),'tools/run.mjs':totals};
+  const s = await shop(t,{write:[{files:library({test:script})}]},{allowed:true,tests,files});
+  const run = await s.say(FIX);
+  assert.equal(run.outcome.state,'done',told(run));
+});
+
+test('the permission for the tests proves a run that added a library before',async t => {
+  const s = await shop(t,{write:[{files:library({test:'node --test'})},{}]},{files:{'package.json':manifest({test:'node --test'})}});
+  const first = await s.say(FIX);
+  unproven(first,'first');
+  assert.equal(first.outcome.cause,'permission_tests');
+  const run = await s.act(first,'allow_tests_retry');
+  assert.equal(run.outcome.state,'done',told(run));
+  assert.equal(run.outcome.checks.passed,2);
+  const next = await s.say('배송비 문구를 바꿔 줘');
+  assert.equal(next.outcome.state,'done',told(next));
+});
+
+for (const text of ['테스트가 깨지지 않게 할인을 고쳐 줘','기존 테스트가 계속 통과하도록 할인을 고쳐 줘',
+  'Fix the discount and keep the tests green.','할인 테스트는 건드리지 말고 배송비를 고쳐 줘',
+]) test('no word of a request blames the run for an old failure: ' + text,async t => {
+  const s = await shop(t,{},{allowed:true,tests:BROKEN});
+  const run = await s.say(text);
+  assert.deepEqual(kinds(s),['decide','write','review']);
+  assert.equal(run.outcome.state,'done',told(run));
+  assert.deepEqual([run.outcome.checks.passed,run.outcome.checks.failed,run.outcome.checks.failedBefore],[1,1,1]);
+  assert.match(run.outcome.notes.join('\n'),/작업 전부터 실패한 테스트: 할인/u);
+});
+
+for (const root of [null,manifest({build:TESTS.build})]) {
+  test(`nobody says that a project has no tests, ${root ? 'a package without one' : 'none'} at the top`,async t => {
+    const files = {'package.json':root,'web/package.json':manifest(TESTS),'web/test/cart.test.js':PASSES};
+    const s = await shop(t,{write:[{files:{'web/test/cart.test.js':BROKEN}}]},{allowed:true,files});
+    const run = await s.say(FIX);
+    assert.equal(run.outcome.state,'done',told(run));
+    assert.match(run.outcome.notes.join('\n'),/프로젝트 폴더에서 테스트 명령을 찾지 못했습니다/u);
+    assert.doesNotMatch(told(run),/테스트가 없/u);
+  });
+}
+
+test('a recipe file in an old encoding is read like any other',async t => {
+  // The word for a test in EUC-KR.
+  const note = Buffer.from([0x23,0x20,0xc5,0xd7,0xbd,0xba,0xc6,0xae,0x0a]);
+  for (const [files,check] of [
+    [{Makefile:Buffer.concat([note,Buffer.from(recipe('lint','true'))])},'npm test'],
+    [{'package.json':null,'check.mjs':loads,Makefile:Buffer.concat([note,Buffer.from(recipe('test',CHECK))])},'make test'],
+  ]) {
+    const run = await (await shop(t,{},{allowed:true,files})).say(FIX);
+    assert.equal(run.outcome.state,'done',told(run));
+    assert.ok(run.outcome.checks?.command === check || run.outcome.notes.includes(check + ' 통과'),told(run));
+    assert.doesNotMatch(told(run),/읽지 못/u);
+  }
+});
+
+test('a result under other settings of the compiler goes to the user',async t => {
+  const write = [{files:{'tsconfig.json':'{"exclude":["src"]}\n'}}];
+  const s = await shop(t,{write},{allowed:true,files:{'tsconfig.json':'{}\n'}});
+  const run = await s.say(FIX);
+  unproven(run,'tsconfig.json');
+  assert.equal(run.outcome.cause,'check_changed');
+  assert.match(open(run),/테스트 2개가 통과했습니다\..*tsconfig\.json/u);
+  assert.equal(run.outcome.checks.passed,2);
+});
+
+test('a run that only changed documents says nothing about tests',async t => {
+  for (const allowed of [false,true]) {
+    const s = await shop(t,{write:[{only:true,files:{'docs/guide.md':'# 할인\n'}}]},{allowed,tests:BROKEN});
+    const run = await s.say('할인 안내 문서를 써 줘');
+    assert.equal(run.outcome.state,'done',told(run));
+    assert.doesNotMatch(told(run),/테스트|npm test/u);
+  }
+});
+
+test('the time before the edit belongs to the check and not to the agent',async t => {
+  const slow = PASSES + 'await new Promise(next => setTimeout(next,1500));\n';
+  const s = await shop(t,{},{allowed:true,tests:slow});
+  const ends = s.say(FIX);
+  const stages = new Set();
+  const look = setInterval(async () => stages.add((await s.room()).run?.stage),200);
+  t.after(() => clearInterval(look));
+  const run = await ends;
+  clearInterval(look);
+  assert.ok(stages.has('baseline'),[...stages].join());
+  const {tasks} = await s.room();
+  const task = tasks.find(task => task.role !== 'review' && task.startedAt);
+  assert.ok(Date.parse(task.startedAt) - Date.parse(run.startedAt) > 1400,JSON.stringify([run.startedAt,task]));
 });
 
 // Invented values. Every part of one counts, also behind a space or a quote.
