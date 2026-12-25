@@ -82,6 +82,15 @@ pub(super) fn lines(command: &str) -> Option<String> {
     typed_text(command).map(|text| text.replace('\r', "\n"))
 }
 
+/// Whether the last line of such a text has no end yet. One letter or a number
+/// is the answer to a question of the program.
+pub(super) fn goes_on(command: &str) -> bool {
+    let lines = lines(command).unwrap_or_default();
+    let last = lines.rsplit('\n').next().unwrap_or_default();
+    let answer = last.chars().count() < 2 || last.chars().all(|c| c.is_ascii_digit());
+    !answer && keys(&lines).is_none()
+}
+
 /// Why nobody is asked about such a text. Keys can change what stands in a
 /// line, so they come alone.
 pub(super) fn refusal(command: &str) -> Option<Refusal> {

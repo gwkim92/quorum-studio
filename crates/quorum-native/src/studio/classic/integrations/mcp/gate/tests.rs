@@ -925,6 +925,26 @@ fn permits_command_allows_approved_extra_cwds_and_rejects_outside() {
     assert!(gate.permits_command(&json!({"cwd": primary})));
     assert!(gate.permits_command(&json!({"cwd": extra})));
     assert!(gate.permits_command(&json!({"Cwd": extra, "CommandLine":"npm test"})));
+    // The linked checkout is the project of a command that runs in it.
+    for (command, why) in [
+        ("rm -rf dist", None),
+        ("rm -rf ../outside/x", Some(Removal::Outside)),
+        ("rm -rf ../primary/x", Some(Removal::Outside)),
+        ("rm -rf .", Some(Removal::Whole)),
+    ] {
+        let ask = Ask {
+            dir: RunDir::Other(extra.clone()),
+            ..Ask::new(Kind::Shell, SHELL, command)
+        };
+        let ask = ask.within(&gate.cwd);
+        assert_eq!(
+            ask.once,
+            Some(why.map_or(Once::OtherFolder(extra.clone()), Once::Removes))
+        );
+        let mut card = json!({});
+        ask.describe(&mut card);
+        assert_eq!(card["runDir"], json!(extra));
+    }
     assert!(!gate.permits_command(&json!({"cwd": outside})));
     assert!(!gate.permits_command(&json!({"cwd": "../sibling-infra"})));
     assert!(gate.permits_related_read(&extra.join("main.tf")));
@@ -1309,4 +1329,159 @@ async fn a_stored_request_for_more_than_a_card_can_name_is_not_shown_again() {
     assert_eq!(gate.test_offer(|| ()).await, None);
     let notes = gate.test_notes((false, false));
     assert!(notes.contains("다시 요청하세요"), "{notes}");
+}
+
+/// A command that runs and one that waits for a card with this reason.
+async fn removes(gate: &Gate, raw: &Value, command: &str, allow: bool) -> Option<Value> {
+    let run = gate.test_command(raw, command, &Value::Null);
+    tokio::pin!(run);
+    tokio::select! {
+        biased;
+        refused = &mut run => {
+            assert_eq!(refused, Ok(None), "{command}");
+            None
+        }
+        card = gate.test_card() => {
+            gate.test_answer(&card, allow, false).unwrap();
+            let refused = (!allow).then_some(Refusal::User);
+            assert_eq!(run.await, Ok(refused), "{command}");
+            assert_eq!(card["rememberable"], false);
+            Some(card)
+        }
+    }
+}
+
+#[tokio::test]
+async fn full_access_asks_about_a_deletion_that_is_not_simple() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let gate = Gate::test_related_workspace(&root, &root.join("related"), true);
+    // An automatic run opens the project alone, and the same rule holds there.
+    for auto in [false, true] {
+        gate.test_change(|room| {
+            let mode = if auto { "auto" } else { "work" };
+            room["nativeRun"]["requestedMode"] = json!(mode);
+        });
+        for (cwd, command, why) in [
+            (json!(gate.cwd), "npm install lodash", ""),
+            (json!(gate.cwd), "rm -rf dist && mkdir dist", ""),
+            (json!(gate.cwd), "mv a.txt b.txt", ""),
+            (json!(gate.cwd), "rm -rf \"$BUILD\"", "removal-unclear"),
+            (json!(gate.cwd), "ls | xargs rm", "removal-unclear"),
+            (json!(gate.cwd), "rm -f /srv/x", "removal-outside"),
+            (json!(gate.cwd), "find . -delete", "removal-whole"),
+            (Value::Null, "rm -rf dist", "removal-unclear"),
+        ] {
+            let raw = json!({"command":command,"cwd":cwd});
+            for allow in [true, false] {
+                let card = removes(&gate, &raw, command, allow).await;
+                let shown = card.as_ref().and_then(|card| card["onceReason"].as_str());
+                assert_eq!(shown.unwrap_or_default(), why, "{command} {cwd} {auto}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_kept_permission_ends_where_a_deletion_is_no_longer_clear() {
+    let (_dir, gate) = asking();
+    let command = "rm -rf dist/old";
+    std::fs::create_dir_all(gate.cwd.join("dist/old")).unwrap();
+    let (allowed, card) = gate.test_ask(command, true, true).await;
+    assert_eq!((allowed, &card["rememberable"]), (Ok(true), &json!(true)));
+    assert_eq!(gate.test_silent(command).await, Ok(true));
+    std::fs::rename(gate.cwd.join("dist"), gate.cwd.join("other")).unwrap();
+    std::os::unix::fs::symlink("..", gate.cwd.join("dist")).unwrap();
+    for allow in [true, false] {
+        let (allowed, card) = gate.test_ask(command, allow, false).await;
+        assert_eq!(allowed, Ok(allow));
+        assert_eq!(card["onceReason"], "removal-unclear");
+        assert_eq!(card["rememberable"], false);
+    }
+    std::fs::remove_file(gate.cwd.join("dist")).unwrap();
+    assert_eq!(gate.test_silent(command).await, Ok(true));
+    // Such a command is never kept in the first place.
+    let ask = gate.ask(SHELL, "rm -rf \"$BUILD\"", true);
+    let (allowed, ()) = tokio::join!(ask, async {
+        let card = gate.test_card().await;
+        assert_eq!(gate.test_answer(&card, true, true), Err("INVALID_INPUT"));
+        gate.test_answer(&card, false, false).unwrap();
+    });
+    assert_eq!(allowed, Ok(false));
+}
+
+#[tokio::test]
+async fn full_access_asks_about_a_typed_deletion_and_about_half_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let gate = Gate::test_related_workspace(&root, &root.join("related"), true);
+    let raw = json!({"cwd":gate.cwd});
+    for (text, why) in [
+        ("y", None),
+        ("12", None),
+        ("ls -la\n", None),
+        ("\u{3}", None),
+        // Where that shell stands by now is not known.
+        ("rm -rf dist\n", Some("removal-unclear")),
+        ("ls\nrm x\r", Some("removal-unclear")),
+        ("rm -rf dist", Some("removal-unclear")),
+        ("ls; r", Some("local-command")),
+        ("ls\nfin", Some("local-command")),
+    ] {
+        let command = format!("write_stdin --session-id 5 '{text}'");
+        let run = gate.input(&raw, &command, &Value::Null, None);
+        tokio::pin!(run);
+        let shown = tokio::select! {
+            biased;
+            verdict = &mut run => {
+                assert_eq!(verdict.unwrap().refusal, None);
+                None
+            }
+            card = gate.test_card() => {
+                gate.test_answer(&card, true, false).unwrap();
+                assert_eq!(run.await.unwrap().refusal, None);
+                Some(card)
+            }
+        };
+        let reason = shown.as_ref().and_then(|card| card["onceReason"].as_str());
+        assert_eq!(reason, why, "{text:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_terminal_of_the_host_asks_about_a_deletion_with_full_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let gate = Gate::test_related_workspace(&root, &root.join("related"), true);
+    std::fs::create_dir(gate.cwd.join("dist")).unwrap();
+    let terminal = crate::terminal::Terminal::default();
+    for (tool, command) in [
+        ("quorum_run_command", "for d in dist; do rm -rf $d; done"),
+        ("quorum_daemon_start", "rm -rf dist | npm run dev"),
+    ] {
+        let args = json!({"command":command,"name":"web"});
+        let call = terminal.agent_call(&gate.shared, "room", 0, &gate.cwd, tool, &args);
+        let (result, card) = tokio::join!(call, async {
+            let card = gate.test_card().await;
+            assert!(gate.cwd.join("dist").exists(), "it has run already");
+            gate.test_answer(&card, false, false).unwrap();
+            card
+        });
+        assert_eq!(result, Err("PERMISSION_REQUIRED"), "{tool}");
+        assert_eq!(card["tool"], command);
+        assert_eq!(card["onceReason"], "removal-unclear");
+        assert!(gate.cwd.join("dist").exists());
+    }
+    // Nothing of this name is there.
+    let args = json!({"command":"rm -f dist/none","name":"web"});
+    let call = terminal.agent_call(
+        &gate.shared,
+        "room",
+        0,
+        &gate.cwd,
+        "quorum_run_command",
+        &args,
+    );
+    let result = timeout(Duration::from_secs(20), call).await;
+    assert_eq!(result.expect("a card was opened").unwrap()["exitCode"], 0);
 }

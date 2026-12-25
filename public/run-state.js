@@ -15,7 +15,8 @@ export const RUN_STATES = {
   blocked: { word: '보류', tone: 'attention', icon: 'blocked' },
   unverified: { word: '완료 · 검증 안 됨', short: '검증 안 됨', tone: 'attention', icon: 'unverified' },
   failed: { word: '실패', tone: 'danger', icon: 'failed' },
-  // 서버는 한도로 멈춘 실행을 한도가 풀린 뒤에도 failed로 보냅니다. openStateKey가 때를 보고 나눕니다.
+  // 사용 한도는 실패가 아닙니다. 서버는 한도로 멈춘 실행을 한도가 풀린 뒤에도 failed로 보내므로 pastStateKey와 openStateKey가 까닭과 때를 보고 나눕니다.
+  limited: { word: '한도 도달', tone: 'attention', icon: 'blocked' },
   limit_over: { word: '이어서 가능', tone: 'attention', icon: 'blocked' },
   stopped: { word: '중단함', tone: 'quiet', icon: 'stopped' },
   interrupted: { word: '끊김', tone: 'attention', icon: 'stopped' },
@@ -73,6 +74,8 @@ export const RUN_CAUSES = {
   offline: { title: '인터넷에 연결하지 못했습니다', next: '연결을 확인한 뒤 이어서 진행하세요.', again: '연결을 확인한 뒤 요청을 다시 보내세요.' },
   context_full: { title: '대화가 너무 길어 이어갈 수 없습니다', next: '새 대화로 이어서 진행하세요.', again: '새 세션에서 요청을 다시 보내세요.' },
   model_missing: { title: '선택한 모델을 쓸 수 없습니다', next: '다른 모델을 고르세요.' },
+  claude_unasked: { title: 'Claude가 실행할 명령을 미리 확인할 수 없어 멈췄습니다', next: 'Claude Code를 업데이트하고 앱을 다시 시작한 뒤 이어서 진행하세요. 그래도 같으면 다른 에이전트로 바꾸세요.', again: 'Claude Code를 업데이트하고 앱을 다시 시작한 뒤 요청을 다시 보내세요.', always: true },
+  codex_unasked: { title: 'Codex가 실행할 명령을 미리 확인할 수 없어 멈췄습니다', next: '이 컴퓨터의 Codex 설정이 확인을 막습니다. 전체 권한을 끄고 요청을 다시 보내거나 다른 에이전트로 바꾸세요.', always: true },
   cli: { title: '에이전트를 실행하지 못했습니다', next: '설치와 로그인 상태를 확인하세요.' },
   timeout: { title: '제한 시간을 넘겼습니다', next: '멈춘 작업부터 이어서 진행하세요.', again: resend },
   merge_conflict: { title: '다른 변경과 겹쳐 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
@@ -162,18 +165,24 @@ export function runStateKey(run, { approval = false, plan = false } = {}) {
 
 // 멈추게 한 사용 한도가 이미 풀렸는지입니다. 언제 풀리는지 모르면 풀리지 않은 것으로 봅니다.
 export const limitIsOver = ({ cause, resetAt } = {}) => cause === 'quota' && Date.parse(resetAt) <= Date.now();
-// 지금 이어갈 수 있는 실행(마지막 실행이나 openRun)의 상태입니다. 한도가 풀렸으면 실패가 아니라 이어서 할 수 있는 일입니다. 지난 기록은 실패로 남습니다.
-export function openStateKey(run, options) {
+// 화면에 적는 실행의 상태입니다. 지난 기록에서는 한도가 풀렸는지가 뜻이 없으므로 한도로 멈췄다는 것까지만 말합니다.
+export function pastStateKey(run, options) {
   const key = runStateKey(run, options);
-  return key === 'failed' && limitIsOver(outcomeOf(run) || {}) ? 'limit_over' : key;
+  const cause = outcomeOf(run) ? run.outcome.cause : run?.error === 'QUOTA_LIMIT' && 'quota';
+  return key === 'failed' && cause === 'quota' ? 'limited' : key;
+}
+// 지금 이어갈 수 있는 실행(마지막 실행이나 openRun)의 상태입니다. 한도가 풀렸으면 이어서 할 수 있는 일입니다.
+export function openStateKey(run, options) {
+  const key = pastStateKey(run, options);
+  return key === 'limited' && limitIsOver(outcomeOf(run) || {}) ? 'limit_over' : key;
 }
 
 // 세션의 상태입니다. 목록의 한 줄과 방 전체를 모두 받습니다. 끝나지 않은 일(openRun)이 있으면 그 뒤에 질문만 주고받았어도 그 상태를 지킵니다.
 export function sessionStateKey(room) {
   const key = storedStateKey(room);
   if (key !== 'failed') return key;
-  // 목록의 한 줄에는 실행의 결과가 없어, 한도로 멈춘 세션이면 호스트가 풀리는 때(resetAt)를 함께 보냅니다. 보내지 않는 호스트의 줄은 실패로 남습니다.
-  if (!room.run) return limitIsOver({ cause: 'quota', resetAt: room.resetAt }) ? 'limit_over' : key;
+  // 목록의 한 줄에는 실행의 결과가 없어, 한도로 멈춘 세션이면 호스트가 그 표시(limited)와 아는 만큼의 풀리는 때(resetAt)를 함께 보냅니다. 보내지 않는 호스트의 줄은 실패로 남습니다.
+  if (!room.run) return limitIsOver({ cause: 'quota', resetAt: room.resetAt }) ? 'limit_over' : room.limited || room.resetAt ? 'limited' : key;
   const open = [room.run, room.openRun].find(run => needsUser(runStateKey(run)));
   return open ? openStateKey(open) : key;
 }
@@ -196,7 +205,7 @@ function storedStateKey(room) {
 
 export const stateInfo = key => RUN_STATES[key] || RUN_STATES.idle;
 // 사용자가 볼 일이 있는 상태를 급한 순서로 적습니다. 상태 그림, 결과 카드의 테두리, 알림이 같은 기준을 씁니다.
-const attentionOrder = ['approval', 'reply', 'plan', 'failed', 'limit_over', 'needs_fix', 'merge_pending', 'blocked', 'interrupted', 'unverified'];
+const attentionOrder = ['approval', 'reply', 'plan', 'failed', 'limit_over', 'needs_fix', 'merge_pending', 'blocked', 'interrupted', 'limited', 'unverified'];
 export const attentionRank = key => attentionOrder.indexOf(key);
 export const needsUser = key => attentionRank(key) >= 0;
 export const mostUrgent = keys => attentionOrder.find(key => keys.includes(key)) || '';

@@ -190,6 +190,7 @@ export function renderDiffRail({
 
   // 점이 서른 개가 넘을 수 있어 Tab은 한 번만 멈추고, 점 사이는 화살표로 옮깁니다.
   const list = node('ol', 'diff-rail-list');
+  list.dataset.press = 'repeat';
   list.addEventListener('keydown', event => {
     const dots = [...list.querySelectorAll('.diff-rail-dot')];
     if (dots.includes(event.target)) moveFocus(event, dots);
@@ -227,7 +228,7 @@ export function renderDiffRail({
     if (timeText) head.append(node('span', 'diff-rail-tip-time', timeText));
 
     const metaText = entry.hasDiff
-      ? `변경 파일 ${entry.changedCount}개 · 눌러서 변경 내용 보기`
+      ? `변경 파일 ${entry.changedCount}개 · 눌러서 변경 보기`
       : '눌러서 이 요청으로 이동';
     const meta = node('div', 'diff-rail-tip-meta', metaText);
     tip.append(head, meta);

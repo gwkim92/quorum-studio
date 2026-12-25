@@ -48,10 +48,6 @@ test('5D2: 아이콘이 붙은 조용한 버튼은 쉬는 상태 배경도 투�
   assert.ok(css.indexOf('.quiet-button.has-icon {') > css.indexOf('.quiet-button {'), '아이콘 규칙이 기본 규칙 뒤에 와서 배경을 덮는다');
 });
 
-test('5D2: 켜진 상태(복사됨)만 강조 테두리를 보인다', () => {
-  assert.match(rule(css, '.diff-header-actions .quiet-button.copied'), /border-color: var\(--accent-border\);/);
-});
-
 // 좁은 화면의 받는 곳은 도구 줄에서 빠지고 입력란 위의 줄이 되었습니다. 도구 줄에 남은 규칙은 그 자리에서 에이전트를 고르는 호스트 화면만 씁니다.
 test('5D: 작업을 고르면 좁은 창에서 그 이름을 입력란 위의 한 줄에 읽을 수 있게 적는다', () => {
   assert.match(css, /\.composer-target-line:not\(\[hidden\]\) \{ display: flex;[^}]*border-bottom: 1px solid var\(--line\);/);

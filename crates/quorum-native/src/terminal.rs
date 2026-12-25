@@ -3,6 +3,7 @@
 mod agent;
 mod gh_guard;
 mod left;
+mod removal;
 mod words;
 use crate::{
     Result,
@@ -18,6 +19,7 @@ pub(crate) use agent::{
 };
 pub(crate) use left::{RoomPrograms, settle};
 use quorum_process::child;
+pub(crate) use removal::{Removal, mentions_removal, moves, only_moves, ran_removal, removal};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -32,7 +34,8 @@ use tokio::{
 };
 use uuid::Uuid;
 pub(crate) use words::{
-    joins_commands, leaves_folder, only_names_secrets, single_command, typed_text, unwrap_shell,
+    joins_commands, leaves_folder, only_names_secrets, single_command, typed, typed_text, types,
+    unwrap_shell,
 };
 
 const OUTPUT_BYTES: usize = 64 * 1024;

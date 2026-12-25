@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import * as cards from '../public/run-card.js';
+import * as changesView from '../public/changes-ui.js';
 import * as choices from '../public/diff-review-ui.js';
 import * as diff from '../public/diff.js';
 import * as format from '../public/ui-format.js';
@@ -12,6 +13,7 @@ import * as icons from '../public/uistacks-ui.js';
 import * as rules from '../public/layout-rules.js';
 import * as states from '../public/run-state.js';
 import * as attention from '../public/page-title.js';
+import { pressGuard } from '../public/press-guard.js';
 import { inlinePlanSelection } from '../public/composer-extras.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
@@ -27,10 +29,10 @@ function appWith(t, room, extra = {}) {
   installDom(t);
   const calls = [];
   const context = {
-    ...cards, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, calls, studioPage: false, document: globalThis.document,
-    agentIds: ['codex', 'claude', 'anti'], sending: false, taskRetrying: false, acceptedRun: undefined, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
+    ...cards, ...changesView, ...choices, ...format, ...icons, ...states, node, button, room, URLSearchParams, window: { quorumNativeClassic: true }, guard: pressGuard(), calls, studioPage: false, document: globalThis.document,
+    agentIds: ['codex', 'claude', 'anti'], sending: false, switched: 0, studioTab: 'team', taskRetrying: false, acceptedRun: undefined, readingChanges: '', commandKey: '⌘', touchScreen: { matches: false }, gitInfo: { isGit: true, changedCount: 1, files: [{ path: 'src/cart.js' }] }, composerError: '',
     retryable: new Set(['error', 'blocked', 'unverified', 'stopped']),
-    inlinePlanSelection, inlinePlanId: '', inlinePlanDrafts: new Map(),
+    inlinePlanSelection, inlinePlanId: '', inlinePlanDrafts: new Map(), $: () => null,
     running: () => ['running', 'stopping'].includes(context.room.run?.status), awaitingRun: () => false,
     taskById: id => context.room.tasks?.find(task => task.id === id),
     enabledAgentIds: () => ['codex', 'claude', 'anti'], isAgentUnavailable: () => false, isAgentQuotaLimited: () => false,
@@ -38,7 +40,7 @@ function appWith(t, room, extra = {}) {
     sendRequest: async (path, body) => { calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path, body) ?? { ok: true, runId: 'next' }; }, stream: undefined,
     saveRoomSettings: async patch => { calls.push(['settings', patch]); Object.assign(context.room, patch); return { ok: true }; },
     openModal: dialog => { dialog.open = true; }, fetchGitInfo: async id => calls.push(['git', id]),
-    render() {}, renderComposer() {}, showAppToast: toast => calls.push(['toast', toast]),
+    render() {}, renderComposer() {}, showAppToast: toast => calls.push(['toast', toast]), hideAppToast: () => calls.push(['toast', null]),
     draw(part, paint) { try { paint(); } catch { calls.push(['fault', part]); } },
     ...extra.context,
   };
@@ -46,6 +48,19 @@ function appWith(t, room, extra = {}) {
     + '\nObject.assign(globalThis, { runCards, canEnableRetry });', context);
   return { context, calls };
 }
+
+// 변경 보기가 무엇을 보이고 무엇을 할 수 있는지 정하는 부분입니다. 그리는 일은 test/changes-view.test.js가 확인합니다.
+function withChanges(context) {
+  let on;
+  Object.assign(context, {
+    ...changesView, ...rules, $: () => node('div'), svgIcon: () => node('svg'), selectedRunId: 'a', uncommittedShown: false, byId: (list, id) => list.find(item => item.id === id),
+    queueMicrotask, diffReviewUi: { getComments: () => [] }, renderHistory() {}, openInCode() {}, drawnModel: null,
+    createChangesView: options => { on = options.on; return { keepFocus() { context.kept = (context.kept || 0) + 1; }, hasFiles: () => true, collapse() {}, paths: () => context.onScreen || [], say() {}, go(path) { context.went = path; }, focusTitle() {} }; },
+  });
+  runInNewContext(part('// 이 실행이 바꾸기 전 내용이 남아 있지 않으면', '// 스크롤 영역 아래에 내용이 더 있으면') + part('// 실행이 바꾼 파일이 목록에 없을 때', '// 병합해도 되는지 묻고') + part('async function actOnSavedCopy(', 'function syncRequestToggle('), context);
+  return on;
+}
+const labels = model => Array.from(model.actions, ({ label, primary }) => label + (primary ? '*' : ''));
 
 const ended = extra => ({ id: 'a', status: 'error', error: 'REVIEW_BLOCKED', reviewStop: 'invalid_report', taskIds: [], lineageId: 'a', ...extra });
 const failure = { kind: 'review', retryable: true };
@@ -114,7 +129,7 @@ test('앱의 호스트에서는 결과가 없는 실행을 이어갈 수 없으�
   };
   const failed = roomOf({ run: ended({ checkpoint: { id: 'c' } }) });
   // 앱의 호스트에서는 열어 봐도 '확인 필요'에 남으므로, 이어가지 않을 결과를 빼는 버튼(settle)이 늘 함께 있습니다.
-  assert.deepEqual(card(failed, true), [['undo', 'settle'], '요청을 다시 보내세요.', 0]);
+  assert.deepEqual(card(failed, true), [['settle', 'undo'], '요청을 다시 보내세요.', 0]);
   assert.deepEqual(card(failed, false), [['retry_review*', 'undo'], '', 1]);
   const task = { id: 't', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' };
   const held = roomOf({ tasks: [task], run: { id: 'a', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell', taskIds: ['t'] } });
@@ -217,7 +232,8 @@ test('한도 카드는 한도에 걸린 에이전트와 넘겨받을 에이전�
   const { context } = appWith(t, roomOf({ messages, run: ended({ coordinator: 'codex', outcome: outcome(at(180)) }) }), { context: { enabledAgentIds: () => ['codex', 'claude'] } });
   const card = () => context.runCardModels().get('a');
   const label = model => cards.createRunCards({ node, button, act: async () => {} }).render(model).querySelector('.primary').textContent;
-  assert.deepEqual([card().state, card().title, label(card())], ['failed', '클로의 사용 한도에 도달했습니다', '코덱에게 넘겨 이어서']);
+  assert.deepEqual([card().state, label(card())], ['limited', '코덱에게 넘겨 이어서']);
+  assert.match(card().title, /^클로의 한도가 .*에 풀립니다$/u);
   context.room.run.outcome = outcome(at(-1));
   assert.deepEqual([card().state, card().title, label(card())], ['limit_over', '클로의 사용 한도가 풀렸습니다', '이어서 진행']);
 });
@@ -289,42 +305,37 @@ test('따로 보관한 결과는 카드와 실행 기록에서 다시 부르거�
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['/api/rooms/r/worktree-remerge', { runId: 'a', confirmed: true }]]);
   // 대화가 길어 카드를 찾기 어려워도 실행 기록에서 같은 일을 합니다. 버릴 때는 한 번 더 묻습니다.
   const asked = [];
-  Object.assign(context, { statusText: (element, text) => { element.textContent = text; } });
   context.window.confirm = text => asked.push(text) > 1;
-  runInNewContext(part('// 누르면 비동기로 일하고, 실패하면 status에', 'function changeRow('), context);
-  const [bringBack, discard] = context.runChangeActions(kept, node('p'));
-  assert.deepEqual([bringBack.textContent, discard.textContent], ['작업 다시 불러오기', '작업 결과 버리기']);
-  await discard.click();
+  const on = withChanges(context);
+  assert.deepEqual(labels(context.changesModel(kept)), ['작업 다시 불러오기', '작업 결과 버리기']);
+  await on.act('discard_copy');
   assert.equal(calls.length, 1, '취소하면 보내지 않는다');
-  await discard.click();
+  await on.act('discard_copy');
   assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['/api/rooms/r/worktree-discard', { runId: 'a', confirmed: true }]);
   assert.equal(asked[0], states.discardWarning);
 });
 
 // 짝지은 기기에서 늘 거절되는 요청입니다. 작업 패널의 변경 목록에도 같은 버튼이 있습니다.
-test('원격 접속의 변경 목록에도 Mac에서만 되는 버튼을 두지 않고, 버튼이 없어도 안내는 보인다', t => {
-  const files = [{ path: 'src/cart.js', before: '', after: ' M' }];
-  const { context } = appWith(t, roomOf({ run: null }), { context: { ...diff, studioPage: true, diffReviewUi: undefined, runTasksOpen: new Set(), pathCode: path => node('code', '', path), isTestFilePath: () => false, refreshDiff() {}, statusText: (element, text) => { element.textContent = text; element.hidden = !text; } } });
-  runInNewContext(part('// 누르면 비동기로 일하고, 실패하면 status에', 'function renderRunChanges('), context);
+test('원격 접속의 변경 보기에도 Mac에서만 되는 버튼을 두지 않고, 버튼이 없어도 안내는 보인다', t => {
+  const { context } = appWith(t, roomOf({ run: null }), { context: { studioPage: true, gitInfo: { isGit: true, changedCount: 0, files: [] } } });
+  withChanges(context);
+  const asks = '파일 내용은 하나씩 열 수 있습니다. 열 때마다 Mac에서 허용해야 합니다.';
   const panel = (run, savedTrees = []) => {
     context.room = roomOf({ run: null, history: [run], savedTrees });
-    const changesSection = node('section', 'changes-section');
-    const els = { changesSection, detailEl: node('p'), listEl: node('ul'), viewerEl: node('div') };
-    changesSection.append(els.detailEl, els.listEl, els.viewerEl);
-    context.renderChangeList(els, { run, files, detail: '', actions: status => context.runChangeActions(run, status) });
-    const bar = changesSection.querySelector('.checkpoint-actions');
-    return [bar.hidden, bar.querySelectorAll('button').map(item => item.textContent), bar.querySelector('.merge-status-note').textContent];
+    const model = context.changesModel(run);
+    if (context.studioPage) assert.ok(model.note.startsWith(asks), '무엇을 누르면 Mac이 묻는지 먼저 말한다');
+    return [labels(model), model.note.replace(asks, '').trim()];
   };
-  const run = { id: 'a', lineageId: 'a', status: 'done', checkpoint: { id: 'c' } };
-  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 0 } }), [false, ['되돌리기'], '']);
-  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 1 } }), [false, ['되돌리기', '되돌리기 취소'], '']);
-  assert.deepEqual(panel(run), [false, [], '되돌리기는 Mac에서 할 수 있습니다.'], '실행 전체를 되돌리는 호스트');
+  const run = { id: 'a', lineageId: 'a', status: 'done', mode: 'work', checkpoint: { id: 'c' }, changes: changed };
+  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 0 } }), [['되돌리기'], '']);
+  assert.deepEqual(panel({ ...run, undo: { files: 1, undone: 1 } }), [['되돌리기', '되돌리기 취소'], '되돌린 파일 1개는 목록에 없습니다.'], '기록을 읽으려면 Mac이 물어야 하므로 수만 말한다');
+  assert.deepEqual(panel(run), [[], '되돌리기는 Mac에서 할 수 있습니다.'], '실행 전체를 되돌리는 호스트');
   const saved = [{ id: 'w', runId: 'a', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy' }] }];
-  assert.deepEqual(panel({ id: 'a', status: 'error', copy: 'kept', worktree: '/data/a' }, saved), [false, [], '반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
-  assert.deepEqual(panel({ id: 'a', status: 'done', worktree: '/data/a' }), [false, ['작업 사본 병합'], ''], '병합은 Mac의 확인을 받아 할 수 있다');
-  assert.deepEqual(panel({ id: 'a', status: 'done' }), [true, [], '']);
+  assert.deepEqual(panel({ id: 'a', status: 'error', copy: 'kept', worktree: '/data/a', changes: changed }, saved), [[], '작업 사본 · /data/a 반영하거나 버리는 일은 Mac에서 할 수 있습니다.']);
+  assert.deepEqual(panel({ id: 'a', status: 'done', worktree: '/data/a', changes: changed }), [['작업 사본 병합'], '작업 사본 · /data/a'], '병합은 Mac의 확인을 받아 할 수 있다');
+  assert.deepEqual(panel({ id: 'a', status: 'done', changes: changed }), [[], '']);
   context.studioPage = false;
-  assert.deepEqual(panel(run), [false, ['되돌리기'], ''], 'Mac에서는 그대로 둔다');
+  assert.deepEqual(panel(run), [['되돌리기'], ''], 'Mac에서는 그대로 둔다');
 });
 
 test('상단 바와 상태 줄은 목록과 같은 기준으로 상태를 정하고, 끝나지 않은 일은 뒤에 질문해도 남는다', t => {
@@ -350,10 +361,10 @@ test('실행 기록은 확인을 기다리는 계획을 사이드바와 같은 �
   const run = { id: 'b', status: 'done', mode: 'plan', request: '정산을 나눠줘', outcome: answered };
   const asked = { id: 'a', status: 'done', mode: 'discuss', request: '어디를 볼까', awaitingReply: true };
   const context = {
-    $, ...format, ...icons, ...states, node, button, room: { id: 'r', run, history: [asked, run], plan: { status: 'pending' } }, rooms: [], selectedRunId: '', gitInfo: null,
+    $, ...format, ...icons, ...states, node, button, changeTotal: choices.changeTotal, room: { id: 'r', run, history: [asked, run], plan: { status: 'pending' } }, rooms: [], selectedRunId: '', gitInfo: null,
     byId: (list, id) => list.find(item => item.id === id), modeNames: {}, runModeName: () => '계획', elapsedLabel: () => '', renderStudioRunDetail() {}, renderRoomDiffRail() {}, openRunRecord() {}, showUncommitted() {},
   };
-  runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('// 실행 기록의 머리 줄입니다.', '// 변경 목록은 두 가지입니다') + part('function renderHistory()', 'function renderRoomDiffRail()'), context);
+  runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('// 실행 기록의 머리 줄입니다.', 'function showUncommitted(') + part('function renderHistory()', 'function renderRoomDiffRail()'), context);
   const words = () => $('history').querySelectorAll('.state-word').map(item => item.textContent);
   context.renderHistory();
   assert.deepEqual(words(), ['계획 확인', '완료']);
@@ -492,8 +503,10 @@ const confirmPick = () => picker().querySelector('form').dispatch('submit');
 test('되돌리기는 파일을 고르게 한 뒤 고른 파일만 보내고, 취소하면 되돌렸던 파일만 다시 가져온다', async t => {
   const run = { id: 'a', status: 'done', changes: changed, undo: { files: 2, maybeMine: 1, undone: 2 }, checkpoint: { id: 'c' } };
   const { context, calls } = appWith(t, roomOf({ run }), { reply: (path, body) => (body ? {} : record) });
+  withChanges(context);
   await context.runCardAct({ id: 'undo' }, 'a', {});
-  assert.deepEqual(calls, [['/api/rooms/r/rollback?runId=a']], '고르기 전에는 아무것도 바꾸지 않는다');
+  assert.deepEqual([...new Set(calls.flat())], ['/api/rooms/r/rollback?runId=a'], '고르기 전에는 아무것도 바꾸지 않는다');
+  calls.length = 1;
   await confirmPick();
   assert.deepEqual(plain(calls.slice(1)), [['/api/rooms/r/rollback', { runId: 'a', files: ['src/cart.js'] }], ['git', 'r']]);
   calls.length = 0;
@@ -516,6 +529,7 @@ test('카드에서 연 되돌리기와 커밋 창을 닫으면 초점이 누른 
   const { context } = appWith(t, roomOf({ run }), {
     reply: (path, body) => (path.endsWith('/git-workflow') ? { branch: 'main', files: [{ path: 'src/cart.js', after: ' M' }] } : body ? {} : record), context: { openModal: browserModal },
   });
+  withChanges(context);
   const draw = () => context.runCards.render(context.runCardModels().get('a'));
   Object.assign(context, { render: draw, fetchGitInfo: async () => draw() });
   document.body.append(draw());
@@ -533,63 +547,20 @@ test('카드에서 연 되돌리기와 커밋 창을 닫으면 초점이 누른 
   draw();
   await press('commit');
   outcome.actions = [{ id: 'view_changes' }];
-  picker().querySelector('input[name="message"]').value = '할인을 고침';
+  picker().querySelector('[name="message"]').value = '할인을 고침';
   await confirmPick();
   assert.equal(document.activeElement, document.querySelector('.run-card'));
 });
 
-test('변경 내용에서 연 창을 닫으면 초점이 그 칸에 남고, 버튼은 처리하는 동안 초점을 잃지 않는다', async t => {
-  const run = { id: 'a', status: 'done', changes: changed, undo: { files: 2, maybeMine: 0, undone: 0 }, checkpoint: { id: 'c' } };
-  let reads = 0;
-  const { context } = appWith(t, roomOf({ run }), { reply: (path, body) => { reads += body ? 0 : 1; return body ? {} : record; }, context: { openModal: browserModal, statusText: (element, text) => { element.textContent = text; } } });
-  runInNewContext(part('// 누르면 비동기로 일하고, 실패하면 status에', 'function changeRow('), context);
-  const section = node('section', 'changes-section');
-  const bar = node('div', 'checkpoint-actions');
-  section.append(bar);
-  document.body.append(section);
-  const draw = () => {
-    const status = node('span');
-    bar.replaceChildren(...context.runChangeActions(run, status), status);
-    if (!document.body.contains(document.activeElement)) document.body.focus(); // 브라우저는 사라진 요소의 초점을 body로 옮긴다
-  };
-  Object.assign(context, { render: draw, fetchGitInfo: async () => {} });
-  draw();
-  const undo = bar.querySelector('button');
-  undo.focus();
-  undo.click();
-  undo.click();
-  assert.deepEqual([undo.getAttribute('aria-disabled'), Boolean(undo.disabled)], ['true', false]);
-  await settled();
-  assert.equal(reads, 1, '두 번 눌러도 한 번만 읽는다');
-  assert.equal(undo.getAttribute('aria-disabled'), null);
+// 변경 보기에서 연 창은 그 화면이 초점을 돌려받습니다. 대화의 카드가 가져가면 읽던 자리를 잃습니다.
+test('변경 보기에서 연 되돌리기 창을 닫으면 카드가 아니라 변경 보기가 초점을 챙긴다', async t => {
+  const run = { id: 'a', status: 'done', mode: 'work', changes: changed, undo: { files: 2, maybeMine: 0, undone: 0 }, checkpoint: { id: 'c' } };
+  const { context } = appWith(t, roomOf({ run, history: [run] }), { reply: (path, body) => (body ? {} : record), context: { openModal: browserModal } });
+  const on = withChanges(context);
+  context.runCards.focus = () => assert.fail('카드로 가지 않는다');
+  await on.act('undo', button('quiet-button', '되돌리기', () => {}));
   await picker().querySelector('.quiet-button').click();
-  assert.equal(document.activeElement, undo);
-  undo.click();
-  await settled();
-  await confirmPick();
-  assert.notEqual(bar.querySelector('button'), undo, '되돌리면 버튼을 새로 그린다');
-  assert.equal(document.activeElement, bar.querySelector('button'));
-
-  // '되돌리기 취소'는 창을 열지 않고 바로 일하지만, 끝나면 버튼이 사라지는 것은 같다.
-  run.undo.undone = 1;
-  Object.assign(context, { restoreRunFiles: async () => { run.undo.undone = 0; draw(); }, undoRecord: async () => ({ files: [{ path: 'src/cart.js', undone: true }] }) });
-  draw();
-  const redo = bar.querySelectorAll('button')[1];
-  assert.equal(redo.textContent, '되돌리기 취소');
-  redo.focus();
-  await redo.click();
-  assert.ok(!bar.contains(redo));
-  assert.equal(document.activeElement, bar.querySelector('button'), '누르던 칸에서 이어 간다');
-  run.undo.undone = 1;
-  draw();
-  const elsewhere = node('button');
-  document.body.append(elsewhere);
-  const again = bar.querySelectorAll('button')[1];
-  again.focus();
-  const working = again.click();
-  elsewhere.focus();
-  await working;
-  assert.equal(document.activeElement, elsewhere, '그사이 다른 곳으로 옮긴 초점은 뺏지 않는다');
+  assert.equal(context.kept, 1);
 });
 
 test('파일별 기록이 없는 호스트에서는 무엇이 사라지는지 보인 뒤 실행 전체를 되돌린다', async t => {
@@ -606,25 +577,32 @@ test('파일별 기록이 없는 호스트에서는 무엇이 사라지는지 �
 test('커밋은 이 실행이 바꾼 파일과 요청에서 만든 메시지로 시작하고, 직접 고쳤을 수 있는 파일은 빼 둔다', async t => {
   const found = { branch: 'main', files: [{ path: 'src/cart.js', after: ' M' }, { path: 'docs/memo.md', after: ' M' }, { path: 'other.js', after: ' M' }] };
   const run = { id: 'a', status: 'done', request: '할인을 고쳐줘', changes: { ...changed, files: [...changed.files, { path: 'docs/memo.md', after: ' M' }] }, undo: { files: 2, maybeMine: 1, undone: 0 } };
-  const { context, calls } = appWith(t, roomOf({ run }), { reply: (path, body) => (body ? { committed: true } : path.endsWith('/git-workflow') ? found : record) });
+  const files = [{ path: 'src/cart.js', maybeMine: false }, { path: 'docs/memo.md', maybeMine: true }];
+  const { context, calls } = appWith(t, roomOf({ run }), { reply: (path, body) => (body ? { committed: true } : path.endsWith('/git-workflow') ? found : { files }) });
+  withChanges(context);
   await context.runCardAct({ id: 'commit' }, 'a', {});
-  assert.equal(picker().querySelector('input[name="message"]').value, '할인을 고쳐줘');
+  assert.equal(picker().querySelector('[name="message"]').value, '할인을 고쳐줘');
   await confirmPick();
   assert.deepEqual(plain(calls.slice(-2)), [['/api/rooms/r/git-commit', { message: '할인을 고쳐줘', files: ['src/cart.js'] }], ['git', 'r']]);
 });
 
-test('커밋만 요청한 답변에서는 커밋하지 않은 변경을 모두 골라 두고 메시지는 비워 둔다', async t => {
+// 이 세션이 바꾸지 않은 파일은 어디에서 열어도 골라 두지 않습니다. 커밋만 요청한 답변도 그렇습니다.
+test('커밋만 요청한 답변에서는 커밋하지 않은 변경을 모두 보이고, 고르는 것은 사용자에게 맡기며 메시지는 비워 둔다', async t => {
   const found = { branch: 'main', files: [{ path: 'src/cart.js', after: ' M' }, { path: 'docs/memo.md', after: ' M' }] };
   const outcome = { version: 1, state: 'answered', open: [], notes: [], commits: [], actions: [{ id: 'commit', primary: true }] };
-  const { context, calls } = appWith(t, roomOf({ run: { id: 'a', status: 'done', request: '커밋해줘', outcome } }), { reply: (path, body) => (body ? { committed: true } : found) });
+  const run = { id: 'a', status: 'done', request: '커밋해줘', outcome };
+  const { context, calls } = appWith(t, roomOf({ run, history: [run] }), { reply: (path, body) => (body ? { committed: true } : found) });
+  withChanges(context);
   context.gitInfo = { isGit: true, changedCount: 2, files: found.files };
   assert.deepEqual(ids(context.runCardModels().get('a')), ['commit*']);
   await context.runCardAct({ id: 'commit' }, 'a', {});
-  const message = picker().querySelector('input[name="message"]');
+  const message = picker().querySelector('[name="message"]');
   assert.equal(message.value, '');
+  assert.deepEqual(picker().querySelectorAll('.pick-box').map(box => [box.value, box.checked]), [['docs/memo.md', false], ['src/cart.js', false]]);
+  await picker().querySelectorAll('button').find(item => item.textContent === '모두 고르기').click();
   message.value = '할인 계산 수정';
   await confirmPick();
-  assert.deepEqual(plain(calls.slice(-2)), [['/api/rooms/r/git-commit', { message: '할인 계산 수정', files: ['src/cart.js', 'docs/memo.md'] }], ['git', 'r']]);
+  assert.deepEqual(plain(calls.slice(-2)), [['/api/rooms/r/git-commit', { message: '할인 계산 수정', files: ['docs/memo.md', 'src/cart.js'] }], ['git', 'r']]);
   context.gitInfo = { isGit: true, changedCount: 0, files: [] };
   assert.equal(context.runCardModels().get('a'), undefined, '커밋한 뒤에는 남은 일이 없다');
 });
@@ -651,149 +629,389 @@ test('바꾼 파일을 모두 커밋한 실행에는 커밋 버튼을 두지 않
   assert.ok(ids(context.runCardModels().get('a')).includes('commit'), '목록이 잘렸으면 남아 있을 수 있다');
 });
 
-// 변경 내용 칸: renderDiff는 받은 내용과 버튼 이름만 적는 대역을 씁니다.
-function diffApp(t, room, reply) {
-  installDom(t);
-  const calls = [];
-  const els = { changesSection: node('section'), detailEl: node('p'), listEl: node('ul'), viewerEl: node('div') };
-  els.changesSection.append(els.detailEl, els.listEl, els.viewerEl);
-  let drawn;
-  const context = {
-    ...choices, ...states, node, button, room, URLSearchParams, sending: false, diffReviewUi: undefined,
-    statusText: (element, text) => { element.textContent = text; }, running: () => context.room.run?.status === 'running',
-    route: () => '/api/rooms/r', api: async (path, body) => { calls.push(body === undefined ? path : [path, body]); return reply(path, body); },
-    changeLabel: () => '변경', pathCode: path => node('code', 'path-code', path), revealDiff() {}, showRun() {}, savedCopy() {}, savedActions: cards.savedActions, reachable: cards.reachable, studioPage: false, openUndo() {}, redoRun() {}, mergeRunCopy() {},
-    restoreRunFiles: async (run, files, options) => { calls.push(['restore', files, options.redo]); },
-    renderDiff(viewer, result, options = {}) { drawn = { result, ...options }; viewer.replaceChildren(node('pre', '', result.content || result.kind)); },
-  };
-  runInNewContext(part('// 이 실행이 바꾸기 전 내용이 남아 있지 않으면', '// 파일을 고르면 Diff가 보이도록') + part('// 실행이 바꾼 파일 목록을 어떻게 얻었는지', 'function syncRequestToggle('), context);
-  return { context, calls, els, drawn: () => drawn };
-}
 const work = extra => ({ id: 'a', mode: 'work', status: 'done', changes: changed, ...extra });
+function changesApp(t, run, options = {}) {
+  const { context, calls } = appWith(t, roomOf({ run: null, history: [run], ...options.room }), options);
+  return { context, calls, on: withChanges(context), model: shown => context.changesModel(shown === undefined ? run : shown) };
+}
 
-// FLOW-03: 되돌리기 버튼은 보이는 내용과 같은 기록이 있을 때만, 무엇으로 돌아가는지 적어 둡니다.
-test('실행의 변경 내용은 그 실행의 기록에서 읽고, 되돌리기 버튼에 무엇으로 돌아가는지 적는다', async t => {
+// FLOW-03: 되돌리기는 보이는 내용과 같은 기록이 있을 때만 파일의 메뉴에 있습니다.
+test('실행의 변경 내용은 그 실행의 기록에서 읽고, 그 파일을 되돌리는 것도 창에서 묻는다', async t => {
   let undone = false;
-  const { context, calls, els, drawn } = diffApp(t, roomOf({ run: work() }), path => ({ path: 'src/cart.js', kind: 'diff', content: '+1', runId: 'a', undone, changedSince: false }));
-  await context.loadFileDiff(work(), 'src/cart.js', els.viewerEl, els.listEl);
-  assert.deepEqual(calls, ['/api/rooms/r/diff?path=src%2Fcart.js&runId=a']);
-  assert.equal(drawn().restore.label, '이 실행 전으로 되돌리기');
+  const { context, calls, on } = changesApp(t, work({ undo: { files: 1, maybeMine: 0, undone: 0 } }), { reply: (path, body) => (body ? {} : /\/rollback/u.test(path) ? record : { path: 'src/cart.js', kind: 'diff', content: '+1', runId: 'a', undone, changedSince: false }) });
+  const file = { path: 'src/cart.js', paths: ['src/cart.js'], label: '' };
+  const result = await on.load(file);
+  assert.deepEqual(calls, [['/api/rooms/r/diff?path=src%2Fcart.js&runId=a']]);
+  const names = answer => plain(on.fileActions(file, answer).map(({ label, apart = false }) => [label, apart]));
+  assert.deepEqual(names(result), [['코드에서 열기', false], ['이 파일만 되돌리기…', true]], '되돌리기는 다른 항목과 띄운다');
+  // 두 번 누르기의 둘째 누름이 이 항목에 떨어져, 묻지 않고 파일을 되돌렸습니다.
+  await on.fileActions(file, result)[1].act(button('', '', () => {}));
+  assert.equal(calls.filter(call => call[1]?.files).length, 0, '누르기만 해서는 바뀌지 않는다');
+  assert.deepEqual(picker().querySelectorAll('.pick-box').map(box => [box.value, box.checked]), [['src/cart.js', true]], '그 파일만 묻는다');
+  await confirmPick();
   undone = true;
-  await drawn().onRestore('src/cart.js');
-  assert.deepEqual(plain(calls[1]), ['restore', ['src/cart.js'], false]);
-  assert.equal(drawn().restore.label, '되돌리기 취소', '되돌린 뒤에는 같은 자리에서 취소할 수 있다');
+  assert.deepEqual(names(await on.load(file)), [['코드에서 열기', false], ['이 파일 되돌리기 취소', true]]);
+  await on.fileActions(file, await on.load(file))[1].act();
+  assert.deepEqual(plain(calls.filter(call => call[1]?.files).map(call => call[1])), [{ runId: 'a', files: ['src/cart.js'] }, { runId: 'a', files: ['src/cart.js'], redo: true }]);
   context.room.run = { id: 'b', status: 'running' };
-  await context.loadFileDiff(work(), 'src/cart.js', els.viewerEl, els.listEl);
-  assert.equal(drawn().restore, undefined, '실행하는 동안에는 파일을 건드리지 않는다');
+  assert.deepEqual(names(result), [['코드에서 열기', false]], '실행하는 동안에는 파일을 건드리지 않는다');
+  assert.deepEqual(plain(on.fileActions({ path: 'gone.js', paths: ['gone.js'], label: '삭제' }, { kind: 'missing' })), [], '지운 파일은 열 것이 없다');
 });
 
-// 파일을 골라 되돌리는 요청과 그것을 취소하는 요청은 Mac에서 한 번 물은 뒤 받아들입니다.
-test('원격 접속에서도 파일 하나를 되돌리고 같은 자리에서 취소한다', async t => {
-  let undone = false;
-  const { context, calls, els, drawn } = diffApp(t, roomOf({ run: work() }), () => ({ path: 'src/cart.js', kind: 'diff', content: '+1', runId: 'a', undone, changedSince: false }));
-  context.studioPage = true;
-  const open = () => context.loadFileDiff(work({ undo: { files: 1, undone: 0 } }), 'src/cart.js', els.viewerEl, els.listEl);
-  await open();
-  assert.deepEqual([drawn().restore?.label, drawn().note], ['이 실행 전으로 되돌리기', '']);
-  undone = true;
-  await open();
-  assert.deepEqual([drawn().restore?.label, drawn().note], ['되돌리기 취소', '']);
-  await drawn().onRestore('src/cart.js');
-  assert.deepEqual(plain(calls.find(call => call[0] === 'restore')), ['restore', ['src/cart.js'], true]);
-});
-
-test('기록과 다른 내용을 보일 때는 되돌리기 버튼 없이 무엇과 비교했는지 적는다', async t => {
+test('기록과 다른 내용을 보일 때는 되돌리기 없이 무엇과 비교했는지 적는다', async t => {
   let reply = { path: 'src/cart.js', kind: 'diff', content: '+1' };
-  const { context, els, drawn } = diffApp(t, roomOf({ run: work() }), () => { if (reply instanceof Error) throw reply; return reply; });
-  const open = run => context.loadFileDiff(run, 'src/cart.js', els.viewerEl, els.listEl);
-  await open(work());
-  assert.equal(drawn().restore, undefined);
-  assert.match(drawn().note, /마지막 커밋과 비교한 내용/u);
-  await open(null);
-  assert.equal(drawn().restore, undefined, '커밋하지 않은 변경 보기에는 되돌리기를 두지 않는다');
-  assert.equal(drawn().note, '');
+  const { context, on } = changesApp(t, work(), { reply: () => { if (reply instanceof Error) throw reply; return reply; } });
+  const undoable = result => on.fileActions({ path: 'src/cart.js', paths: ['src/cart.js'], label: '' }, result).some(({ label }) => /되돌리기/u.test(label));
+  let result = await on.load({ path: 'src/cart.js' });
+  assert.equal(undoable(result), false);
+  assert.match(on.note(result), /마지막 커밋과 비교한 내용/u);
+  context.uncommittedShown = true;
+  assert.equal(undoable(result), false, '커밋 안 한 파일에는 되돌리기를 두지 않는다');
+  assert.equal(on.note(result), '');
+  context.uncommittedShown = false;
   reply = { path: 'src/cart.js', kind: 'diff', content: '+1', runId: 'a', undone: false, changedSince: true };
-  await open(work());
-  assert.equal(drawn().restore, undefined);
-  assert.match(drawn().note, /다시 바뀐 파일/u);
+  result = await on.load({ path: 'src/cart.js' });
+  assert.equal(undoable(result), false);
+  assert.match(on.note(result), /다시 바뀐 파일/u);
   reply = Object.assign(Error('기록 없음'), { code: 'UNDO_NO_RECORD' });
-  await open(work());
-  assert.equal(drawn().result.kind, 'missing');
+  assert.equal((await on.load({ path: 'src/cart.js' })).kind, 'missing');
   assert.doesNotMatch(app, /restore-file/u, '사본 없이 마지막 커밋으로 덮어쓰는 요청은 쓰지 않는다');
 });
 
-// 되돌린 파일은 호스트가 바뀐 파일의 목록에서 빼므로, 모두 되돌리면 목록이 없어집니다. 바로 아래에 '되돌리기 취소'가 있는데도 기록이 없다고 했습니다.
-test('실행이 바꾼 파일을 모두 되돌렸으면 기록이 없다고 하지 않는다', t => {
-  const { context, els } = diffApp(t, roomOf({ run: work() }), () => ({}));
-  const says = run => { context.renderRunChanges(run, els); return els.detailEl.textContent; };
-  assert.match(says(work({ changes: undefined })), /기록이 없습니다/u);
-  for (const run of [work({ changes: undefined, undo: { files: 0, undone: 2 } }), work({ changes: undefined, outcome: { version: 1, state: 'reverted' } }), work({ changes: undefined, status: 'stopped', error: 'RESTORED' })]) {
-    assert.equal(says(run), '이 실행이 바꾼 파일을 되돌렸습니다.');
-  }
-  assert.match(says(work({ undo: { files: 1, undone: 1 } })), /이 실행이 바꾼 파일은 1개입니다/u, '일부만 되돌렸으면 남은 파일을 센다');
+// 커밋 창에서 무엇이 골라져 있는지 열기 전에는 알 수 없었습니다.
+const line = model => (model.line?.parts ? `${model.line.total}개 중 ${model.line.parts.map(({ text }) => text).join(' · ')}` : model.line);
+test('커밋 버튼은 창이 골라 둘 파일 수를 말하고, 커밋한 뒤에는 그 커밋을 적는다', async t => {
+  const files = ['src/cart.js', 'src/price.js', 'docs/memo.md'].map(path => ({ path, before: '', after: ' M' }));
+  const run = work({ changes: { kind: 'git', files }, undo: { files: 3, maybeMine: 1, undone: 0 } });
+  const { context, model } = changesApp(t, run, { reply: () => ({ files: files.map(({ path }) => ({ path, maybeMine: path === 'docs/memo.md' })) }) });
+  context.gitInfo = { isGit: true, changedCount: 4, skippedSensitive: 1, files: [...files, { path: 'other.js', after: ' M' }], leftOut: [{ path: '.env', after: ' M', hidden: true, reason: 'secret' }] };
+  assert.deepEqual([labels(model()), line(model())], [['되돌리기'], '커밋할 파일을 확인하는 중입니다.'], '기록을 읽기 전에는 무엇을 담을지 모른다');
+  await settled();
+  assert.deepEqual([labels(model()), line(model())], [['되돌리기', '파일 2개 커밋*'], '3개 중 2개 커밋 가능 · 1개 확인 필요']);
+  assert.deepEqual(plain(model().scopes), [{ id: 'run', label: '이 실행 3', pressed: true }, { id: 'all', label: '커밋 안 한 파일 5', pressed: false }]);
+  context.uncommittedShown = true;
+  assert.deepEqual([labels(model(null)), model(null).title, line(model(null))], [['파일 2개 커밋*'], '파일 5개', '5개 중 2개 커밋 가능 · 2개 확인 필요 · 1개 비밀 파일'], '다른 보기에서도 같은 파일을 확인하게 하고, 이 세션의 실행이 바꾸지 않은 파일도 그렇다');
+  context.uncommittedShown = false;
+  context.gitInfo = { isGit: true, changedCount: 0, files: [] };
+  run.outcome = { state: 'done', commits: [{ sha: 'a1b2c3d4e5', subject: '할인 수정' }, { sha: '0000000', subject: '먼저 한 커밋' }], files: { count: 3, list: files } };
+  model();
+  await settled();
+  assert.deepEqual([labels(model()), model().state, line(model()), model().scopes.length], [['파일 내용 되돌리기'], '커밋 2개', '', 0], '커밋은 남고 파일만 되돌아간다');
+  assert.equal(model().done, true);
+  assert.equal(model().actions[0].danger, true);
+  context.gitInfo = { isGit: true, changedCount: 1, files: [files[1]] };
+  model();
+  await settled();
+  assert.deepEqual([labels(model()), model().state, line(model())], [['파일 내용 되돌리기', '파일 1개 커밋*'], '', '3개 중 2개 커밋함 · 1개 커밋 가능'], '남은 것이 있으면 커밋했다고 하지 않고, 한 커밋은 되돌려도 남는다고 말한다');
+  context.gitInfo = { isGit: true, changedCount: 60, files: [{ path: 'other.js', after: ' M' }] };
+  model();
+  await settled();
+  assert.deepEqual([labels(model()), model().state, line(model())], [['파일 내용 되돌리기', '커밋*'], '', ''], '목록이 잘렸으면 세지 않고, 모두 커밋했다고도 하지 않는다');
+  context.room.run = { id: 'b', status: 'running' };
+  assert.deepEqual([labels(model()), model().state, line(model())], [[], '', '실행 중입니다. 끝나면 커밋할 수 있습니다.']);
 });
 
-// 카드에서 '변경 보기'를 누르면 두 보기의 이름이 화면 위로 지나가, 어느 쪽을 보는지 알 수 없었습니다.
-test('변경 내용을 열면 어느 변경인지 알리는 버튼을 남기고, 그러면 내용이 거의 안 보일 때만 파일 줄까지 내린다', () => {
-  const at = (top, height, extra) => ({ hidden: false, getBoundingClientRect: () => ({ top, bottom: top + height, height }), ...extra });
-  // 파일이 rows개인 세로 844px 패널: 제목 193, 버튼 225, 첫 파일 327, 변경 내용은 목록 아래에서 시작합니다.
-  const opened = (rows, { active = 0, hidden = false, lines = 600, area = 844 } = {}) => {
-    const scroller = { ...at(0, area), scrollTop: 0 };
-    const top = 512 + 38 * (rows - 1);
-    const viewer = at(top - 92, lines + 92, { closest: () => scroller, querySelector: () => at(top, lines) });
-    const section = at(193, 0, { querySelector: () => ({ ...at(hidden ? 0 : 225, 28), hidden }) });
-    const context = { syncScrollFade() {} };
-    runInNewContext(part('function revealDiff(', '// 스크롤 영역 아래에 내용이 더 있으면'), context);
-    context.revealDiff(viewer, { closest: () => section, querySelector: () => at(327 + 38 * active, 38) });
-    return scroller.scrollTop;
-  };
-  assert.equal(opened(2, { lines: 100 }), 0, '이미 다 보이면 내리지 않는다');
-  assert.equal(opened(2), 193 - 8, '제목부터 남긴다');
-  assert.equal(opened(6), 225 - 4, '버튼이 보인다');
-  assert.equal(opened(11), 327 - 8, '내용이 3분의 1도 안 보이면 파일 줄부터');
-  assert.equal(opened(30), 225 - 4, '어떻게 해도 내용이 안 보이면 버튼과 목록을 남긴다');
-  assert.equal(opened(30, { active: 25 }), 327 + 38 * 25 - 8, '긴 목록의 아래쪽 파일을 고르면 그 줄부터');
-  assert.equal(opened(6, { hidden: true }), 327 - 8, '버튼이 없는 곳(Git이 없는 폴더, 실행 기록 창)');
+test('커밋한 기록이 없는 호스트에서는 남은 변경이 없다고만 하고, 되돌리기의 자리는 그대로 둔다', t => {
+  const files = [{ path: 'src/cart.js', before: '', after: ' M' }];
+  const { context, model } = changesApp(t, work({ undo: undefined, checkpoint: { id: 'c' }, changes: { kind: 'git', files } }));
+  context.gitInfo = { isGit: true, changedCount: 1, files: [{ path: 'other.md', after: '??' }] };
+  assert.deepEqual([labels(model()), model().state, model().done, line(model())], [['되돌리기'], '커밋할 변경 없음', false, '']);
 });
 
-// code-3: 다른 창의 변화나 서버의 주기적 전송이 올 때마다 펼친 내용이 닫혔습니다.
-test('펼쳐 둔 변경 내용은 상태가 다시 와도 그대로이고, 되돌린 뒤에만 새로 읽는다', async t => {
-  let content = '+1';
-  const { context, calls, els } = diffApp(t, roomOf({ run: work() }), () => ({ path: 'src/cart.js', kind: 'diff', content, runId: 'a', undone: content !== '+1', changedSince: false }));
-  const draw = run => context.renderRunChanges(run, els);
-  draw(work({ undo: { files: 1, undone: 0 } }));
-  await els.listEl.querySelector('.change-file-btn').click();
-  await new Promise(setImmediate);
-  const shown = els.viewerEl.firstElementChild;
-  const row = els.listEl.querySelector('.change-file-btn');
-  assert.equal(shown.textContent, '+1');
-  draw(work({ undo: { files: 1, undone: 0 } }));
-  await new Promise(setImmediate);
-  assert.equal(els.viewerEl.firstElementChild, shown);
-  assert.equal(els.listEl.querySelector('.change-file-btn'), row, '목록의 초점도 남는다');
-  assert.equal(calls.length, 1);
-  content = '-1';
-  draw(work({ undo: { files: 0, undone: 1 } }));
-  await new Promise(setImmediate);
-  assert.equal(els.viewerEl.textContent, '-1');
-  assert.equal(els.viewerEl.hidden, false);
-  draw({ ...work(), id: 'other' });
-  assert.equal(els.viewerEl.hidden, true, '다른 실행을 고르면 닫는다');
+// 결과의 목록은 50개에서 끊깁니다. 52개를 바꾼 실행에서 50개만 커밋하고 '커밋함'이라고 했습니다.
+test('파일이 50개를 넘어도 모두 보이고 모두 세며, 남은 것이 있으면 커밋했다고 하지 않는다', async t => {
+  const files = Array.from({ length: 60 }, (_, at) => ({ path: `src/part-${String(at).padStart(2, '0')}.js`, before: '', after: ' M' }));
+  const outcome = { state: 'done', commits: [], files: { count: 60, list: files.slice(0, 50) } };
+  const run = work({ changes: { kind: 'git', files }, undo: { files: 60, maybeMine: 0, undone: 0 }, outcome });
+  const { context, calls, model } = changesApp(t, run, { reply: path => (path.endsWith('/git-workflow') ? { files: context.gitInfo.files } : { files: files.map(({ path }) => ({ path })) }) });
+  context.gitInfo = { isGit: true, changedCount: 60, files };
+  model();
+  await settled();
+  assert.deepEqual([model().title, model().files.length, labels(model()).at(-1), line(model())], ['파일 60개', 60, '파일 60개 커밋*', '']);
+  await context.openCommit(run);
+  await confirmPick();
+  assert.equal(calls.findLast(([path]) => path.endsWith('/git-commit'))[1].files.length, 60, '창도 모두 담는다');
+  outcome.commits = [{ sha: 'a1b2c3d4e5' }];
+  context.gitInfo = { isGit: true, changedCount: 10, files: files.slice(50) };
+  model();
+  await settled();
+  assert.deepEqual([model().state, line(model()), labels(model()).at(-1)], ['', '60개 중 50개 커밋함 · 10개 커밋 가능', '파일 10개 커밋*']);
+  context.gitInfo = { isGit: true, changedCount: 0, files: [] };
+  model();
+  await settled();
+  assert.equal(model().state, '커밋함 a1b2c3d');
+});
+
+test('이름을 모르는 파일은 비밀 파일이라고 짐작하지 않는다', async t => {
+  const files = Array.from({ length: 250 }, (_, at) => ({ path: `src/part-${at}.js`, before: '', after: ' M' }));
+  const { model } = changesApp(t, work({ changes: { kind: 'git', files }, outcome: { state: 'done', files: { count: 262, list: files.slice(0, 50) } } }));
+  assert.deepEqual([model().title, model().note], ['파일 262개', '그 밖의 파일 12개는 목록에 없습니다.']);
+});
+
+const later = { files: [{ path: 'src/cart.js', changedSince: true }, { path: 'src/price.js' }] };
+// 지난 실행의 화면에는 그 실행이 바꾼 내용만 보입니다. 뒤에 같은 파일을 다른 실행이나 사용자가 고쳤으면 커밋은 보이지 않는 내용까지 담습니다.
+test('실행이 끝난 뒤 다시 바뀐 파일이 있으면 그 화면에서는 커밋하지 않고 커밋 안 한 파일로 보낸다', async t => {
+  const files = ['src/cart.js', 'src/price.js'].map(path => ({ path, before: '', after: ' M' }));
+  const run = work({ changes: { kind: 'git', files }, undo: { files: 2, maybeMine: 0, undone: 0 } });
+  const { context, on, model, calls } = changesApp(t, run, { reply: path => (path.endsWith('/git-workflow') ? { branch: 'main', files } : later) });
+  context.gitInfo = { isGit: true, changedCount: 2, files };
+  model();
+  await settled();
+  assert.deepEqual(labels(model()), ['되돌리기', '커밋 안 한 파일 보기*']);
+  assert.match(line(model()), /파일 1개가 이 실행이 끝난 뒤 다시 바뀌었습니다/u);
+  assert.deepEqual(plain(model().files.map(({ path, group }) => [path, group])), [['src/cart.js', 'check'], ['src/price.js', 'ready']]);
+  assert.match(model().files[0].check, /끝난 뒤 다시 바뀌었습니다/u);
+  await on.act('all');
+  assert.equal(context.uncommittedShown, true);
+  await context.openCommit(run);
+  assert.deepEqual(picker().querySelectorAll('.pick-box').map(box => [box.value, box.checked]), [['src/cart.js', false], ['src/price.js', true]]);
+  assert.match(picker().textContent, /끝난 뒤 다시 바뀌었습니다/u);
+  await confirmPick();
+  assert.deepEqual(plain(calls.findLast(([path]) => path.endsWith('/git-commit'))[1].files), ['src/price.js']);
+});
+
+test('기록이 없는 호스트에서는 뒤의 실행과 저장한 시각으로 다시 바뀐 파일을 가려낸다', t => {
+  const at = '2026-01-02T03:04:05.000Z';
+  const saved = Date.parse(at);
+  const files = ['src/cart.js', 'src/price.js', 'src/same.js'].map((path, i) => ({ path, before: '', after: ' M', modified: saved + [0, 60_000, -10][i] }));
+  const run = work({ endedAt: at, changes: { kind: 'git', files } });
+  const next = { id: 'b', status: 'done', changes: { kind: 'git', files: [files[0]] } };
+  const { context, model } = changesApp(t, run, { room: { history: [run, next] } });
+  context.gitInfo = { isGit: true, changedCount: 3, files };
+  assert.deepEqual(plain(model().files.map(({ path, group }) => [path, group])), [['src/cart.js', 'check'], ['src/price.js', 'check'], ['src/same.js', 'ready']]);
+  assert.deepEqual(plain(context.changesModel(next).files.map(({ group }) => group)), ['ready'], '마지막 실행이 바꾼 내용은 지금 내용이다');
+  context.room.history = [run, { ...next, worktree: '/data/copy' }];
+  assert.equal(model().files[0].group, 'ready', '다른 폴더에서 한 실행은 이 파일을 바꾸지 않았다');
+});
+
+test('실행 전부터 바뀌어 있던 파일은 그 줄과 화면에서 말한다', async t => {
+  const files = ['src/cart.js', 'src/price.js'].map(path => ({ path, before: '', after: ' M' }));
+  const run = work({ changes: { kind: 'git', files, preexisting: 1, earlier: ['src/cart.js'] }, undo: { files: 2, maybeMine: 0, undone: 0 } });
+  const { context, model } = changesApp(t, run, { reply: path => (path.endsWith('/git-workflow') ? { files } : { files: files.map(({ path: name }) => ({ path: name })) }) });
+  context.gitInfo = { isGit: true, changedCount: 2, files };
+  model();
+  await settled();
+  assert.match(model().note, /파일 1개에는 이 실행 전부터 커밋하지 않은 변경이 있어 커밋하면 함께 들어갑니다/u);
+  await context.openCommit(run);
+  assert.deepEqual(picker().querySelectorAll('.pick-note').map(note => note.textContent), ['이 실행 전부터 있던 변경도 함께 커밋됩니다.']);
+  assert.doesNotMatch(picker().textContent, /같은 파일에 있던 예전 변경/u, '어느 파일인지 알면 두 번 말하지 않는다');
+});
+
+// 창을 열어 둔 사이 에이전트나 편집기가 파일을 또 바꾸면, 고를 때와 다른 내용이 커밋됐습니다.
+test('커밋은 창을 연 때의 파일 상태를 함께 보내고, 그사이 바뀌었으면 그 파일을 빼고 다시 고르게 한다', async t => {
+  let stamp = '1-1-1';
+  const found = () => ({ branch: 'main', stamped: true, files: [{ path: 'src/cart.js', after: ' M', stamp }, { path: 'src/old.js', after: ' D' }, { path: 'src/price.js', after: ' M', stamp: '2-2-2' }] });
+  let refuse = true;
+  const { context, calls } = appWith(t, roomOf({ run: null }), { reply: (path, body) => {
+    if (!body) return found();
+    if (refuse) throw Object.assign(Error('창을 연 뒤에 다시 바뀐 파일이 있어 커밋하지 않았습니다.'), { code: 'STALE_RUN' });
+    return {};
+  } });
+  withChanges(context);
+  await context.openCommit(null);
+  picker().querySelector('[name="message"]').value = '할인을 고침';
+  stamp = '1-9-9';
+  await confirmPick();
+  const sent = () => plain(calls.filter(([path]) => path.endsWith('/git-commit')).map(([, body]) => body)).at(-1);
+  assert.deepEqual(sent(), { message: '할인을 고침', files: ['src/cart.js', 'src/old.js', 'src/price.js'], stamps: ['1-1-1', null, '2-2-2'] });
+  assert.deepEqual(picker().querySelectorAll('.pick-box').map(box => [box.value, box.checked]), [['src/cart.js', false], ['src/old.js', true], ['src/price.js', true]]);
+  refuse = false;
+  picker().querySelectorAll('.pick-box')[0].checked = true;
+  await confirmPick();
+  assert.deepEqual(sent().stamps, ['1-9-9', null, '2-2-2'], '다시 고르면 새로 읽은 상태를 보낸다');
+});
+
+test('파일의 상태를 모르는 호스트에는 보내지 않는다', async t => {
+  const { context, calls } = appWith(t, roomOf({ run: null }), { reply: (path, body) => (body ? {} : { files: [{ path: 'src/cart.js', after: ' M' }] }) });
+  withChanges(context);
+  await context.openCommit(null);
+  picker().querySelector('[name="message"]').value = '할인을 고침';
+  await confirmPick();
+  assert.deepEqual(plain(calls.find(([path]) => path.endsWith('/git-commit'))[1]), { message: '할인을 고침', files: ['src/cart.js'] });
+});
+
+// 답이 늦는 사이 다른 세션을 열면, 그 세션 위에 앞 세션의 커밋 창이 떴습니다.
+for (const [name, open] of [['커밋', (context, run) => context.openCommit(run)], ['되돌리기', (context, run) => context.openUndo(run)]]) {
+  test(name + ' 창의 답이 늦게 와도 그사이 연 다른 세션 위에 창을 띄우지 않는다', async t => {
+    const answers = [];
+    const run = work({ undo: { files: 1, maybeMine: 0, undone: 0 } });
+    const { context, calls } = appWith(t, roomOf({ run }), { reply: path => new Promise(resolve => { answers.push(() => resolve(path.endsWith('/git-workflow') ? { files: [{ path: 'src/cart.js', after: ' M' }] } : record)); }) });
+    withChanges(context);
+    const first = context.room;
+    const opening = open(context, run);
+    context.switched += 1;
+    for (const answer of answers) answer();
+    await opening;
+    assert.equal(picker(), null, '누른 세션을 아직 읽는 중이어도 창을 띄우지 않는다');
+    assert.ok(calls.every(([path]) => path.startsWith('/api/rooms/r/')), '묻는 것은 처음 세션의 일이다');
+    assert.equal(context.room, first);
+    answers.length = 0;
+    const again = open(context, run);
+    for (const answer of answers) answer();
+    await again;
+    assert.ok(picker(), '그 세션에 그대로 있으면 연다');
+  });
+}
+
+test('커밋을 기다리는 사이 다른 세션으로 가면 결과는 처음 세션에 적고, 지금 화면은 건드리지 않는다', async t => {
+  let done;
+  const { context, calls } = appWith(t, roomOf({ run: null }), { reply: (path, body) => (body ? new Promise((resolve, reject) => { done = { resolve, reject }; }) : { files: [{ path: 'src/cart.js', after: ' M' }] }) });
+  withChanges(context);
+  await context.openCommit(null);
+  picker().querySelector('[name="message"]').value = '할인을 고침';
+  const sending = confirmPick();
+  await settled();
+  context.room = roomOf({ id: 'other', run: null });
+  done.resolve({});
+  await sending;
+  assert.equal(calls.at(-1)[0], '/api/rooms/r/git-commit', '다른 세션의 Git 상태를 읽지 않는다');
+  context.room = roomOf({ run: null });
+  await context.openCommit(null);
+  picker().querySelector('[name="message"]').value = '할인을 고침';
+  const failing = confirmPick();
+  await settled();
+  await picker().close();
+  done.reject(Error('커밋 훅이 거절했습니다.'));
+  await failing;
+  assert.deepEqual(plain(calls.at(-1)), ['toast', { kind: 'error', title: '커밋하지 못했습니다', body: '커밋 훅이 거절했습니다.' }]);
+});
+
+// 짝지은 기기에서는 내용이나 기록을 읽을 때마다 Mac에 확인 창이 뜹니다. 화면을 여는 것만으로 여러 번 물었습니다.
+test('짝지은 기기는 누르기 전에는 Mac이 물어야 하는 것을 읽지 않는다', async t => {
+  const files = ['src/cart.js', 'docs/memo.md'].map(path => ({ path, before: '', after: ' M' }));
+  const run = work({ changes: { kind: 'git', files }, undo: { files: 2, maybeMine: 1, undone: 0 } });
+  const { context, calls, on, model } = changesApp(t, run, { context: { studioPage: true }, reply: path => (path.endsWith('/git-workflow') ? { files } : { files: [{ path: 'src/cart.js' }, { path: 'docs/memo.md', maybeMine: true }] }) });
+  context.gitInfo = { isGit: true, changedCount: 2, files };
+  assert.equal(on.asks(), true);
+  assert.deepEqual([labels(model()), line(model())], [['되돌리기', '파일 1개 커밋*'], '2개 중 1개 커밋 가능 · 1개 확인 필요'], '어느 파일인지는 몰라도 몇 개인지는 안다');
+  await settled();
+  assert.deepEqual(calls, []);
+  await context.openCommit(run);
+  assert.deepEqual(plain(calls.map(([path, body]) => (path === 'toast' ? body?.title ?? null : path))),
+    ['/api/rooms/r/git-workflow', '/api/rooms/r/rollback?runId=a', 'Mac에서 허용을 기다리는 중입니다', null], '커밋을 눌러야 묻고, 기다리는 동안 무엇을 기다리는지 말한다');
+  run.undo.maybeMine = 0;
+  calls.length = 0;
+  await context.openCommit(run);
+  assert.deepEqual(plain(calls.map(([path]) => path)), ['/api/rooms/r/git-workflow'], '물을 까닭이 없으면 묻지 않는다');
+});
+
+// 새 이름만 되돌리면 새 파일은 지워지고 옛 파일은 돌아오지 않아, 프로젝트에서 내용이 사라졌습니다.
+test('이름을 바꾼 파일은 파일의 메뉴에서도 두 이름을 함께 되돌린다', async t => {
+  const files = [{ path: 'docs/old.md', kind: 'delete', renamedTo: 'docs/new.md' }, { path: 'docs/new.md', kind: 'add', renamedFrom: 'docs/old.md' }];
+  const run = work({ changes: { kind: 'git', files: [] }, undo: { files: 2, maybeMine: 0, undone: 0 } });
+  const { calls, on, model } = changesApp(t, run, { reply: (path, body) => (body ? {} : { files }) });
+  model();
+  await settled();
+  const [file, ...rest] = model().files;
+  assert.deepEqual([file.path, file.label, rest.length], ['docs/new.md', '이름 바꿈', 0]);
+  const [, undo] = on.fileActions(file, { kind: 'diff', runId: 'a', undone: false });
+  assert.equal(undo.label, '이름 바꾸기 되돌리기…');
+  await undo.act(button('', '', () => {}));
+  await confirmPick();
+  assert.deepEqual(plain(calls.findLast(call => call[1]?.files)[1]), { runId: 'a', files: ['docs/new.md', 'docs/old.md'] });
+  // 되돌리기를 취소할 때는 새 이름만 돌아와 파일이 둘이 됐습니다.
+  for (const item of files) item.undone = true;
+  run.undo = { files: 2, maybeMine: 0, undone: 2 };
+  model();
+  await settled();
+  const [back] = model().files;
+  assert.equal(back.label, '되돌림');
+  const [, redo] = on.fileActions(back, { kind: 'diff', runId: 'a', undone: true });
+  assert.equal(redo.label, '이름 바꾸기 되돌리기 취소');
+  await redo.act();
+  assert.deepEqual(plain(calls.findLast(call => call[1]?.files)[1]), { runId: 'a', files: ['docs/new.md', 'docs/old.md'], redo: true });
+});
+
+// 되돌리기 창에는 있는 파일인데 파일의 메뉴에는 '코드에서 열기'뿐이었습니다.
+test('내용이 같은 이름 바꾸기는 기록이 없는 파일이어도 메뉴에서 되돌릴 수 있고, 그 뒤에 바뀌었으면 되돌릴 수 없다', async t => {
+  const files = [{ path: 'src/same.js', kind: 'delete', renamedTo: 'src/core/same.js', maybeMine: true }, { path: 'src/core/same.js', kind: 'add', renamedFrom: 'src/same.js', same: true, maybeMine: true }];
+  const run = work({ changes: { kind: 'git', files: [] }, undo: { files: 2, maybeMine: 2, undone: 0 } });
+  const { context, on, model } = changesApp(t, run, { reply: (path, body) => (body ? {} : { files }) });
+  const open = { isGit: true, changedCount: 2, files: [{ path: 'src/core/same.js', after: '??', renamedFrom: 'src/same.js', same: true }, { path: 'src/same.js', after: ' D', renamedTo: 'src/core/same.js' }] };
+  context.gitInfo = open;
+  model();
+  await settled();
+  const [file] = model().files;
+  assert.deepEqual([file.path, file.same, Boolean(file.check)], ['src/core/same.js', true, true]);
+  const labels = () => plain(on.fileActions(file, undefined).map(({ label }) => label));
+  assert.deepEqual(labels(), ['코드에서 열기', '이름 바꾸기 되돌리기…']);
+  files[1].changedSince = true;
+  assert.deepEqual(labels(), ['코드에서 열기'], '되돌리기 창도 이 파일은 고르지 못한다');
+});
+
+test('이름을 바꾼 파일의 한쪽이 다시 바뀌었으면 되돌리기를 취소할 때 두 이름을 모두 그대로 둔다', async t => {
+  const files = [{ path: 'old.md', kind: 'delete', renamedTo: 'new.md', undone: true, changedSince: true }, { path: 'new.md', kind: 'add', renamedFrom: 'old.md', undone: true }, { path: 'a.js', undone: true }];
+  const { context, calls } = appWith(t, roomOf({ run: work({ undo: { files: 0, maybeMine: 0, undone: 3 } }) }), { reply: (path, body) => (body ? {} : { files }) });
+  withChanges(context);
+  await context.runCardAct({ id: 'redo' }, 'a', {});
+  assert.deepEqual(plain(calls.find(call => call[1]?.files)[1].files), ['a.js']);
+});
+
+// 되돌린 파일은 바뀐 파일의 목록에서 곧바로 빠지고 기록을 읽어야 돌아옵니다. 그사이 파일이 사라졌다 나타나며 초점도 잃었습니다.
+test('되돌린 직후 기록을 읽는 동안에는 보던 파일을 치우지 않는다', async t => {
+  let answer;
+  const run = work({ undo: { files: 1, maybeMine: 0, undone: 0 } });
+  const { context } = changesApp(t, run, { reply: () => new Promise((resolve, reject) => { answer = { resolve, reject }; }) });
+  const drawn = [];
+  Object.assign(context, { statusText() {}, setRequestText() {}, renderRunMeta() {}, runChangesText() {}, renderReviewProgress() {}, renderRunTasks() {}, syncChangesPanel() {} });
+  context.changesView = { render: model => drawn.push(model.files.map(file => file.path)), shows: () => drawn.length > 0 };
+  runInNewContext(part('function renderStudioRunDetail()', 'function renderHistory()').replaceAll('changesUi', 'changesView'), context);
+  context.renderHistory = context.renderStudioRunDetail;
+  context.renderStudioRunDetail();
+  Object.assign(run, { undo: { files: 1, maybeMine: 0, undone: 1 }, changes: { kind: 'git', files: [] } });
+  context.renderStudioRunDetail();
+  assert.equal(drawn.length, 1);
+  answer.resolve({ files: [{ path: 'src/cart.js', undone: true }] });
+  await settled();
+  assert.deepEqual(plain(drawn.at(-1)), ['src/cart.js']);
+  run.undo = { files: 1, maybeMine: 0, undone: 2 };
+  context.renderStudioRunDetail();
+  answer.reject(Error('끊김'));
+  await settled();
+  assert.equal(drawn.length, 3, '기록을 읽지 못해도 멈춰 있지 않는다');
+});
+
+test('비밀이 든 파일은 수에 넣고 목록에 없다고 말하며, 파일이 없으면 까닭을 말한다', t => {
+  const { context, model } = changesApp(t, work({ outcome: { state: 'done', files: { count: 1, hidden: 2, list: [{ path: 'src/cart.js' }] } } }));
+  assert.deepEqual([model().title, line(model()), model().note], ['파일 3개', '3개 중 1개 커밋 가능 · 2개 비밀 파일', ''], '제목 아래에서 말한 것을 되풀이하지 않는다');
+  context.room.run = { id: 'b', status: 'running' };
+  assert.equal(model().note, '비밀 정보가 들어 있을 수 있는 파일 2개는 목록에 없습니다.');
+  context.room.run = null;
+  assert.deepEqual([model(work({ changes: { kind: 'git', files: [] } })).title, model(work({ changes: { kind: 'git', files: [] } })).note], ['실행 정보', '이 실행은 파일을 바꾸지 않았습니다.']);
+  assert.match(model(work({ changes: undefined })).note, /기록이 없습니다/u);
+  // 되돌린 파일은 호스트가 바뀐 파일의 목록에서 뺍니다. 바로 위에 '되돌리기 취소'가 있는데도 기록이 없다고 했습니다.
+  for (const run of [work({ changes: undefined, outcome: { version: 1, state: 'reverted' } }), work({ changes: undefined, status: 'stopped', error: 'RESTORED' })]) assert.equal(model(run).note, '이 실행이 바꾼 파일을 되돌렸습니다.');
+  assert.equal(model(work({ mode: 'discuss', changes: undefined })).note, '', '의견만 나눈 실행에는 적을 것이 없다');
+  context.uncommittedShown = true;
+  context.gitInfo = { isGit: true, changedCount: 0, files: [] };
+  assert.deepEqual([model(null).title, model(null).note, labels(model(null))], ['변경 없음', '커밋하지 않은 변경이 없습니다.', []]);
+  context.gitInfo = { isGit: true, changedCount: 90, files: [{ path: 'a.js', after: ' M' }] };
+  assert.match(model(null).note, /그 밖의 파일 89개는 목록에 없습니다\./u);
 });
 
 // code-22: 한 번 읽지 못했다고 알던 브랜치와 변경 수를 지웠습니다.
 test('Git 상태를 읽지 못하면 한 번 더 읽고, 그래도 안 되면 마지막 상태를 남긴다', async t => {
   let failures = 1;
   const known = { isGit: true, branch: 'main' };
-  const context = { window: {}, room: { id: 'r', workspace: '/tmp/shop' }, gitInfo: known, gitRevision: 0, readGitInfo: (read, last) => readGitInfo(read, last, { pause: 1 }), projectMcpUi: { refresh() {} }, render() {}, route: id => '/api/rooms/' + id,
+  const context = { window: {}, room: { id: 'r', workspace: '/tmp/shop' }, gitInfo: known, gitRevision: 0, readGitInfo: (read, last) => readGitInfo(read, last, { pause: 1 }), projectMcpUi: { refresh() {} }, forgetDrawn() {}, render() {}, route: id => '/api/rooms/' + id,
     api: async () => { if (failures-- > 0) throw Error('일시 오류'); return { isGit: true, branch: 'next' }; } };
-  runInNewContext(part('async function fetchGitInfo(', 'async function selectRoom('), context);
+  const functions = part('const listsAll =', '// 이 실행이 바꾼 파일 가운데') + part('async function fetchGitInfo(', 'async function selectRoom(');
+  runInNewContext(functions, context);
   await context.fetchGitInfo('r');
   assert.equal(context.gitInfo.branch, 'next');
   context.gitInfo = known;
   failures = 2;
   await context.fetchGitInfo('r');
   assert.deepEqual(context.gitInfo, { ...known, unread: true });
+  // git-info의 목록은 40개에서 끊깁니다. 그대로 세면 남은 파일을 두고 모두 커밋했다고 하게 됩니다.
+  const files = Array.from({ length: 60 }, (_, at) => ({ path: `f${at}.js`, after: ' M' }));
+  const read = [];
+  context.api = async path => { read.push(path); return path.endsWith('/git-info') ? { isGit: true, branch: 'main', changedCount: 60, files: files.slice(0, 40) } : { isGit: true, changedCount: 60, files }; };
+  await context.fetchGitInfo('r');
+  assert.deepEqual([read, context.gitInfo.files.length, context.gitInfo.branch], [['/api/rooms/r/git-info', '/api/rooms/r/git-workflow'], 60, 'main']);
+  context.api = async path => { if (path.endsWith('/git-workflow')) throw Error('없는 주소'); return { isGit: true, changedCount: 60, files: files.slice(0, 40) }; };
+  await context.fetchGitInfo('r');
+  assert.equal(context.gitInfo.files.length, 40, '모두 읽지 못하면 끊긴 목록을 둔다');
 });
 
 // 목록을 바로 갈아 끼우면 본 표시가 사라지고, 그사이 끝난 세션의 소식도 나오지 않습니다.
@@ -1044,7 +1262,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
     notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
     sessionMail: { sync() {} }, previewUi: null, codeUi: {}, storageUi: {}, fetchReputation() {}, fetchGitInfo() {}, handleServerVersion() {}, applyRoomDelta() {}, renderComposer() {},
-    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {}, moved() {} },
+    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} }, drawers: { current: () => '' },
     ...extra.context,
   };
   runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('function updateRoomSummary(', '// 620px 이하의 사용자 말풍선은')
@@ -1091,6 +1309,29 @@ test('열지 않은 세션도 끝나거나 사용자를 기다리면 이름과 �
   assert.equal(app.log.sounds.length, 1, '같은 소식은 한 번만');
   await app.press('app-toast-view');
   assert.deepEqual(app.log.opened.map(([id]) => id), ['other']);
+  assert.equal(app.toast(), null);
+});
+
+// 좁은 창에서 목록이나 작업 패널을 보는 동안 온 알림이, 보이지 않는 채로 시간이 다 되어 사라졌습니다.
+test('짧은 알림은 7.5초 뒤에 닫히고, 목록이나 패널에 가려진 동안은 세지 않아 닫으면 보인다', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let open = '';
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r'), sessionRow('other')], context: { setTimeout, clearTimeout, drawers: { current: () => open } } });
+  const finish = () => app.stream.send('room-summary', sessionRow('other', { status: 'done', state: 'done' }));
+  const wait = ms => { for (; ms > 0; ms -= 500) t.mock.timers.tick(500); };
+  finish();
+  wait(7000);
+  assert.ok(app.toast());
+  wait(500);
+  assert.equal(app.toast(), null);
+  app.stream.send('room-summary', sessionRow('other'));
+  finish();
+  wait(3000);
+  for (const name of ['inspector', 'rooms']) { open = name; wait(60_000); assert.ok(app.toast(), name); }
+  open = '';
+  wait(4000);
+  assert.ok(app.toast(), '남은 시간만큼 보인다');
+  wait(500);
   assert.equal(app.toast(), null);
 });
 
@@ -1240,7 +1481,8 @@ test('질문·계획·승인은 보는 것으로 끝나지 않고, 정리했다�
     assert.deepEqual(plain(app.log.calls), [['/api/rooms/r/seen', { runId: 'a' }]]);
   }
   assert.equal(app.match(/ack-failure/gu).length, 1);
-  assert.match(part('async function settleRun(', '\n}'), /ack-failure/u);
+  assert.match(part('async function acknowledgeRun(', '\n}'), /ack-failure/u);
+  assert.equal(app.match(/acknowledgeRun\(/gu).length, 3, '빼는 것과 다시 넣는 것뿐이다');
 });
 
 // 끝나지 않은 실행이 있으면 호스트는 예약 실행을 미루고, 한도로 멈춘 실행은 한도가 풀리면 스스로 이어갑니다.
@@ -1261,16 +1503,17 @@ test('정리하면 달라지는 것을 버튼이 말하고, 정리한 뒤에는 
   const outcome = { version: 1, state: 'failed', cause: 'quota', code: 'QUOTA_LIMIT', resetAt: new Date(Date.now() + 3 * 3600_000).toISOString(), open: [], notes: [], commits: [], resumes: true, actions: [{ id: 'resume', primary: true }] };
   context.room = { ...held, automations: [], run: { id: 'a', status: 'error', outcome } };
   assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
-  assert.match(model(context).notes[0], /풀리면 자동으로 이어서 진행합니다/u);
+  assert.match(model(context).next, /풀리면 자동으로 이어서 진행합니다/u);
   context.room = { ...context.room, acknowledgedFailureRunId: 'a' };
   assert.deepEqual(settle(model(context)), []);
-  assert.doesNotMatch(model(context).notes[0], /자동으로/u, '취소한 이어가기를 약속하지 않는다');
+  assert.doesNotMatch(model(context).next, /자동으로/u, '취소한 이어가기를 약속하지 않는다');
 
   // 설정을 켜 두어도 호스트가 이어가지 않는 요청이 많습니다. 정말 이어갈 때만(resumes) 약속하고, 아니면 언제 풀리는지만 적습니다.
   for (const resumes of [undefined, false]) {
     context.room = { ...held, automations: [], run: { id: 'a', status: 'error', outcome: { ...outcome, resumes } } };
     assert.deepEqual(settle(model(context)), [['확인 필요에서 빼기', false]], String(resumes));
-    assert.match(model(context).notes[0], /한도가 풀립니다\.$/u);
+    assert.match(model(context).title, /한도가 .*에 풀립니다$/u);
+    assert.doesNotMatch(model(context).next, /자동으로/u);
   }
 
   // 확인하지 못한 결과는 완료로 오지만, 오류 코드가 있으면 호스트는 끝나지 않은 실행으로 보고 예약 실행을 미룹니다.
@@ -1281,7 +1524,7 @@ test('정리하면 달라지는 것을 버튼이 말하고, 정리한 뒤에는 
   // 검토가 사용 한도에 걸려도 결과는 완료로 옵니다.
   context.room = { ...held, automations: [], run: { id: 'a', status: 'done', outcome: { ...outcome, state: 'unverified' } } };
   assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
-  assert.match(model(context).notes[0], /풀리면 자동으로 이어서 진행합니다/u);
+  assert.match(model(context).next, /에 한도가 풀립니다\. 한도가 풀리면 자동으로 이어서 진행합니다/u);
 
   // 달라지는 예약이나 이어가기가 없어도, 끝내지 않을 결과는 '확인 필요'에서 뺄 수 있습니다. 예전에는 보기만 해도 빠져 버튼이 없었습니다.
   const drop = [['확인 필요에서 빼기', false]];
@@ -1312,15 +1555,45 @@ test('질문 뒤에 남은 실패도 그 카드에서 뺄 수 있고, 뺀 뒤에
   assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*', 'settle']);
   await context.runCardAct({ id: 'settle' }, 'a', {});
   assert.deepEqual(plain(calls[0]), ['/api/rooms/r/ack-failure', { runId: 'a' }]);
-  assert.deepEqual(plain(calls[1]), ['toast', { title: '확인 필요에서 뺐습니다', body: '계속하려면 결과에서 ‘이어서 진행’ 버튼을 누르세요.' }]);
-  assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*']);
-  assert.equal(context.runCardModels().get('a').boxed, false, '뺀 결과는 다른 결과처럼 보인다');
+  assert.deepEqual(plain(calls[1]), ['toast', { title: '확인 필요에서 뺐습니다', body: '계속하려면 결과에서 ‘이어서 진행’ 버튼을 누르세요.', action: null }], '다시 넣지 못하는 호스트에는 버튼을 두지 않는다');
+  assert.deepEqual(ids(context.runCardModels().get('a')), ['resume']);
+  assert.deepEqual([context.runCardModels().get('a').boxed, context.runCardModels().get('a').dropped], [true, true]);
   // 이어갈 버튼이 없는 결과를 뺄 때는 없는 버튼을 누르라고 하지 않습니다.
   const plainWork = { ...work, outcome: { ...outcome, actions: [] } };
   context.room = now = { ...open, history: [plainWork], openRun: plainWork };
   calls.length = 0;
   await context.runCardAct({ id: 'settle' }, 'a', {});
   assert.equal(calls.find(([path]) => path === 'toast')[1].body, '계속하려면 요청을 다시 보내세요.');
+});
+
+// 잘못 눌러 빠진 세션을 다시 넣을 길이 없었습니다.
+test('뺀 결과는 알림에서 바로 다시 넣고, 실패하면 까닭을 알린다', async t => {
+  const outcome = { version: 1, state: 'failed', cause: 'timeout', open: [], notes: [], commits: [], actions: [{ id: 'resume', primary: true }] };
+  const open = roomOf({ run: { id: 'a', status: 'error', outcome } });
+  let refusal;
+  const { context, calls } = appWith(t, open, { reply: (path, body) => {
+    if (refusal) throw Error(refusal);
+    return { room: { ...open, acknowledgedFailureRunId: body.undo ? undefined : 'a' }, canUndo: true };
+  } });
+  const toast = () => calls.filter(([path]) => path === 'toast').at(-1)[1];
+  const dropped = () => context.runCardModels().get('a').dropped;
+  await context.runCardAct({ id: 'settle' }, 'a', {});
+  assert.deepEqual([toast().title, toast().body, toast().action.label, dropped()], ['확인 필요에서 뺐습니다', '', '다시 넣기', true]);
+  await toast().action.run();
+  assert.deepEqual(plain(calls.filter(([path]) => path.endsWith('/ack-failure'))), [['/api/rooms/r/ack-failure', { runId: 'a' }], ['/api/rooms/r/ack-failure', { runId: 'a', undo: true }]]);
+  assert.equal(dropped(), false);
+  const { run: again } = toast().action;
+  refusal = '상태가 바뀌었습니다.';
+  await again();
+  assert.deepEqual([toast().kind, toast().body], ['error', '상태가 바뀌었습니다.']);
+  // 자동으로 이어가기를 멈춘 것과 예약을 다시 시작한 것도 같은 자리에서 되돌립니다.
+  refusal = '';
+  context.room = { ...open, run: { id: 'a', status: 'error', outcome: { ...outcome, cause: 'quota', resumes: true } } };
+  await context.runCardAct({ id: 'settle' }, 'a', {});
+  assert.deepEqual([toast().title, toast().action.label], ['자동으로 이어가지 않습니다', '자동으로 이어가기']);
+  context.room = { ...open, automations: [{ id: 'j', enabled: true }] };
+  await context.runCardAct({ id: 'settle' }, 'a', {});
+  assert.deepEqual([toast().title, toast().action.label], ['예약 실행을 계속합니다', '다시 미루기']);
 });
 
 // G05: 알림은 아무도 켜지 않으면 없는 것과 같습니다. 켜는 것은 늘 사용자의 누름이어야 합니다.
@@ -1521,6 +1794,14 @@ test('명령에만 여는 접근은 서버가 따로 보낸 값으로 명령 밖
   const once = request => /[^.]* 이번만 허용할 수 있습니다\./u.exec(show({ onceReason: 'local-command', ...request }).text)[0];
   assert.match(once(typed), /이 입력은 이번만/u, '입력을 명령이라고 부르지 않는다');
   assert.match(once({ kind: 'shell', tool: 'open -a Safari' }), /이 명령은 이번만/u);
+  for (const [onceReason, why] of [['removal-unclear', /지우거나 옮기는 명령인데 대상 위치가 확실하지 않아/u], ['removal-outside', /프로젝트 밖의 파일을/u], ['removal-whole', /프로젝트 전체나 Git 기록을/u]]) {
+    const { text, buttons } = show({ kind: 'shell', tool: 'rm -rf "$OUT"', onceReason, rememberable: false });
+    assert.match(text, why, '전체 권한을 켰는데도 묻는 까닭을 말한다');
+    assert.match(text, /전체 권한에서도 매번 묻습니다\./u);
+    assert.doesNotMatch(text, /여러 명령을 이은|실행 폴더/u);
+    assert.deepEqual(buttons.map(item => item.textContent), ['거절', '이번만 허용']);
+    assert.match(show({ kind: 'shell', tool: 'rm -rf dist', onceReason, runDir: '/tmp/shop' }).text, /실행 폴더\(프로젝트 폴더 아님\): \/tmp\/shop/u, '어디에서 지우는지');
+  }
   assert.deepEqual(read({ access: [{ kind: 'input', text: 'npm init' }, { kind: 'network', text: '' }] }).box,
     [only, ['DD', '네트워크 사용'], ['DT', '입력을 받는 프로그램'], ['DD', 'npm init']]);
 
@@ -1610,4 +1891,24 @@ test('가져온 이름을 같은 파일에서 다시 선언하지 않는다(가�
     const names = [...code.matchAll(/^import\s*\{([^}]+)\}/gmu)].flatMap(([, list]) => list.split(',').map(part => part.trim().split(/\s+as\s+/u).at(-1)).filter(Boolean));
     for (const name of names) assert.doesNotMatch(code, new RegExp(`\\b(?:const|let|var|function)\\s+${name.replaceAll('$', '\\$')}(?![\\w$])`, 'u'), `${file}: ${name}`);
   }
+});
+
+// 커밋한 뒤 대화에 남는 글이 브랜치와 메시지까지 한 문장이라 길었습니다.
+test('커밋 기록은 첫 줄만 보이고 나머지는 접어 두며, 예전 기록과 다른 안내는 그대로다', t => {
+  installDom(t);
+  const context = { node, glide: () => 'auto' };
+  runInNewContext(part('// 커밋 기록은 첫 줄', '// shownTask는 이미 열려 있는'), context);
+  const box = context.systemNode({ text: '커밋 a1b2c3d · 할인 계산 순서 수정\n할인 조합 테스트 추가\n브랜치 feature/coupon · 파일 3개\nsrc/price.js' });
+  let shown = 0;
+  box.scrollIntoView = () => { shown++; };
+  for (const open of [true, false]) { box.open = open; for (const listener of box.listeners.toggle) listener(); }
+  assert.equal(shown, 1, '펼칠 때만 끝까지 보이게 옮긴다');
+  assert.equal(box.tagName, 'DETAILS');
+  assert.equal(box.querySelector('summary').textContent, '커밋 a1b2c3d · 할인 계산 순서 수정');
+  assert.equal(box.querySelector('p').textContent, '할인 조합 테스트 추가\n브랜치 feature/coupon · 파일 3개\nsrc/price.js');
+  for (const text of ['Git 커밋 완료 (a1b2c3d · main) 할인 수정', '커밋 a1b2c3d · 할인 수정', '파일 3개를 이 실행 전 상태로 되돌렸습니다.\n자세한 말']) {
+    const line = context.systemNode({ text });
+    assert.deepEqual([line.tagName, line.textContent, line.className], ['P', text, 'system-message']);
+  }
+  assert.equal(context.systemNode({ text: '실패', error: true }).className, 'system-message error');
 });

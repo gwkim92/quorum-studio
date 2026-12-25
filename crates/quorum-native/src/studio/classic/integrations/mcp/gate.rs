@@ -17,6 +17,7 @@ use crate::{
         classic::{Call, accounts, integrations::spell_out, rooms, silence, workflow},
         find, now, uuid,
     },
+    terminal::{Removal, mentions_removal, ran_removal, removal},
 };
 use access::{Answer, Grant, Pending, Turn, eligible, room};
 pub(crate) use access::{ToolAccess, decide};
@@ -113,6 +114,9 @@ struct Ask<'a> {
     again: bool,
     /// Why an answer counts for this one time only.
     once: Option<Once>,
+    /// An agent with full access runs it. Such an agent never had to ask, so
+    /// nothing else is looked at.
+    watched: bool,
 }
 impl<'a> Ask<'a> {
     fn new(kind: Kind, server: &'a str, tool: &'a str) -> Self {
@@ -137,6 +141,7 @@ impl<'a> Ask<'a> {
             dir: RunDir::Root,
             again: false,
             once: (!lasting).then_some(Once::Local),
+            watched: false,
         }
     }
     /// What a card in this folder has to name, and whether an answer about
@@ -144,6 +149,10 @@ impl<'a> Ask<'a> {
     fn within(mut self, root: &Path) -> Self {
         let program = (self.kind == Kind::Input).then(|| input::into(self.program));
         self.access = program.into_iter().chain(self.extra.opens(root)).collect();
+        if let Some(why) = self.removal(root) {
+            self.once = Some(Once::Removes(why));
+            return self;
+        }
         let command = match self.kind {
             Kind::Shell | Kind::Daemon => Once::reason(self.tool, &self.dir, root),
             _ => self.once.take(),
@@ -154,6 +163,54 @@ impl<'a> Ask<'a> {
             (command, access) => command.or(access),
         };
         self
+    }
+    /// The one in which it starts, if that is certain.
+    fn folder<'b>(&'b self, root: &'b Path) -> Option<&'b Path> {
+        match &self.dir {
+            RunDir::Root => Some(root),
+            RunDir::Other(folder) => Some(folder),
+            RunDir::Unknown => None,
+        }
+    }
+    /// Why the user has to decide about this command although the turn has
+    /// every permission. The known checks of the project stay as they are.
+    fn removal(&self, root: &Path) -> Option<Removal> {
+        let folder = self.folder(root);
+        // Another checkout that the user has linked is a project of its own.
+        // Nobody has looked whether a watched command stands in one.
+        let project = folder.filter(|folder| !self.watched && !folder.starts_with(root));
+        let project = project.unwrap_or(root);
+        match self.kind {
+            Kind::Shell | Kind::Daemon => {
+                let at = folder.unwrap_or(root);
+                let known = || {
+                    crate::terminal::is_automatic_check(self.tool, at)
+                        || crate::terminal::is_read_only_verify_command(self.tool, at)
+                };
+                removal(self.tool, folder, project).filter(|_| !known())
+            }
+            // Nobody knows in which folder that program is by now.
+            Kind::Input => {
+                let text = input::lines(self.tool)?;
+                mentions_removal(&text).then_some(Removal::Unclear)
+            }
+            Kind::Tool | Kind::Capability | Kind::GitHub => None,
+        }
+    }
+    /// What a card says about an answer that counts only once.
+    fn describe(&self, card: &mut Value) {
+        if let Some(once) = &self.once {
+            once.describe(card);
+        }
+        // Where it deletes something is a part of the question.
+        if let (Some(Once::Removes(_)), RunDir::Other(folder)) = (&self.once, &self.dir) {
+            card["runDir"] = json!(folder.to_string_lossy());
+        }
+    }
+    /// Whether this is only the start of a line, so that nobody can tell what
+    /// the whole of it will be.
+    fn goes_on(&self) -> bool {
+        self.kind == Kind::Input && input::goes_on(self.tool)
     }
     fn opens_too_much(&self) -> bool {
         self.access.len() > MOST
@@ -277,12 +334,36 @@ fn approval_limit(value: Option<&str>) -> Duration {
         .map_or(Duration::from_secs(600), Duration::from_millis)
 }
 
-/// Why a provider command needs no card, as a line for the activity record,
-/// with the command if it is a known check. It uses the same local,
+/// What the permissions of a turn say about a provider command.
+enum Automatic<'a> {
+    /// It needs no card. This is the line for the activity record, with the
+    /// command if it is a known check.
+    Yes(&'static str, &'a str),
+    /// It would need none, but it can delete or move files somewhere else.
+    Asks,
+    No,
+}
+
+/// Whether a provider command needs a card. It uses the same local,
 /// step-scoped grant as the managed terminal. Never reuse a previous one-time
 /// answer. A browser launch and a command that names a secret still need a
 /// confirmation. The access is full, then tests.
 fn automatic<'a>(
+    s: &Studio,
+    r: &Value,
+    step: &Value,
+    ask: &Ask<'a>,
+    access: (bool, bool),
+    root: &Path,
+) -> Result<Automatic<'a>> {
+    Ok(match permitted(s, r, step, ask, access, root)? {
+        Some(_) if ask.removal(root).is_some() || ask.goes_on() => Automatic::Asks,
+        Some((label, check)) => Automatic::Yes(label, check),
+        None => Automatic::No,
+    })
+}
+
+fn permitted<'a>(
     s: &Studio,
     r: &Value,
     step: &Value,
@@ -767,6 +848,49 @@ impl Gate {
         self.verdict(&ask, raw, access).await
     }
 
+    /// Decide about a command that an agent with full access runs itself. It
+    /// waits for the user only if it can delete or move files elsewhere. None
+    /// allows it.
+    pub(crate) async fn watched(&self, raw: &Value, command: &str) -> Result<Option<Refusal>> {
+        let command = crate::terminal::unwrap_shell(command);
+        let ask = self.watch(raw, &command);
+        if !matches!(ask.once, Some(Once::Removes(_))) {
+            return Ok(None);
+        }
+        let allowed = match self.decide(&ask).await {
+            Ok(Some(allowed)) => allowed,
+            Ok(None) => return Ok(Some(Refusal::User)),
+            Err("APPROVAL_EXPIRED") => return Err("TASK_BLOCKED"),
+            Err(_) => return Ok(Some(Refusal::Unavailable)),
+        };
+        if !self.watch(raw, &command).is_still(&ask) {
+            return Ok(Some(Refusal::Moved));
+        }
+        let noted = self.note(&ask, allowed);
+        Ok(noted.is_err().then_some(Refusal::Unavailable))
+    }
+    /// Whether a command that has run without a question could have deleted or
+    /// moved something about which the user would have been asked.
+    pub(crate) fn missed(&self, raw: &Value, command: &str) -> bool {
+        let command = crate::terminal::unwrap_shell(command);
+        let ask = self.watch(raw, &command);
+        matches!(ask.once, Some(Once::Removes(_)))
+            && ran_removal(&command, ask.folder(&self.cwd), &self.cwd).is_some()
+    }
+    fn watch<'a>(&self, raw: &Value, command: &'a str) -> Ask<'a> {
+        let dir = match self.named_dirs(raw).as_deref() {
+            Some([dir]) if *dir == self.cwd => RunDir::Root,
+            Some([dir]) => RunDir::Other(dir.clone()),
+            _ => RunDir::Unknown,
+        };
+        let ask = Ask {
+            dir,
+            watched: true,
+            ..Ask::new(Kind::Shell, SHELL, command)
+        };
+        ask.within(&self.cwd)
+    }
+
     async fn verdict(&self, ask: &Ask<'_>, raw: &Value, access: &Value) -> Result<Verdict> {
         let seen = self.see(raw, access);
         let refusal = self.judge(ask, raw, access, &seen).await?;
@@ -850,7 +974,7 @@ impl Gate {
             Kind::Tool => self.validate_server(ask.server)?,
             Kind::Capability => self.may_need(ask.tool)?,
             Kind::Shell | Kind::Input | Kind::Daemon
-                if command::refusal(ask.kind, ask.tool).is_some() =>
+                if !ask.watched && command::refusal(ask.kind, ask.tool).is_some() =>
             {
                 return Err("PERMISSION_REQUIRED");
             }
@@ -934,14 +1058,20 @@ impl Gate {
         let r = self.current_for(&s, ask.kind.in_shell())?;
         let n = &r["nativeRun"];
         let step = &n["steps"][self.index];
-        let mut allowed = None;
+        let (mut allowed, mut asks) = (None, false);
         if ask.kind.in_shell() {
             let access = workflow::step_access(r, step, &s.project, true);
-            allowed = automatic(&s, r, step, ask, access, &self.cwd)?.map(|(label, check)| {
-                Allowed::Known(label, Request::from(check).recorded().unwrap_or_default())
-            });
+            match automatic(&s, r, step, ask, access, &self.cwd)? {
+                Automatic::Yes(label, check) => {
+                    let check = Request::from(check).recorded().unwrap_or_default();
+                    allowed = Some(Allowed::Known(label, check));
+                }
+                Automatic::Asks => asks = true,
+                Automatic::No => (),
+            }
         }
         if allowed.is_none()
+            && !asks
             && !matches!(ask.kind, Kind::Tool | Kind::Capability)
             && workflow::workspace_only(n, step)
         {
@@ -983,9 +1113,7 @@ impl Gate {
             card["access"] = access;
             card["command"] = json!(key.request.words);
         }
-        if let Some(once) = &ask.once {
-            once.describe(&mut card);
-        }
+        ask.describe(&mut card);
         if let Some(why) = ask.why {
             card["capability"] = json!(ask.tool);
             let space = |c: char| c.is_whitespace() && c != '\n';

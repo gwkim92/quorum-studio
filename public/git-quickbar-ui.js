@@ -1,4 +1,5 @@
 // 상단 바의 브랜치 단추와 Git 메뉴입니다. 상태를 읽는 곳은 app.js의 fetchGitInfo 하나이고, 여기서는 그 결과를 그립니다.
+import { changeTotal } from './diff-review-ui.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -18,15 +19,15 @@ export function pushBlocker({ branch = '', defaultBranch, hasRemote, ghAvailable
   return '';
 }
 
-const count = (label, list) => (list?.length ? [label + ' ' + list.length] : []);
-function changeText(flow) {
-  const changed = [...count('커밋 대기', flow.staged), ...count('수정', flow.unstaged), ...count('새 파일', flow.untracked)];
-  return [...(changed.length ? changed : ['바뀐 파일 없음']), ...(flow.aheadCount ? ['푸시하지 않은 커밋 ' + flow.aheadCount] : [])].join(' · ');
+// 변경 보기, 코드 탭과 같은 규칙으로 센 수입니다(app.js의 openChanges).
+function changeText(flow, { total, line }) {
+  const changed = !total ? '바뀐 파일 없음' : line || `바뀐 파일 ${total}개`;
+  return [changed, ...(flow.aheadCount ? [`푸시하지 않은 커밋 ${flow.aheadCount}개`] : [])].join(' · ');
 }
 
 export function createGitQuickbarController({
   $, node, button, svgIcon, api, route, getRoom, getGitInfo,
-  onCommit, onOpenChanges, onPullRequest, onStartReview, onRefresh,
+  onCommit, countChanges, onOpenChanges, onPullRequest, onStartReview, onRefresh,
 }) {
   const pill = $('git-branch-pill');
   const pop = $('git-quickbar-popover');
@@ -49,15 +50,15 @@ export function createGitQuickbarController({
     head.append(node('strong', 'git-quickbar-branch', workflow.branch || 'HEAD'));
     const actions = node('div', 'git-quickbar-actions');
     const blocker = pushBlocker(workflow);
-    if (workflow.hasChanges) {
+    if (workflow.hasChanges || workflow.skippedSensitive) {
       actions.append(
-        item('primary', '커밋하기', onCommit),
-        item('quiet-button', '변경 내용 보기', onOpenChanges),
+        item('primary', '커밋', onCommit),
+        item('quiet-button', '변경 보기', onOpenChanges),
         item('quiet-button', '변경 내용 검토 (/review)', onStartReview),
       );
     }
     if (!blocker) actions.append(item('quiet-button', '푸시하고 PR 만들기', onPullRequest));
-    const parts = [head, node('p', 'git-quickbar-counts', changeText(workflow)), actions];
+    const parts = [head, node('p', 'git-quickbar-counts', changeText(workflow, countChanges(workflow))), actions];
     if (blocker) parts.push(node('p', 'git-quickbar-note', blocker));
     return parts;
   }
@@ -98,7 +99,8 @@ export function createGitQuickbarController({
       if (pop.matches(':popover-open')) pop.hidePopover();
       return;
     }
-    const dirty = Number(info.dirtyCount ?? info.changedCount ?? 0);
+    // 커밋하기 전에 확인할 파일(leftOut)도 바뀐 파일입니다. 변경 보기의 제목과 같은 수를 적습니다.
+    const dirty = changeTotal(info);
     const branch = info.branch || 'Git';
     const signature = JSON.stringify([branch, dirty, info.unread]);
     if (pill.dataset.signature === signature) return;

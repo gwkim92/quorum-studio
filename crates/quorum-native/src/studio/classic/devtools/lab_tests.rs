@@ -65,6 +65,13 @@ impl Lab {
             "workspace":self.project,"messages":[],"tasks":[],"history":[],"nativeRun":run}]);
     }
 
+    /// The app knows this commit of the run.
+    pub(super) fn committed(&self, sha: &str) {
+        let entry = self.projects.resolve(None).unwrap();
+        entry.app.lock().unwrap().data["rooms"][0]["nativeRun"]["facts"]["commits"] =
+            json!([{"sha":sha,"subject":"work"}]);
+    }
+
     /// The review of the run left this message.
     pub(super) fn reviewed(&self, message: Value) {
         let entry = self.projects.resolve(None).unwrap();
@@ -96,6 +103,10 @@ impl Lab {
     /// The first step of the run writes these files. The tools of the agent
     /// name some of them.
     pub(super) async fn step(&self, files: &[(&str, &str)], named: &[&str]) {
+        self.step_by(named, || self.write(files)).await;
+    }
+
+    pub(super) async fn step_by(&self, named: &[&str], work: impl FnOnce()) {
         let touched = undo::Touched::default();
         for path in named {
             let edit = json!({"type":"tool_use","name":"Edit","input":{"file_path":path}});
@@ -107,7 +118,7 @@ impl Lab {
         touched.observe("claude", None, &row);
         let (project, store) = (&self.project, self.store());
         let before = undo::snapshot(project).await;
-        self.write(files);
+        work();
         let ended = undo::finish(before, project, project, &store, &touched).await;
         let (record, _) = ended.unwrap();
         record.save(&store).unwrap();

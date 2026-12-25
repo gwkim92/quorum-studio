@@ -186,6 +186,23 @@ test('목록이 닫혀 있으면 여는 단추가 해결하지 않은 세션의 
   assert.match(rule('.filter-chip.is-new'), warning, '같은 수는 같은 색이다');
 });
 
+// 확인 필요에서 뺀 세션의 그림이 주황색이나 빨간색으로 남아, 목록에서 볼 것이 단추의 수보다 많아 보였습니다.
+test('주의색과 빨간색 그림은 확인 필요의 수만큼만 있고, 뺀 세션의 그림은 조용하다', () => {
+  const rows = [
+    room('failed', { status: 'error', state: 'failed', attention: 'failed', seen: true }), room('dropped', { status: 'error', state: 'failed', settled: true, seen: true }),
+    room('unsure', { status: 'done', state: 'unverified', settled: true, seen: false, updatedAt: at(9) }), room('limited', { status: 'error', state: 'failed', attention: 'failed', limited: true, seen: true }),
+    room('busy', { status: 'running' }), room('done', { status: 'done', seen: false, updatedAt: at(9) }),
+  ];
+  const { row, filter } = sidebar(rows, { unreadSince: at(5) });
+  const loud = rows.filter(({ id }) => ['attention', 'danger'].includes(row(id).dataset.tone) && !row(id).classList.contains('is-quiet')).map(({ id }) => id);
+  assert.deepEqual(loud, ['failed', 'limited']);
+  assert.match(filter.textContent, new RegExp(String(loud.length)));
+  assert.match(row('limited').textContent, /한도 도달/);
+  assert.equal(row('busy').classList.contains('is-quiet'), false);
+  assert.match(rule('.room-link.is-quiet .us-status-icon'), /color: var\(--sidebar-muted\)/);
+  assert.ok(css.indexOf('.room-link.is-quiet .us-status-icon') > css.indexOf('.room-link[data-tone="attention"] .us-status-icon'), '뒤에 와야 이긴다');
+});
+
 test('끝난 뒤 열어 보지 않은 세션은 점으로만 알리고, 점의 뜻을 글로도 읽어 준다', () => {
   const since = at(5);
   const { row, controller, state } = sidebar([
@@ -196,7 +213,7 @@ test('끝난 뒤 열어 보지 않은 세션은 점으로만 알리고, 점의 �
   assert.deepEqual(marked(), ['fresh'], '표시를 시작하기 전에 끝난 것, 실행 중인 것, 본 것을 적지 않는 호스트의 것은 새것이 아니다');
   assert.ok(row('fresh').querySelector('.unread-dot'));
   assert.match(row('fresh').querySelector('.sr-only').textContent, /새 결과/);
-  assert.equal(row('read').classList.contains('is-read'), true);
+  assert.deepEqual([row('read').classList.contains('is-quiet'), row('fresh').classList.contains('is-quiet')], [true, false]);
   // 다 굵으면 할 일이 있는 줄을 가려낼 수 없습니다. 굵은 이름은 '확인 필요'에 있는 줄뿐입니다.
   assert.match(rule('.room-link.is-open .room-name'), /font-weight: 600;/);
   assert.doesNotMatch(css, /is-unread[^{]*\{[^}]*font-weight/);

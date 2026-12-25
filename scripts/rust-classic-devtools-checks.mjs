@@ -165,10 +165,10 @@ test('classic Git panel status, literal diff, restore, selected commit and offli
   assert.equal(git('diff','--cached','--name-only'),'other.txt');
   assert.equal(git('show','--format=','--name-only','HEAD'),'new.txt');
   assert.equal(commit.room.id,path.split('/')[1]);
-  const all=await classic(path+'git-commit',{body:{message:'Update fixture text'}});
+  const all=await classic(path+'git-commit',{body:{message:'Update fixture text\n\nIn one file'}});
   assert.deepEqual(all.filesCommitted,['other.txt']);
   assert.deepEqual(all.leftOut.map(f=>f.path),['.env']);
-  assert.ok(all.room.messages.at(-1).text.includes('.env'));
+  assert.deepEqual(all.room.messages.at(-1).text.split('\n'),[`커밋 ${all.sha} · Update fixture text`,'In one file',`브랜치 ${git('branch','--show-current')} · 파일 1개`,'other.txt','넣지 않은 파일: .env']);
   assert.equal(git('ls-files','.env'),'');
   git('remote','add','origin','https://github.com/fixture/isolated.git');
   writeFileSync(join(home,'gh'),[

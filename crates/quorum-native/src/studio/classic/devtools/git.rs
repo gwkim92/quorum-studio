@@ -2,7 +2,7 @@
 //! path is required for a diff or restore, never a directory or a pathspec.
 use super::{
     Result, Value,
-    changes::{self, Entry, entries, summary},
+    changes::{self, Entry, Other, entries, summary},
     code, json, nested,
 };
 use crate::{
@@ -182,23 +182,138 @@ pub(super) async fn inspected<'a>(root: &Path, raw: &'a str) -> Result<Vec<Entry
 }
 
 async fn inspected_since<'a>(root: &Path, base: &str, raw: &'a str) -> Result<Vec<Entry<'a>>> {
-    let paths = changes::rows(raw).map(|(_, path)| path);
-    let known = Known::read(root, base, paths).await?;
+    // The last commit has nothing under the name of an untracked file.
+    let tracked =
+        changes::rows(raw).filter(|(status, path)| *status != "??" && !path.ends_with('/'));
+    let tracked = tracked.map(|(_, path)| path).collect();
+    let kept = file_rule::present(root, base, &tracked).await?;
+    let known = Known::among(&kept);
+    let start = |path: &str| u64::from_str_radix(kept.get(path)?.blob.get(..16)?, 16).ok();
     let found: Vec<_> = entries(raw, &known).collect();
     let (folder, text) = (root.to_owned(), raw.to_owned());
-    let reasons: Vec<_> = super::super::project_read(move || {
-        let found = entries(&text, &known).map(|entry| entry.inspect(&folder).reason);
-        Ok(found.collect())
+    let looked: Vec<_> = super::super::project_read(move || {
+        let found = entries(&text, &known).map(|entry| entry.inspect(&folder));
+        Ok(found.map(|entry| (entry.reason, entry.disk)).collect())
     })
     .await?;
     let mut seen = BTreeSet::new();
     Ok(found
         .into_iter()
-        .zip(reasons)
-        .map(|(entry, reason)| Entry { reason, ..entry })
+        .zip(looked)
+        .map(|(entry, (reason, disk))| Entry {
+            reason,
+            disk,
+            base: start(entry.path),
+            ..entry
+        })
         // A file that was only taken out of the index has a second row.
         .filter(|entry| seen.insert(entry.path))
         .collect())
+}
+
+/// Names the two sides of a file that has another name now. Git lists it as
+/// one that is gone and one that is new. Without an answer from Git they stay
+/// two files.
+async fn renamed<'a>(root: &Path, mut found: Vec<Entry<'a>>) -> Vec<Entry<'a>> {
+    const COMPARED: usize = 200;
+    let gone = |entry: &&Entry<'_>| entry.plain() && entry.deleted() && entry.disk.is_none();
+    let new = |entry: &&Entry<'_>| entry.plain() && entry.untracked() && entry.has_text();
+    let mut gone: Vec<_> = found.iter().filter(gone).copied().collect();
+    let new: Vec<_> = found.iter().filter(new).copied().collect();
+    if gone.is_empty() || new.is_empty() || gone.len().max(new.len()) > COMPARED {
+        return found;
+    }
+    let paths: Vec<_> = new.iter().map(|entry| entry.path).collect();
+    let args = [&["hash-object", "--"], paths.as_slice()].concat();
+    let Ok(now) = git(root, &args).await else {
+        return found;
+    };
+    let now = now
+        .lines()
+        .map(|id| u64::from_str_radix(id.get(..16)?, 16).ok());
+    let mut now: Vec<_> = now.zip(new).collect();
+    let name = |path: &str| path.rsplit('/').next().map(str::to_owned);
+    let mut pairs = Vec::new();
+    // The one with the same name first, if several have this content.
+    for named in [true, false] {
+        gone.retain(|old| {
+            let same = |(id, new): &(Option<u64>, Entry<'_>)| {
+                id.is_some() && *id == old.base && (!named || name(new.path) == name(old.path))
+            };
+            let at = now.iter().position(same);
+            if let Some(at) = at {
+                pairs.push((old.path, now.swap_remove(at).1.path, true));
+            }
+            at.is_none()
+        });
+    }
+    let new = now.into_iter().map(|(_, entry)| entry).collect();
+    pairs.extend(edited(root, gone, new).await);
+    for (old, new, same) in pairs {
+        for entry in &mut found {
+            if entry.path == new {
+                entry.other = Some(Other { path: old, same });
+            } else if entry.path == old {
+                entry.other = Some(Other { path: new, same });
+            }
+        }
+    }
+    found
+}
+
+/// The files that got another name and another text. Both texts have to be
+/// read for that, so only a few files are looked at.
+async fn edited<'a>(
+    root: &Path,
+    gone: Vec<Entry<'a>>,
+    mut new: Vec<Entry<'a>>,
+) -> Vec<(&'a str, &'a str, bool)> {
+    const READ: usize = 8;
+    const TEXT: u64 = 256 * 1024;
+    new.retain(|entry| entry.size() <= TEXT);
+    if gone.is_empty() || gone.len() > READ || new.is_empty() || new.len() > 4 * READ {
+        return Vec::new();
+    }
+    let mut before = Vec::new();
+    for entry in &gone {
+        let text = last_text(root, entry.path, TEXT).await;
+        before.push(text.unwrap_or_default());
+    }
+    let (folder, names) = (
+        root.to_owned(),
+        new.iter().map(|entry| entry.path.to_owned()),
+    );
+    let names: Vec<_> = names.collect();
+    let after = super::super::project_read(move || {
+        let texts = names
+            .iter()
+            .map(|path| undo::changed_text(&folder, path, TEXT));
+        Ok(texts.map(Result::unwrap_or_default).collect::<Vec<_>>())
+    });
+    let Ok(after) = after.await else {
+        return Vec::new();
+    };
+    fn sides<'t>(files: &[Entry<'t>], texts: &'t [String]) -> Vec<undo::Side<'t>> {
+        let files = files.iter().zip(texts);
+        files
+            .map(|(file, text)| (file.path, text.as_bytes()))
+            .collect()
+    }
+    let (old, now) = (sides(&gone, &before), sides(&new, &after));
+    let pairs = undo::renames(&old, &now).into_iter();
+    pairs
+        .map(|(i, j, same)| (gone[i].path, new[j].path, same))
+        .collect()
+}
+
+/// The text that the last commit has under this name.
+async fn last_text(root: &Path, path: &str, limit: u64) -> Result<String> {
+    let blob = format!("HEAD:{path}");
+    let (data, truncated) = bytes(root, &["cat-file", "blob", &blob], limit).await?;
+    if truncated || data.contains(&0) {
+        return Err(GIT);
+    }
+    String::from_utf8(data).map_err(|_| GIT)
 }
 
 fn worktrees(raw: &str, root: &Path, allowed: &[String]) -> Vec<Value> {
@@ -330,8 +445,13 @@ pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> 
                 .unwrap_or_else(|_| "HEAD".into()),
         )
     })?;
-    let mut result = summary(inspected(root, &raw).await?.into_iter());
+    let found = renamed(root, inspected(root, &raw).await?).await;
+    let mut result = summary(found.into_iter());
     result["isGit"] = json!(true);
+    // The rows carry stamps, and a commit takes them back.
+    result["stamped"] = json!(true);
+    // A commit can name this branch too, and then goes to no other one.
+    result["checksBranch"] = json!(true);
     result["branch"] = json!(branch);
     if workflow {
         let (remotes, default_ref, upstream) = tokio::join!(
@@ -429,9 +549,11 @@ pub(super) fn no_diff(path: &str, kind: &str) -> Value {
     json!({"path":path,"kind":kind,"content":"","truncated":false})
 }
 
-pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
+/// The change of one file since the last commit. `from` is the name that it
+/// had before, or empty.
+pub(super) async fn diff(root: &Path, path: &str, from: &str) -> Result<Value> {
     // Hidden whatever the history says. The rest is decided below.
-    if !file_rule::readable(path, true) {
+    if !file_rule::readable(path, true) || !from.is_empty() && !file_rule::readable(from, true) {
         return Ok(no_diff(path, "denied"));
     }
     if path.ends_with('/') {
@@ -463,7 +585,33 @@ pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
     } else {
         "--cached"
     };
-    compared(root, entry, head).await
+    let mut out = match from {
+        "" => compared(root, entry, head).await?,
+        from => beside(root, entry, from).await?,
+    };
+    // Read before the text: a file that changes in between looks older.
+    out["stamp"] = entry.stamp();
+    Ok(out)
+}
+
+/// A new file beside the one that it was before it got this name.
+async fn beside(root: &Path, entry: Entry<'_>, from: &str) -> Result<Value> {
+    let path = entry.path;
+    let gone = root.join(from).symlink_metadata().is_err();
+    if !entry.untracked() || !gone || !entry.plain() {
+        return compared(root, entry, "HEAD").await;
+    }
+    let known = Known::read(root, "HEAD", [from]).await?;
+    if !file_rule::readable(from, known.has(from)) {
+        return Ok(no_diff(path, "denied"));
+    }
+    let new = undo::changed_text(root, path, 512 * 1024);
+    let (Ok(old), Ok(new)) = (last_text(root, from, 512 * 1024).await, new) else {
+        return compared(root, entry, "HEAD").await;
+    };
+    let raw = undo::unified(path, Some(&old), Some(&new));
+    let content: String = raw.chars().take(80_000).collect();
+    Ok(json!({"path":path,"kind":"diff","truncated":content.len() < raw.len(),"content":content}))
 }
 
 /// What a private copy made of a file since `base`, the commit it started
@@ -521,11 +669,10 @@ async fn compared(root: &Path, entry: Entry<'_>, base: &str) -> Result<Value> {
             },
         };
         let lines = source.lines().collect::<Vec<_>>();
-        let raw = format!(
-            "--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n+{}",
-            lines.len(),
-            lines.join("\n+")
-        );
+        let mut raw = format!("--- /dev/null\n+++ b/{path}");
+        if !lines.is_empty() {
+            raw += &format!("\n@@ -0,0 +1,{} @@\n+{}", lines.len(), lines.join("\n+"));
+        }
         ("new", raw, false)
     } else {
         let (data, truncated) = bytes(
@@ -564,7 +711,7 @@ async fn compared(root: &Path, entry: Entry<'_>, base: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::lab_tests::Lab, *};
     #[test]
     fn a_git_marker_cannot_grant_an_unrelated_checkout() {
         let temp = tempfile::tempdir().unwrap();
@@ -610,7 +757,7 @@ mod tests {
         });
         let mut diffs = Vec::new();
         for path in FILES {
-            let shown = diff(root, path).await.unwrap();
+            let shown = diff(root, path, "").await.unwrap();
             let text = shown["content"].as_str().unwrap().contains("token");
             diffs.push(if text {
                 "shown".into()
@@ -638,6 +785,133 @@ mod tests {
 
     fn code_of(value: &Value) -> String {
         value.as_str().unwrap_or("-").to_owned()
+    }
+
+    fn row<'a>(view: &'a Value, path: &str) -> &'a Value {
+        let rows = ["files", "leftOut"].map(|key| view[key].as_array().unwrap());
+        let mut rows = rows.into_iter().flatten();
+        rows.find(|row| row["path"] == path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_commit_refuses_a_file_that_changed_after_the_list_was_read() {
+        let lab = Lab::new(&[("a.txt", "one\n"), ("b.txt", "one\n")]).await;
+        lab.write(&[("a.txt", "two\n"), ("new.txt", "one\n")]);
+        std::fs::remove_file(lab.project.join("b.txt")).unwrap();
+        let picked = |view: &Value| {
+            let files = ["a.txt", "b.txt", "new.txt"];
+            let stamps = files.map(|path| row(view, path)["stamp"].clone());
+            json!({"files":files,"stamps":stamps})
+        };
+        let told = async |body: &Value| {
+            let raw = raw_status(&lab.project).await.unwrap();
+            let entries = inspected(&lab.project, &raw).await.unwrap();
+            let taken = async { changes::selection(entries, body).map(|(taken, _)| taken.len()) };
+            refusal::scope(taken).await
+        };
+        let view = status(&lab.project, true, None).await.unwrap();
+        let first = picked(&view);
+        assert!((0..3).all(|at| first["stamps"][at].is_string()));
+        assert_eq!(view["stamped"], true);
+        assert_eq!(told(&first).await.unwrap(), 3);
+        // The same size, and another file in the place of the first one.
+        lab.write(&[("a.new", "owt\n")]);
+        std::fs::rename(lab.project.join("a.new"), lab.project.join("a.txt")).unwrap();
+        let (code, details) = told(&first).await.unwrap_err();
+        assert_eq!(code, "STALE_RUN");
+        assert!(refusal::sentence("", &details).ends_with("해당 파일: a.txt"));
+        let again = picked(&status(&lab.project, true, None).await.unwrap());
+        assert_eq!(told(&again).await.unwrap(), 3);
+        // A page that says nothing about it is an older one.
+        assert_eq!(told(&json!({"files":first["files"]})).await.unwrap(), 3);
+        // The files stay as they are, and a commit would add other lines.
+        lab.write(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
+        git(&lab.project, &["commit", "-qam", "second"])
+            .await
+            .unwrap();
+        lab.write(&[("a.txt", "two\n")]);
+        std::fs::remove_file(lab.project.join("b.txt")).unwrap();
+        let last = picked(&status(&lab.project, true, None).await.unwrap());
+        assert_eq!(told(&last).await.unwrap(), 3);
+        git(&lab.project, &["reset", "-q", "--soft", "HEAD~1"])
+            .await
+            .unwrap();
+        let (code, details) = told(&last).await.unwrap_err();
+        assert_eq!(code, "STALE_RUN");
+        assert!(refusal::sentence("", &details).ends_with("해당 파일: b.txt"));
+    }
+
+    #[tokio::test]
+    async fn a_diff_says_which_state_of_the_file_it_shows() {
+        let old = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+        let new = old.replace('5', "five");
+        let lab = Lab::new(&[("a.txt", "one\n"), ("b.txt", old)]).await;
+        lab.write(&[("a.txt", "two\n"), ("b-2.txt", &new)]);
+        std::fs::remove_file(lab.project.join("b.txt")).unwrap();
+        let view = status(&lab.project, true, None).await.unwrap();
+        for (path, from) in [("a.txt", ""), ("b-2.txt", "b.txt"), ("b.txt", "")] {
+            let shown = diff(&lab.project, path, from).await.unwrap();
+            assert_eq!(shown["stamp"], row(&view, path)["stamp"], "{path}");
+        }
+        // The new name beside the old one shows only the line that is another.
+        let new = row(&view, "b-2.txt");
+        assert_eq!(
+            (&new["renamedFrom"], &new["same"]),
+            (&json!("b.txt"), &json!(false))
+        );
+        let shown = diff(&lab.project, "b-2.txt", "b.txt").await.unwrap();
+        let text = shown["content"].as_str().unwrap();
+        assert!(text.contains("\n-5\n+five\n"), "{text}");
+        assert!(!text.contains("+1\n"), "{text}");
+        assert_eq!(
+            diff(&lab.project, "a.txt", ".env").await.unwrap()["kind"],
+            "denied"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_file_without_content_has_no_line_in_its_diff() {
+        let lab = Lab::new(&[("a.txt", "one\n")]).await;
+        lab.write(&[("blank.txt", ""), ("one.txt", "one\n")]);
+        let content = async |path| diff(&lab.project, path, "").await.unwrap()["content"].clone();
+        assert_eq!(content("blank.txt").await, "--- /dev/null\n+++ b/blank.txt");
+        assert_eq!(
+            content("one.txt").await,
+            "--- /dev/null\n+++ b/one.txt\n@@ -0,0 +1,1 @@\n+one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_with_another_name_is_told_apart_from_a_new_one() {
+        let (long, empty) = ("one\ntwo\nthree\n", "");
+        let lab = Lab::new(&[
+            ("lib/coupon.js", long),
+            ("lib/a.js", long),
+            ("lib/none.js", empty),
+            ("lib/other.js", "other\n"),
+        ])
+        .await;
+        for name in ["coupon", "a", "none", "other"] {
+            std::fs::remove_file(lab.project.join(format!("lib/{name}.js"))).unwrap();
+        }
+        lab.write(&[
+            ("src/rules.js", long),
+            ("src/coupon.js", long),
+            ("src/none.js", empty),
+            ("src/other.js", "not the same\n"),
+        ]);
+        let view = status(&lab.project, true, None).await.unwrap();
+        let to = |path: &str| row(&view, path)["renamedTo"].clone();
+        let from = |path: &str| row(&view, path)["renamedFrom"].clone();
+        assert_eq!(to("lib/coupon.js"), "src/coupon.js");
+        assert_eq!(from("src/coupon.js"), "lib/coupon.js");
+        assert_eq!(to("lib/a.js"), "src/rules.js");
+        assert_eq!(from("src/rules.js"), "lib/a.js");
+        assert_eq!(row(&view, "src/rules.js")["same"], true);
+        for path in ["none", "other"] {
+            assert!(to(&format!("lib/{path}.js")).is_null(), "{path}");
+            assert!(from(&format!("src/{path}.js")).is_null(), "{path}");
+        }
     }
 
     #[tokio::test]

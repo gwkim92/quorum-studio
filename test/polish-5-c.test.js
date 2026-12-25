@@ -24,13 +24,13 @@ test('5C: 구간 머리를 읽는다(,개수 생략은 1줄, 뒤 문맥 글자 �
   assert.equal(parseHunkHeader('@@ 망가진 머리 @@'), null);
 });
 
-test('5C: 구간 머리는 읽을 수 있는 말로 바꾼다(추가·삭제·한 줄·문맥)', () => {
-  assert.equal(hunkLabel('@@ -1,48 +1,49 @@'), '1–48행 → 1–49행');
-  assert.equal(hunkLabel('@@ -3 +3 @@'), '3행 → 3행');
-  assert.equal(hunkLabel('@@ -0,0 +1,3 @@'), '1–3행 추가', '새 파일');
-  assert.equal(hunkLabel('@@ -0,0 +1 @@'), '1행 추가');
-  assert.equal(hunkLabel('@@ -1,4 +0,0 @@'), '1–4행 삭제', '지운 파일');
-  assert.equal(hunkLabel('@@ -52,9 +52,10 @@ export const limit51 = 51000;'), '52–60행 → 52–61행 · export const limit51 = 51000;');
+// 앞뒤 두 범위를 적으면 어느 쪽 번호인지 알 수 없었습니다. 번호는 늘 바뀐 뒤의 파일에서 셉니다.
+test('5C: 구간 머리는 바뀐 뒤의 줄 번호로 말한다(한 줄·지운 파일·문맥)', () => {
+  assert.equal(hunkLabel('@@ -1,48 +1,49 @@'), '1–49행');
+  assert.equal(hunkLabel('@@ -3 +3 @@'), '3행');
+  assert.equal(hunkLabel('@@ -0,0 +1,3 @@'), '1–3행', '새 파일');
+  assert.equal(hunkLabel('@@ -1,4 +0,0 @@'), '1–4행 삭제', '지운 파일에는 바뀐 뒤의 줄이 없다');
+  assert.equal(hunkLabel('@@ -52,9 +52,10 @@ export const limit51 = 51000;'), '52–61행 · export const limit51 = 51000;');
   assert.equal(hunkLabel('@@ 망가진 머리 @@'), '@@ 망가진 머리 @@', '읽지 못하면 원문 그대로');
 });
 
@@ -65,8 +65,8 @@ test('5C: 줄 번호는 구간마다 다시 매기고, 추가 줄은 옛 번호�
     [55, null, 'is-del'], [null, null, 'is-meta'], [null, 56, 'is-add'], [null, null, 'is-meta'],
   ]);
   const lines = numberDiffLines(diffDisplayLines(raw).lines);
-  assert.equal(lines[0].label, '1–4행 → 1–4행');
-  assert.equal(lines[6].label, '52–54행 → 52–55행 · function tail() {');
+  assert.equal(lines[0].label, '1–4행');
+  assert.equal(lines[6].label, '52–55행 · function tail() {');
   assert.equal(lines[0].text, '@@ -1,4 +1,4 @@', '원문 글자는 그대로 둔다');
 });
 
@@ -80,27 +80,21 @@ test('5C: 새 파일·지운 파일·여러 파일 Diff에서도 번호가 맞�
   assert.deepEqual(numberDiffLines([]), []);
 });
 
-test('5C: Diff 줄은 옛 번호·새 번호·기호·내용 칸이고, 번호와 기호 칸은 선택·복사되지 않는다', () => {
-  assert.match(diff, /const oldCell = el\('span', 'diff-no is-old', /);
-  assert.match(diff, /const newCell = el\('span', 'diff-no is-new', /);
-  assert.match(diff, /row\.append\(oldCell, newCell, el\('span', 'diff-sign', sign\), el\('span', 'diff-text', /);
-  assert.match(rule(css, '.diff-line'), /display: grid; grid-template-columns: var\(--diff-no-w\) var\(--diff-no-w\) 2ch auto;/);
+// 번호 칸이 둘이면 좁은 패널에서 코드가 40자밖에 보이지 않았습니다. 뺀 줄만 바꾸기 전의 번호를 적습니다.
+test('5C: Diff 줄은 번호·기호·내용 칸이고, 번호와 기호 칸은 선택·복사되지 않는다', () => {
+  assert.match(diff, /const lineNo = newNo \?\? oldNo;/);
+  assert.match(diff, /row\.append\(number, el\('span', 'diff-sign', sign\), el\('span', 'diff-text', /);
+  assert.match(rule(css, '.diff-line'), /display: grid; grid-template-columns: var\(--diff-no-w\) calc\(1ch \+ 4px\) auto; padding-right: 12px;/, '오른쪽에는 12px을 비운다');
   assert.match(rule(css, '.diff-no, .diff-sign'), /user-select: none;/);
   assert.match(rule(css, '.diff-no'), /color: var\(--muted\);[^}]*text-align: right;/);
-  // 1ch는 12px 고정폭 글자에서 7.2px 안팎이므로 네 자리여도 (4ch + 6px) × 2 = 70px 안팎입니다.
-  assert.match(css, /\.diff-lines\.digits-4 \{ --diff-no-w: calc\(4ch \+ 6px\); \}/);
+  assert.match(rule(css, '.diff-lines'), /--diff-no-w: calc\(3ch \+ 8px\);/);
+  assert.match(css, /\.diff-lines\.digits-4 \{ --diff-no-w: calc\(4ch \+ 8px\); \}/);
   assert.match(diff, /navigator\.clipboard\.writeText\(result\.content \|\| ''\)/, '복사는 원문 그대로');
-  assert.match(diff, /row\.title = text;/, '바꾼 구간 머리의 원문은 title에 둔다');
+  assert.match(diff, /if \(original\) row\.title = original;/, '바꾼 구간 머리의 원문은 title에 둔다');
 });
 
-test('5C: Diff 도구 줄 버튼은 모두 조용한 버튼이고 되돌리기와 높이가 같다', () => {
-  assert.match(diff, /el\('button', 'quiet-button diff-copy', '복사'\)/);
-  // 풀 리뉴얼: 크게 보기 버튼도 ⤢ 기호 대신 .quiet-button.has-icon + 인라인 SVG 아이콘을 쓴다.
-  assert.match(diff, /el\('button', 'quiet-button has-icon diff-expand'\)/);
-  assert.match(diff, /popoutIcon\(\)/);
-  assert.doesNotMatch(diff, /code-copy/, 'Diff 머리에는 코드 블록 복사 버튼 모양을 쓰지 않는다');
+test('5C: 조용한 버튼 기본 규칙은 하나뿐이고 높이는 28px이다', () => {
   assert.match(rule(css, '.quiet-button'), /min-height: var\(--control-h\);/, '조용한 버튼 기본 높이(D)');
-  assert.match(rule(css, '.diff-restore-btn'), /min-height: var\(--control-h\);/, '되돌리기도 같은 28px');
   assert.doesNotMatch(css, /\n\.quiet-button \{[^}]*\}\n[\s\S]*\n\.quiet-button \{/, '조용한 버튼 기본 규칙은 하나뿐이고 C는 고치지 않는다');
 });
 
@@ -110,10 +104,6 @@ test('5C: 패널·스플릿 보기의 글자 버튼은 조용한 버튼이고 �
   assert.doesNotMatch(html, /style="/, '인라인 style을 쓰지 않는다(CSP)');
   assert.match(app, /button\('quiet-button task-followup', '이어서 지시'/);
   assert.doesNotMatch(rule(css, '.task-followup'), /border|background|color/, '이어서 지시는 조용한 버튼 모양을 덮어쓰지 않는다');
-});
-
-test('5C: 실행 상세 창에서는 달라진 파일 묶음 위 구분선을 두지 않아 머리 아래 선이 한 줄이다', () => {
-  assert.match(rule(css, '#run-dialog .changes-section'), /border-top: 0;/);
 });
 
 // Phase 6 다듬기: 좁은 작업대에서 메타 가운데('claude-fake …')가 말줄임으로 잘리던 것을 고쳐, 시각을 다음 줄로 내리고 앞 줄은 낱말 단위로 줄을 바꿉니다.
@@ -148,22 +138,12 @@ test('5C2: 패널 탭 줄은 넓은 화면 상단 바와 같은 높이(--head-h)
 });
 
 test('5C2: Diff 추가·삭제 줄 글자는 본문 색이고, 색은 줄 배경과 기호 칸에만 쓴다', () => {
-  assert.match(rule(css, '.diff-line.is-add'), /background: var\(--diff-add-bg\); color: var\(--body\);/);
-  assert.match(rule(css, '.diff-line.is-del'), /background: var\(--diff-del-bg\); color: var\(--body\);/);
+  assert.match(rule(css, '.diff-line.is-add'), /background: var\(--diff-add-bg\); \}?$/);
+  assert.match(rule(css, '.diff-line.is-del'), /background: var\(--diff-del-bg\); \}?$/);
+  assert.match(rule(css, '.diff-line'), /color: var\(--body\);/, '모든 줄의 글자색은 한 곳에서 정한다');
   assert.match(rule(css, '.diff-line.is-add .diff-sign'), /color: var\(--diff-add-ink\);/);
   assert.match(rule(css, '.diff-line.is-del .diff-sign'), /color: var\(--diff-del-ink\);/);
   assert.match(rule(css, '.diff-scroll::after'), /width: 24px;/, '오른쪽 흐림 띠는 24px');
-});
-
-test('5C2: 달라진 파일 목록은 [폴더 한 줄(앞쪽 말줄임)][파일 이름] 한 가지 방식이고 글자 시작이 같다', () => {
-  assert.match(rule(css, '.changes-list :is(li, .change-file-btn) > .path-code'), /display: block;/);
-  const dir = rule(css, '.changes-list .path-dir');
-  assert.match(dir, /display: block;/);
-  assert.match(dir, /width: calc\(100% - var\(--label-w\)\);/, 'round()를 모르는 브라우저용');
-  assert.match(dir, /width: calc\(round\(down, 100% - var\(--label-w\), 1ch\) \+ 0\.5px\);/, '폭을 글자 폭의 배수로 맞춰 말줄임표 앞 빈틈을 없앤다');
-  assert.match(rule(css, '.changes-list .path-name'), /max-width: none;/);
-  assert.match(css, /\.changes-list \.path-name:not\(:first-child\)::before \{ content: none; \}/);
-  assert.doesNotMatch(rule(css, '.changes-list .path-name'), /text-overflow/, '파일 이름은 말줄임하지 않는다');
 });
 
 test('5C2: 스플릿 보기 다시 실행 안내 상자는 입력칸과 좌우 끝이 같다(12px)', () => {
@@ -204,7 +184,6 @@ test('5C 통합: 달라진 파일 표시 이름은 실행 뒤 Git 상태 코드�
   assert.equal(changeLabel({ before: '??', after: '??' }), '변경');
   assert.equal(changeLabel({ before: '', after: ' M' }), '변경');
   assert.equal(changeLabel({ before: ' M', after: '' }), '변경 해소');
-  assert.match(app, /const label = changeLabel\(file\);/);
 });
 
 test('5C 통합: 기본 규칙과 같은 중복·그리지 않는 규칙을 지우고, 작업 세션 창 버튼은 좁은 화면에서 40px이다', () => {

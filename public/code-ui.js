@@ -1,26 +1,8 @@
 // 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·Git 커밋/PR·백그라운드 서버·방 아티팩트 관리.
-import { changeLabel, pathNode } from './diff.js';
+import { commitText } from './diff-review-ui.js';
 import { pushBlocker } from './git-quickbar-ui.js';
-import { defaultSessionName, sessionName } from './sidebar-ui.js';
 import { createCopyIconButton, createSkeletonLines, createTreeIcon } from './uistacks-ui.js';
 import { quoteText } from './ui-format.js';
-
-// 커밋 목록에 그리는 파일 수입니다. 서버는 한 번에 512개까지 받습니다.
-const shownFiles = 200;
-const changedPaths = run => (run?.changes?.kind === 'git' ? run.changes.files.map(file => file.path) : []);
-const sessionRuns = room => [room?.run, ...[...(room?.history || [])].reverse()].filter(Boolean);
-
-// 커밋 메시지 초안입니다. 이 세션이 바꾼 파일만 골랐으면 그 일을 시킨 말의 첫 줄이고, 아니면 파일 이름입니다.
-function commitDraft(room, paths) {
-  if (!paths.length) return '';
-  const runs = sessionRuns(room);
-  const own = new Set(runs.flatMap(changedPaths));
-  const run = paths.every(path => own.has(path)) && runs.find(item => changedPaths(item).some(path => paths.includes(path)));
-  const asked = sessionName(String((run && run.request) || '').replace(/^(?:\s*@\S+)+\s*/u, ''));
-  if (asked !== defaultSessionName) return asked;
-  const names = paths.slice(0, 2).map(path => path.split('/').at(-1)).join(', ');
-  return names + (paths.length > 2 ? ` 외 ${paths.length - 2}개` : '') + ' 변경';
-}
 
 // 비었거나 지난 초안 그대로인 칸만 새 초안으로 바꿉니다. 사용자가 고친 글은 그대로 둡니다.
 function fillDraft(field, text) {
@@ -29,7 +11,7 @@ function fillDraft(field, text) {
   field.dataset.draft = text;
 }
 
-export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged, canType, agentName = id => id }) {
+export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged, onCommit, countChanges, agentName = id => id }) {
   let loadedRoomId = '';
   let lastTab = '';
   let wasRunning = false;
@@ -40,9 +22,6 @@ export function createCodeController({ $, node, button, statusText, api, route, 
   let diagRunning = false;
   let gitBusy = false;
   let gitState = null;
-  let gitRows = [];
-  let gitGroups = [];
-  const picked = new Map();
   // 끄지 못한 서버와 지우지 못한 결과물의 까닭, 펼쳐 둔 서버 출력입니다. 목록을 다시 그려도 남습니다.
   const failures = new Map();
   const openLogs = new Set();
@@ -122,6 +101,13 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }
   }
 
+  // 새 쪽을 읽으면 버튼을 다시 그리므로, 잇따라 넘길 수 있다고 적습니다(press-guard.js).
+  function pageButton(label, action) {
+    const item = button('quiet-button', label, action);
+    item.dataset.press = 'repeat';
+    return item;
+  }
+
   async function loadFile(filePath, startLine = 1, targetLine = 0) {
     const room = getRoom();
     const viewer = $('code-file-viewer');
@@ -154,10 +140,10 @@ export function createCodeController({ $, node, button, statusText, api, route, 
         navControls.push(button('quiet-button', '질문하기', () => onPrefillDraft(quoteText(data.path) + '\n\n이 파일에 대해 질문: ')));
       }
       if (data.startLine > 1) {
-        navControls.push(button('quiet-button', '이전 200줄', () => loadFile(filePath, Math.max(1, data.startLine - 200), 0)));
+        navControls.push(pageButton('이전 200줄', () => loadFile(filePath, Math.max(1, data.startLine - 200), 0)));
       }
       if (data.truncated) {
-        navControls.push(button('quiet-button', '다음 200줄', () => loadFile(filePath, data.endLine + 1, 0)));
+        navControls.push(pageButton('다음 200줄', () => loadFile(filePath, data.endLine + 1, 0)));
       }
       head.replaceChildren(node('code', 'code-file-path', data.path), meta, ...navControls);
 
@@ -394,79 +380,19 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }));
   }
 
-  const chosenPaths = () => gitRows.filter(row => row.box.checked).map(row => row.path);
-
-  function pickBox(label, onChange) {
-    const box = node('input');
-    box.type = 'checkbox';
-    box.addEventListener('change', () => {
-      onChange(box.checked);
-      renderGit();
-    });
-    label.prepend(box);
-    return box;
-  }
-
-  function gitFileRow(file) {
-    const row = node('label', 'code-git-file');
-    row.append(pathNode(file.path), node('span', 'field-hint', changeLabel(file)));
-    const box = pickBox(row, checked => picked.set(file.path, checked));
-    gitRows.push({ path: file.path, box });
-    return row;
-  }
-
-  // 이 세션이 바꾼 파일은 골라 두고, 다른 세션이나 사용자가 바꾼 파일은 사용자가 골라야 커밋에 들어갑니다.
-  function renderGitFiles(files) {
-    const own = new Set(sessionRuns(getRoom()).flatMap(changedPaths));
-    for (const path of own) if (!picked.has(path)) picked.set(path, true);
-    const list = $('code-git-files');
-    const signature = JSON.stringify([files, [...own]]);
-    if (list.dataset.signature === signature) return;
-    list.dataset.signature = signature;
-    gitRows = [];
-    gitGroups = [];
-    const mine = files.filter(file => own.has(file.path));
-    const others = files.filter(file => !own.has(file.path)).slice(0, Math.max(0, shownFiles - mine.length));
-    const parts = [['이 세션에서 바꾼 파일', mine.slice(0, shownFiles)], [mine.length ? '그 밖의 변경' : '바뀐 파일', others]]
-      .filter(([, group]) => group.length).flatMap(([name, group]) => {
-        const head = node('label', 'code-git-group', name + ' ' + group.length);
-        const box = pickBox(head, checked => { for (const file of group) picked.set(file.path, checked); });
-        gitGroups.push({ box, paths: group.map(file => file.path) });
-        return [head, ...group.map(gitFileRow)];
-      });
-    const rest = files.length - gitRows.length;
-    if (rest) parts.push(node('p', 'field-hint', `나머지 ${rest}개는 여기서 고를 수 없습니다. 터미널에서 커밋하세요.`));
-    list.replaceChildren(...parts);
-  }
-
-  function commitNote(files, paths) {
-    if (!files.length) return '커밋할 변경이 없습니다.';
-    if (isRunning()) return '실행이 끝나면 커밋할 수 있습니다.';
-    return paths.length ? '' : '커밋할 파일을 고르세요.';
-  }
-
   function renderGit() {
     const section = $('code-git-section');
     section.hidden = !gitState?.isGit;
     if (section.hidden) return;
-    const files = gitState.files || [];
-    // 목록에 없는 파일입니다. .env만이 아니라 새 숨김 파일·빌드 결과처럼 사용자가 확인해야 커밋하는 파일을 모두 셉니다.
-    const leftOut = gitState.skippedSensitive ? ` · 따로 확인할 파일 ${gitState.skippedSensitive}개` : '';
-    statusText($('code-git-badge'), `${gitState.branch || 'HEAD'} · 변경 ${files.length}개${leftOut}`);
-    renderGitFiles(files);
-    for (const { path, box } of gitRows) box.checked = picked.get(path) === true;
-    for (const { box, paths } of gitGroups) {
-      const count = paths.filter(path => picked.get(path)).length;
-      box.checked = count === paths.length;
-      box.indeterminate = count > 0 && count < paths.length;
-    }
-    const paths = chosenPaths();
+    // 커밋은 여기서 따로 고르지 않습니다. 변경 보기와 같은 창을 열고, 버튼에는 그 창이 골라 둘 파일의 수를 적습니다.
+    const { counts, total, some, line } = countChanges(gitState);
     const busy = gitBusy || isRunning() || isSending();
-    $('code-git-commit-btn').textContent = paths.length ? `파일 ${paths.length}개 커밋` : '커밋';
-    $('code-git-commit-btn').disabled = busy || !paths.length;
-    $('code-git-draft-btn').disabled = busy;
-    $('code-git-note').textContent = commitNote(files, paths);
-    $('code-git-note').hidden = !$('code-git-note').textContent;
+    statusText($('code-git-badge'), `${gitState.branch || 'HEAD'} · 변경 ${total}개`);
+    const note = !total ? '커밋할 변경이 없습니다.' : busy && !gitBusy ? '실행이 끝나면 커밋할 수 있습니다.' : line;
+    $('code-git-commit-btn').textContent = commitText(counts);
+    $('code-git-commit-btn').disabled = busy || !some;
+    $('code-git-note').textContent = note;
+    $('code-git-note').hidden = !note;
 
     const blocker = pushBlocker(gitState);
     $('code-git-pr-note').textContent = blocker;
@@ -477,15 +403,13 @@ export function createCodeController({ $, node, button, statusText, api, route, 
   }
 
   function fillDrafts(fill) {
-    fill($('code-git-msg'), commitDraft(getRoom(), chosenPaths()));
     fill($('code-git-pr-title'), gitState.draft?.title || '');
     fill($('code-git-pr-body'), gitState.draft?.body || '');
   }
 
   function resetGit() {
     gitState = null;
-    picked.clear();
-    for (const id of ['code-git-msg', 'code-git-pr-title', 'code-git-pr-body']) $(id).value = '';
+    for (const id of ['code-git-pr-title', 'code-git-pr-body']) $(id).value = '';
     statusText($('code-git-status'), '');
     renderGit();
   }
@@ -511,13 +435,13 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       gitState = data;
     } catch (error) {
       if (getRoom()?.id !== room.id) return;
-      // 한 번 읽지 못했다고 고른 파일과 쓰던 메시지를 치우지 않습니다.
+      // 한 번 읽지 못했다고 보이던 상태와 쓰던 글을 치우지 않습니다.
       statusText($('code-git-status'), 'Git 상태를 새로 읽지 못했습니다. ' + error.message);
     }
     renderGit();
   }
 
-  // 커밋과 PR은 끝난 뒤 결과를 말하고 상태를 다시 읽습니다. 그사이 다른 세션을 열었으면 그 세션의 글을 건드리지 않습니다.
+  // PR은 끝난 뒤 결과를 말하고 상태를 다시 읽습니다. 그사이 다른 세션을 열었으면 그 세션의 글을 건드리지 않습니다.
   async function runGit(busyText, action, body, done) {
     const room = getRoom();
     const say = text => { if (getRoom()?.id === room.id) statusText($('code-git-status'), text); };
@@ -535,20 +459,6 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     await refreshGitWorkflow();
   }
 
-  async function commit() {
-    const submit = $('code-git-commit-btn'), message = $('code-git-msg').value.trim();
-    if (gitBusy) return;
-    if (!message) return $('code-git-msg').focus();
-    const held = document.activeElement === submit;
-    await runGit('커밋하는 중입니다…', '/git-commit', { message, files: chosenPaths() }, result => {
-      $('code-git-msg').value = '';
-      picked.clear();
-      return `파일 ${result.filesCommitted?.length || 0}개를 커밋했습니다: ${result.sha}`;
-    });
-    // 커밋하고 나면 고른 파일이 없어 단추가 꺼집니다. 초점을 다음 메시지를 쓸 자리로 옮깁니다.
-    if (held && submit.disabled && document.activeElement === document.body && canType?.()) $('code-git-msg').focus();
-  }
-
   function openPullRequest() {
     const title = $('code-git-pr-title').value.trim();
     if (gitBusy) return;
@@ -557,11 +467,11 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     runGit('푸시하고 PR을 만드는 중입니다…', '/git-pr', { title, body: $('code-git-pr-body').value.trim() }, result => `PR을 만들었습니다: ${result.url}`);
   }
 
-  // Git 메뉴에서 '커밋하기'나 '푸시하고 PR 만들기'를 고르면 접힌 칸을 펴고 쓸 자리로 초점을 옮깁니다.
-  async function openGit(fieldId) {
+  // Git 메뉴에서 '푸시하고 PR 만들기'를 고르면 접힌 칸을 펴고 쓸 자리로 초점을 옮깁니다.
+  async function openGit() {
     await refreshGitWorkflow();
     $('code-git-details').open = true;
-    $(fieldId).focus();
+    $('code-git-pr-title').focus();
   }
 
   function bind() {
@@ -573,11 +483,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
         searchTimer = setTimeout(() => runSymbolsSearch(input.value), 250);
       });
     }
-    $('code-git-draft-btn')?.addEventListener('click', async () => {
-      await refreshGitWorkflow();
-      fillDrafts((field, text) => { field.value = text; field.dataset.draft = text; });
-    });
-    $('code-git-commit-btn')?.addEventListener('click', commit);
+    $('code-git-commit-btn')?.addEventListener('click', () => onCommit?.());
     $('code-git-pr-btn')?.addEventListener('click', openPullRequest);
   }
 

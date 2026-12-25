@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fakeDocument, runPart } from './fixtures/dom.js';
+import { countChanges } from './fixtures/page-parts.js';
 import { createGitQuickbarController, pushBlocker, readGitInfo } from '../public/git-quickbar-ui.js';
 
 const read = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8');
@@ -92,32 +93,39 @@ function gitMenu({ workflow, info, api = async () => workflow } = {}) {
   const git = createGitQuickbarController({
     $: doc.getElementById, node: doc.node, button: doc.button, svgIcon: () => doc.node('svg'), api, route: id => '/api/rooms/' + id,
     getRoom: () => ({ id: 'r', workspace: '/w' }), getGitInfo: () => state.info,
-    onCommit: () => calls.push('commit'), onOpenChanges: () => calls.push('changes'), onPullRequest: () => calls.push('pr'),
+    onCommit: () => calls.push('commit'), countChanges, onOpenChanges: () => calls.push('changes'), onPullRequest: () => calls.push('pr'),
     onStartReview: () => calls.push('review'), onRefresh: () => calls.push('refresh'),
   });
   return { pill, pop, git, calls, press: text => pop.querySelectorAll('button').find(item => item.textContent.includes(text)).click() };
 }
-const dirty = { isGit: true, branch: 'main', files: [{ path: 'a.js' }], staged: [], unstaged: ['a.js'], untracked: ['b.js'], hasChanges: true, hasRemote: true, ghAvailable: true, aheadCount: 0 };
+const dirty = { isGit: true, branch: 'main', files: [{ path: 'a.js', after: ' M' }, { path: 'b.js', after: '??' }], changedCount: 2, staged: [], unstaged: ['a.js'], untracked: ['b.js'], hasChanges: true, hasRemote: true, ghAvailable: true, aheadCount: 0 };
 
-test('Git 메뉴는 한국어로 변경 수를 말하고, 커밋을 앞세우고, 푸시할 수 없는 까닭을 적는다', async () => {
+test('Git 메뉴는 변경 보기와 같은 규칙으로 변경 수를 말하고, 커밋을 앞세우고, 푸시할 수 없는 까닭을 적는다', async () => {
   const menu = gitMenu({ workflow: dirty, info: { isGit: true, branch: 'main', dirtyCount: 2 } });
   await menu.git.refreshWorkflow();
   const text = menu.pop.textContent;
-  assert.match(text, /수정 1 · 새 파일 1/u);
+  assert.match(text, /^main바뀐 파일 2개커밋/u);
   assert.doesNotMatch(text, /Staged|Modified|Untracked|3-AI|Worktree/u);
   assert.match(text, /main에는 바로 푸시하지 않습니다/u);
   const primary = menu.pop.querySelectorAll('button').filter(item => item.classList.contains('primary'));
-  assert.deepEqual(primary.map(item => item.textContent), ['커밋하기']);
-  menu.press('커밋하기');
+  assert.deepEqual(primary.map(item => item.textContent), ['커밋']);
+  menu.press('커밋');
   assert.deepEqual(menu.calls, ['commit']);
+  // 브랜치 표시는 15개, 변경 보기는 14개라고 했습니다. 이름을 바꾼 파일은 어디서나 하나입니다.
+  const renamed = { ...dirty, changedCount: 3, files: [dirty.files[0], { path: 'new.js', after: '??', renamedFrom: 'old.js' }, { path: 'old.js', after: ' D', renamedTo: 'new.js' }], leftOut: [{ path: '.env', after: ' M', hidden: true, reason: 'secret' }], skippedSensitive: 1 };
+  const other = gitMenu({ workflow: renamed, info: renamed });
+  other.git.sync();
+  await other.git.refreshWorkflow();
+  assert.match(other.pill.textContent, /±3$/u);
+  assert.match(other.pop.textContent, /3개 중 2개 커밋 가능 · 1개 비밀 파일/u);
 });
 
 test('토픽 브랜치에서는 푸시와 PR 단추가 있고, 바뀐 파일이 없으면 커밋 단추를 두지 않는다', async () => {
-  const clean = { ...dirty, branch: 'feature/cart', files: [], unstaged: [], untracked: [], hasChanges: false, aheadCount: 2 };
+  const clean = { ...dirty, branch: 'feature/cart', files: [], changedCount: 0, unstaged: [], untracked: [], hasChanges: false, aheadCount: 2 };
   const menu = gitMenu({ workflow: clean, info: { isGit: true, branch: 'feature/cart', dirtyCount: 0 } });
   await menu.git.refreshWorkflow();
-  assert.match(menu.pop.textContent, /바뀐 파일 없음 · 푸시하지 않은 커밋 2/u);
-  assert.doesNotMatch(menu.pop.textContent, /커밋하기/u);
+  assert.match(menu.pop.textContent, /바뀐 파일 없음 · 푸시하지 않은 커밋 2개/u);
+  assert.doesNotMatch(menu.pop.textContent, /변경 보기/u);
   menu.press('푸시하고 PR 만들기');
   assert.deepEqual(menu.calls, ['pr']);
 });

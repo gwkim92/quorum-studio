@@ -29,6 +29,7 @@ pub(crate) enum Refusal {
     Connector,
     Unreadable,
     PrivateCopy,
+    Stranger,
     Unavailable,
 }
 
@@ -86,6 +87,7 @@ impl Refusal {
                 "private_copy",
                 "프로젝트의 사본에서 작업하고 있어 명령을 하나씩 허용할 수 없습니다. 테스트·빌드 실행을 허용하거나, 다른 세션의 작업이 끝난 뒤 다시 요청하세요.",
             ),
+            Self::Stranger => ("stranger", "이번 실행에서 시작하지 않은 대화의 요청입니다."),
             Self::Unavailable => ("unavailable", "이 실행에서는 승인을 받을 수 없습니다."),
         }
     }

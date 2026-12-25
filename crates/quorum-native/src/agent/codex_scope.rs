@@ -83,6 +83,15 @@ impl Scope {
             must_not_ask: false,
             note: None,
         };
+        if full {
+            // Nobody asks about text that is typed into a running program, so
+            // no program of the turn takes any.
+            for name in ["unified_exec", "unified_exec_tty"] {
+                scope
+                    .config
+                    .insert(format!("features.{name}"), json!(false));
+            }
+        }
         if write && (options.workspace_only || !full && shared) {
             scope.policy = Some(scope.plain_policy());
         }
@@ -337,7 +346,7 @@ impl Link {
         self.tell("비밀 파일을 숨기지 못함", SHOWS_SECRETS);
     }
 
-    fn tell(&self, label: &str, detail: &str) {
+    pub(super) fn tell(&self, label: &str, detail: &str) {
         if let Some(gate) = &self.options.gate {
             gate.trace("failed", label, detail);
         }
@@ -355,7 +364,7 @@ impl Link {
         if reviewer.is_some_and(|who| who != "user") {
             scope.must_not_ask = true;
             scope.note = None;
-            if params["approvalPolicy"] != "never" {
+            if params["approvalPolicy"] != "never" && !self.watches {
                 self.tell("승인 카드를 표시할 수 없음", NO_CARDS);
             }
         }

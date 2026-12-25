@@ -130,6 +130,16 @@ pub(super) async fn commit(c: &Call<'_>, root: PathBuf, turn: Place) -> Result<V
         identity(&root, "user.name"),
         identity(&root, "user.email")
     )?;
+    // The page may name the branch that it showed.
+    if c.body["branch"]
+        .as_str()
+        .is_some_and(|shown| shown != branch)
+    {
+        let text = format!(
+            "그사이 브랜치가 바뀌어 커밋하지 않았습니다. 지금 브랜치는 {branch}입니다. 이 브랜치가 맞으면 다시 커밋하세요."
+        );
+        return Err(refusal::explain("BRANCH_CHANGED", text));
+    }
     let (taken, left_out) = changes::selection(git::inspected(&root, &status).await?, c.body)?;
     for entry in &taken {
         if root.join(entry.path).symlink_metadata().is_err() != entry.deleted() {
@@ -192,25 +202,68 @@ impl Commit {
             "--",
         ];
         args.extend(self.paths.iter().map(String::as_str));
-        let intent = Intent::announce(root, &data, self.new.clone()).await?;
-        let made = exec(root, cmd, &args, "GIT_COMMIT").await;
+        let intent = match Intent::announce(root, &data, self.new.clone()).await {
+            Ok(intent) => intent,
+            Err(code) => return Err(held(root, code).await),
+        };
+        let made = match exec(root, cmd, &args, "GIT_COMMIT").await {
+            Err(code) => Err(held(root, code).await),
+            made => made,
+        };
         intent.close().await;
         made?;
         let sha = git(root, &["rev-parse", "--short", "HEAD"]).await?;
         let (branch, message) = (&self.branch, &self.message);
-        let mut text = format!("Git 커밋 완료 ({sha} · {branch}) {message}");
-        if !self.left_out.is_empty() {
-            text += &format!(" · 넣지 않은 파일: {}", refusal::names(&self.left_out));
-        }
+        let subject = subject(message);
+        let text = entry(&sha, message, branch, &self.paths, &self.left_out);
         let out = json!({"committed":true,"sha":sha,"branch":branch,"message":message,
             "filesCommitted":self.paths,"leftOut":self.left_out});
         let paths: Vec<_> = self.paths.iter().map(String::as_str).collect();
         save_room(&self.app, &self.room, out, Some(&text), |room| {
             kept::committed(room, &self.paths);
-            super::super::workflow::commit::made(room, &sha, message, &paths);
+            super::super::workflow::commit::made(room, &sha, subject, &paths);
             Ok(())
         })
     }
+}
+
+/// Git takes one writer at a time. That is the usual reason of a failure, and
+/// the only one that goes away by itself.
+async fn held(root: &Path, code: &'static str) -> &'static str {
+    let lock = git(root, &["rev-parse", "--git-path", "index.lock"]).await;
+    let lock = lock.map(|lock| root.join(lock)).ok();
+    if let Some(lock) = lock.filter(|lock| lock.symlink_metadata().is_ok()) {
+        let text = format!(
+            "다른 Git 작업이 이 저장소를 쓰고 있어 커밋하지 못했습니다. 그 작업이 끝난 뒤 다시 커밋하세요. 실행 중인 Git 작업이 없으면 남아 있는 잠금 파일을 지우고 다시 커밋하세요. 잠금 파일: {}",
+            lock.display()
+        );
+        return refusal::explain(code, text);
+    }
+    code
+}
+
+/// The first line is the name of a commit, here and in every list of Git.
+fn subject(message: &str) -> &str {
+    message.lines().next().unwrap_or_default().trim_end()
+}
+
+/// What the conversation keeps. The page shows the first line and folds the
+/// rest, so the first line has to say everything that is needed there.
+fn entry(sha: &str, message: &str, branch: &str, paths: &[String], left_out: &[Value]) -> String {
+    const LISTED: usize = 20;
+    let subject = subject(message);
+    let mut lines = vec![format!("커밋 {sha} · {subject}")];
+    let body = message.lines().skip(1).map(str::trim_end);
+    lines.extend(body.filter(|line| !line.is_empty()).map(str::to_owned));
+    lines.push(format!("브랜치 {branch} · 파일 {}개", paths.len()));
+    lines.extend(paths.iter().take(LISTED).cloned());
+    if paths.len() > LISTED {
+        lines.push(format!("그 밖의 파일 {}개", paths.len() - LISTED));
+    }
+    if !left_out.is_empty() {
+        lines.push(format!("넣지 않은 파일: {}", refusal::names(left_out)));
+    }
+    lines.join("\n")
 }
 
 pub(super) fn github_repo(origin: &str) -> Option<&str> {
@@ -384,7 +437,7 @@ pub(super) async fn pull_request(c: &Call<'_>, root: &Path, account: &str) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::lab_tests::Lab, *};
     #[test]
     fn publication_accepts_single_github_origin_only() {
         assert_eq!(github_repo("git@github.com:a/b.git"), Some("a/b"));
@@ -398,5 +451,77 @@ mod tests {
         ] {
             assert_eq!(github_repo(url), None);
         }
+    }
+
+    #[tokio::test]
+    async fn a_commit_that_another_git_holds_up_says_so() {
+        let lab = Lab::new(&[("a.txt", "one\n")]).await;
+        let reason = || async {
+            let failed = async { Err::<(), _>(held(&lab.project, "GIT_COMMIT").await) };
+            let (code, details) = refusal::scope(failed).await.unwrap_err();
+            assert_eq!(code, "GIT_COMMIT");
+            json!(details).to_string()
+        };
+        assert_eq!(reason().await, "[]");
+        std::fs::write(lab.project.join(".git/index.lock"), "").unwrap();
+        let told = reason().await;
+        assert!(told.contains("다른 Git 작업이 이 저장소를"));
+        let lock = lab.project.join(".git/index.lock");
+        assert!(told.contains(lock.to_str().unwrap()), "{told}");
+    }
+
+    #[tokio::test]
+    async fn a_commit_goes_only_to_the_branch_that_the_page_named() {
+        let lab = Lab::new(&[("a.txt", "one\n")]).await;
+        lab.run(
+            json!({"id":"a","batch":"a","classic":true,"mode":"discuss","status":"done",
+            "steps":[]}),
+        );
+        let run = async |args: &[&str]| git(&lab.project, args).await.unwrap();
+        run(&["config", "user.name", "t"]).await;
+        run(&["config", "user.email", "t@localhost"]).await;
+        lab.write(&[("a.txt", "two\n")]);
+        let view = git::status(&lab.project, true, None).await.unwrap();
+        assert_eq!(
+            (&view["branch"], &view["checksBranch"]),
+            (&json!("main"), &json!(true))
+        );
+        run(&["checkout", "-q", "-b", "feature"]).await;
+        let mut body = json!({"message":"Save","files":["a.txt"],"branch":"main"});
+        let refused = lab.post("git-commit", body.clone());
+        let (code, details) = refusal::scope(refused).await.unwrap_err();
+        assert_eq!((code, crate::errors::status(code)), ("BRANCH_CHANGED", 409));
+        assert!(refusal::sentence("", &details).contains("feature"));
+        assert_eq!(run(&["log", "-1", "--format=%s"]).await, "all");
+        body["branch"] = json!("feature");
+        lab.post("git-commit", body).await.unwrap();
+        assert_eq!(run(&["log", "-1", "--format=%s"]).await, "Save");
+        // An older page names no branch.
+        lab.write(&[("a.txt", "three\n")]);
+        let body = json!({"message":"Again","files":["a.txt"]});
+        lab.post("git-commit", body).await.unwrap();
+        assert_eq!(run(&["log", "-1", "--format=%s"]).await, "Again");
+    }
+
+    #[test]
+    fn a_commit_is_one_line_with_its_details_below() {
+        let paths = |count| (0..count).map(|at| format!("f{at}.js")).collect::<Vec<_>>();
+        let message = "할인 계산 순서 수정\r\n\r\n할인 조합 테스트 추가";
+        assert_eq!(subject(message), "할인 계산 순서 수정");
+        assert_eq!(
+            entry("a1b2c3d", message, "feature/coupon", &paths(2), &[]),
+            "커밋 a1b2c3d · 할인 계산 순서 수정\n할인 조합 테스트 추가\n브랜치 feature/coupon · 파일 2개\nf0.js\nf1.js"
+        );
+        let left_out = [json!({"path":".env"})];
+        let long = entry("a1b2c3d", "정리", "main", &paths(22), &left_out);
+        let lines: Vec<_> = long.lines().collect();
+        assert_eq!(
+            lines[..2],
+            ["커밋 a1b2c3d · 정리", "브랜치 main · 파일 22개"]
+        );
+        assert_eq!(
+            lines[21..],
+            ["f19.js", "그 밖의 파일 2개", "넣지 않은 파일: .env"]
+        );
     }
 }

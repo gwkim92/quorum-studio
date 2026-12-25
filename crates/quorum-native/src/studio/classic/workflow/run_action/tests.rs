@@ -1002,6 +1002,34 @@ async fn the_user_can_take_open_work_off_the_list_and_still_go_on_with_it() {
     assert_eq!(listed(&lab), false);
 }
 
+#[tokio::test]
+async fn the_user_can_put_work_back_on_the_list() {
+    let lab = Lab::new();
+    let listed = || lab.list()[0]["settled"].clone();
+    let marks = || {
+        let room = lab.room();
+        ["acknowledgedFailureRunId", "acknowledgedOpenRunId"].map(|key| room[key].clone())
+    };
+    // There is nothing to take back yet.
+    assert_eq!(lab.unsettle("first").unwrap()["summary"]["settled"], false);
+    let reply = lab.settle("first").unwrap();
+    assert_eq!((&reply["canUndo"], listed()), (&json!(true), json!(true)));
+    let reply = lab.unsettle("first").unwrap();
+    assert_eq!(reply["summary"]["settled"], false);
+    assert!(reply["room"]["acknowledgedFailureRunId"].is_null());
+    assert_eq!(marks(), [Value::Null, Value::Null]);
+    // The mark of the open work is still there after the next result got one.
+    lab.settle("first").unwrap();
+    lab.answer();
+    lab.settle("question").unwrap();
+    assert_eq!(marks(), [json!("question"), json!("first")]);
+    assert_eq!(listed(), true);
+    // Only the work that was named comes back.
+    assert_eq!(lab.unsettle("gone"), Err("STALE_RUN"));
+    assert_eq!(lab.unsettle("first").unwrap()["summary"]["settled"], false);
+    assert_eq!(marks(), [json!("question"), Value::Null]);
+}
+
 /// A job of this room starts now. The failure before it does not hold it up.
 fn scheduled(lab: &Lab, mode: &str) {
     lab.edit(|room, _| room["acknowledgedFailureRunId"] = json!("first"));
