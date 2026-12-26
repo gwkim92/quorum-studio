@@ -37,8 +37,10 @@ class Folders(unittest.TestCase):
         locations = patch.multiple(host, ROOT=root, PLIST=plist, BIN=binary, DATA=data,
                                    LAUNCHER=app / host.LAUNCHER.relative_to(host.APP),
                                    APP=app, CHANNEL=root / "host-release.json")
-        locations.start()
-        self.addCleanup(locations.stop)
+        # No test looks into the keychain of the person who runs it.
+        for part in (locations, patch.object(host, "signer", return_value=None)):
+            part.start()
+            self.addCleanup(part.stop)
 
 
 class MacUpdate(Folders):
@@ -98,6 +100,65 @@ class MacUpdate(Folders):
             self.assertEqual(launch.call_count, 2)
         self.assertEqual(host.PLIST.read_bytes(), prev)
         self.assertEqual(host.CHANNEL.read_bytes(), previous)
+
+
+class Signing(unittest.TestCase):
+    """With a stand-in for the keychain and for codesign."""
+
+    MARK = "0123456789ABCDEF0123456789ABCDEF01234567"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.exe = Path(tmp.name).resolve() / "quorum-native"
+        self.exe.write_bytes(b"build")
+        self.exe.chmod(0o755)
+        self.listed, self.signs, self.works = f'  1) {self.MARK} "{host.SIGNER}" (NOT_TRUSTED)\n', [], True
+        fake = patch.object(host.sp, "run", self.command)
+        fake.start()
+        self.addCleanup(fake.stop)
+
+    def command(self, args, **options):
+        if args[0] == "/usr/bin/security":
+            return subprocess.CompletedProcess(args, 0, stdout=self.listed * 2 + "  2 identities found\n")
+        self.assertEqual(args[0], "/usr/bin/codesign")
+        path = Path(args[-1])
+        if "--verify" in args:
+            self.assertIn(f'certificate leaf = H"{self.MARK}"', args[3])
+            return subprocess.CompletedProcess(args, 0 if path.read_bytes() == b"build signed" else 1)
+        self.signs.append(args[args.index("--sign") + 1])
+        if self.works:
+            path.write_bytes(path.read_bytes() + b" signed")
+        return subprocess.CompletedProcess(args, 0)
+
+    def sign(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            host.sign(self.exe)
+
+    def test_a_build_is_signed_once_and_as_a_new_file(self):
+        before = self.exe.stat()
+        self.sign()
+        self.sign()
+        self.assertEqual((self.exe.read_bytes(), self.signs), (b"build signed", [self.MARK]))
+        self.assertNotEqual(self.exe.stat().st_ino, before.st_ino)
+        self.assertEqual(self.exe.stat().st_mode, before.st_mode)
+
+    def test_a_mac_without_the_certificate_signs_nothing(self):
+        self.listed = f'  1) {self.MARK} "Apple Development: somebody"\n'
+        self.sign()
+        self.assertEqual((self.exe.read_bytes(), self.signs), (b"build", []))
+
+    def test_a_signature_that_does_not_fit_changes_nothing(self):
+        self.works = False
+        with self.assertRaisesRegex(RuntimeError, "does not fit"):
+            self.sign()
+        self.assertEqual(self.exe.read_bytes(), b"build")
+
+    def test_two_certificates_with_the_name_are_refused(self):
+        self.listed += self.listed.replace("0123", "3210")
+        with self.assertRaisesRegex(RuntimeError, "several certificates"):
+            self.sign()
+        self.assertEqual(self.signs, [])
 
 
 class Service:
@@ -203,6 +264,27 @@ class OwnFolders(Folders):
         self.assertIn("up to date", self.update())
         self.assertEqual(len(self.backups()), 1)
         self.assertEqual(self.service.starts, 2)
+
+    def test_the_signed_build_is_what_runs(self):
+        build = host.BIN / "quorum-native"
+        plain = host.digest(build)
+
+        def sign(exe):
+            subprocess.run(["/usr/bin/codesign", "--force", "-s", "-", "-i", "studio.quorum.test.signed",
+                            str(exe)], check=True, stderr=subprocess.DEVNULL)
+
+        with patch.object(host, "sign", sign):
+            self.update()
+        self.assertNotEqual(host.digest(self.engine), plain)
+        self.assertEqual(host.digest(self.engine), host.digest(build))
+        self.assertEqual(self.service.loaded, host.digest(build))
+
+    def test_nothing_stops_when_the_build_cannot_be_signed(self):
+        with patch.object(host, "sign", side_effect=RuntimeError("refused")), \
+                self.assertRaisesRegex(RuntimeError, "refused"):
+            self.update()
+        self.assertEqual((self.service.starts, self.backups()), (1, []))
+        self.assertEqual(self.engine.read_bytes(), b"earlier engine")
 
     def test_an_engine_that_does_not_start_is_taken_back(self):
         self.service.broken = host.digest(host.BIN / "quorum-native")

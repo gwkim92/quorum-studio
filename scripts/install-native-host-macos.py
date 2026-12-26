@@ -32,6 +32,9 @@ PLIST = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
 DOMAIN = f"gui/{os.getuid()}"
 SERVICE = f"{DOMAIN}/{LABEL}"
 IDENTITY = "studio.quorum.host"
+# The name of a certificate that the owner can make for this Mac (docs/rust-migration.md).
+SIGNER = "Quorum Local Signing"
+ENGINE_IDENTITY = "studio.quorum.engine"
 BIN = Path(__file__).resolve().parents[1] / "target/release"
 ENGINE = "quorum-native"
 HELPER = "quorum-computer"
@@ -92,6 +95,40 @@ def agent():
 
 def verify(exe):
     sp.run(["/usr/bin/codesign", "--verify", "--strict", str(exe)], check=True)
+
+
+def signer():
+    """The fingerprint of the owner's certificate, or None on a Mac without one."""
+    listed = sp.run(["/usr/bin/security", "find-identity", "-p", "codesigning"],
+                    text=True, stdout=sp.PIPE, check=True).stdout
+    marks = {mark for mark, name in re.findall(r'\b([0-9A-F]{40}) "(.*)"', listed) if name == SIGNER}
+    require(len(marks) < 2, f"There are several certificates with the name {SIGNER}")
+    return marks.pop() if marks else None
+
+
+def sign(exe):
+    """Sign a build with the owner's certificate, if there is one.
+
+    An engine that the agent starts itself holds the folder permissions. To macOS
+    every build without a certificate is another program, so it asks again after
+    each update. Builds with the same certificate and name are one program."""
+    mark = signer()
+    if not mark:
+        return
+
+    def signed(path):
+        rule = f'-R=identifier "{ENGINE_IDENTITY}" and certificate leaf = H"{mark}"'
+        return sp.run(["/usr/bin/codesign", "--verify", "--strict", rule, str(path)],
+                      stderr=sp.DEVNULL).returncode == 0
+
+    if signed(exe):
+        return
+    with new_file(exe) as staged:
+        shutil.copy2(exe, staged)
+        sp.run(["/usr/bin/codesign", "--force", "--sign", mark, "--identifier", ENGINE_IDENTITY,
+                str(staged)], check=True)
+        require(signed(staged), "The signature does not fit the certificate")
+    print("Signed", exe, "with", SIGNER, flush=True)
 
 
 def install_launcher():
@@ -156,6 +193,7 @@ def check_own_engine(engine):
     require(engine.is_file() and engine.stat().st_uid == os.getuid()
             and os.access(engine.parent, os.W_OK), f"Cannot replace the engine at {engine}")
     src = built_engine()
+    sign(src)
     verify(src)
     if src.samefile(engine):
         print("The agent starts this build itself. There is no earlier engine to go back to.")
@@ -464,4 +502,8 @@ def update():
 if __name__ == "__main__":
     require(sys.platform == "darwin" and os.getuid() != 0, "Run as the signed-in Mac user")
     os.umask(0o077)
-    update()
+    if sys.argv[1:2] == ["--sign"] and len(sys.argv) == 3:
+        sign(Path(sys.argv[2]).resolve(strict=True))
+    else:
+        require(len(sys.argv) == 1, "Usage: install-native-host-macos.py [--sign ENGINE]")
+        update()
