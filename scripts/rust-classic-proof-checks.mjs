@@ -241,6 +241,7 @@ const unproven = (run,say) => assert.equal(run.outcome.state,'unverified',say + 
 const old = {verdict:'BLOCKED',status:'failed',message:'결함이 있습니다.'};
 const left = '검토에서 확인하지 못한 항목이 있습니다: ';
 const takenBack = '검토자가 다시 확인하고 철회한 지적: ';
+const earlier = '이전 검토에만 나온 지적: ';
 const takenOut = '검토자가 작업 전부터 실패한 테스트 때문이라고 본 항목: ';
 const unmeasured = '작업 전에 실행한 결과가 없어 새로 생긴 실패인지 구분할 수 없습니다.';
 
@@ -982,8 +983,8 @@ test('an item that was open and then passes by reading stands on the card',async
   assert.ok(!told(green).includes(honest.evidence),told(green));
 });
 
-const noPass = command => `지금 파일에서 ${command} 검사가 통과한 결과가 없습니다`;
-const noResult = noPass(byName);
+const cites = command => `검토자가 ${command} 검사를 통과로 보고했지만 근거는 다른 검사의 결과입니다`;
+const noResult = cites(byName);
 // Every way that once ended as done without a word, in the project and in a
 // private copy.
 const both = 'npm test와 npm run typecheck가 실패했습니다.';
@@ -1017,41 +1018,47 @@ for (const [what,review,evidence,command,looks] of [
   assert.deepEqual([row.state,Boolean(row.quiet),Boolean(row.attention)],['unverified',true,false]);
   assert.ok(actions(run).includes('commit') && actions(run).includes('accept'),actions(run).join());
   assert.ok(!told(run).includes('Inv1nted'));
-  if (review[0].findings?.length) assert.ok(run.outcome.notes.includes(takenBack + finding.findings[0]),told(run));
+  if (review[0].findings?.length) assert.ok(run.outcome.notes.includes(earlier + finding.findings[0]),told(run));
 });
 
-// Nobody has changed a file since the finding, so the card tells that it is gone,
-// whatever failed before the run.
-for (const [what,first] of [['the reviewer takes it back',{...reads,findings:finding.findings}],
-  ['its repair has changed nothing',{...reads,verdict:'FIX',findings:finding.findings}]])
+// No file is known to have changed since the finding, so the card tells that it is
+// gone, whatever failed before the run. Only an answer of the reviewer takes it
+// back, for the repair can be in a file that Git does not list.
+for (const [what,first,begin,files] of [['the reviewer takes it back',{...reads,findings:finding.findings},takenBack],
+  ['its repair has changed nothing',{...reads,verdict:'FIX',findings:finding.findings},earlier],
+  ['its repair is in a file that Git ignores',{...reads,verdict:'FIX',findings:finding.findings},earlier,{'.env':'PORT=3000\n'}]])
   for (const where of ['a private copy','the project','green tests']) test(`a finding is a note if ${what} in ${where}`,async t => {
-    const nothing = {only:true};
+    const repair = {only:true,...files && {files}};
     let run;
-    if (where === 'a private copy') ({run} = await beside(t,{files:env,review:[first,reads],repair:nothing}));
+    if (where === 'a private copy') ({run} = await beside(t,{files:env,review:[first,reads],repair}));
     else {
       const tests = where === 'green tests' ? PASSES : BROKEN;
-      const s = await shop(t,{decide:[{agent:'codex'}],review:[first,reads],write:[{},nothing]},{allowed:true,tests});
+      const s = await shop(t,{decide:[{agent:'codex'}],review:[first,reads],write:[{},repair]},{allowed:true,tests,files:{'.env':'PORT=1\n','.gitignore':'.env\n'}});
       run = await s.say(FIX);
+      assert.equal(readFileSync(join(s.workspace,'.env'),'utf8'),files?.['.env'] ?? 'PORT=1\n');
       assert.deepEqual(kinds(s),['decide','write','review',...first.verdict ? ['write'] : [],'review']);
     }
     assert.equal(run.outcome.state,'done',told(run));
-    assert.deepEqual(run.outcome.notes.filter(note => note.includes(finding.findings[0])),[takenBack + finding.findings[0]],told(run));
+    assert.deepEqual(run.outcome.notes.filter(note => note.includes(finding.findings[0])),[begin + finding.findings[0]],told(run));
   });
 
 // The host has a result of the command that the pass names: with the old failure,
-// or a good one from before the repair.
+// or a good one from an earlier review, also of the same files.
 const oneFile = 'node --test test/cart.test.js';
-for (const [what,command,review] of [
+const green = [{...reads,ask:[byName],verdict:'FIX',findings:finding.findings},{...takes,ask:['npm test'],command:byName}];
+for (const [what,command,review,files] of [
   ['with only the old failure',oneFile,[{...takes,ask:[oneFile,'npm test'],command:oneFile}]],
-  ['before a repair',byName,[{...reads,ask:[byName],verdict:'FIX',findings:finding.findings},{...takes,ask:['npm test'],command:byName}]],
+  ['before a repair',byName,green,{'src/second.js':'export const second = 2;\n'}],
+  ['before a repair that changed nothing',byName,green],
 ]) test(`the card says what is true about a command that ran ${what}`,async t => {
-  const files = {...typed,'tools/types.mjs':'','.env':null,'.gitignore':null,'test/env.test.js':null};
-  const repair = {only:true,files:{'src/second.js':'export const second = 2;\n'}};
-  const s = await shop(t,{decide:[{agent:'codex'}],review,write:[{},repair]},{allowed:true,tests:BROKEN,files});
+  const project = {...typed,'tools/types.mjs':'','.env':null,'.gitignore':null,'test/env.test.js':null};
+  const s = await shop(t,{decide:[{agent:'codex'}],review,write:[{},{only:true,...files && {files}}]},{allowed:true,tests:BROKEN,files:project});
   const run = await s.say(FIX);
   const seen = s.calls().filter(call => call.kind === 'review').flatMap(call => call.seen);
   assert.ok(seen.some(answer => answer.includes('"exitCode":' + (command === oneFile ? 1 : 0))),seen.join('\n'));
-  leftOpen(run,noPass(command),command);
+  leftOpen(run,cites(command),command);
+  const gone = review === green && !files ? [earlier + finding.findings[0]] : [];
+  assert.deepEqual(run.outcome.notes.filter(note => note.includes(finding.findings[0])),gone,told(run));
 });
 
 // The next review confirms the repair. In a private copy nobody has a list of

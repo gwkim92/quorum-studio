@@ -15,8 +15,9 @@ const OPEN: &str = "가격을 확인하지 못했습니다.";
 const TOLD: &str = "검토에서 확인하지 못한 항목이 있습니다: 가격을 확인하지 못했습니다.";
 /// The same beside a pass that was none of this command, for its sentence says
 /// that all is well.
-const NO_RESULT: &str = "검토에서 확인하지 못한 항목이 있습니다: 지금 파일에서 npm run typecheck 검사가 통과한 결과가 없습니다";
+const NO_RESULT: &str = "검토에서 확인하지 못한 항목이 있습니다: 검토자가 npm run typecheck 검사를 통과로 보고했지만 근거는 다른 검사의 결과입니다";
 const TAKEN_BACK: &str = "검토자가 다시 확인하고 철회한 지적: ";
+const EARLIER: &str = "이전 검토에만 나온 지적: ";
 
 /// A command that the reviewer starts, and whether it says for which item.
 type Tries = Option<(&'static str, bool)>;
@@ -304,36 +305,40 @@ async fn a_pass_beside_an_old_failure_is_about_the_command_that_it_names() {
     }
 }
 
-/// The host has run the command, once with nothing but the old failure and once
-/// before an edit. So the card may not say that it has no result.
+/// The host has run the command: with nothing but the old failure, before an edit,
+/// or green on the same files. So the card may not say that it has no result.
 #[tokio::test]
 async fn the_words_about_a_pass_are_true_if_the_host_ran_the_command() {
     let file = "node --test cart.test.mjs";
-    for (copy, command) in [(true, file), (false, file), (true, TYPES), (false, TYPES)] {
-        let Some(scene) = edited(copy, true).await else {
-            return;
-        };
-        if command == TYPES {
-            scripts(&scene, &json!({"test":CHECK,"typecheck":"true"}));
-            let round = scene.review(async |r| {
-                assert_eq!(r.runs(command).await["ok"], true);
-                None
+    for (command, edits) in [(file, false), (TYPES, true), (TYPES, false)] {
+        for copy in [true, false] {
+            let Some(scene) = edited(copy, true).await else {
+                return;
+            };
+            if command == TYPES {
+                scripts(&scene, &json!({"test":CHECK,"typecheck":"true"}));
+                let round = scene.review(async |r| {
+                    assert_eq!(r.runs(command).await["ok"], true);
+                    None
+                });
+                assert!(round.await.passed(), "{}", scene.proof());
+                next_attempt(&scene);
+                if edits {
+                    scene.write("three");
+                }
+            }
+            let round = scene.reported(async |r| {
+                if command == file {
+                    assert_eq!(r.runs(command).await["exitCode"], 1);
+                }
+                r.runs(CHECK).await;
+                let mut said = report("PASS", "passed", "command", &r.receipt().unwrap());
+                said["checks"][0]["recheckCommand"] = json!(command);
+                said
             });
             assert!(round.await.passed(), "{}", scene.proof());
-            next_attempt(&scene);
-            scene.write("three");
+            left_open_with(&scene.proof(), &NO_RESULT.replace(TYPES, command), command);
         }
-        let round = scene.reported(async |r| {
-            if command == file {
-                assert_eq!(r.runs(command).await["exitCode"], 1);
-            }
-            r.runs(CHECK).await;
-            let mut said = report("PASS", "passed", "command", &r.receipt().unwrap());
-            said["checks"][0]["recheckCommand"] = json!(command);
-            said
-        });
-        assert!(round.await.passed(), "{}", scene.proof());
-        left_open_with(&scene.proof(), &NO_RESULT.replace(TYPES, command), command);
     }
 }
 
@@ -591,7 +596,7 @@ async fn an_item_with_an_unknown_id_stays_open_if_the_answer_drops_it() {
             let again = read_again(&scene).await;
             match (old, status) {
                 (true, _) => left_open(&again, command),
-                (_, "failed") => assert!(notes(&again).contains(TAKEN_BACK), "{again}"),
+                (_, "failed") => assert!(notes(&again).contains(EARLIER), "{again}"),
                 _ => is_done(&again),
             }
         }
@@ -628,8 +633,10 @@ async fn an_item_with_an_unknown_id_opens_nothing_else() {
 }
 
 /// Whether the reviewer takes it back, another repair comes to nothing or a later
-/// review passes over it: nobody has changed anything since the finding, so the
-/// run is done and the card tells of it. A changed file answers it.
+/// review passes over it: no file is known to have changed since the finding, so
+/// the run is done and the card tells of it. Only an answer to the question of the
+/// host takes it back, for the repair can be in a file that Git does not list. A
+/// changed file answers it.
 #[tokio::test]
 async fn a_finding_that_is_gone_without_an_edit_is_a_note() {
     let finds = async |scene: &Scene, verdict: &str| {
@@ -640,11 +647,11 @@ async fn a_finding_that_is_gone_without_an_edit_is_a_note() {
         });
         round.await
     };
-    let tells = |proof: &Value| {
+    let tells = |proof: &Value, how: &str| {
         assert_eq!(result(proof), ("verified", "none"), "{proof}");
         let said = notes(proof);
         assert_eq!(said.matches(OPEN).count(), 1, "{proof}");
-        assert!(said.contains(&format!("{TAKEN_BACK}{OPEN}")), "{proof}");
+        assert!(said.contains(&format!("{how}{OPEN}")), "{proof}");
     };
     for (copy, old) in [(false, true), (true, true), (false, false), (true, false)] {
         for verdict in ["PASS", "FIX"] {
@@ -677,12 +684,13 @@ async fn a_finding_that_is_gone_without_an_edit_is_a_note() {
                             .push(step);
                     });
                 }
-                for _ in 0..2 {
+                let answer = asked && repair.is_empty();
+                for how in [if answer { TAKEN_BACK } else { EARLIER }, EARLIER] {
                     let round = scene.review(async |_| None).await;
                     assert!(round.passed(), "{}", round.step);
                     match repair {
                         "a file" => is_done(&scene.proof()),
-                        _ => tells(&scene.proof()),
+                        _ => tells(&scene.proof(), how),
                     }
                     next_attempt(&scene);
                 }
@@ -718,7 +726,11 @@ async fn a_finding_that_nobody_took_back_is_no_such_note() {
                 finds("cart.js:1 가격이 다릅니다.").await;
                 let proof = scene.proof();
                 assert_eq!(result(&proof), ("failed", "defect"), "{proof}");
-                assert!(!notes(&proof).contains(TAKEN_BACK), "{proof}");
+                let said = notes(&proof);
+                assert!(
+                    !said.contains(TAKEN_BACK) && !said.contains(EARLIER),
+                    "{proof}"
+                );
             }
         }
     }

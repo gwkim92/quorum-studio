@@ -25,6 +25,8 @@ const PROJECT_CHECK: &str = "project-check";
 const LEFT_OPEN: &str = "left-open";
 const TAKEN_OUT: &str = "검토자가 작업 전부터 실패한 테스트 때문이라고 본 항목: ";
 const WITHDRAWN: &str = "검토자가 다시 확인하고 철회한 지적: ";
+// Nobody was asked about it, so the defect can be gone as well.
+const EARLIER: &str = "이전 검토에만 나온 지적: ";
 const NO_TESTS_ALONE: &str = "자동으로 시작한 작업이라 테스트를 실행하지 않았습니다. 이 세션에서 직접 요청하면 테스트를 실행할 수 있습니다.";
 const CHANGED: &str = "이번 작업에서 검사에 쓰이는 파일이 바뀌었습니다";
 const RED: &str = "redChecks";
@@ -154,7 +156,7 @@ fn distinct(mut open: Vec<Value>) -> Vec<Value> {
 /// report took back can be open for another one.
 fn repeats(note: &str, open: &[Value]) -> bool {
     // Three items share one line, so the words of each can end early.
-    let mut kinds = [TAKEN_OUT, WITHDRAWN].into_iter();
+    let mut kinds = [TAKEN_OUT, WITHDRAWN, EARLIER].into_iter();
     let item = kinds.find_map(|kind| note.strip_prefix(kind));
     let item = item.and_then(|said| line(said.trim_start().lines().next()?, 60));
     let item = item.as_deref().map(|said| said.trim_end_matches('…'));
@@ -364,9 +366,11 @@ impl Doubt {
         let said = match check.status == "passed" {
             // Its sentence says that all is well.
             true => match named {
-                // It may have run, before an edit or with a failure.
-                Some(command) => format!("지금 파일에서 {command} 검사가 통과한 결과가 없습니다"),
-                None => "통과했다고 보고한 검사가 지금 파일에서 통과한 결과가 없습니다".into(),
+                // An earlier review may have seen it pass on the same files.
+                Some(command) => format!(
+                    "검토자가 {command} 검사를 통과로 보고했지만 근거는 다른 검사의 결과입니다"
+                ),
+                None => "검토자가 통과로 보고한 검사의 근거가 다른 검사의 결과입니다".into(),
             },
             false => said,
         };
@@ -1012,9 +1016,9 @@ impl Review<'_> {
         line(&text, DETAIL)
     }
 
-    /// The defects that the reviewer took back, and those that are gone from this
-    /// report although nobody has changed a file. As long as it names a defect,
-    /// that can be the same one in other words.
+    /// The notes about defects that the reviewer took back, and about those that
+    /// are gone from this report although no file is known to have changed. As long
+    /// as it names a defect, that can be the same one in other words.
     fn withdrawn(&self) -> Vec<String> {
         let Judgement {
             report, withdrawn, ..
@@ -1026,7 +1030,9 @@ impl Review<'_> {
             || checks.any(|check| check["status"] == "failed");
         let gone = self.findings.iter().map(|finding| &finding.said);
         let gone = gone.filter(|said| !report.is_null() && !defects && !told.contains(*said));
-        withdrawn.iter().chain(gone).cloned().collect()
+        let withdrawn = withdrawn.iter().map(|said| format!("{WITHDRAWN}{said}"));
+        let gone = gone.map(|said| format!("{EARLIER}{said}"));
+        withdrawn.chain(gone).collect()
     }
 
     fn notes(&self) -> Vec<String> {
@@ -1063,7 +1069,6 @@ impl Review<'_> {
             notes.push(text.into());
         }
         let withdrawn = self.withdrawn().into_iter();
-        let withdrawn = withdrawn.map(|said| format!("{WITHDRAWN}{said}"));
         let overruled = self.judgement.overruled.iter();
         let overruled = overruled.map(|said| format!("{TAKEN_OUT}{said}"));
         notes.extend(withdrawn.chain(overruled).collect::<BTreeSet<_>>());

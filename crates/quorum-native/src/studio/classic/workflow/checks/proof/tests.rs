@@ -673,8 +673,11 @@ async fn reads(room: &mut Value) -> Value {
 /// Two reviewers can use the same words for what one of them leaves open.
 #[test]
 fn a_card_never_says_twice_what_is_open() {
-    let taken =
-        |said: &str| format!("검토자가 작업 전부터 실패한 테스트 때문이라고 본 항목: {said}");
+    let begins = [
+        "검토자가 작업 전부터 실패한 테스트 때문이라고 본 항목: ",
+        "검토자가 다시 확인하고 철회한 지적: ",
+        "이전 검토에만 나온 지적: ",
+    ];
     let long = "가".repeat(200);
     for (said, evidence, shown) in [
         ("합계가 다릅니다.", format!("{LEFT}합계가 다릅니다."), false),
@@ -690,20 +693,23 @@ fn a_card_never_says_twice_what_is_open() {
         ),
         ("합계가 다릅니다.", format!("{LEFT}배송비"), true),
     ] {
-        let mut room = room();
-        let run = &mut room["nativeRun"];
-        run["steps"][2]["proof"] = json!({"status":"verified","open":[],"notes":[taken(said)]});
-        let mut other = run["steps"][2].clone();
-        other["proof"] = json!({"status":"unverified","cause":"check_failed","notes":[],
-            "open":[item(LEFT_OPEN, "check", "검토 항목", &evidence, "")]});
-        run["steps"].as_array_mut().unwrap().push(other);
-        combine(run);
-        assert_eq!(
-            !rows(&run["proof"]["notes"]).is_empty(),
-            shown,
-            "{}",
-            run["proof"]
-        );
+        for begin in begins {
+            let mut room = room();
+            let run = &mut room["nativeRun"];
+            run["steps"][2]["proof"] =
+                json!({"status":"verified","open":[],"notes":[format!("{begin}{said}")]});
+            let mut other = run["steps"][2].clone();
+            other["proof"] = json!({"status":"unverified","cause":"check_failed","notes":[],
+                "open":[item(LEFT_OPEN, "check", "검토 항목", &evidence, "")]});
+            run["steps"].as_array_mut().unwrap().push(other);
+            combine(run);
+            assert_eq!(
+                !rows(&run["proof"]["notes"]).is_empty(),
+                shown,
+                "{}",
+                run["proof"]
+            );
+        }
     }
 }
 
