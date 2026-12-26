@@ -5,6 +5,7 @@ pub(crate) mod command;
 pub(crate) mod folder;
 #[cfg(target_os = "macos")]
 mod fresh;
+pub(crate) mod offers;
 mod registry;
 use crate::{
     Result,

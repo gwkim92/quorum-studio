@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createProjectListController, createStorageController } from '../public/storage-ui.js';
-import { createSidebarController } from '../public/sidebar-ui.js';
+import { createSidebarController, watchEntry } from '../public/sidebar-ui.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
-const app = read('public/app.js'), html = read('public/index.html');
+const app = read('public/app.js'), html = read('public/index.html'), css = read('public/styles.css');
+const part = start => app.slice(app.indexOf(start), app.indexOf('\n}', app.indexOf(start)) + 2);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 globalThis.requestAnimationFrame = run => run();
@@ -24,7 +25,7 @@ function settings(t, answers, more = {}) {
   const rooms = [{ id: 'r1', name: '쿠폰 막기', workspace: '/work/shop' }];
   const tools = {
     $: doc.getElementById, node: doc.node, button: doc.button, openModal: () => {}, togglePanel: () => {},
-    statusText: (item, text) => { item.textContent = text; }, runDate: at => (at ? at.slice(5, 16) : ''),
+    statusText: (item, text) => { item.textContent = text; }, runDate: at => (at ? at.slice(5, 16) : ''), relativeAge: at => (at ? '3일 전' : ''),
     pathBase: path => path.split('/').at(-1), getRooms: () => rooms, quantity: new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 }),
     openSession: id => opened.push(id), onSessions: async () => { calls.push(['sessions']); }, onProjects: () => { calls.push(['projects']); }, canChoose: true,
     async api(path, body) {
@@ -275,12 +276,102 @@ test('프로젝트는 무엇이 남는지 알리고 물어본 뒤에만 목록�
   assert.deepEqual(calls.at(-2), ['/api/projects/reopen', { id: 'p4' }]);
 });
 
-test('폴더를 찾지 못한 프로젝트는 목록과 대화 위에서 알리고, 누르면 프로젝트 묶음을 연다', () => {
+// 폴더도 옮긴 곳도 찾지 못한 프로젝트입니다. 목록을 열어야 찾습니다.
+const gone = { ...moved, movedTo: undefined }, other = { ...gone, id: 'p5', name: 'web', path: '/work/web' };
+const same = { path: '/home/me/code/api', shown: '~/code/api', same: true, branch: 'main', at: '2026-12-23T07:09:00Z' };
+const named = { path: '/home/me/old/api', shown: '~/old/api', same: false, branch: null, at: null };
+function openList(t, offers, projects = [shop, other, gone]) {
+  const s = settings(t, { '/api/projects/list': { projects }, '/api/projects/offers': offers, '/api/projects/relocate': Error('처음 연결하는 폴더입니다.') });
+  const pane = s.$('projects-settings');
+  s.tools.openModal = item => { item.open = true; };
+  return { ...s, pane, ui: createProjectListController(s.tools), offered: () => s.calls.filter(([path]) => path.endsWith('/offers')).map(([, body]) => body.id), row: at => s.$('projects-list').children[at] };
+}
+
+test('같은 프로젝트의 폴더는 목록을 열었을 때만 찾아 고르게 하고, 저절로 연결하지 않는다', async t => {
+  const { ui, pane, offered, row, calls, press, text } = openList(t, ({ id }) => ({ folders: id === 'p2' ? [same, named] : [] }));
+  await ui.start();
+  await tick();
+  assert.deepEqual(offered(), [], '앱을 열 때는 찾지 않는다');
+  await ui.show('/work/api');
+  await tick();
+  assert.deepEqual(offered(), ['p2', 'p5'], '연 프로젝트부터, 옮긴 곳을 모르는 프로젝트만');
+  assert.deepEqual(row(2).querySelectorAll('.project-offer').map(line => [...line.querySelectorAll('p'), line.querySelector('button')].map(item => item.textContent)), [
+    ['~/code/api', 'main · 마지막 커밋 3일 전', '이 폴더로 연결'],
+    ['~/old/api', '이름만 같은 폴더', '이 폴더로 연결'],
+  ]);
+  assert.deepEqual(row(2).querySelectorAll('.project-ways button').map(item => item.textContent), ['이 폴더로 연결', '이 폴더로 연결', '다른 폴더 선택…']);
+  assert.equal(row(2).querySelector('[role="status"]').textContent, '같은 프로젝트의 폴더를 찾았습니다.');
+  assert.equal(row(1).querySelector('[role="status"]').textContent, '연결할 수 있는 같은 프로젝트의 폴더를 찾지 못했습니다.');
+  assert.equal(calls.some(([path]) => path.endsWith('/relocate')), false, '하나뿐이어도 사용자가 누른다');
+  press('api 프로젝트를 ~/old/api 폴더로 연결');
+  await tick();
+  assert.deepEqual(calls.find(([path]) => path.endsWith('/relocate'))[1], { id: 'p2', workspace: '/home/me/old/api' });
+  assert.equal(text('projects-error'), '처음 연결하는 폴더입니다.');
+  assert.equal(row(2).querySelectorAll('.project-offer').length, 2, '거절해도 고를 폴더는 그대로 있다');
+  // 이름만 같은 폴더뿐이면 찾았다고 하지 않는다.
+  pane.open = false;
+  await createProjectListController({ ...openList(t, { folders: [named] }).tools }).show();
+  await tick();
+  assert.match(document.getElementById('projects-list').textContent, /이름이 같은 폴더를 찾았습니다\. 같은 프로젝트인지 확인하세요\./u);
+});
+
+test('옮긴 폴더를 이미 찾았거나 폴더가 없어진 것이 아니면 다른 폴더를 찾지 않는다', async t => {
+  const denied = { ...gone, id: 'p6', reason: 'permission', text: '프로젝트 폴더를 열 권한이 없습니다. 이 Mac에서 폴더 접근을 허용하세요.' };
+  const { ui, offered, row } = openList(t, { folders: [same] }, [shop, moved, denied]);
+  await ui.show();
+  await tick();
+  assert.deepEqual(offered(), []);
+  assert.deepEqual([row(1), row(2)].map(item => item.querySelectorAll('.project-offer').length), [0, 0]);
+});
+
+test('찾는 동안 목록을 닫으면 남은 프로젝트는 찾지 않고, 늦은 답은 새로 그린 목록에 끼어들지 않는다', async t => {
+  const answers = [];
+  const { ui, pane, offered, row } = openList(t, () => new Promise(done => answers.push(done)));
+  await ui.show('/work/api');
+  assert.match(row(2).textContent, /찾는 중입니다/u);
+  pane.open = false;
+  answers[0]({ folders: [same] });
+  await tick();
+  assert.deepEqual([offered(), row(2).querySelectorAll('.project-offer').length], [['p2'], 0]);
+  await ui.show('/work/api');
+  await ui.show('/work/api');
+  answers[1]({ folders: [named] });
+  await tick();
+  assert.equal(row(2).querySelectorAll('.project-offer').length, 0, '앞서 연 목록의 답');
+  answers[2]({ folders: [same] });
+  await tick();
+  assert.equal(row(2).querySelectorAll('.project-offer').length, 1);
+});
+
+test('한 프로젝트에서 연 목록은 그 줄에 초점을 두고 첫 번째 방법으로 옮기며, 그사이 옮긴 초점은 빼앗지 않는다', async t => {
+  let answer;
+  const { ui, row, doc, $ } = openList(t, () => new Promise(done => { answer = done; }));
+  await ui.show('/work/api');
+  assert.ok(doc.activeElement === row(2), '찾는 동안에는 줄');
+  answer({ folders: [same] });
+  await tick();
+  assert.equal(doc.activeElement.getAttribute('aria-label'), 'api 프로젝트를 ~/code/api 폴더로 연결');
+  await ui.show('/work/api');
+  row(2).querySelector('.project-ways button').focus();
+  answer({ folders: [same] });
+  await tick();
+  assert.equal(doc.activeElement.textContent, '다른 폴더 선택…', '누르려던 단추가 바뀌지 않는다');
+  $('refresh-projects').focus();
+  await ui.show();
+  assert.ok(doc.activeElement === $('refresh-projects'), '프로젝트를 대지 않고 열면 초점을 옮기지 않는다');
+  // 찾을 것이 없으면 바로 첫 번째 방법이다.
+  const known = openList(t, {}, [shop, moved]);
+  await known.ui.show('/work/api');
+  assert.equal(known.doc.activeElement.getAttribute('aria-label'), 'api 프로젝트를 찾은 폴더로 연결');
+});
+
+test('폴더를 찾지 못한 프로젝트는 목록에 표시하고, 누르면 프로젝트 묶음의 그 줄을 연다', () => {
   const doc = fakeDocument();
   globalThis.document = doc;
-  for (const [tag, id] of [['nav', 'rooms'], ['button', 'needs-you-filter'], ['section', 'project-banner']]) doc.body.append(Object.assign(doc.createElement(tag), { id }));
+  for (const [tag, id] of [['nav', 'rooms'], ['button', 'needs-you-filter']]) doc.body.append(Object.assign(doc.createElement(tag), { id }));
   const lost = { id: 'a', name: '환불', workspace: '/work/api', projectStatus: 'missing', updatedAt: '' }, fine = { id: 'b', name: '결제', workspace: '/work/shop', updatedAt: '' };
-  let opened = 0, listed = 0;
+  const opened = [];
+  let listed = 0;
   const show = openProjects => {
     doc.getElementById('rooms').replaceChildren();
     createSidebarController({
@@ -290,19 +381,212 @@ test('폴더를 찾지 못한 프로젝트는 목록과 대화 위에서 알리�
     }).renderRooms();
     return doc.querySelectorAll('.project-header');
   };
-  const [api, shopHead] = show(() => { opened += 1; });
+  const [api, shopHead] = show(path => opened.push(path));
   assert.deepEqual([api, shopHead].map(head => head.querySelector('.project-missing-btn').hidden), [false, true]);
   assert.deepEqual([api, shopHead].map(head => head.querySelector('.project-access-btn').hidden), [true, false], '폴더가 없으면 편집 허용보다 먼저다');
   assert.equal(api.querySelector('.project-missing-btn').getAttribute('aria-label'), '폴더를 찾을 수 없음 · 다시 연결');
   api.querySelector('.project-missing-btn').click();
-  assert.deepEqual([opened, listed], [1, 1]);
+  assert.deepEqual([opened, listed], [['/work/api'], 1]);
   assert.equal(show(null)[0].querySelector('.project-missing-btn').hidden, true, '목록을 열 수 없는 원격 기기에는 단추를 두지 않는다');
-
-  const source = app.slice(app.indexOf('function syncProjectBanner()'), app.indexOf('\n}', app.indexOf('function syncProjectBanner()')) + 2);
-  const banner = doc.getElementById('project-banner');
-  for (const [room, hidden] of [[lost, false], [fine, true], [null, true], [{ id: 'a', workspace: '' }, true]]) {
-    runPart('(' + source + ')', { $: doc.getElementById, room, rooms: [lost, fine], byId: (list, id) => list.find(item => item.id === id) })();
-    assert.equal(banner.hidden, hidden, JSON.stringify(room?.id));
-  }
   delete globalThis.document;
+});
+
+const lostText = '프로젝트 폴더를 찾을 수 없어 요청을 보낼 수 없습니다.';
+const problemOf = (room, rooms) => runPart('(' + part('function folderProblem()') + ')', { room, rooms, byId: (list, id) => list.find(item => item.id === id) })();
+
+test('폴더를 찾지 못한 세션도 대화 위에는 아무것도 띄우지 않고, 쓰려 할 때 입력창 위 줄에서 까닭과 연결 단추를 보인다', () => {
+  assert.doesNotMatch(html + app + css, /project-banner|projects-banner/iu);
+  const session = (more = {}) => ({ id: 'a', workspace: '/work/api', projectStatus: 'missing', ...more });
+  const said = item => problemOf(item, [item]);
+  assert.equal(said(session()), lostText, '까닭을 주지 않는 호스트');
+  assert.equal(said(session({ projectProblem: { reason: 'moved', text: '이름을 바꾸었는지 확인하세요.' } })), lostText);
+  assert.equal(said(session({ projectProblem: { reason: 'permission', text: '프로젝트 폴더를 열 권한이 없습니다.' } })), '프로젝트 폴더를 열 권한이 없습니다.', '다른 까닭은 호스트의 말로');
+  assert.deepEqual([said(session({ projectStatus: undefined })), said(session({ workspace: '' })), problemOf(null, [])], ['', '', '']);
+
+  const doc = fakeDocument(), line = doc.element('span', { className: 'composer-hint-line' });
+  doc.body.append(line);
+  line.append(doc.element('span', { id: 'composer-hint' }), doc.element('button', { id: 'set-folder' }));
+  const tools = part('function renderRequestTools(');
+  const draw = tools.slice(tools.indexOf('  const lost ='), tools.lastIndexOf('}'));
+  const seen = more => {
+    runPart('(() => {' + draw + '})()', {
+      $: doc.getElementById, statusText: (item, text) => { item.textContent = text; }, folderProblem: () => '', folderHint: '폴더를 지정하세요.', needsWorkspace: false, readOnly: false,
+      computer: false, window: {}, request: {}, waitingForTeamAnswer: false, task: undefined, room: { run: {} }, writeAhead: () => false, composerError: '', studioPage: false, ...more,
+    });
+    const action = doc.getElementById('set-folder');
+    return [doc.getElementById('composer-hint').textContent, action.hidden ? '' : action.textContent, line.classList.contains('is-lost')];
+  };
+  const lost = { folderProblem: () => lostText };
+  assert.deepEqual(seen(), ['', '', false]);
+  assert.deepEqual(seen({ needsWorkspace: true }), ['폴더를 지정하세요.', '폴더 지정', false]);
+  assert.deepEqual(seen({ ...lost, readOnly: true }), [lostText, '폴더 연결', true]);
+  assert.deepEqual(seen({ ...lost, studioPage: true }), [lostText, '', true], '원격 기기에서는 연결할 수 없다');
+  assert.deepEqual(seen({ ...lost, composerError: lostText }), ['', '폴더 연결', true], '같은 말을 두 번 적지 않는다');
+  // 읽는 동안에도 자리는 있어, 나타날 때 대화가 움직이지 않는다.
+  assert.match(css, /\n\.composer-hint-line\.is-quiet \{ visibility: hidden; \}/u);
+  assert.match(tools, /\n {2}showFolderLine\(\);\n\}/u);
+  assert.match(app, /onList: \(\) => \{ if \(room\) renderRequestTools\(taskById\(composerTaskId\)\); \},/u, '폴더가 없어지거나 돌아온 소식은 세션 목록에 온다');
+  assert.match(part("$('set-folder').onclick"), /if \(folderProblem\(\)\) return projectsUi\.show\(room\.workspace\);/u);
+});
+
+// 실제 배선 그대로 잇고, 초점은 브라우저가 옮기는 차례대로 옮긴다.
+function lostSession(t, more = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const doc = fakeDocument(), { getElementById: $ } = doc;
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.document; });
+  const add = (parent, tag, id) => { const item = doc.element(tag, { id }); parent.append(item); return item; };
+  const link = add(doc.body, 'a', 'session'), line = add(doc.body, 'span', 'line');
+  link.setAttribute('href', '#');
+  const hint = add(line, 'span', 'composer-hint'), connect = add(line, 'button', 'set-folder');
+  add(doc.body, 'div', 'composer-attachments').hidden = true;
+  const draft = add(doc.body, 'textarea', 'draft'), next = add(doc.body, 'button', 'next'), dialog = add(doc.body, 'dialog', 'dialog'), close = add(dialog, 'button', 'close');
+  for (const id of ['target-task', 'computer-use']) add(doc.body, 'input', id);
+  for (const id of ['draft', 'target-task', 'computer-use']) $(id).setAttribute('aria-describedby', 'composer-hint');
+  hint.textContent = lostText;
+  const scope = { $, watchEntry, room: { id: 'a' }, problem: lostText, folderProblem: () => scope.problem, writeAhead: () => false, composerError: '', citationsUi: { getCitations: () => [] }, ...more };
+  scope.showFolderLine = runPart('(' + part('function showFolderLine()') + ')', scope);
+  scope.draftEntry = runPart(app.match(/\nconst draftEntry = (watchEntry\(.*\));\n/u)[1], scope);
+  scope.showFolderLine();
+  const tell = (type, event) => { event.target.dispatch(type, event); for (const listener of doc.listeners[type] || []) listener(event); };
+  const move = target => {
+    const from = doc.activeElement, to = target || doc.body;
+    if (from === to) return;
+    doc.activeElement = doc.body;
+    if (from !== doc.body) tell('focusout', { target: from, relatedTarget: target });
+    doc.activeElement = to;
+    if (target) tell('focusin', { target, relatedTarget: from });
+  };
+  const later = () => t.mock.timers.tick(1);
+  return {
+    body: doc.body, scope, draft, connect, next, link, dialog, close, move, later,
+    tab: target => { tell('keydown', { target: doc.activeElement, key: 'Tab' }); move(target); later(); },
+    press: (target, focused = target) => { tell('mousedown', { target }); move(focused); later(); },
+    write: text => { draft.value = text; tell('input', { target: draft }); },
+    // 줄이 보이는지와, 입력창과 그 둘레의 칸이 그 줄을 설명으로 읽는지다. 둘은 늘 같아야 한다.
+    seen() {
+      const shown = !line.classList.contains('is-quiet');
+      for (const id of ['draft', 'target-task', 'computer-use']) assert.equal($(id).getAttribute('aria-describedby'), shown ? 'composer-hint' : null, id);
+      return shown;
+    },
+  };
+}
+
+test('폴더를 찾지 못한 세션을 골라 화면이 입력창에 초점을 두면 안내를 보이지도 읽지도 않는다', t => {
+  const { scope, draft, link, dialog, close, move, press, later, seen } = lostSession(t);
+  assert.equal(seen(), false);
+  press(link);
+  move(draft);
+  assert.equal(seen(), false, '세션을 고른 뒤');
+  dialog.showModal();
+  move(close);
+  dialog.close();
+  move(draft);
+  assert.equal(seen(), false, '창을 닫고 돌아온 뒤');
+  move(null);
+  later();
+  move(draft);
+  assert.equal(seen(), false);
+  scope.problem = '';
+  scope.showFolderLine();
+  assert.equal(seen(), true, '다른 안내는 언제나 그대로다');
+});
+
+test('폴더를 찾지 못한 세션에서 입력창을 누르면 안내가 보이고, 빈 채로 떠날 때까지 남는다', t => {
+  const { body, draft, connect, next, dialog, close, move, press, tab, seen } = lostSession(t);
+  move(draft);
+  press(draft);
+  assert.equal(seen(), true, '화면이 이미 초점을 둔 입력창을 눌러도 들어온 것이다');
+  tab(connect);
+  assert.equal(seen(), true, '연결 단추로 옮긴 것은 떠난 것이 아니다');
+  dialog.showModal();
+  move(close);
+  dialog.close();
+  move(connect);
+  assert.equal(seen(), true, '연결 단추로 연 창에서 그 단추로 돌아온다');
+  tab(draft);
+  press(connect, null);
+  assert.equal(seen(), true, '누른 단추에 초점을 주지 않는 브라우저에서도 누르는 동안 사라지지 않는다');
+  move(draft);
+  press(next);
+  assert.equal(seen(), false);
+  press(draft);
+  press(body, null);
+  assert.equal(seen(), false, '빈 곳을 눌러도');
+});
+
+test('폴더를 찾지 못한 세션에서 Tab으로 입력창에 들어가면 안내가 보인다', t => {
+  const { draft, next, tab, move, seen } = lostSession(t);
+  tab(next);
+  assert.equal(seen(), false);
+  tab(draft);
+  assert.equal(seen(), true);
+  tab(next);
+  assert.equal(seen(), false);
+  move(draft);
+  assert.equal(seen(), false, '앞서 누른 Tab은 뒤에 화면이 옮긴 초점까지 이어지지 않는다');
+});
+
+test('폴더를 찾지 못한 세션에서 첫 글자를 쓰면 안내가 보이고, 지워도 입력창에 있는 동안은 남는다', t => {
+  const { draft, next, move, press, write, seen } = lostSession(t);
+  move(draft);
+  assert.equal(seen(), false);
+  write('쿠');
+  assert.equal(seen(), true);
+  write('');
+  assert.equal(seen(), true);
+  press(next);
+  assert.equal(seen(), false);
+});
+
+test('폴더를 찾지 못한 세션에 쓰던 글이나 첨부, 인용, 오류가 있으면 안내가 바로 보인다', t => {
+  const { scope, draft, next, press, seen } = lostSession(t);
+  const after = change => { change(); scope.showFolderLine(); return seen(); };
+  assert.equal(after(() => { draft.value = '쿠폰을 막아줘'; }), true, '보관한 글');
+  press(draft);
+  press(next);
+  assert.equal(seen(), true, '글을 두고 떠나도 남는다');
+  assert.equal(after(() => { draft.value = ''; }), false);
+  assert.equal(after(() => { scope.$('composer-attachments').hidden = false; }), true);
+  assert.equal(after(() => { scope.$('composer-attachments').hidden = true; }), false);
+  assert.equal(after(() => { scope.citationsUi = { getCitations: id => [id] }; }), true);
+  assert.equal(after(() => { scope.citationsUi = { getCitations: () => [] }; }), false);
+  assert.equal(after(() => { scope.composerError = '연결이 끊겼습니다.'; }), true);
+  assert.equal(after(() => { scope.writeAhead = () => true; }), false, '연결이 끊겨 줄을 감춘 동안에는 읽지도 않는다');
+  // 화면이 글을 채우는 길은 모두 높이를 맞추는 함수를 지나고, 작업 대화에 쓴 글은 받는 곳이 같으면 입력창에도 옮긴다.
+  assert.match(part('function fitDraft('), /^function fitDraft\(textarea = \$\('draft'\)\) \{\n {2}if \(textarea === \$\('draft'\)\) showFolderLine\(\);\n/u);
+  for (const id of ['task-draft', 'split-task-draft']) assert.match(app.slice(app.indexOf(`\n$('${id}').addEventListener('input'`)).split('\n});\n')[0], /\.value = value;\n {2}showFolderLine\(\);$/u);
+});
+
+test('폴더를 찾지 못한 세션에서 다른 세션을 고르면 앞 세션에서 보이던 안내는 끝난다', t => {
+  const { scope, draft, press, seen } = lostSession(t);
+  press(draft);
+  scope.draftEntry.leave();
+  assert.equal(seen(), false, '초점이 입력창에 그대로 있어도');
+  assert.match(part('function beginOpening('), /\$\('draft'\)\.value = savedDraft\(id \|\| 'new'\);\n {4}draftEntry\.leave\(\);/u);
+  assert.match(part('async function selectRoom('), /\n {4}if \(switchingRoom && opening\?\.id !== id\) draftEntry\.leave\(\);\n/u, '여는 동안 쓰기 시작한 것은 그대로 둔다');
+});
+
+test('폴더를 찾지 못한 세션에서 보내면 폴더를 다시 확인해 돌아왔을 때만 보내고, 아니면 쓴 글을 두고 할 일로 옮긴다', async () => {
+  const doc = fakeDocument();
+  for (const id of ['draft', 'task-draft', 'split-task-draft', 'set-folder', 'task-error', 'split-task-error']) doc.body.append(doc.element(id.endsWith('draft') ? 'textarea' : 'button', { id }));
+  const { getElementById: $ } = doc;
+  const press = async ({ returns = false, leaves = false, studioPage = false, from = 'draft', taskId } = {}) => {
+    const sent = [], scope = { $, room: { id: 'a' }, studioPage, composerError: '앞선 오류', problem: lostText, folderProblem: () => scope.problem, sendMessage: request => sent.push(request) };
+    scope.reloadSessions = async () => { if (returns) scope.problem = ''; if (leaves) scope.room = { id: 'b' }; };
+    for (const id of ['task-error', 'split-task-error']) $(id).textContent = '';
+    $(from).value = '쿠폰을 막아줘';
+    $(from).focus();
+    await runPart('(' + part('async function sendOnceFolderIsBack(') + ')', scope)({ textarea: $(from), mode: 'work', taskId });
+    assert.equal($(from).value, '쿠폰을 막아줘');
+    return [sent.length, doc.activeElement.id, scope.composerError, $('task-error').textContent + $('split-task-error').textContent];
+  };
+  assert.deepEqual(await press({ returns: true }), [1, 'draft', '앞선 오류', '']);
+  assert.deepEqual(await press(), [0, 'set-folder', '', '']);
+  assert.deepEqual(await press({ leaves: true }), [0, 'draft', '앞선 오류', ''], '그사이 다른 세션으로 옮겼다');
+  $('set-folder').hidden = true;
+  assert.equal((await press({ studioPage: true }))[2], lostText);
+  assert.deepEqual(await press({ from: 'task-draft', taskId: 't' }), [0, 'task-draft', '앞선 오류', lostText]);
+  assert.deepEqual(await press({ from: 'split-task-draft', taskId: 't' }), [0, 'split-task-draft', '앞선 오류', lostText]);
+  assert.match(part('async function sendMessage('), /savingComputerUse\) return;\n {2}if \(folderProblem\(\) && !writeAhead\(\)\) return sendOnceFolderIsBack\(\{ textarea, mode, preset, taskId \}\);/u, '보내는 모양으로 바꾸기 전에 확인하고, 끊겼으면 끊긴 까닭을 말한다');
 });

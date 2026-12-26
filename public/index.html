@@ -138,13 +138,6 @@
         </div>
         <button class="secondary" type="button" id="open-storage-banner">백업 열기</button>
       </section>
-      <section id="project-banner" class="storage-banner" aria-labelledby="project-banner-title" aria-live="polite" hidden>
-        <div class="storage-banner-main">
-          <span class="storage-symbol" aria-hidden="true">!</span>
-          <div><h2 id="project-banner-title">프로젝트 폴더를 찾을 수 없습니다</h2><p>폴더 이름을 바꾸었거나 외장 디스크가 연결되지 않았는지 확인하세요. 지난 대화는 그대로 볼 수 있습니다.</p></div>
-        </div>
-        <button class="secondary" type="button" id="open-projects-banner">폴더 다시 연결</button>
-      </section>
       <section id="update-banner" class="update-banner" aria-labelledby="update-banner-title" aria-live="polite" hidden>
         <div class="storage-banner-main">
           <span class="update-symbol" aria-hidden="true">↻</span>
@@ -272,8 +265,8 @@
 
         <!-- 상태 줄은 입력창 위에 둡니다. 아래에 두면 줄이 나타나고 사라질 때마다 보내기가 움직입니다. -->
         <div class="composer-meta">
-          <!-- 파일 작업에 필요한 폴더가 없을 때만 설정 바로가기를 보입니다. -->
-          <span class="composer-hint-line"><span id="composer-hint">@로 에이전트 지정 · /로 명령 검색</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
+          <!-- 폴더가 없는 세션에는 설정으로, 폴더를 찾지 못한 세션에는 프로젝트 목록으로 가는 단추를 둡니다. -->
+          <span class="composer-hint-line"><span id="composer-hint">@로 에이전트 지정 · /로 명령 검색</span><button type="button" id="set-folder" class="text-toggle set-folder" aria-describedby="composer-hint" hidden>폴더 지정</button></span>
           <span id="compose-status" class="status-line" role="status"></span>
           <!-- 상태를 말하는 카드나 질문이 화면 밖에 있을 때만 보이고, 누르면 그 자리로 갑니다. -->
           <button type="button" id="show-result" class="status-line has-state" hidden></button>

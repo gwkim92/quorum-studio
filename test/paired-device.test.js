@@ -26,7 +26,7 @@ test('계획이 확인을 기다리면 짝지은 기기의 글도 화면에서 �
     const scope = {
       room: { id: 'a', plan }, opening: null, studioPage, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', inlinePlanId: displayed,
       inlinePlanDrafts: new Map(tasks.map(task => [task.id, { checked: task.id === 't2', instruction: task.instruction }])), inlinePlanSelection, composerRequest, roomCommands: () => [],
-      $: id => (fields[id] ??= { value: '', textContent: '', hidden: true }), running: () => false, awaitingRun: () => false, readOnlyTask: () => false,
+      $: id => (fields[id] ??= { value: '', textContent: '', hidden: true }), folderProblem: () => '', running: () => false, awaitingRun: () => false, readOnlyTask: () => false,
       composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [], hideMentionPopover() {}, clearAttachments() {} }, citationsUi: undefined, voiceUi: undefined,
       window: { quorumNativeClassic: true }, nativeBrowserRequest: () => false, clearContinuation() {}, nameFromRequest: async () => {}, route: id => '/api/rooms/' + id, draftScope: id => id, savedDraft: () => '', keepDraft() {},
       renderComposer() {}, renderTask() {}, render() {}, takeRoom() {}, api: async (path, body) => { if (body) sent.push(plain(body)); return { runId: 'r1' }; },

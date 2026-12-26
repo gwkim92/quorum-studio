@@ -54,6 +54,14 @@ fn separate<'a>(
     Ok(())
 }
 
+/// Those of the folders that a relocation would accept.
+pub(crate) fn accepted(dir: &Path, from: &Path, mut to: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    let (dir, config) = private_config(dir)?;
+    let others = || config.projects.iter().filter(|g| g.root != from);
+    to.retain(|to| separate(to, &dir, others()).is_ok());
+    Ok(to)
+}
+
 pub(crate) fn add(dir: &Path, root: &Path, edits: bool) -> Result<()> {
     change(dir, |dir, list| {
         separate(root, dir, list.iter())?;

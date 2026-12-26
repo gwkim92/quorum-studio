@@ -1,7 +1,7 @@
 // A renamed, unplugged or unreadable project folder is an everyday event. It
 // must never keep the app from starting or cost a conversation.
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {
   chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
@@ -108,6 +108,17 @@ test('a folder that disappears while the app runs is named in the failed run', a
   assert.equal(rooms.find(room => room.id === f.near.id).projectStatus, 'missing');
 });
 
+test('opening a session tells whether its folder is there, before anybody writes', async t => {
+  const f = await used(t);
+  const host = await f.start();
+  const status = async () => (await host.classic('rooms')).find(room => room.id === f.near.id).projectStatus;
+  renameSync(f.healthy, f.moved);
+  assert.equal(await status(), undefined, 'nobody has looked yet');
+  const refused = await host.classic('rooms/' + f.near.id + '/git-info', {status: 409});
+  assert.equal(refused.code, 'PROJECT_FOLDER');
+  assert.equal(await status(), 'missing');
+});
+
 test('a folder that moves away under a working agent is named, and its work can still be undone', async t => {
   const s = await studio(t);
   const id = await s.room('화면 정리');
@@ -132,6 +143,112 @@ test('a folder that moves away under a working agent is named, and its work can 
   assert.deepEqual(files.map(file => [file.path,file.touched]),[['shared.txt',true]]);
   await s.api('rooms/' + id + '/rollback',{body:{runId:run.id}});
   assert.equal(readFileSync(join(moved,'shared.txt'),'utf8'),'one\ntwo\nthree\nfour\nfive\n');
+});
+
+// Spotlight as the app asks for it: a program that answers with these folders
+// and keeps what it was asked.
+function spotlight(home, folders) {
+  writeFileSync(join(home, 'found'), folders.map(folder => folder + '\0').join(''));
+  writeFileSync(join(home, 'mdfind'), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${home}/asked'\n/bin/cat '${home}/found'\n`, {mode: 0o700});
+  return () => (existsSync(join(home, 'asked')) ? readFileSync(join(home, 'asked'), 'utf8').trim().split('\n') : []);
+}
+const gitIn = (home, cwd, ...args) => execFileSync('/usr/bin/git', [
+  '-c', 'user.name=Fixture', '-c', 'user.email=local@example.invalid', ...args,
+], {cwd, env: {HOME: home, PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1'}, encoding: 'utf8', timeout: 5000}).trim();
+const repository = (home, path) => {
+  mkdirSync(path, {recursive: true});
+  gitIn(home, path, 'init', '-q', '--initial-branch=main');
+  writeFileSync(join(path, 'about.txt'), path);
+  gitIn(home, path, 'add', '.');
+  gitIn(home, path, 'commit', '-qm', 'base');
+  return path;
+};
+const offered = async (host, id) => (await host.classic('projects/offers', {body: {id}})).folders;
+
+test('the project of a removed worktree is offered the folder of its repository', async t => {
+  const f = fixture(t), root = f.projects[1].root;
+  symlinkSync('/usr/bin/git', join(f.home, 'git'));
+  const asked = spotlight(f.home, []);
+  const main = repository(f.home, join(f.home, 'code', 'main folder'));
+  rmSync(root, {recursive: true});
+  gitIn(f.home, main, 'worktree', 'add', '-q', '-b', 'side', root);
+  let host = await f.start();
+  const {id: room} = await host.classic('rooms', {body: {name: 'far', workspace: root}, status: 201});
+  assert.equal(json(store(f, root)).nativeRepository, undefined, 'nobody looked at the repository yet');
+  assert.equal((await host.classic('rooms/' + room + '/git-info')).isGit, true);
+  assert.deepEqual(json(store(f, root)).nativeRepository, {project: root, common: join(main, '.git')});
+  const {id} = await listed(host, root);
+  assert.deepEqual(await offered(host, id), [], 'the folder is in its place');
+  await host.close();
+
+  gitIn(f.home, main, 'worktree', 'remove', root);
+  host = await f.start();
+  const [mine] = await host.classic('rooms');
+  assert.deepEqual([mine.projectStatus, mine.projectProblem.reason], ['missing', 'moved']);
+  assert.match(mine.projectProblem.text, /^프로젝트 폴더를 찾을 수 없습니다/u);
+  const row = await listed(host, root);
+  assert.deepEqual([row.reason, row.movedTo], ['moved', undefined]);
+  assert.deepEqual(asked(), [], 'only the request for offers searches');
+  const [folder, ...more] = await offered(host, id);
+  assert.deepEqual([folder.path, folder.shown, folder.same, folder.branch, more], [main, '~/code/main folder', true, 'main', []]);
+  assert.ok(Math.abs(Date.now() - Date.parse(folder.at)) < 60000);
+  assert.deepEqual(asked(), ['-0', 'kMDItemFSName == "workspace 1" && kMDItemContentTypeTree == "public.folder"']);
+  // It is another folder than the one that was allowed.
+  const refused = await host.classic('projects/relocate', {body: {id, workspace: folder.path}, status: 403});
+  assert.equal(refused.code, 'PROJECT_CONSENT');
+  assert.equal((await listed(host, root)).status, 'missing');
+
+  // A search that never ends holds nothing up for good and does not stay.
+  writeFileSync(join(f.home, 'mdfind'), `#!/bin/sh\necho $$ > '${f.home}/search'\nexec /bin/sleep 60\n`, {mode: 0o700});
+  assert.deepEqual((await offered(host, id)).map(({path}) => path), [main]);
+  assert.throws(() => process.kill(Number(readFileSync(join(f.home, 'search'), 'utf8')), 0), {code: 'ESRCH'});
+  await host.close();
+
+  // What is remembered of another folder says nothing about this one.
+  spotlight(f.home, []);
+  edit(store(f, root), data => { data.nativeRepository.project = f.projects[0].root; });
+  host = await f.start();
+  assert.deepEqual(await offered(host, id), []);
+});
+
+test('a folder is only called the same project if it knows a commit of the sessions', async t => {
+  const s = await studio(t);
+  const id = await s.room('화면 정리');
+  s.job('alpha', {'shared.txt': 'agent\n'});
+  await s.settled(id, await s.ask(id, 'alpha'));
+  const place = name => join(s.home, name, 'workspace 0');
+  const clone = place('elsewhere');
+  mkdirSync(dirname(clone));
+  gitIn(s.home, s.home, 'clone', '-q', s.root, clone);
+  const other = repository(s.home, place('unrelated'));
+  // None of these can become the folder of the project.
+  const link = place('link');
+  mkdirSync(dirname(link));
+  symlinkSync(other, link);
+  const passed = ['.Trash', 'app/node_modules', 'private host/projects'].map(name => repository(s.home, place(name)));
+  const plain = place('plain');
+  mkdirSync(plain, {recursive: true});
+  spotlight(s.home, [
+    link, ...passed, other, plain, s.projects[1].root, join(s.home, 'gone', 'workspace 0'), join(s.home, 'elsewhere'), clone, clone,
+  ]);
+  const {id: project} = (await s.api('projects/list')).projects.find(row => row.path === s.root);
+  rmSync(s.root, {recursive: true});
+  const view = async () => (await offered({classic: s.api}, project)).map(folder => [folder.path, folder.same, folder.branch]);
+  assert.deepEqual(await view(), [[clone, true, 'main'], [other, false, 'main'], [plain, false, null]]);
+  // A repository that does not answer has nothing but its name.
+  s.before('log', 'exit 128');
+  assert.deepEqual((await view()).map(([path, same]) => [path, same]).sort(), [[clone, false], [plain, false], [other, false]]);
+});
+
+test('a folder that the system found again needs no search', {skip: !mac && 'folders are followed on macOS only'}, async t => {
+  const f = await used(t);
+  const asked = spotlight(f.home, [f.healthy]);
+  renameSync(f.other, f.moved);
+  const host = await f.start();
+  const row = await listed(host, f.other);
+  assert.equal(row.movedTo, f.moved);
+  assert.deepEqual(await offered(host, row.id), []);
+  assert.deepEqual(asked(), []);
 });
 
 test('a renamed folder takes its conversations and permissions to the new place', async t => {

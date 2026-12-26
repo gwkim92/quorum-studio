@@ -921,8 +921,9 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     if let Some(other) = waiting {
         out["waitingFor"] = other;
     }
-    if s.folder_missing() && !path.is_empty() {
+    if let Some(problem) = s.folder_problem().filter(|_| !path.is_empty()) {
         out["projectStatus"] = json!("missing");
+        out["projectProblem"] = json!({"reason":problem.key(),"text":problem.text()});
     }
     if let Some(progress) = progress::of(r, &current) {
         out["progress"] = progress;

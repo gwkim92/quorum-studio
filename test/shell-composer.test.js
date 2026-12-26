@@ -192,22 +192,27 @@ test('보내기나 중단을 누른 뒤 그 단추가 꺼지면 이어서 쓸 �
 });
 
 test('보내기를 잇달아 눌러도 요청은 하나만 나간다', async () => {
-  const sent = [], fields = { draft: { value: '할인을 상품 금액에만 적용해 주세요' } };
-  const answer = Promise.withResolvers();
-  const scope = {
-    room: { id: 'a' }, opening: null, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', citationsUi: { getCitations: () => [], clearCitations() {} },
-    $: id => (fields[id] ??= { value: '', textContent: '', hidden: true }), running: () => false, awaitingRun: () => Boolean(scope.acceptedRun), composerRequest, roomCommands: () => [],
-    composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [], hideMentionPopover() {}, clearAttachments() {} }, route: id => '/api/rooms/' + id, nameFromRequest: async () => {},
-    draftScope: id => id, savedDraft: () => '', keepDraft() {}, nativeBrowserRequest: () => false, api: async (path, message) => { if (message) { sent.push([path, message.text]); return answer.promise; } return null; },
-  };
-  const sendMessage = runPart(part('async function sendMessage(', '\n}\n'), scope);
-  const send = () => sendMessage({ textarea: fields.draft, mode: 'auto' });
-  const first = send(), second = send();
-  await second;
-  answer.resolve({ runId: 'r1' });
-  await first;
-  await send();
-  assert.deepEqual(sent, [['/api/rooms/a/message', '할인을 상품 금액에만 적용해 주세요']], '답을 기다리는 동안에도, 받은 실행이 화면에 나타나기 전에도 다시 보내지 않는다');
+  for (const problem of ['', '프로젝트 폴더를 찾을 수 없습니다.']) {
+    const sent = [], fields = { draft: { value: '할인을 상품 금액에만 적용해 주세요' } };
+    const answer = Promise.withResolvers();
+    const scope = {
+      room: { id: 'a' }, opening: null, sending: false, lost: problem, savingComputerUse: false, composerTaskId: '', composerError: '', citationsUi: { getCitations: () => [], clearCitations() {} },
+      $: id => (fields[id] ??= { value: '', textContent: '', hidden: true }), running: () => false, awaitingRun: () => Boolean(scope.acceptedRun), composerRequest, roomCommands: () => [],
+      composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [], hideMentionPopover() {}, clearAttachments() {} }, route: id => '/api/rooms/' + id, nameFromRequest: async () => {},
+      draftScope: id => id, savedDraft: () => '', keepDraft() {}, nativeBrowserRequest: () => false, api: async (path, message) => { if (message) { sent.push([path, message.text]); return answer.promise; } return null; },
+      // 다시 확인하니 폴더가 돌아와 있다.
+      folderProblem: () => scope.lost, writeAhead: () => false, reloadSessions: async () => { await null; scope.lost = ''; },
+    };
+    const sendMessage = scope.sendMessage = runPart(part('async function sendMessage(', '\n}\n'), scope);
+    scope.sendOnceFolderIsBack = runPart(part('async function sendOnceFolderIsBack(', '\n}\n'), scope);
+    const send = () => sendMessage({ textarea: fields.draft, mode: 'auto' });
+    const first = send(), second = send();
+    await second;
+    answer.resolve({ runId: 'r1' });
+    await first;
+    await send();
+    assert.deepEqual(sent, [['/api/rooms/a/message', '할인을 상품 금액에만 적용해 주세요']], '답을 기다리는 동안에도, 받은 실행이 화면에 나타나기 전에도 다시 보내지 않는다');
+  }
 });
 
 test('쓰던 글은 세션마다 따로 남고, 세션이 없을 때 쓴 글과 앱을 다시 연 뒤에도 그대로다', async () => {
@@ -425,7 +430,7 @@ test('합의를 다시 해도 쓰던 글과 첨부는 입력창에 남고, 보�
   for (const refusal of ['', '다른 실행이 진행 중입니다.']) {
     const sent = [], fields = { draft: { value: '이 부분도 봐 주세요' } };
     const scope = {
-      room: { id: 'a', run: { id: 'r2' } }, opening: null, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', citationsUi: { getCitations: () => ['인용'] },
+      room: { id: 'a', run: { id: 'r2' } }, folderProblem: () => '', opening: null, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', citationsUi: { getCitations: () => ['인용'] },
       $: id => (fields[id] ??= { value: '', textContent: '', hidden: true }), running: () => false, awaitingRun: () => false, composerRequest, roomCommands: () => [],
       composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [{ name: '화면.png' }], hideMentionPopover() {}, clearAttachments() {} }, route: id => '/api/rooms/' + id, nameFromRequest: async () => {},
       draftScope: id => id, savedDraft: () => fields.draft.value, api: async (path, message) => { sent.push(message); if (refusal) throw Error(refusal); return { runId: 'r2' }; },

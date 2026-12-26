@@ -389,6 +389,7 @@ mod tests {
             "/api/storage/export",
             "/api/local-auth/status",
             "/api/projects/choose",
+            "/api/projects/offers",
             "/api/mcp/servers",
             "/api/accounts/install",
             "/api/rooms/r/terminal",

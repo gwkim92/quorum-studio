@@ -277,8 +277,12 @@ export function createStorageController({
 
 // 설정 창의 프로젝트 묶음입니다. 폴더를 찾지 못한 프로젝트를 다시 잇고, 쓰지 않는 프로젝트를 목록에서 뺍니다.
 // onProjects(목록)는 목록을 받을 때마다 부릅니다. 폴더가 없어지거나 돌아온 것을 호스트가 이때 알아냅니다.
-export function createProjectListController({ $, node, button, openModal, togglePanel, statusText, api, pathBase, canChoose, getRooms, onProjects }) {
+export function createProjectListController({ $, node, button, openModal, togglePanel, statusText, api, pathBase, relativeAge, canChoose, getRooms, onProjects }) {
+  const pane = $('projects-settings');
   let busy = false;
+  // 새 폴더를 찾아 줄 프로젝트입니다. 목록을 다시 그리면 새로 모읍니다.
+  let lost = [];
+  let search = 0;
   // 목록에 있는 폴더의 경로와, 앱이 만든 폴더인지입니다.
   const known = new Map();
   const isOwn = path => known.get(path) ?? looksOwn(path, getRooms());
@@ -292,12 +296,14 @@ export function createProjectListController({ $, node, button, openModal, toggle
     $('projects-sidebar-badge').hidden = !missing;
     statusText($('projects-sidebar-badge'), missing ? '확인 필요' : '');
     $('projects-empty').hidden = projects.length > 0;
+    lost = [];
     $('projects-list').replaceChildren(...projects.map(projectRow));
     return onProjects(all);
   }
 
   function projectRow(project) {
     const item = node('li', 'storage-backup-item');
+    item.dataset.path = project.path;
     const name = project.name || pathBase(project.path);
     const act = (label, spoken, run) => {
       const action = button('quiet-button', label, run);
@@ -314,12 +320,49 @@ export function createProjectListController({ $, node, button, openModal, toggle
       if (project.movedTo) {
         ways.append(node('p', 'field-hint storage-item-note', '옮긴 폴더를 찾았습니다. ' + project.movedTo),
           act('이 폴더로 연결', '프로젝트를 찾은 폴더로 연결', () => relocate(project, project.movedTo)));
+      } else if (project.reason === 'moved') {
+        const note = node('p', 'field-hint storage-item-note');
+        note.setAttribute('role', 'status');
+        ways.append(note);
+        lost.push({ project, item, note, act });
       }
       if (canChoose) ways.append(act('다른 폴더 선택…', '프로젝트의 폴더 선택', () => relocate(project)));
     }
     if (project.actions.includes('reopen')) ways.append(act('다시 열기', '프로젝트 다시 열기', () => change(() => api('/api/projects/reopen', { id: project.id }), '프로젝트를 여는 중입니다…', '프로젝트를 다시 확인했습니다.')));
     if (ways.childNodes.length) item.append(ways);
     return item;
+  }
+
+  // 같은 프로젝트의 폴더가 다른 곳에 있으면 고르게 합니다. 폴더를 들여다보면 시스템이 권한을 물을 수 있어, 목록을 열어 둔 동안에만 찾습니다.
+  async function findFolders(first) {
+    const mine = ++search, going = () => mine === search && !busy && pane.open;
+    if (!going()) return;
+    for (const { note } of lost) statusText(note, '같은 프로젝트의 폴더를 찾는 중입니다…');
+    lost.sort((a, b) => (b.item === first) - (a.item === first));
+    while (lost.length && going()) {
+      const { project, item, note, act } = lost[0];
+      const { folders } = await api('/api/projects/offers', { id: project.id }).catch(() => ({ folders: [] }));
+      if (!going()) return;
+      lost.shift();
+      statusText(note, folders.some(folder => folder.same) ? '같은 프로젝트의 폴더를 찾았습니다.'
+        : folders.length ? '이름이 같은 폴더를 찾았습니다. 같은 프로젝트인지 확인하세요.' : '연결할 수 있는 같은 프로젝트의 폴더를 찾지 못했습니다.');
+      note.after(...folders.map(folder => {
+        const line = node('div', 'project-offer'), text = node('div');
+        text.append(node('p', 'project-offer-path', folder.shown), node('p', 'field-hint', joined(
+          folder.same ? '' : '이름만 같은 폴더', folder.branch, folder.at && '마지막 커밋 ' + relativeAge(folder.at))));
+        line.append(text, act('이 폴더로 연결', `프로젝트를 ${folder.shown} 폴더로 연결`, () => relocate(project, folder.path)));
+        return line;
+      }));
+      if (item === first && document.activeElement === item) enter(item);
+    }
+  }
+
+  // 찾는 동안에는 줄에, 다 찾으면 첫 번째 방법에 초점을 둡니다. 누르려던 단추가 바뀌지 않게 단추끼리는 옮기지 않습니다.
+  function enter(item) {
+    const way = lost.some(one => one.item === item) ? null : item.querySelector('.project-ways button');
+    if (!way) item.tabIndex = -1;
+    (way || item).focus({ preventScroll: true });
+    item.scrollIntoView({ block: 'nearest' });
   }
 
   // 폴더가 바뀌면 이름도 바뀔 수 있어 문장에는 이름을 적지 않습니다.
@@ -334,9 +377,11 @@ export function createProjectListController({ $, node, button, openModal, toggle
     return change(() => api('/api/projects/remove', { id: project.id, confirmed: true }), '목록에서 빼는 중입니다…', `‘${name}’ 프로젝트를 목록에서 뺐습니다.`);
   }
 
-  async function change(work, waiting, done) {
+  // path를 대면 그 프로젝트의 줄로 갑니다. 그사이 사용자가 초점을 옮겼으면 그대로 둡니다.
+  async function change(work, waiting, done, path) {
     if (busy) return;
     busy = true;
+    const held = document.activeElement;
     const controls = [$('refresh-projects'), ...$('projects-list').querySelectorAll('button')];
     for (const control of controls) control.disabled = true;
     statusText($('projects-error'), '');
@@ -352,19 +397,23 @@ export function createProjectListController({ $, node, button, openModal, toggle
     } finally {
       busy = false;
       for (const control of controls) control.disabled = false;
+      const item = path && [...$('projects-list').children].find(row => row.dataset.path === path);
+      if (item && document.activeElement === held) enter(item);
+      findFolders(item);
     }
   }
 
-  const refresh = () => change(() => api('/api/projects/list'), '', '');
+  const refresh = path => change(() => api('/api/projects/list'), '', '', path);
 
-  function show() {
-    openModal($('projects-settings'));
+  // 폴더를 찾지 못한 프로젝트에서 열면 그 프로젝트로 바로 갑니다.
+  function show(path) {
+    openModal(pane);
     togglePanel(null);
-    return refresh();
+    return refresh(path);
   }
 
-  $('open-projects').onclick = show;
-  $('refresh-projects').onclick = refresh;
+  $('open-projects').onclick = () => show();
+  $('refresh-projects').onclick = () => refresh();
 
   return {
     show, isOwn,

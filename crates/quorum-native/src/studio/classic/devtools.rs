@@ -47,11 +47,10 @@ mod typecheck;
 use super::{Call, rooms};
 use crate::{
     Result,
-    projects::folder,
     studio::{
         Studio,
         admission::{Obstacle, Place},
-        field, find, message, now,
+        field, find, message, moved, now,
     },
 };
 pub(crate) use ci::{GhRead, ci};
@@ -246,6 +245,15 @@ pub(crate) async fn check_verification_repo(root: &std::path::Path) -> Result<()
     git::check(root).await.map_err(|_| "PERMISSION_REQUIRED")
 }
 
+/// Whoever opens a session has Git read its project anyway.
+async fn note_repository(c: &Call<'_>, project: std::path::PathBuf) {
+    let root = project.clone();
+    let common = super::project_read(move || Ok(worktree_repository(&root))).await;
+    if let (Ok(common), Ok(mut s)) = (common, c.entry.app.lock()) {
+        s.note_repository(&project, common);
+    }
+}
+
 /// The repository of a linked worktree whose registration names this folder.
 pub(crate) fn worktree_repository(root: &std::path::Path) -> Option<std::path::PathBuf> {
     git::check_registration(root).ok()?;
@@ -433,20 +441,21 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
             s.file.clone(),
         )
     };
-    let project = super::project_read(move || {
-        folder::require(&project)?;
-        Ok(project)
-    })
-    .await?;
+    // Whoever opens a session gets to know here that its folder is gone.
+    moved::folder_ready(&c.entry.app, &project).await?;
     let term = &c.entry.terminal;
     match (c.method, c.action) {
         ("GET", "git-info" | "git-workflow") => {
-            git::status(
+            let view = git::status(
                 &project,
                 c.action == "git-workflow",
                 copy.then(|| store.parent()).flatten(),
             )
-            .await
+            .await?;
+            if view["isGit"] == true {
+                note_repository(c, project).await;
+            }
+            Ok(view)
         }
         ("GET", "tree" | "file" | "files" | "symbols") => code::browse(c, project).await,
         ("GET", "daemons") => term.room_jobs(c.room),

@@ -167,5 +167,5 @@ export async function studio(t, {repository = true, names} = {}) {
       await restart();
     };
   };
-  return {...f,root,git,put,text,api,room,job,hold,release,ready,ask,again,disturb,editing,settled,calls,until,restart,crash,crashBefore};
+  return {...f,root,git,put,text,api,room,job,hold,release,ready,ask,again,before,disturb,editing,settled,calls,until,restart,crash,crashBefore};
 }

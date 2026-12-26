@@ -102,6 +102,12 @@ pub(crate) fn identity(root: &Path) -> Option<String> {
     mark(&root.symlink_metadata().ok()?)
 }
 
+/// Somebody threw it away.
+pub(crate) fn discarded(path: &Path) -> bool {
+    path.components()
+        .any(|part| part.as_os_str() == ".Trash" || part.as_os_str() == ".Trashes")
+}
+
 /// Where the folder with this mark is now, if it is still on the same disk.
 #[cfg(target_os = "macos")]
 pub(crate) fn whereabouts(root: &Path, saved: &str) -> Option<PathBuf> {
@@ -120,10 +126,7 @@ pub(crate) fn whereabouts(root: &Path, saved: &str) -> Option<PathBuf> {
         .ok()?;
     let mut path = PathBuf::new();
     fcntl(&folder, FcntlArg::F_GETPATH(&mut path)).ok()?;
-    let discarded = path
-        .components()
-        .any(|part| part.as_os_str() == ".Trash" || part.as_os_str() == ".Trashes");
-    (!discarded && identity(&path).as_deref() == Some(saved)).then_some(path)
+    (!discarded(&path) && identity(&path).as_deref() == Some(saved)).then_some(path)
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -1311,7 +1311,7 @@ test('첫 화면에서 프로젝트를 다시 열면 세션 목록을 다시 읽
   let next = [], welcome = true, calls = [];
   const context = { room: null, rooms: [], opening: null, studioPage: false, canChooseFolder: true, api: async path => { calls.push(path); return next; }, byId: (items, id) => items.find(item => item.id === id),
     document: { body: { classList: { contains: name => welcome && name === 'no-session' } } }, createProjectListController: options => options,
-    $: null, node: null, button: null, openModal: null, togglePanel: null, statusText: null, pathBase: null, projects: [], roomsRead: false, renderRooms: () => calls.push('list'),
+    $: null, node: null, button: null, openModal: null, togglePanel: null, statusText: null, pathBase: null, relativeAge: null, projects: [], roomsRead: false, renderRooms: () => calls.push('list'),
     replaceRooms(list) { context.rooms = list; }, renderComposer: () => calls.push('composer'), selectRoom: () => calls.push('select'), openNextRoom: () => calls.push('next') };
   runInNewContext(part('const onWelcome =', '// 열려 있던 세션이 없어지면') + part('const projectsUi = createProjectListController({', 'const remoteUi =') + '\nglobalThis.projectsUi = projectsUi;', context);
   const read = async projects => { calls = []; await context.projectsUi.onProjects(projects); return calls; };

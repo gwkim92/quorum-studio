@@ -94,6 +94,32 @@ export function keepFocus(homeOf) {
   });
 }
 
+// 사용자가 스스로 입력칸에 들어와 있는지 봅니다. 누르거나, Tab으로 들어오거나, 글을 쓰면 들어온 것입니다. 화면이 옮겨 준 초점은 세지 않습니다.
+// line은 입력칸에 딸린 줄입니다. 그 줄의 단추로 옮기거나 창을 연 동안은 떠난 것이 아닙니다.
+export function watchEntry(field, line, onChange) {
+  let inside = false, cause = '';
+  const enter = now => {
+    if (inside === now) return;
+    inside = now;
+    onChange();
+  };
+  const own = item => item === field || line.contains(item);
+  // 키와 누름은 그 자리에서 초점을 옮깁니다. 그보다 늦게 옮겨진 초점은 화면이 옮긴 것입니다.
+  const because = why => { cause = why; setTimeout(() => { cause = ''; }); };
+  document.addEventListener('keydown', ({ key }) => { if (key === 'Tab') because('tab'); }, true);
+  document.addEventListener('mousedown', ({ target }) => { if (line.contains(target)) because('line'); }, true);
+  for (const type of ['mousedown', 'input']) field.addEventListener(type, () => enter(true));
+  document.addEventListener('focusin', ({ target }) => {
+    if (target === field && cause === 'tab') enter(true);
+    else if (!own(target) && !target.closest('dialog')) enter(false);
+  });
+  document.addEventListener('focusout', ({ target, relatedTarget }) => {
+    // 다른 앱으로 가면 초점은 그 칸에 남습니다. 사파리는 누른 단추에 초점을 주지 않으므로, 줄을 누른 것이면 그대로 둡니다.
+    if (own(target) && !relatedTarget && cause !== 'line' && document.activeElement === document.body) enter(false);
+  });
+  return { inside: () => inside, leave: () => enter(false) };
+}
+
 // 대화는 Tab 정거장 하나입니다. Tab으로 들어오면 가장 새 메시지에 서고, 위아래 화살표로 옮겨 다니며, Esc는 입력칸으로 나갑니다.
 // Tab은 서 있는 메시지의 단추와 링크만 지납니다. 다른 메시지의 것은 tabindex만 끄므로 마우스와 화면 읽기 프로그램으로는 그대로 씁니다.
 export function createMessageKeys({ list, scroll, leave }) {
@@ -687,7 +713,7 @@ export function createSidebarController({
     entry.access.setAttribute('popovertarget', 'project-access');
     entry.access.title = '읽기 전용 · 편집 허용 방법 보기';
     entry.access.setAttribute('aria-label', entry.access.title);
-    entry.missing = button('project-action-btn project-missing-btn', undefined, () => openProjects());
+    entry.missing = button('project-action-btn project-missing-btn', undefined, () => openProjects(entry.group.workspace));
     entry.missing.append(createStatusIcon('approval', 14));
     entry.missing.title = '폴더를 찾을 수 없음 · 다시 연결';
     entry.missing.setAttribute('aria-label', entry.missing.title);
