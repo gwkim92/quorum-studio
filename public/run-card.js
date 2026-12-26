@@ -290,7 +290,7 @@ export function openList({ outcome, request } = {}, { told = '', untested = fals
   const word = outcome?.state === 'needs_fix' ? '못 지킨 조건' : '확인 못 한 조건';
   const rows = items.map((item, at) => {
     const text = nameless.has(item) ? { label: '', evidence: item.evidence || '' } : openText(item);
-    const [name, reason] = [text.label, text.evidence || told].map(part => (untested && onlyUntested(part, item.command) ? '' : part));
+    const [name, reason] = [text.label, text.evidence || told];
     const defect = item.kind === 'defect', requirement = item.kind === 'requirement';
     return { at, defect, command: item.command || '', said: once(defect ? [name, reason] : hostItems.has(item.id) ? [reason] : reason.split(' · ')), names: defect || requirement ? [] : [name], unmet: requirement ? [name] : [] };
   });
@@ -303,6 +303,8 @@ export function openList({ outcome, request } = {}, { told = '', untested = fals
   const stage = row => (row.defect ? 0 : row.command && row.said.length ? 1 : 2);
   const entries = [];
   for (const row of [...rows].sort((a, b) => stage(a) - stage(b))) {
+    // 명령뿐인 항목은 그 명령을 부른 항목이 있으면 새로 말하는 것이 없습니다.
+    if (!once([...row.said, ...row.names, ...row.unmet]).length && entries.some(({ command }) => command === row.command)) continue;
     const near = entries.filter(entry => fits(row, entry));
     const finding = entries.find(entry => entry.defect && agree(row, entry) && sameCause(row.said.join(' · '), entry.said));
     const entry = !row.defect && (finding || near.find(item => exact(row, item)) || near.length === 1 && near[0]);
@@ -310,9 +312,12 @@ export function openList({ outcome, request } = {}, { told = '', untested = fals
     entry.command ||= row.command;
     for (const key of finding ? ['names', 'unmet'] : ['said', 'names', 'unmet']) entry[key].push(...row[key]);
   }
-  const shown = entries.sort((a, b) => b.defect - a.defect || a.at - b.at).map(({ defect, command, said, names, unmet }) => {
+  const shown = entries.sort((a, b) => b.defect - a.defect || a.at - b.at).map(row => {
+    const { defect, command } = row;
     // 명령만 부르는 까닭은 다른 말이 없을 때 명령을 빼고 남깁니다. 명령은 따로 적습니다.
     const bare = text => (command && text.endsWith(': ' + command) ? text.slice(0, -command.length - 2) : text);
+    // 까닭은 온 그대로 견주고, 카드가 이미 말한 까닭(untested)은 그릴 때만 뺍니다.
+    const [said, names, unmet] = [row.said, row.names, row.unmet].map(part => part.filter(text => !(untested && onlyUntested(text, command))));
     const own = once(said).filter(text => bare(text) === text);
     const lines = (own.length ? own : once(said.map(bare))).sort((a, b) => namesTest.test(b) - namesTest.test(a));
     const [label = '', ...rest] = lines.length && (defect || unmet.length) ? lines : [...lines, ...once(names)];

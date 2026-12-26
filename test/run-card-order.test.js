@@ -26,8 +26,8 @@ const failure = [
   { id: 'R2', kind: 'requirement', label: '5만 원이 넘으면 배송비를 받지 않는다', evidence: '새로 실패한 테스트가 있습니다: npm test', command: 'npm test' },
   { id: 'a', kind: 'check', label: '쿠폰 할인 추가', evidence: '새로 실패한 테스트: 합계에 배송비를 더한다 · 새로 실패한 테스트가 있습니다: npm test', command: 'npm test' },
 ];
-const old = '작업 전부터 실패한 테스트가 있어 이 항목을 확인하지 못했습니다: 쿠폰은 한 번만 쓴다 (test/cart.test.js)';
-const openItem = '작업 전부터 실패한 테스트가 있어 이 항목을 확인하지 못했습니다: 환불 금액을 테스트로 확인하지 못했습니다. · 배송비 환불을 테스트로 확인하지 못했습니다.';
+const old = '검토에서 확인하지 못한 항목이 있습니다: 쿠폰은 한 번만 쓴다 (test/cart.test.js)';
+const openItem = '검토에서 확인하지 못한 항목이 있습니다: 환불 금액을 테스트로 확인하지 못했습니다. · 배송비 환불을 테스트로 확인하지 못했습니다.';
 const changed = '이번 작업에서 검사에 쓰이는 파일이 바뀌었습니다: package.json';
 // 화면에서 볼 수 있는 결과를 하나씩 둡니다.
 const examples = {
@@ -296,6 +296,23 @@ test('명령과 까닭이 모두 맞을 때만 한 항목이다: 말이 같은 �
   ]);
 });
 
+test('테스트를 허용하지 않은 결과도 까닭은 온 그대로 견주고, 허용하지 않았다는 말은 그릴 때만 뺀다', t => {
+  const off = '명령을 실행할 수 없었습니다.', sum = '배송비 합계를 테스트로 확인하지 못했습니다.';
+  const project = { id: 'project-check', kind: 'check', label: '프로젝트 검사', evidence: '', command: 'npm test' };
+  const untried = open => entriesOf(open, 'unverified', 'permission_tests', { actions: act('allow_tests_retry* view_changes') });
+  const two = untried([needs('쿠폰 금액만큼 할인된다', off, 'npm test'), needs('배송비를 더한다', sum, 'npm test', 'R2'), project]);
+  assert.deepEqual([two.title, read(two)], ['확인하지 못한 항목 2개', [['', '', '', ['쿠폰 금액만큼 할인된다']], [sum, '', '', ['배송비를 더한다']]]]);
+  installDom(t);
+  const { card: element } = draw(two);
+  assert.deepEqual([times(element.textContent, off), times(element.textContent, sum)], [0, 1]);
+  assert.deepEqual(labels(element, '.run-card-item'), ['확인 못 한 조건: 쿠폰 금액만큼 할인된다', sum + '확인 못 한 조건: 배송비를 더한다']);
+  // 까닭이 다르면 둘 다 허용하지 않았다는 말이어도 두 항목이고, 같으면 하나입니다.
+  assert.deepEqual(read(untried([needs('가', off, 'npm test'), needs('나', '테스트 실행이 허용되지 않았습니다.', 'npm test', 'R2')])).map(([label, , , unmet]) => [label, unmet]), [['', ['가']], ['', ['나']]]);
+  assert.equal(untried([needs('가', off, 'npm test'), needs('나', off, 'npm test', 'R2')]).title, '확인하지 못한 항목 1개');
+  // 명령뿐인 호스트의 항목은 그 명령을 부른 항목이 있으면 새로 말하는 것이 없습니다.
+  assert.equal(untried([needs('가', off, 'npm test'), needs('나', sum, 'npm test', 'R2'), needs('다', off, 'npm run build', 'R3'), project]).title, '확인하지 못한 항목 3개');
+});
+
 test('명령이나 까닭이 빈 항목은 맞는 항목이 하나일 때만 그 항목에 붙고, 둘이면 따로 남는다', () => {
   const unmet = open => read(entriesOf(open)).map(([, , , list]) => list);
   const [a, b, c] = ['가', '나', '다'];
@@ -329,7 +346,7 @@ test('항목의 첫 줄은 실패한 테스트의 이름이고, 호스트가 스
   assert.deepEqual(first.slice(0, 2), ['새로 실패한 테스트: 할인', '명령이 실패했습니다.']);
   const own = (id, label, evidence) => read(entriesOf([{ id, kind: 'check', label, evidence, command: 'npm test' }], 'needs_fix', 'check_failed'));
   assert.deepEqual(own('project-check', '프로젝트 검사', '통과 3 · 실패 1 · 종료 코드 1'), [['통과 3 · 실패 1 · 종료 코드 1', '', 'npm test', []]]);
-  const left = '작업 전부터 실패한 테스트가 있어 이 항목을 확인하지 못했습니다: 환불을 확인하지 못했습니다. · 배송비를 확인하지 못했습니다.';
+  const left = '검토에서 확인하지 못한 항목이 있습니다: 환불을 확인하지 못했습니다. · 배송비를 확인하지 못했습니다.';
   assert.deepEqual(own('left-open', '검토 항목', left), [[left, '', 'npm test', []]]);
   for (const [id, label] of [['project-check', '프로젝트 검사'], ['left-open', '검토 항목']]) assert.deepEqual(own(id, label, ''), [['', '', 'npm test', []]], label);
 });
