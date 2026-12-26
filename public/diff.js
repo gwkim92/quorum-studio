@@ -112,6 +112,17 @@ export function pathNode(path, className = '') {
 }
 
 // 더한 줄과 뺀 줄의 수입니다. 없는 쪽은 0이라고 적지 않습니다.
+export const fileName = path => String(path).split('/').at(-1);
+// 긴 이름을 줄일 때 남겨 두는 끝의 글자 수입니다.
+const nameEnd = 14;
+// 폴더 없이 이름만 적습니다. 자리가 모자라면 가운데가 줄어듭니다(.file-path-name). 비슷한 이름은 끝이 다릅니다.
+export function nameNode(path) {
+  const letters = [...fileName(path).normalize('NFC')];
+  const at = letters.length > 2 * nameEnd ? letters.length - nameEnd : letters.length;
+  const name = el('span', 'file-path-name');
+  name.append(...[letters.slice(0, at), letters.slice(at)].filter(({ length }) => length).map(piece => el('span', '', piece.join(''))));
+  return name;
+}
 export function countNodes({ added = 0, removed = 0 } = {}) {
   return [
     ...(added ? [el('span', 'diff-stat is-add', '+' + added)] : []),

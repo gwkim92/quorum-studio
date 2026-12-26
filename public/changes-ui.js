@@ -1,7 +1,7 @@
 // 변경 보기: 실행 하나가 바꾼 파일이나 커밋하지 않은 파일을 모두 이어서 보입니다.
 // 무엇을 보일지(모델)와 누르면 무엇을 할지는 app.js가 정하고, 여기서는 그리고 차례대로 불러옵니다.
 // 짝지은 기기에서는 파일 하나를 읽을 때마다 Mac이 묻습니다. 그때(on.asks)는 스스로 읽지 않고 '내용 보기'를 누른 파일만 하나씩 읽습니다.
-import { changeLabel, commentDraft, copyDiff, countNodes, diffBody, diffDisplayLines, hasDiff, modeLabel, noDiffLabel, openComment } from './diff.js';
+import { changeLabel, commentDraft, copyDiff, countNodes, diffBody, diffDisplayLines, fileName, hasDiff, modeLabel, nameNode, noDiffLabel, openComment } from './diff.js';
 import { byName, notText, orderFiles, renameLabel, renameNote } from './diff-review-ui.js';
 import { panelWidths, splitPath } from './layout-rules.js';
 import { moveFocus } from './sidebar-ui.js';
@@ -82,9 +82,6 @@ export function openFiles(rows) {
   })));
 }
 
-const fileName = path => String(path).split('/').at(-1);
-// 긴 이름을 줄일 때 남겨 두는 끝의 글자 수입니다.
-const nameEnd = 14;
 
 export function createChangesView({ $, node, button, icon, openModal, on }) {
   const view = $('studio-run-detail');
@@ -360,13 +357,9 @@ export function createChangesView({ $, node, button, icon, openModal, on }) {
 
   // 이름을 먼저, 폴더를 뒤에 둡니다. 모자라면 폴더의 앞쪽이, 그래도 모자라면 이름의 가운데가 줄어듭니다. 이름은 늘 왼쪽 끝에서 시작하고, 비슷한 이름은 끝이 다릅니다.
   function pathParts(path) {
-    const letters = [...fileName(path).normalize('NFC')];
-    const at = letters.length > 2 * nameEnd ? letters.length - nameEnd : letters.length;
-    const name = node('span', 'file-path-name');
-    name.append(...[letters.slice(0, at), letters.slice(at)].filter(({ length }) => length).map(piece => node('span', '', piece.join(''))));
     const code = node('span', 'file-path');
     code.title = path;
-    code.append(name);
+    code.append(nameNode(path));
     const dir = splitPath(path).dir.slice(0, -1);
     if (dir) {
       const inner = node('bdi', '', dir);

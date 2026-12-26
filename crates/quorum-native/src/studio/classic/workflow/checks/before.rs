@@ -470,7 +470,7 @@ pub(super) fn notes<'a>(results: impl IntoIterator<Item = &'a Compared>) -> Vec<
     }
     let old =
         (!old.is_empty()).then(|| format!("{place}작업 전부터 실패한 테스트: {}", list(&old, 3)));
-    let fewer = (fewer > 0).then(|| format!("작업 전보다 실행된 테스트가 {fewer}개 줄었습니다"));
+    let fewer = (fewer > 0).then(|| format!("작업 전보다 실행된 테스트가 {fewer}개 줄었습니다."));
     old.into_iter().chain(fewer).collect()
 }
 

@@ -500,6 +500,78 @@ test('늦게 열린 창은 창을 연 자리를 1.2초마다 다섯 번 눌러�
   assert.equal(s.press(s.last), s.last);
 });
 
+// 더 보기를 Enter로 열면 첫 항목에 초점이 갑니다. 이어 누른 셋째 Enter가 묻지도 않고 다른 에이전트에게 넘겼습니다.
+test('더 보기를 연 Enter와 스페이스를 이어 누르는 동안에는 아무것도 고르지 않고, 화살표를 누르면 바로 받는다', t => {
+  const open = (name, opener = '더 보기') => {
+    const s = screen(t);
+    const [trigger, ...items] = [s.add('button', opener), ...['코덱에게 넘겨 이어서', '이대로 완료'].map(text => s.add('button', text, { role: 'menuitem', 'data-press': 'rest' }))];
+    s.send('keydown', trigger, { key: 'Tab' });
+    s.focus(trigger);
+    assert.equal(s.key(name), trigger);
+    s.send('click', trigger, { detail: 0 });
+    s.focus(items[0]);
+    return { ...s, items };
+  };
+  for (const name of ['Enter', ' ']) for (const gap of [200, 300, 400]) for (const count of [3, 5]) {
+    const s = open(name);
+    for (let i = 2; i <= count; i++) { s.wait(gap); assert.equal(s.key(name), null, `${gap}ms, ${i}번째`); }
+    s.wait(701);
+    assert.equal(s.key(name), s.items[0], '손을 멈춘 뒤에는 첫 항목을 고른다');
+  }
+  const move = (s, key, to) => { s.send('keydown', document.activeElement, { key }); s.focus(s.items[to]); };
+  const s = open('Enter');
+  s.wait(120);
+  move(s, 'ArrowDown', 1);
+  assert.equal(s.key(), s.items[1], '화살표로 고른 것은 바로 받는다');
+  const back = open('Enter');
+  move(back, 'ArrowDown', 1);
+  move(back, 'ArrowUp', 0);
+  assert.equal(back.key(), back.items[0], '첫 항목으로 돌아와도 바로 받는다');
+  // 마우스로 연 목록에서 누른 Enter는 고르려는 것입니다. 0.5초보다 더 늘리지 않습니다.
+  const pointed = screen(t);
+  const [trigger, first] = [pointed.add('button', '더 보기'), pointed.add('button', '이대로 완료', { role: 'menuitem', 'data-press': 'rest' })];
+  pointed.press(trigger);
+  pointed.focus(first);
+  for (const [wait, taken] of [[400, null], [101, first]]) { pointed.wait(wait); assert.equal(pointed.key(), taken); }
+});
+
+// 1180px에서 ‘변경 보기’를 다섯 번 누르면 패널이 열리며 줄이 옮겨 가, 그 자리에 온 ‘이어서 진행’이 실행을 시작했습니다.
+test('줄을 옮기는 버튼을 이어 누르는 동안 그 자리에 온 시작 버튼은 쉬고, 다른 자리와 멈춘 뒤의 누름은 받는다', t => {
+  const open = () => {
+    const s = screen(t);
+    const chat = s.add('div'), view = s.add('button', '변경 보기', {}, chat);
+    assert.equal(s.press(view), view);
+    s.guard.restSpot(chat);
+    return { ...s, chat, view, resume: s.add('button', '이어서 진행', { 'data-press': 'rest' }, chat) };
+  };
+  for (const gap of [400, 460, 520, 900]) for (const by of ['mouse', 'touch']) {
+    const s = open();
+    for (let i = 2; i <= 5; i++) {
+      s.wait(gap - 60);
+      s.send('scroll', s.chat);
+      s.wait(60);
+      assert.equal(s.press(s.resume, [58, 44], by), null, `${gap}ms, ${i}번째`);
+    }
+    s.wait(1300);
+    assert.equal(s.press(s.resume, [58, 44], by), s.resume, '손을 멈춘 뒤');
+  }
+  const s = open();
+  s.wait(550);
+  assert.equal(s.press(s.view, [52, 50]), s.view, '변경 보기는 그 자리에서 다시 눌러 닫는다');
+  s.guard.restSpot(s.chat);
+  s.wait(550);
+  assert.equal(s.press(s.resume, [200, 50]), s.resume, '다른 자리의 버튼을 겨눈 누름은 바로 받는다');
+  const outside = open();
+  const close = outside.add('button', '닫기', { 'data-press': 'rest' });
+  outside.wait(550);
+  assert.equal(outside.press(close), close, '패널에 온 버튼은 패널이 따로 쉰다');
+  // 키로 눌렀으면 이어서 누르는 자리가 없습니다.
+  const keyed = open();
+  keyed.wait(3000);
+  keyed.guard.restSpot(keyed.chat);
+  assert.equal(keyed.press(keyed.resume), keyed.resume);
+});
+
 test('막 열린 창이 글 칸으로 초점을 옮겨도 창 전체가 쉰다', t => {
   for (const told of [true, false]) {
     const s = screen(t);

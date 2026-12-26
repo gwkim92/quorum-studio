@@ -1282,17 +1282,20 @@ const runPaths = run => [...new Set([...(run.changes?.files || []), ...(run.outc
 const isElsewhere = run => Boolean(run.worktree) && run.worktree !== room.workspace;
 const listsAll = info => (info.files?.length || 0) >= (info.changedCount || 0) && (info.leftOut?.length || 0) >= (info.skippedSensitive || 0);
 
-// 이 실행이 바꾼 파일 가운데 프로젝트 폴더에서 아직 커밋하지 않은 것이 있는지 봅니다. 상태를 모르거나 목록이 잘렸거나 Git이 없으면 undefined입니다.
+// 이 실행이 바꾼 파일 가운데 프로젝트 폴더에서 아직 커밋하지 않은 것의 수입니다. 이름을 바꾼 파일은 옛 이름이 남아 있어도 하나로 셉니다.
+// 상태를 모르거나 Git이 없거나, 어느 한쪽의 목록이 잘려 몇 개인지 알 수 없으면 undefined입니다.
 function uncommitted(run) {
   if (isElsewhere(run) || !gitInfo?.isGit) return undefined;
   const { files = [], leftOut = [] } = gitInfo;
   const dirty = new Set([...files, ...leftOut.filter(file => !file.hidden)].map(file => nameKey(file.path)));
-  const paths = runPaths(run);
-  if (paths.some(path => dirty.has(nameKey(path)))) return true;
-  return files.length < gitInfo.changedCount || (!paths.length && files.length) ? undefined : false;
+  const mine = new Map([...(run.changes?.files || []), ...(run.outcome?.files?.list || [])].map(file => [file.path, file.renamedFrom]));
+  for (const from of [...mine.values()]) mine.delete(from);
+  const left = [...mine].filter(names => names.some(name => name && dirty.has(nameKey(name)))).length;
+  const unlisted = mine.size < (run.outcome?.files?.count || 0) || !mine.size && files.length > 0;
+  return unlisted || files.length < gitInfo.changedCount && left < mine.size ? undefined : left;
 }
 // 커밋할 수 있는지입니다. 모르면 할 수 있는 것으로 봅니다.
-const hasUncommitted = run => !isElsewhere(run) && (!gitInfo || Boolean(gitInfo.isGit) && uncommitted(run) !== false);
+const hasUncommitted = run => !isElsewhere(run) && (!gitInfo || Boolean(gitInfo.isGit) && uncommitted(run) !== 0);
 
 // 따로 보관한 결과의 기록입니다. 보관하거나 버린 실행은 마지막 실행이어도 지금 하는 일이 아닙니다.
 const savedCopy = run => room.savedTrees?.find(row => row.runId === run.id);
@@ -1373,7 +1376,10 @@ const runCards = createRunCards({ node, button, act: runCardAct });
 
 // 화면 안에서 여는 동작입니다. 나머지는 서버가 처리합니다.
 const cardViews = {
-  view_changes: (run, { path }) => (readingChanges === run.id && !path ? closeInspector() : showRunChanges(run, path)),
+  view_changes: (run, { path }) => {
+    guard.restSpot($('messages'));
+    return readingChanges === run.id && !path ? closeInspector() : showRunChanges(run, path);
+  },
   log: run => { openRunRecord(run, { info: true }); changesUi.focusTitle(); },
   environment: run => preflight.open(tasksOf(run).find(task => retryable.has(task.status))?.id),
   login: () => showUsage(),
@@ -5821,15 +5827,40 @@ async function fetchGitInfo(id) {
     render();
     return;
   }
-  const revision = ++gitRevision;
+  gitRevision += 1;
+  const info = await readGit(id);
+  if (!info) return;
+  gitInfo = info;
+  forgetDrawn();
+  render();
+}
+// 그사이 다른 세션을 열었거나 다시 읽기 시작했으면 빈 값입니다.
+async function readGit(id) {
+  const revision = gitRevision;
   const info = await readGitInfo(() => api(route(id) + '/git-info'), gitInfo);
-  if (room?.id !== id || revision !== gitRevision) return;
+  if (room?.id !== id || revision !== gitRevision) return null;
   // 이 답의 목록은 40개에서 끊깁니다. 무엇이 남았는지 세려면 모두 있어야 합니다.
   if (info?.isGit && !info.unread && !listsAll(info)) {
     const all = await api(route(id) + '/git-workflow').catch(() => null);
-    if (room?.id !== id || revision !== gitRevision) return;
+    if (room?.id !== id || revision !== gitRevision) return null;
     if (all?.files && all.changedCount === info.changedCount) Object.assign(info, { files: all.files, leftOut: all.leftOut || info.leftOut });
   }
+  return info;
+}
+
+// 터미널이나 다른 앱에서 커밋하고 돌아왔을 수 있습니다. 화면이 보이거나 초점을 받으면 다시 읽되 5초에 한 번까지만 하고, 그대로면 아무것도 다시 그리지 않습니다.
+const gitPause = 5000;
+let gitReadAt = -gitPause, gitTimer = 0;
+async function rereadGit() {
+  if (document.visibilityState !== 'visible' || gitTimer || !room || room.demo || !room.workspace) return;
+  const wait = gitReadAt + gitPause - performance.now();
+  if (wait > 0) {
+    gitTimer = setTimeout(() => { gitTimer = 0; rereadGit(); }, wait);
+    return;
+  }
+  gitReadAt = performance.now();
+  const info = await readGit(room.id);
+  if (!info || info.unread || JSON.stringify(info) === JSON.stringify(gitInfo)) return;
   gitInfo = info;
   forgetDrawn();
   render();
@@ -8538,9 +8569,11 @@ $('apply-app-update')?.addEventListener('click', () => location.reload());
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   redrawLimits();
+  rereadGit();
   hostLink.wake();
   recoverLiveConnection();
 });
+window.addEventListener('focus', rereadGit);
 window.addEventListener('pageshow', event => {
   if (event.persisted) recoverLiveConnection();
 });

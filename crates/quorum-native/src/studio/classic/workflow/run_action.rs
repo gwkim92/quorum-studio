@@ -572,7 +572,7 @@ fn substitutes(room: &Value, n: &Value, from: &Value) -> Vec<String> {
 pub(super) fn label(action: &str, state: &str) -> Option<&'static str> {
     Some(match action {
         "allow_tests_retry" if state == "unverified" => "테스트를 허용하고 확인",
-        "allow_tests_retry" => "테스트 허용하고 이어서",
+        "allow_tests_retry" => "테스트를 허용하고 이어서",
         "accept" => "이대로 완료",
         "merge_retry" => "지금 프로젝트에 다시 반영",
         "keep_copy" => "따로 보관하고 새로 시작",

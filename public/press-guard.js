@@ -3,9 +3,9 @@
 // 고르지 않은 일(실행 시작, 쓰던 글 보내기)을 합니다. 화면 전체에서 누름을 한 번 지켜보며 그런 누름을 버립니다.
 // 자리를 재거나 버튼을 모으지 않으므로 대화가 길어도 하는 일이 늘지 않습니다. 버튼이나 그것을 담은 자리에 적는 표시는 셋입니다.
 //   data-press="repeat"  잇따라 누르는 것(첨부 빼기, 이전·다음, 펼치기, 파일 목록)입니다. 다른 것을 누른 바로 뒤에도 받습니다.
-//   data-press="rest"    화면이 초점을 옮겨 주는, 시작하거나 지우는 버튼입니다. 초점이 옮겨 온 직후의 Enter와 스페이스는 받지 않습니다.
+//   data-press="rest"    화면이 초점을 옮겨 주는, 시작하거나 지우는 버튼입니다. 초점이 옮겨 온 직후의 Enter와 스페이스는 받지 않습니다. 메뉴 항목은 메뉴를 연 키를 이어 누르는 동안 계속 받지 않습니다.
 //   data-press="leave"   창을 닫거나 그만두는 버튼입니다. 창과 자리가 쉬는 동안에도 받습니다(data-close도 같습니다).
-// 커밋 창처럼 읽어 온 뒤에 늦게 열리는 자리는 연 누름과 시간이 떨어져 있어 따로 알 수 없습니다. 그런 자리는 연 쪽이 rest(자리)로, 마지막 버튼이 커밋하거나 되돌리는 창은 restWindow(창)로 알립니다.
+// 커밋 창처럼 읽어 온 뒤에 늦게 열리는 자리는 연 누름과 시간이 떨어져 있어 따로 알 수 없습니다. 그런 자리는 연 쪽이 rest(자리)로, 마지막 버튼이 커밋하거나 되돌리는 창은 restWindow(창)로 알립니다. 누르면 제 줄을 옮기는 버튼은 restSpot(자리)으로 알립니다.
 
 // 받은 누름 뒤 이만큼(ms)은 그 둘레의 다른 것을 누르지 못합니다. 창이 열리거나 초점이 옮겨 온 뒤 쉬는 시간이기도 합니다.
 const restTime = 500;
@@ -36,6 +36,8 @@ const repeats = '[data-press="repeat"], summary';
 const leaves = '[data-press="leave"], [data-close]';
 // 글을 적지 않아도 커서를 옮겼으면 사용자가 그 칸에 있는 것입니다. 목록이 붙은 칸에서 고르는 화살표도 같습니다.
 const steers = /^(?:Arrow|Home|End|Page|Backspace|Delete)/u;
+// 메뉴와 목록에서 초점을 옮기는 키입니다.
+const moves = /^(?:Arrow|Home$|End$)/u;
 const plainInputs = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'range', 'color', 'image']);
 
 function controlOf(target) {
@@ -52,7 +54,7 @@ export function pressGuard(now = () => performance.now()) {
   let down = null;
   let focused = null;
   let dialog = null;
-  // 바로 앞의 손짓이 초점을 옮기는 것(Tab, 누름)이면 그 초점은 사용자가 옮긴 것입니다.
+  // 바로 앞의 손짓이 초점을 옮기는 것(Tab, 화살표, 누름)이면 그 초점은 사용자가 옮긴 것입니다.
   let steered = false;
   // 바로 앞의 손짓이 Enter나 스페이스, 또는 포인터 없이 온 click(화면 읽기 프로그램, 음성)이었는지입니다.
   let byEnter = false;
@@ -60,7 +62,7 @@ export function pressGuard(now = () => performance.now()) {
   let given = null;
   // 쉬는 자리(place)마다의 시간입니다. 키를 쉬고, all이면 누름도 쉽니다.
   let resting = [];
-  // 늦게 열린 창(place)을 연 누름의 자리와, 거기서 이어진 누름으로 보는 끝 시각입니다.
+  // 늦게 열린 창(place)을 연 누름의 자리와, 거기서 이어진 누름으로 보는 끝 시각입니다. starts면 그 자리의 시작 버튼(rest)만 받지 않습니다.
   let over = null;
   const start = (place, at, options, pace) => {
     resting = [...resting.filter(span => at < span.until && span.place !== place), { place, ...options, ...from(at, pace) }];
@@ -89,7 +91,7 @@ export function pressGuard(now = () => performance.now()) {
     }
     over.until = at + sameSpot;
     over.pressed = at;
-    return !el?.closest(leaves);
+    return over.starts ? Boolean(el?.closest('[data-press="rest"]')) : !el?.closest(leaves);
   }
 
   function ignoreClick(event) {
@@ -111,6 +113,8 @@ export function pressGuard(now = () => performance.now()) {
 
   function ignoreKey({ key, target, repeat, shiftKey, isComposing, keyCode, timeStamp }) {
     if (steers.test(key)) enter(target);
+    // 메뉴에서 화살표로 고르기 시작했으면 연 키를 이어 누르는 것이 아닙니다.
+    if (moves.test(key)) resting = resting.filter(span => span.place !== target);
     if (!['Enter', ' '].includes(key) || isComposing || keyCode === 229) return false;
     if (!repeat) down = { key, target };
     // 글을 적는 칸에서 시작해 그 칸에 남아 있는 키는 글입니다. 보내는 Enter가 되풀이되는지는 그 칸이 봅니다.
@@ -141,7 +145,8 @@ export function pressGuard(now = () => performance.now()) {
       given = byEnter ? target : null;
       start(target, timeStamp, {}, byEnter ? givenField : brief);
     }
-    else if (!opened && !inside.length) start(target, timeStamp, {}, brief);
+    // 메뉴를 연 키를 이어 누르면 첫 항목을 고르게 됩니다. 이어 누르는 동안은 계속 쉽니다.
+    else if (!opened && !inside.length) start(target, timeStamp, {}, byEnter && target.matches('[role="menuitem"]') ? redrawn : brief);
   }
 
   // 막 열렸거나 막 바뀐 자리(창, 패널, 대화)는 어디를 눌러도 잠깐 받지 않습니다. 그것을 열거나 바꾼 손짓의 나머지가 새 버튼에 떨어지기 때문입니다.
@@ -156,6 +161,12 @@ export function pressGuard(now = () => performance.now()) {
     over = last && !place.contains(last.el) ? { place, x: last.x, y: last.y, until: now() + sameSpot, pressed: -Infinity } : null;
   }
 
+  // 누르면 옆 패널이 열려 제 줄이 옮겨 가는 버튼(변경 보기)입니다. 같은 자리를 이어 누르는 동안 그리로 온 시작 버튼(rest)만 쉽니다.
+  // 그 버튼 자신과 다른 자리를 겨눈 누름은 바로 받습니다. 키로 눌렀으면 자리가 없으므로 아무것도 하지 않습니다.
+  function restSpot(place) {
+    if (last && now() < last.until) over = { place, x: last.x, y: last.y, until: now() + sameSpot, starts: true };
+  }
+
   // 화면이 초점을 준 칸의 대화가 늦게 왔습니다. 그동안 사용자가 그 칸을 쓰지 않았으면 처음부터 다시 쉽니다.
   // 기다리다 한 번 더 누른 Enter가, 대화가 오자마자 전부터 있던 초안을 보내지 않게 합니다.
   function again(field) {
@@ -167,7 +178,7 @@ export function pressGuard(now = () => performance.now()) {
     const { type, target, key, isTrusted } = event;
     if (!isTrusted) return false;
     // 창 안을 굴리거나, 파일을 고르거나, 글을 적은 사람은 창을 본 것입니다.
-    if (over?.place.contains(target) && (type === 'input' || type === 'scroll' && event.timeStamp - over.pressed > ownScroll)) over = null;
+    if (over && !over.starts && over.place.contains(target) && (type === 'input' || type === 'scroll' && event.timeStamp - over.pressed > ownScroll)) over = null;
     if (type === 'focusin') follow(event);
     else if (type === 'input') {
       // 이어 누른 스페이스와 Enter가 넣은 빈칸과 줄은 글을 적은 것이 아닙니다.
@@ -177,7 +188,7 @@ export function pressGuard(now = () => performance.now()) {
       // 닫은 창을 다시 여는 것도 창을 여는 것입니다.
       if (target === dialog) dialog = null;
     } else if (type !== 'scroll') {
-      steered = type === 'pointerdown' || key === 'Tab';
+      steered = type === 'pointerdown' || key === 'Tab' || moves.test(key);
       byEnter = type === 'click' ? byEnter || !event.detail : ['Enter', ' '].includes(key);
       return type === 'click' ? ignoreClick(event) : type === 'keydown' && ignoreKey(event);
     }
@@ -195,7 +206,7 @@ export function pressGuard(now = () => performance.now()) {
     }
   }
 
-  return { ignore, watch, rest, restWindow, again };
+  return { ignore, watch, rest, restWindow, restSpot, again };
 }
 
 // 목록에서 실행을 시작하는 버튼을 만듭니다. 누른 때부터 답이 오고 2초가 지날 때까지 눌린 채로 둡니다.

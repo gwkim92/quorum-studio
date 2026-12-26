@@ -389,7 +389,7 @@ test('작업 대화의 이어가기 버튼은 막은 권한을 허용하는 버�
   runInNewContext(part('function renderTaskRecovery(', 'function renderSplitTask('), context);
   context.renderTaskRecovery('split-', task);
   assert.equal($('split-task-recovery').hidden, false);
-  assert.equal($('split-retry-task').textContent, '테스트 허용하고 이어서');
+  assert.equal($('split-retry-task').textContent, '테스트를 허용하고 이어서');
   context.renderTaskRecovery('', { ...task, blockedNeed: '', workflowId: 'w' });
   assert.equal($('retry-task').textContent, '남은 작업 이어서 진행');
 });
@@ -1081,6 +1081,63 @@ test('Git 상태를 읽지 못하면 한 번 더 읽고, 그래도 안 되면 �
   assert.equal(context.gitInfo.files.length, 40, '모두 읽지 못하면 끊긴 목록을 둔다');
 });
 
+// 터미널에서 커밋해도 카드는 새로 고칠 때까지 '커밋 전'이라고 했습니다.
+test('화면으로 돌아오면 Git 상태만 5초에 한 번까지 다시 읽고, 그대로면 아무것도 다시 그리지 않는다', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = 0, drawn = 0, answer = { isGit: true, branch: 'main', changedCount: 1, files: [{ path: 'a.js', after: ' M' }] };
+  const reads = [], servers = [];
+  const context = { window: { quorumNativeClassic: true }, document: { visibilityState: 'visible' }, performance: { now: () => clock }, setTimeout, room: { id: 'r', workspace: '/w' }, gitInfo: structuredClone(answer), gitRevision: 0,
+    readGitInfo: (read, last) => readGitInfo(read, last, { pause: 0 }), projectMcpUi: { refresh: () => servers.push('mcp') }, projectCliUi: { refresh: () => servers.push('cli') }, forgetDrawn() {}, render() { drawn += 1; }, route: id => '/api/rooms/' + id,
+    api: async path => { reads.push(path); if (!answer) throw Error('일시 오류'); return structuredClone(answer); } };
+  runInNewContext(part('const listsAll =', '// 이 실행이 바꾼 파일 가운데') + part('async function fetchGitInfo(', '// 목록을 읽었지만 세션이'), context);
+  const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+  const pass = async ms => { clock += ms; t.mock.timers.tick(ms); await settle(); };
+  clock = 60_000;
+  context.rereadGit();
+  context.rereadGit();
+  await settle();
+  assert.deepEqual([reads.length, drawn, servers], [1, 0, []], '보이는 것과 초점이 함께 와도 한 번이고, 그대로면 그리지 않는다');
+  answer = { isGit: true, branch: 'main', changedCount: 0, files: [] };
+  await pass(3000);
+  context.rereadGit();
+  await settle();
+  assert.equal(reads.length, 1);
+  await pass(2000);
+  assert.deepEqual([reads.length, drawn, context.gitInfo.changedCount], [2, 1, 0], '5초 안에 돌아왔으면 5초가 될 때 읽는다');
+  context.document.visibilityState = 'hidden';
+  await pass(60_000);
+  context.rereadGit();
+  await settle();
+  assert.equal(reads.length, 2, '보이지 않는 화면은 읽지 않는다');
+  context.document.visibilityState = 'visible';
+  context.room = { id: 'r', workspace: '/w', demo: true };
+  context.rereadGit();
+  await settle();
+  assert.deepEqual([reads.length, drawn], [2, 1]);
+  assert.match(app, /visibilityState !== 'visible'\) return;\s*redrawLimits\(\);\s*rereadGit\(\);/u);
+  assert.match(app, /window\.addEventListener\('focus', rereadGit\);/u);
+});
+
+test('카드에 넘기는 커밋 전의 수는 이 실행이 바꾼 파일 가운데 남은 것이고, 다 알 수 없으면 비운다', t => {
+  const list = [{ path: 'src/a.js', status: 'M' }, { path: 'src/new.js', status: 'R', renamedFrom: 'src/old.js' }, { path: 'src/c.js', status: 'M' }];
+  const work = { id: 'a', lineageId: 'a', status: 'done', outcome: { version: 1, state: 'done', open: [], notes: [], commits: [{ sha: 'abcdef1' }], actions: [], files: { count: 3, hidden: 0, list } } };
+  const { context } = appWith(t, roomOf({ run: work }));
+  const dirty = (paths, extra) => { context.gitInfo = { isGit: true, changedCount: paths.length, files: paths.map(path => ({ path })), ...extra }; return [context.runCardOptions(work).uncommitted, context.runCardOptions(work).committable]; };
+  assert.deepEqual(dirty(['src/a.js', 'src/new.js', 'src/old.js', 'src/c.js', 'other.js']), [3, true], '이름을 바꾼 파일은 하나다');
+  assert.deepEqual(dirty(['src/c.js', 'other.js']), [1, true]);
+  assert.deepEqual(dirty(['other.js']), [0, false]);
+  assert.deepEqual(dirty(['src/c.js'], { changedCount: 60 }), [undefined, true], 'Git의 목록이 잘렸다');
+  assert.deepEqual(dirty(['src/a.js', 'src/new.js', 'src/c.js'], { changedCount: 60 }), [3, true], '잘렸어도 모두 남은 것은 안다');
+  work.outcome.files.count = 4;
+  assert.deepEqual(dirty(['src/c.js']), [undefined, true], '이름을 모르는 파일이 있다');
+  context.gitInfo = { isGit: false };
+  assert.deepEqual([context.runCardOptions(work).uncommitted, context.runCardOptions(work).committable], [undefined, false]);
+});
+
+test('변경 보기를 누르면 줄이 옮겨 가도 그 자리의 시작 버튼이 쉬도록 알린다', () => {
+  assert.match(app, /view_changes: \(run, \{ path \}\) => \{\s*guard\.restSpot\(\$\('messages'\)\);/u);
+});
+
 // 목록을 바로 갈아 끼우면 본 표시가 사라지고, 그사이 끝난 세션의 소식도 나오지 않습니다.
 test('프로젝트를 옮기거나 세션을 복원한 뒤 다시 읽은 목록도 같은 규칙을 거친다', async () => {
   const next = [{ id: 'r', workspace: '/tmp/shop' }], calls = [];
@@ -1641,10 +1698,11 @@ test('정리하면 달라지는 것을 버튼이 말하고, 정리한 뒤에는 
   const outcome = { version: 1, state: 'failed', cause: 'quota', code: 'QUOTA_LIMIT', resetAt: new Date(Date.now() + 3 * 3600_000).toISOString(), open: [], notes: [], commits: [], resumes: true, actions: [{ id: 'resume', primary: true }] };
   context.room = { ...held, automations: [], run: { id: 'a', status: 'error', outcome } };
   assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
-  assert.match(model(context).next, /풀리면 자동으로 이어서 진행합니다/u);
+  const promise = view => [/에 자동으로 이어집니다$/u.test(view.title), view.next];
+  assert.deepEqual(promise(model(context)), [true, '']);
   context.room = { ...context.room, acknowledgedFailureRunId: 'a' };
   assert.deepEqual(settle(model(context)), []);
-  assert.doesNotMatch(model(context).next, /자동으로/u, '취소한 이어가기를 약속하지 않는다');
+  assert.doesNotMatch(model(context).title + model(context).next, /자동으로/u, '취소한 이어가기를 약속하지 않는다');
 
   // 설정을 켜 두어도 호스트가 이어가지 않는 요청이 많습니다. 정말 이어갈 때만(resumes) 약속하고, 아니면 언제 풀리는지만 적습니다.
   for (const resumes of [undefined, false]) {
@@ -1662,7 +1720,7 @@ test('정리하면 달라지는 것을 버튼이 말하고, 정리한 뒤에는 
   // 검토가 사용 한도에 걸려도 결과는 완료로 옵니다.
   context.room = { ...held, automations: [], run: { id: 'a', status: 'done', outcome: { ...outcome, state: 'unverified' } } };
   assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
-  assert.match(model(context).next, /에 한도가 풀립니다\. 한도가 풀리면 자동으로 이어서 진행합니다/u);
+  assert.deepEqual(promise(model(context)), [true, '']);
 
   // 달라지는 예약이나 이어가기가 없어도, 끝내지 않을 결과는 '확인 필요'에서 뺄 수 있습니다. 예전에는 보기만 해도 빠져 버튼이 없었습니다.
   const drop = [['확인 필요에서 빼기', false]];

@@ -4653,7 +4653,7 @@ body:not(.is-opening) .opening-spinner, .opening.is-failed .opening-spinner { di
 .run-card-detail, .run-card-next, .run-card-question { max-width: 66ch; }
 .run-card-question { color: var(--ink); font-size: var(--font-md); line-height: 24px; }
 :where(.run-card) :is(ul, dl) { margin: 0; padding: 0; list-style: none; }
-.run-card-open { display: grid; gap: var(--space-2); }
+.run-card-open { display: grid; gap: var(--space-3); }
 .run-card-item { display: grid; justify-items: start; gap: 2px; padding-inline-start: 14px; position: relative; }
 .run-card-item::before { content: ""; position: absolute; inset: 8px auto auto 2px; width: 4px; height: 4px; border-radius: var(--radius-full); background: var(--muted); }
 .run-card-item-label { color: var(--ink); font-weight: 500; }
@@ -4664,9 +4664,13 @@ body:not(.is-opening) .opening-spinner, .opening.is-failed .opening-spinner { di
 .run-card-unmet-list:not(:has(> li:only-child)) > li { padding-inline-start: var(--space-3); }
 .run-card-meta { color: var(--muted); }
 .run-card-command { display: inline-block; max-width: 100%; padding: 0 6px; border-radius: var(--radius-sm); background: var(--quiet-fill); color: var(--ink); font: 13px/20px var(--mono); overflow-wrap: break-word; }
-.run-card-rest[open] > .run-card-open { margin-top: var(--space-2); }
+.run-card-rest[open] > .run-card-open { margin-top: var(--space-3); }
 :is(.run-card, .mcp-permission) .disclosure { display: inline-flex; align-items: center; gap: var(--space-2); width: fit-content; min-height: var(--hit-h); color: var(--body); font-weight: 500; }
 :is(.run-card, .mcp-permission) .disclosure:hover { color: var(--ink); }
+/* 파일을 여는 줄: 자리가 모자라면 수는 두고 이름(.file-path-name)의 가운데를 줄입니다. */
+.run-card .run-card-files-summary { max-width: 100%; }
+.run-card-files-summary > * { flex: none; }
+.run-card-files-summary > .file-path-name { flex: 0 1 auto; min-width: 0; font-weight: 500; }
 .run-card .diff-stat { flex: none; font: 12px/20px var(--mono); white-space: nowrap; }
 .run-card-file { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--body); font-size: var(--font-sm); text-align: start; }
 .run-card-file:hover { background: var(--surface-hover); }
@@ -4678,6 +4682,11 @@ body:not(.is-opening) .opening-spinner, .opening.is-failed .opening-spinner { di
 .run-card-actions:empty { display: none; }
 /* 되돌리기와 버리기입니다. 바탕이 없고 옆 버튼과 16px 떨어집니다. */
 .run-card-actions > * + .text-button { margin-inline-start: var(--space-2); }
+/* 손가락에는 올려 보는 표시(hover)가 없습니다. 얇은 테두리로 글이 아니라 버튼임을 알립니다. */
+@media (pointer: coarse), (max-width: 620px) {
+  .run-card-actions > .text-button { border-color: var(--control-line); }
+}
+.run-card-menu-open { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); }
 /* 카드 안에 나란히 선 버튼은 높이가 같습니다. 조용한 버튼은 주·보조 버튼과 한 줄에 설 때만 그 높이를 따르고, 좁은 화면의 높이는 아래에서 정합니다. */
 @media (min-width: 621px) {
   :is(.run-card-actions, .inline-plan-actions, .task-recovery-actions):has(> :is(.primary, .secondary)) > button, .run-card.is-dropped > .run-card-actions > button { min-height: var(--field-h); padding-block: var(--space-1); }
@@ -4783,6 +4792,7 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
   /* 기본 버튼이 한 줄을 다 쓰고, 나머지는 그 아래에 한 줄에 둘씩 섭니다. */
   .run-card > .run-card-actions > button { flex: 1 1 calc(50% - var(--space-4)); min-width: max-content; }
   .run-card > .run-card-actions > .primary { flex-basis: 100%; }
+  .run-card > .run-card-actions > .primary + .text-button { margin-inline-start: 0; }
 }
 
 /* 크게 보기: 변경 보기를 창으로 옮깁니다. 목록으로 돌아가는 버튼은 패널에서만 뜻이 있습니다. */

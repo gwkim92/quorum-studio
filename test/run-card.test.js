@@ -72,7 +72,7 @@ test('작업 전부터 실패한 테스트는 이번 실패와 다른 말로 적
 test('작업이 멈춘 결과에서는 테스트를 허용하고 남은 작업을 이어간다', () => {
   const actions = [{ id: 'allow_tests_retry', primary: true }];
   const label = state => runCard(run({ outcome: outcome({ state, cause: 'permission_tests', actions }) }), { current: true }).actions[0].label;
-  assert.equal(label('blocked'), '테스트 허용하고 이어서');
+  assert.equal(label('blocked'), '테스트를 허용하고 이어서');
   assert.equal(label('unverified'), '테스트를 허용하고 확인');
 });
 
@@ -282,8 +282,8 @@ test('내용을 보이지 않는 파일만 바뀌어도 카드에 적고, 그 �
     return [element.querySelector('.run-card-files-summary').textContent, ...element.querySelector('.run-card-file-list').querySelectorAll('.field-hint').map(item => item.textContent)];
   };
   assert.deepEqual(shown({ count: 0, added: null, removed: null, hidden: 1, list: [] }), ['파일 1개', '내용을 보이지 않는 파일 1개']);
-  assert.deepEqual(shown({ ...files, hidden: 1 }), ['파일 3개+6−1', '내용을 보이지 않는 파일 1개']);
-  assert.deepEqual(shown({ ...files, count: 52, hidden: 3 }), ['파일 55개+6−1', '그 밖의 파일 50개', '내용을 보이지 않는 파일 3개']);
+  assert.deepEqual(shown({ ...files, hidden: 1 }), ['파일 3개: cart.js 외 2개+6−1', '내용을 보이지 않는 파일 1개']);
+  assert.deepEqual(shown({ ...files, count: 52, hidden: 3 }), ['파일 55개: cart.js 외 54개+6−1', '그 밖의 파일 50개', '내용을 보이지 않는 파일 3개']);
   assert.equal(runCard(run({ outcome: outcome({ files: { count: 0, hidden: 0, list: [] } }) })), null);
 });
 
@@ -480,8 +480,8 @@ test('기본 동작이 없으면 할 일을 문장으로 알리고, 있으면 �
   const waiting = actions => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'login', actions }) }), { current: true, agents: ['codex'] });
   assert.equal(waiting([{ id: 'resume' }]).next, RUN_CAUSES.login.next);
   assert.equal(waiting([{ id: 'switch_agent', primary: true }]).next, '');
-  assert.match(quota([]).title, /^한도가 .*에 풀립니다$/u);
-  assert.equal(quota([{ id: 'resume' }]).next, '한도가 풀리면 자동으로 이어서 진행합니다.', '스스로 이어가면 사용자가 할 일은 없다');
+  assert.match(quota([{ id: 'resume' }]).title, /에 자동으로 이어집니다$/u);
+  assert.equal(quota([{ id: 'resume' }]).next, '', '스스로 이어가면 사용자가 할 일은 없다');
 });
 
 // 백업에서 되살린 세션의 결과에는 이어갈 버튼이 없습니다. 그래도 '검토만 다시 실행하세요.'라고 안내했습니다.
@@ -512,7 +512,7 @@ test('바뀐 파일이 없으면 바뀐 내용을 확인하라고 하지 않는�
 test('한도가 이미 풀렸으면 풀릴 때까지 기다리라고 하지 않고, 맡길 에이전트가 없으면 바꾸라고 하지 않는다', () => {
   const advice = (resetAt, actions) => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt, actions }) }), { current: true }).next;
   const past = new Date(Date.now() - 60_000).toISOString();
-  assert.equal(advice(soon, [{ id: 'switch_agent', primary: true }, { id: 'resume' }]), '한도가 풀린 뒤 ‘이어서 진행’을 눌러야 이어집니다.');
+  assert.equal(advice(soon, [{ id: 'switch_agent', primary: true }, { id: 'resume' }]), '한도가 풀리면 여기에 ‘이어서 진행’ 버튼이 나옵니다.');
   assert.equal(advice(past, [{ id: 'resume' }]), '', '이어서 진행이 기본 버튼이 된다');
   assert.equal(advice(null, []), '한도가 풀리면 요청을 다시 보내세요.');
   assert.equal(advice(past, []), '요청을 다시 보내세요.');
@@ -574,7 +574,7 @@ test('한도 카드는 누가 무엇을 하다 멈췄는지와 바뀐 파일이 
   // 검토하다 걸린 한도는 결과의 상태가 다른 말을 하므로 까닭과 풀리는 때를 따로 적습니다.
   const review = runCard(run({ outcome: quota({ state: 'unverified', files }) }), { current: true, limited: 'codex' });
   assert.deepEqual([review.state, review.title], ['unverified', '코덱의 ' + RUN_CAUSES.quota.title]);
-  assert.match(review.next, /에 한도가 풀립니다\. 한도가 풀린 뒤 ‘이어서 진행’을 눌러야 이어집니다\.$/u);
+  assert.match(review.next, /에 한도가 풀립니다\. 한도가 풀리면 여기에 ‘이어서 진행’ 버튼이 나옵니다\.$/u);
 });
 
 // 끝난 카드의 버튼 셋이 똑같아 무엇부터 볼지 알 수 없었고, 되돌리기가 커밋 바로 옆에 있었습니다.

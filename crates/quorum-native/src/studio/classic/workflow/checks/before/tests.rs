@@ -143,7 +143,7 @@ fn skipped_tests_are_no_reason_against_the_check_itself() {
     // Whoever skips one more test gets a note.
     let seen = compare(&before, &tap(&["adds"], &[], &["later", "works"]));
     assert_eq!((seen.outcome, seen.spares_skips), (Passed, true));
-    let fewer = "작업 전보다 실행된 테스트가 1개 줄었습니다";
+    let fewer = "작업 전보다 실행된 테스트가 1개 줄었습니다.";
     assert_eq!(seen.notes(), [fewer]);
     // A reviewer has to run what its own command left out.
     let part = |skipped: &[&str]| {
@@ -159,7 +159,10 @@ fn skipped_tests_are_no_reason_against_the_check_itself() {
 fn fewer_tests_are_a_note_and_no_test_is_no_result() {
     let seen = compare(&measured(&totals(9, 0, 0)), &totals(7, 0, 0));
     assert_eq!(seen.outcome, Passed);
-    assert_eq!(seen.notes(), ["작업 전보다 실행된 테스트가 2개 줄었습니다"]);
+    assert_eq!(
+        seen.notes(),
+        ["작업 전보다 실행된 테스트가 2개 줄었습니다."]
+    );
     let more = compare(&measured(&totals(9, 1, 0)), &totals(12, 0, 0));
     assert_eq!((more.outcome, more.notes().len()), (Passed, 0));
     let gone = compare(&measured(&totals(9, 0, 0)), &totals(0, 0, 0));

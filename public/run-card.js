@@ -3,8 +3,8 @@
 import { PAGE_CAUSES, RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, limitIsOver, lookText, macWorkText, needsUser, openStateKey, pastStateKey, runStateKey, stateInfo } from './run-state.js';
 import { agentName, dayTime, isBlockedFailure, permissionNames, withGa } from './ui-format.js';
 import { splitFailureText } from './feed-groups.js';
-import { changeLabel, countNodes, pathNode } from './diff.js';
-import { createStateMark } from './uistacks-ui.js';
+import { changeLabel, countNodes, fileName, nameNode, pathNode } from './diff.js';
+import { createStateMark, createTreeIcon } from './uistacks-ui.js';
 
 // ---------------------------------------------------------------------------------------------
 // 결과가 없는 기록(예전 호스트)을 같은 모양으로 읽습니다.
@@ -110,12 +110,13 @@ const cardless = new Set(['idle', 'running', 'stopping', 'queued', 'approval', '
 // 서버는 내용을 보이지 않는 파일(.env 등)을 목록과 따로 세어(hidden) 보냅니다. 바뀐 파일의 수는 둘을 더한 것입니다.
 export const changedCount = files => (files?.count || 0) + (files?.hidden || 0);
 
+// 목록을 여는 줄은 첫 파일의 이름(name)을 부릅니다. 부를 이름이 없거나 되돌리지 못한 파일이면 title이 수만 말합니다.
 function filesView(files, state) {
   const count = changedCount(files);
   if (!count) return null;
+  const list = (files.list || []).map(file => ({ path: file.path, label: file.label || fileLabels[file.status] || fileLabels.M, added: file.added ?? null, removed: file.removed ?? null }));
   return {
-    title: (state === 'reverted' ? '되돌리지 않은 파일 ' : '파일 ') + count + '개', count, added: files.added ?? null, removed: files.removed ?? null, hidden: files.hidden || 0,
-    list: (files.list || []).map(file => ({ path: file.path, label: file.label || fileLabels[file.status] || fileLabels.M, added: file.added ?? null, removed: file.removed ?? null })),
+    ...(state === 'reverted' ? { title: `되돌리지 않은 파일 ${count}개` } : { title: `파일 ${count}개`, name: list[0] ? fileName(list[0].path) : '' }), count, added: files.added ?? null, removed: files.removed ?? null, hidden: files.hidden || 0, list,
   };
 }
 
@@ -131,7 +132,7 @@ export function checksText(checks) {
   return ((/^\d/u.test(parts[0]) ? '테스트 ' : '') + parts.join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
 }
 
-const resumesItself = '한도가 풀리면 자동으로 이어서 진행합니다.';
+const resumeLater = '한도가 풀리면 여기에 ‘이어서 진행’ 버튼이 나옵니다.';
 const resumeYourself = '한도가 풀린 뒤 ‘이어서 진행’을 눌러야 이어집니다.';
 // 알림 한 줄에 적는 풀리는 때입니다. 모르면 빈 글자입니다.
 export function resetText(resetAt, now = new Date()) {
@@ -195,13 +196,15 @@ function haltedText(run, agent, files) {
   return `${withGa(agentName(agent))} ${task ? `‘${task.title}’ 작업을 ` : '요청을 처리'}하다 멈췄습니다.${task && !files ? ' 바뀐 파일은 없습니다.' : ''}`;
 }
 
-// 다음에 누를 버튼 하나를 채웁니다. 끝난 결과와 조용한 결과(quiet)에서는 바뀐 것을 보는 일이 먼저이고, 커밋까지 끝났으면(uncommitted: false) 재촉하지 않습니다.
+// 다음에 누를 버튼 하나를 채웁니다. 끝난 결과와 조용한 결과(quiet)에서는 바뀐 것을 보는 일이 먼저이고, 커밋까지 끝났으면(uncommitted: 0) 재촉하지 않습니다.
+// 한도가 풀리면 스스로 이어가는 결과(goesOn)는 기다리면 되므로 채우지 않습니다.
 // 호스트가 고르지 않았으면 이어가는 동작이 하나뿐일 때 그것을, 확인하지 못한 결과에서는 변경 보기를 채웁니다. 허용하고 확인하는 버튼은 조용한 결과에서 그 옆에 둡니다.
 const finished = new Set(['done', 'accepted']);
-function withStrong(list, state, { quiet, uncommitted }) {
+function withStrong(list, state, { quiet, uncommitted, goesOn }) {
   const only = id => list.map(action => ({ ...action, primary: action.id === id }));
+  if (goesOn) return only('');
   const views = list.some(({ id }) => id === 'view_changes');
-  if ((finished.has(state) || quiet && uncommitted !== false) && views) return only(uncommitted === false ? '' : 'view_changes');
+  if ((finished.has(state) || quiet && uncommitted !== 0) && views) return only(uncommitted === 0 ? '' : 'view_changes');
   if (list.some(({ primary }) => primary)) return list;
   const going = list.filter(({ id, early }) => goingOn.has(id) && !early);
   return going.length === 1 ? only(going[0].id) : state === 'unverified' ? only('view_changes') : list;
@@ -215,7 +218,7 @@ const inPanel = { this: new Set(['commit', 'undo', 'redo']), other: new Set(['co
 const besidePanel = (list, reading) => (reading ? list.filter(({ id }) => !inPanel[reading].has(id))
   .map(action => (action.id === 'view_changes' ? { ...action, primary: false, ...(reading === 'this' && { expanded: true }) } : action)) : list);
 
-// 결과가 아니라 진행 과정을 말하는 안내입니다. 카드에는 두지 않고 자세히 안에 적습니다.
+// 결과가 아니라 진행 과정을 말하는 안내입니다. 카드에는 두지 않고 실행 정보 안에 적습니다.
 const wayNotes = new Set(['작업을 나누지 못해 요청 전체를 한 번에 진행했습니다.']);
 
 // 되돌리기와 관련해 버튼만으로 알 수 없는 것을 적습니다. 서버가 되돌릴 수 없다고 이미 알렸으면(told) 되풀이하지 않습니다.
@@ -241,7 +244,9 @@ function openText({ label, evidence, command }) {
 
 // 서버는 확인한 기준이 없으면 '요청한 작업'이나 요청의 문장을 항목의 이름으로 보냅니다. 요청을 통째로 되풀이하는 이름은 무엇을 확인하지 못했는지 말하지 않습니다.
 // 요청의 일부만 남았으면 어느 부분인지가 내용이므로 그대로 둡니다.
-const namelessItems = new Set(['요청한 작업', '요청한 결과', '프로젝트 검사']);
+const namelessItems = new Set(['요청한 작업', '요청한 결과']);
+// 호스트가 스스로 적은 항목입니다. 이름은 종류일 뿐이고, 까닭은 여러 까닭을 이은 것이 아니라 한 덩어리의 글입니다.
+const hostItems = new Set(['project-check', 'left-open']);
 const askedLabel = '요청 내용: ';
 const inOneLine = text => String(text || '').replace(/\s+/gu, ' ').trim();
 function repeatsRequest(items, request) {
@@ -270,43 +275,57 @@ function sameCause(evidence, said) {
   return within(mine.files, other.files) && within(mine.words, other.words);
 }
 
-// 남은 항목입니다. 지적과 요구사항, 실패한 검사가 같은 명령이거나 같은 까닭이면 한 항목으로 모읍니다.
-// label은 무엇이 잘못됐는지, evidence는 어디이고 왜인지, unmet은 그 때문에 지키지 못한 조건입니다. 까닭이 없으면 이름이 말하는 것만 남습니다.
-// 조건은 '키보드로 닫을 수 있다'처럼 바라던 모습이라 그대로 두면 된 것으로 읽힙니다. 확인만 하지 못한 결과에서는 어겼다고 하지 않습니다.
-// told는 항목마다 적지 않고 결과에 한 번 적어 온 까닭입니다. untested는 테스트를 하지 못했다고 카드의 첫 줄이 이미 말하는지입니다.
+// 새로 실패한 테스트를 부르는 말입니다(호스트가 쓰는 말 그대로). 무엇이 잘못됐는지 가장 분명하므로 항목의 첫 줄이 됩니다.
+const namesTest = /^(?:새로 실패한 테스트|작업 전 검사에 없던 실패|아직 실패하는 테스트): /u;
+const once = list => [...new Set(list.filter(Boolean))];
+
+// 남은 항목입니다. 지적과 요구사항, 실패한 검사는 명령과 까닭이 모두 맞을 때만 한 항목으로 모읍니다. 하나만 같으면 서로 다른 문제입니다.
+// 한쪽이 비어 있으면 나머지 하나로 견주고, 그렇게 맞는 항목이 둘 이상이면 어느 것인지 모르므로 따로 둡니다.
+// label은 무엇이 잘못됐는지, evidence는 어디이고 왜인지, unmet은 그 때문에 지키지 못한 조건입니다. 조건은 '키보드로 닫을 수 있다'처럼 바라던 모습이라 그대로 두면 된 것으로 읽힙니다.
+// told는 항목마다 적지 않고 결과에 한 번 적어 온 까닭입니다. untested는 테스트를 하지 못했다고 카드가 이미 말하는지입니다.
 export function openList({ outcome, request } = {}, { told = '', untested = false } = {}) {
   const items = (outcome?.open || []).filter(item => item.label);
   const asked = items.filter(({ label }) => label.startsWith(askedLabel));
-  const nameless = new Set([...items.filter(({ label }) => namelessItems.has(label)), ...(repeatsRequest(asked, request) ? asked : [])]);
+  const nameless = new Set([...items.filter(({ id, label }) => hostItems.has(id) || namelessItems.has(label)), ...(repeatsRequest(asked, request) ? asked : [])]);
   const word = outcome?.state === 'needs_fix' ? '못 지킨 조건' : '확인 못 한 조건';
-  const entries = [];
-  for (const item of [...items].sort((a, b) => (b.kind === 'defect') - (a.kind === 'defect'))) {
+  const rows = items.map((item, at) => {
     const text = nameless.has(item) ? { label: '', evidence: item.evidence || '' } : openText(item);
     const [name, reason] = [text.label, text.evidence || told].map(part => (untested && onlyUntested(part, item.command) ? '' : part));
-    const defect = item.kind === 'defect', command = item.command || '';
-    const same = !defect && entries.find(entry => (entry.defect && sameCause(reason, entry.said)) || (command && entry.command === command) || (reason && entry.said.includes(reason)));
-    const entry = same || { defect, command, said: [], names: [], unmet: [] };
-    if (!same) entries.push(entry);
-    if (defect) entry.said.push(name, reason);
-    else {
-      if (!(entry.defect && sameCause(reason, entry.said))) entry.said.push(...reason.split(' · '));
-      (item.kind === 'requirement' ? entry.unmet : entry.names).push(name);
-    }
+    const defect = item.kind === 'defect', requirement = item.kind === 'requirement';
+    return { at, defect, command: item.command || '', said: once(defect ? [name, reason] : hostItems.has(item.id) ? [reason] : reason.split(' · ')), names: defect || requirement ? [] : [name], unmet: requirement ? [name] : [] };
+  });
+  // 까닭은 한쪽이 다른 쪽에 모두 들어 있으면 같습니다. 호스트는 실패한 테스트의 이름을 그 앞에 붙여 보냅니다.
+  const agree = (a, b) => a.command === b.command || !a.command || !b.command;
+  const inside = (a, b) => a.said.every(text => b.said.includes(text));
+  const fits = (a, b) => agree(a, b) && (inside(a, b) || inside(b, a)) && Boolean(a.said.length && b.said.length || a.command && b.command);
+  const exact = (a, b) => fits(a, b) && a.command === b.command && !a.said.length === !b.said.length;
+  // 빈 것이 있는 항목은 나중에 봅니다. 그래야 보낸 차례와 상관없이 같은 항목끼리 모입니다.
+  const stage = row => (row.defect ? 0 : row.command && row.said.length ? 1 : 2);
+  const entries = [];
+  for (const row of [...rows].sort((a, b) => stage(a) - stage(b))) {
+    const near = entries.filter(entry => fits(row, entry));
+    const finding = entries.find(entry => entry.defect && agree(row, entry) && sameCause(row.said.join(' · '), entry.said));
+    const entry = !row.defect && (finding || near.find(item => exact(row, item)) || near.length === 1 && near[0]);
+    if (!entry) { entries.push(row); continue; }
+    entry.command ||= row.command;
+    for (const key of finding ? ['names', 'unmet'] : ['said', 'names', 'unmet']) entry[key].push(...row[key]);
   }
-  const once = list => [...new Set(list.filter(Boolean))];
-  return entries.map(({ defect, command, said, names, unmet }) => {
+  const shown = entries.sort((a, b) => b.defect - a.defect || a.at - b.at).map(({ defect, command, said, names, unmet }) => {
     // 명령만 부르는 까닭은 다른 말이 없을 때 명령을 빼고 남깁니다. 명령은 따로 적습니다.
     const bare = text => (command && text.endsWith(': ' + command) ? text.slice(0, -command.length - 2) : text);
     const own = once(said).filter(text => bare(text) === text);
-    const lines = own.length ? own : once(said.map(bare));
+    const lines = (own.length ? own : once(said.map(bare))).sort((a, b) => namesTest.test(b) - namesTest.test(a));
     const [label = '', ...rest] = lines.length && (defect || unmet.length) ? lines : [...lines, ...once(names)];
-    return { label, evidence: rest.join(' · '), command, unmet: once(unmet), word };
-  }).filter(({ label, command, unmet }) => label || command || unmet.length);
+    return { label, rest, command, unmet: once(unmet), word };
+  });
+  // 다른 항목의 첫 줄이 이미 말한 것은 덧붙이는 줄에 다시 적지 않습니다.
+  return shown.map(({ rest, ...entry }) => ({ ...entry, evidence: rest.filter(text => shown.every(({ label }) => label !== text)).join(' · ') })).filter(saysAny);
 }
+const saysAny = ({ label, command, unmet }) => label || command || unmet.length;
 
 // 테스트를 하지 못했다는 말뿐인 문장입니다. 카드의 첫 줄이 이미 그 까닭을 말하므로 항목마다 되풀이하지 않습니다. 다른 말이 섞여 있으면 그대로 둡니다.
 const notDone = /^(?:못|않|없)[가-힣]*$/u;
-const testWord = /^(?:(?:테스트|빌드|검사|명령|실행|허용|권한|결과|확인|검증)(?:[이가은는을를의도]|하지|되지)?|[이가은는을를])$/u;
+const testWord = /^(?:(?:프로젝트|테스트|빌드|검사|명령|실행|허용|권한|결과|확인|검증)(?:[이가은는을를의도]|하지|되지|하면|할)?|[이가은는을를]|수|있습니다)$/u;
 function onlyUntested(text, command) {
   const words = (text || '').replace(command || '', ' ').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   return words.some(word => notDone.test(word)) && words.every(word => notDone.test(word) || testWord.test(word));
@@ -320,9 +339,10 @@ const macTools = 'MCP 도구는 Quorum을 실행 중인 Mac에서 연결하세�
 const toolsHelp = 'MCP 도구가 필요하면 설정의 연결(MCP)에서 고른 뒤 /work로 요청하세요.';
 // 다른 기기와 공유하는 동안 호스트가 버튼을 빼면 outcome.notes에 이 말과 함께 원격 접속을 끄면 다시 나타난다고 적어 보냅니다.
 const sharedNote = '다른 기기와 공유하는 동안';
-function nextText(cause, state, list, files, { autoResume, remote, shared }) {
-  // 한도가 풀리면 스스로 이어가는지, 눌러야 하는지는 버튼만으로는 알 수 없습니다.
-  if (cause === RUN_CAUSES.quota && (autoResume || list.some(({ id }) => id === 'resume'))) return autoResume ? resumesItself : resumeYourself;
+function nextText(cause, state, list, files, { autoResume, goesOn, waiting, remote, shared }) {
+  // 한도가 풀리면 스스로 이어간다는 말은 머리가 합니다. 눌러야 하면 버튼이 언제 어디에 있는지 적습니다.
+  if (goesOn) return '';
+  if (cause === RUN_CAUSES.quota && list.some(({ id }) => id === 'resume')) return waiting ? resumeLater : resumeYourself;
   if (!cause || !cause.always && list.some(({ primary }) => primary)) return '';
   if (remote && [RUN_CAUSES.permission_tests, RUN_CAUSES.permission_full].includes(cause)) return macPermission;
   if (cause === PAGE_CAUSES.commit_left) return !list.some(({ id }) => id === 'commit') && list.some(({ id }) => id === 'accept') ? cause.next : '';
@@ -345,19 +365,29 @@ export function goingOnLabel(model) {
 const actionLabel = ({ id, label }, agents) => (id === 'switch_agent' && agents.length === 1 ? agents[0].name + '에게 넘겨 이어서' : label);
 const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 
+const asSentence = text => (/[.!?…]$/u.test(text) ? text : text + '.');
 // 머리는 결과의 내용을 말합니다. 상태 말이 이미 한 말(실패했다, 중단했다, 고칠 것이 있다, 한도에 도달했다)은 되풀이하지 않습니다. 할 말이 없으면 빈 글자이고, 카드는 까닭을 적습니다.
-function headText(state, { current, count, uncommitted, stopped, limit, defects }) {
+// 커밋은 아는 만큼만 말합니다. 내용을 보이지 않는 파일(hidden)은 커밋했는지 알 수 없습니다.
+function headText(state, { current, outcome, uncommitted, stopped, limit, ended, left, none }) {
+  const count = changedCount(outcome.files), hidden = outcome.files?.hidden || 0;
   if (state === 'reverted') return '바꾼 파일이 작업 전으로 돌아갔습니다';
-  if (state === 'stopped' && stopped && count && current) return `바꾼 파일 ${count}개는 그대로 있습니다`;
-  if ((finished.has(state) || state === 'stopped' && stopped) && count) return `파일 ${count}개를 바꿨습니다` + (uncommitted ? ' · 커밋 전' : '');
-  return limit || (defects ? `검토에서 찾은 문제 ${defects}개` : '');
+  if (stopped && count && current) return `바꾼 파일 ${count}개는 그대로 있습니다`;
+  const commit = !uncommitted ? (uncommitted === 0 && outcome.commits?.length && !hidden ? ' · 커밋함' : '') : uncommitted >= count - hidden ? ' · 커밋 전' : ` · ${uncommitted}개 커밋 전`;
+  if ((ended || stopped) && count) return `파일 ${count}개를 바꿨습니다` + commit;
+  return none ? '바꾼 파일 없음' : limit || (left ? `${state === 'needs_fix' ? '검토에서 찾은 문제' : '확인하지 못한 항목'} ${left}개` : '');
 }
+
+// 남은 항목이나 검사 줄이 이미 말하는 까닭입니다. 머리가 다른 말을 할 때 다시 적지 않습니다.
+const saidByItems = new Set([RUN_CAUSES.defect, RUN_CAUSES.check_failed, RUN_CAUSES.check_changed, RUN_CAUSES.unknown]);
+// 검사 줄이 수로 말하는 것을 결과의 까닭이 글로 되풀이한 문장입니다.
+const countsText = /^(?:작업 사본에서 )?(?:테스트 \d+개가 통과했(?:습니다\.|고, ))?(?:(?:작업 사본에서 )?작업 전부터 실패한 테스트 \d+개만 남았습니다\.)?/u;
+const fewerTests = /^작업 전보다 (실행된 테스트가 \d+개 줄었습니다)\.?$/u;
 
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 호스트가 스스로 이어가는지(outcome.resumes),
 // asked: 답을 받지 못한 채 남은 질문, heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록,
 // enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, limited: 사용 한도에 걸린 에이전트 id, remote: 원격 접속인지, dropped: 사용자가 '확인 필요'에서 뺐는지. 뺀 카드는 틀을 지키고 색과 기본 버튼만 거둡니다.
-// uncommitted: 커밋하지 않은 파일이 남았는지(true, false). 모르면 비워 둡니다.
+// uncommitted: 이 실행이 바꾼 파일 가운데 커밋하지 않은 것의 수. 모르면 비워 둡니다.
 // reading: 작업 패널에서 이 실행('this')이나 다른 것('other')의 변경을 보고 있는지. 그릴 것이 없으면 null입니다.
 export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', asked = [], autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', limited = '', remote = false, dropped = false, reading = '', uncommitted } = {}) {
   const state = runStateKey(run);
@@ -390,48 +420,62 @@ export function runCard(run, { current = false, actions, committable = true, age
   const refusedItems = refused.map(({ request, text }) => ({ label: text, evidence: '', command: request })).filter(item => item.label);
   const stuck = [PAGE_CAUSES.request_closed, PAGE_CAUSES.tool_missing].includes(cause);
   // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
-  // 한도에서는 카드가 다 말하므로 제공사의 글(영어)은 자세히로 갑니다.
+  // 한도에서는 카드가 다 말하므로 제공사의 글(영어)은 실행 정보로 갑니다.
   const provider = outcome.cause === 'quota' ? outcome.detail || '' : '';
   // 검토는 통과했고 테스트 결과만 없는 실행입니다. 까닭이 항목이 아니라 결과에 적혀 오면 항목들의 까닭입니다.
-  const quiet = current && outcome.quiet === true;
+  const quiet = outcome.quiet === true;
   const listed = openList(run, { untested, told: quiet && !untested && outcome.detail || '' });
-  // 확인한 명령은 머리 아래 한 줄이 말합니다. 결과가 없으면 확인하려던 명령을 적습니다.
+  // 확인한 명령은 머리 아래 한 줄이 말합니다. 결과가 없으면 확인하려던 명령을 적습니다. 두 명령이 남았으면 항목마다 제 명령을 적습니다.
   const command = outcome.checks ? outcome.checks.command || '' : untested && listed.find(item => item.command)?.command || '';
   const checks = state !== 'reverted' && (outcome.checks || command) ? { command, text: outcome.checks ? checksText(outcome.checks) : '결과 없음' } : null;
-  const open = [...(stuck ? refusedItems : []), ...listed.map(item => (checks && item.command === command ? { ...item, command: '' } : item)).filter(({ label, command, unmet }) => label || command || unmet.length)];
-  const saidIn = (text, whole = '') => open.some(item => [item.label, item.evidence].some(part => part && (part.includes(text) || whole.includes(part))));
-  const why = [provider || untested && onlyUntested(outcome.detail, outcome.checks?.command) ? '' : outcome.detail, outcome.cause === 'unknown' ? reported : '']
-    .find(text => text && !saidIn(text, text) && !sameText(text, cause?.title || '')) || '';
+  const several = once(listed.map(item => item.command)).length > 1;
+  // 조용한 결과에 까닭이 하나뿐이면 검사 줄 아래의 한 문장이 되고, 항목에는 조건과 명령만 남습니다.
+  const reasons = quiet && !untested ? once(listed.map(({ label, evidence }) => [label, evidence].filter(Boolean).join(' · '))) : [];
+  const single = reasons.length === 1 ? reasons[0] : '';
+  const left = listed.map(item => ({ ...item, ...(single && { label: '', evidence: '' }), ...(checks && !several && item.command === command && { command: '' }) })).filter(saysAny);
+  const open = [...(stuck ? refusedItems : []), ...left];
+  const said = [single, ...open.flatMap(({ label, evidence }) => [label, evidence, ...evidence.split(' · ')])].filter(Boolean);
+  const saidIn = text => said.some(part => part.includes(text.replace(/…$/u, '')));
+  // 결과에 적혀 온 까닭은 보이는 항목과 검사 줄이 다 말했을 때만 뺍니다.
+  const unsaid = text => !saidIn(text) && /[\p{L}\p{N}]/u.test(said.reduce((rest, part) => rest.replace(part, ''), checks ? text.replace(countsText, '') : text));
+  const why = [provider || untested && onlyUntested(outcome.detail, command) ? '' : outcome.detail, outcome.cause === 'unknown' ? reported : '']
+    .find(text => text && unsaid(text) && !sameText(text, cause?.title || '')) || '';
   // 누구의 한도인지 알아야 다른 에이전트에게 넘기는 버튼이 말이 됩니다.
   const byLimit = [RUN_CAUSES.quota, PAGE_CAUSES.limit_over].includes(cause);
   const whose = limited && byLimit ? agentName(limited) + '의 ' : '';
   const halted = byLimit ? haltedText(run, limited, files) : '';
+  const goesOn = current && autoResume && byLimit && !over;
+  // 머리가 세는 항목입니다. 검토 없이 프로젝트 검사만 실패했으면 검토에서 찾은 것이 아니므로 까닭이 머리입니다.
+  const counted = !quiet && (state === 'unverified' || state === 'needs_fix' && outcome.open?.some(({ id }) => id !== 'project-check')) ? left.length : 0;
   // 까닭을 모르는 실패에서는 적혀 온 까닭의 첫 문장이 제목이고, 나머지는 그 아래에 둡니다. 첫 문장이 길면 나누지 않습니다.
-  const unnamed = cause === RUN_CAUSES.unknown && !ask.length;
+  const unnamed = cause === RUN_CAUSES.unknown && !ask.length && !counted && !quiet;
   const [, lead = '', rest = why] = unnamed && /^(.{1,60}?)(?:\.(?=\s|$)|$)\s*(.*)$/su.exec(why) || [];
+  const ended = finished.has(state) || quiet;
   const title = headText(state, {
-    current, count: changedCount(outcome.files), uncommitted, stopped: outcome.cause === 'stopped_user' || !cause,
+    current, outcome, uncommitted, ended, stopped: state === 'stopped' && (outcome.cause === 'stopped_user' || !cause), left: counted,
     // 지난 실행에서는 한도가 언제 풀리는지가 뜻이 없으므로 누가 하다 멈췄는지가 머리입니다.
-    limit: shownState === 'limited' && (current ? whose + (limitEnds ? `한도가 ${limitEnds}에 풀립니다` : '한도가 언제 풀리는지 알 수 없습니다') : halted.split(/\.(?: |$)/u)[0]),
-    defects: cause === RUN_CAUSES.defect && (outcome.open || []).filter(({ kind }) => kind === 'defect').length,
-  }) || (unnamed && (why || state === 'failed') ? (why ? lead : '까닭을 알 수 없습니다') : cause?.title && shownState !== 'limited' ? whose + cause.title : '');
-  const lasting = allows ? effect : '';
+    limit: goesOn ? (limitEnds ? limitEnds + '에' : '한도가 풀리면') + ' 자동으로 이어집니다' : shownState === 'limited' && (!current ? halted.split(/\.(?: |$)/u)[0] : whose + (limitEnds ? `한도가 ${limitEnds}에 풀립니다` : '한도가 언제 풀리는지 알 수 없습니다')),
+    none: ended && run.write === true && run.outcome && !files && !outcome.commits?.length && !run.undo?.undone && !told.some(text => text.includes('바꾼 파일을 확인하지 못했습니다')),
+  }) || (unnamed && (why || state === 'failed') ? (why ? lead : '까닭을 알 수 없습니다') : cause?.title && !quiet && shownState !== 'limited' ? whose + cause.title : '');
+  // 머리가 다른 말을 하면 왜 확인하지 못했는지는 검사 줄 아래에 문장으로 적습니다.
+  const plain = (quiet || counted && state === 'unverified') && cause && !saidByItems.has(cause) ? whose + cause.title : '';
+  const fewer = quiet && told.map(text => fewerTests.exec(text)?.[1]).find(Boolean);
+  const detail = [single || rest || !untested && plain, untested && plain, fewer].filter(Boolean).map(asSentence).join(' ');
   const connect = current && cause === PAGE_CAUSES.tool_missing ? (remote ? macTools : toolsHelp) : '';
   const shared = told.some(text => text.includes(sharedNote));
-  const strong = dropped && !quiet ? list.map(action => ({ ...action, primary: false })) : current ? withStrong(list, state, { quiet, uncommitted }) : list;
-  const looks = strong.some(({ id, primary }) => primary && id === 'view_changes');
-  const step = current ? nextText(cause, state, list, files, { autoResume, remote, shared }) : '';
-  const advice = looks && step === lookText ? '' : step;
+  const strong = current && !(dropped && !quiet) ? withStrong(list, state, { quiet, uncommitted, goesOn }) : dropped ? list.map(action => ({ ...action, primary: false })) : list;
+  const step = current ? nextText(cause, state, list, files, { autoResume, goesOn, waiting: Boolean(limitEnds), remote, shared }) : '';
+  const advice = step === lookText && strong.some(({ id, primary }) => primary && id === 'view_changes') ? '' : step;
   return {
     runId: run.id, state: shownState, boxed: Boolean(files || current && needsUser(state)), dropped: current && dropped, busy, title, checks, details: current && needsUser(state),
-    ask, halted: current ? halted : '', detail: ask.length || (quiet ? untested : outcome.open?.length) ? '' : rest,
-    next: [limitEnds && shownState !== 'limited' && resetText(outcome.resetAt), advice, connect, lasting, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
+    ask, halted: current ? halted : '', detail: ask.length ? '' : detail,
+    next: [limitEnds && !goesOn && shownState !== 'limited' && resetText(outcome.resetAt), advice, connect, allows && effect, advice === macPermission ? '' : macText].filter(Boolean).join(' '),
     open, files,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
     notes: [
       heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',
       // 항목이 이미 부른 테스트를 다시 적지 않습니다.
-      ...told.filter(text => !(text.includes(': ') && saidIn(text.slice(text.indexOf(': ') + 2)))), ...undoNotes(run, state, files, { current, list, told }),
+      ...told.filter(text => !(quiet && fewerTests.test(text)) && !(text.includes(': ') && saidIn(text.slice(text.indexOf(': ') + 2)))), ...undoNotes(run, state, files, { current, list, told }),
     ].filter(Boolean),
     // 뺀 카드는 급한 일이 아니므로 기본 버튼을 두지 않습니다. 말과 자리는 빼기 전과 같습니다.
     actions: inOrder(besidePanel(strong, reading)), agents: agents.map(id => ({ id, name: agentName(id) })),
@@ -465,8 +509,9 @@ export function createRunCards({ node, button, act }) {
 
   // 카드를 새로 그린 뒤 초점을 같은 자리(data-action)로 돌립니다. 그 자리가 사라졌으면 카드가 받습니다.
   // 다른 버튼에 두면 이어서 누른 Enter가 고르지 않은 일을 시작합니다.
+  const partOf = (card, name) => [...card.querySelectorAll('[data-action]')].find(item => item.dataset.action === name);
   function focusPart(card, name) {
-    const part = [...card.querySelectorAll('[data-action]')].find(item => item.dataset.action === name);
+    const part = partOf(card, name);
     // 닫힌 목록 안의 동작은 초점을 받지 못하므로 목록을 연 버튼이 받습니다.
     const target = (part?.closest('.run-card-menu') && openMenu !== card.dataset.runId ? card.querySelector('.run-card-menu-open') : part) || card;
     if (target === card) card.tabIndex = -1;
@@ -488,24 +533,27 @@ export function createRunCards({ node, button, act }) {
     return li;
   }
 
-  function openItems(model) {
-    if (!model.open.length) return [];
+  function itemList(items) {
     const list = node('ul', 'run-card-open');
-    list.append(...model.open.slice(0, openLimit).map(openItem));
-    const rest = model.open.slice(openLimit);
-    if (!rest.length) return [list];
-    const more = disclosure(model, 'open', 'run-card-rest', node('summary', 'disclosure', `${rest.length}개 더 보기`));
-    const hidden = node('ul', 'run-card-open');
-    hidden.append(...rest.map(openItem));
-    more.append(hidden);
-    return [list, more];
+    list.append(...items.map(openItem));
+    return list;
+  }
+
+  function openItems(model) {
+    const [first, rest] = [model.open.slice(0, openLimit), model.open.slice(openLimit)];
+    const more = rest.length && disclosure(model, 'open', 'run-card-rest', node('summary', 'disclosure', `${rest.length}개 더 보기`));
+    if (more) more.append(itemList(rest));
+    return [first.length && itemList(first), more];
   }
 
   function fileList(model) {
     const { files } = model;
     if (!files) return null;
     const summary = node('summary', 'run-card-files-summary disclosure');
-    summary.append(node('span', '', files.title), ...countNodes(files));
+    summary.append(node('span', files.name ? 'sr-only' : '', files.title + (files.name ? ': ' : '')));
+    if (files.name) summary.append(nameNode(files.name));
+    if (files.name && files.count > 1) summary.append(node('span', '', ` 외 ${files.count - 1}개`));
+    summary.append(...countNodes(files));
     const details = disclosure(model, 'files', 'run-card-files', summary);
     const list = node('ul', 'run-card-file-list');
     for (const file of files.list) {
@@ -532,29 +580,23 @@ export function createRunCards({ node, button, act }) {
   }
 
   function factList(model) {
-    const rows = [];
-    for (const commit of model.commits) {
-      const row = node('li');
-      row.append(node('span', '', '커밋'), node('code', 'run-card-command', commit.sha), node('span', '', commit.subject));
-      rows.push(row);
-    }
-    rows.push(...model.notes.map(text => node('li', '', text)));
-    if (!rows.length) return null;
     const list = node('ul', 'run-card-facts');
-    list.append(...rows);
-    return list;
+    for (const { sha, subject } of model.commits) {
+      const row = node('li');
+      row.append(node('span', '', '커밋'), node('code', 'run-card-command', sha), node('span', '', subject));
+      list.append(row);
+    }
+    list.append(...model.notes.map(text => node('li', '', text)));
+    return list.children.length ? list : null;
   }
 
   function more(model) {
-    const details = disclosure(model, 'more', 'run-card-more', node('summary', 'disclosure', '자세히'));
-    const rows = [['제공사 메시지', model.provider], ['코드', model.code], ['에이전트', model.people], ['작업 위치', model.copy ? '작업 사본' : '프로젝트 폴더'], ['진행 방식', model.way]].filter(([, value]) => value);
+    const details = disclosure(model, 'more', 'run-card-more', node('summary', 'disclosure', '실행 정보'));
     const list = node('dl', 'run-card-meta');
-    for (const [name, value] of rows) list.append(node('dt', '', name), node('dd', '', value));
+    for (const [name, value] of [['제공사 메시지', model.provider], ['코드', model.code], ['에이전트', model.people], ['작업 위치', model.copy ? '작업 사본' : '프로젝트 폴더'], ['진행 방식', model.way]]) if (value) list.append(node('dt', '', name), node('dd', '', value));
     details.append(list);
     if (model.refused.length) {
-      const refused = node('ul', 'run-card-open');
-      refused.append(...model.refused.map(openItem));
-      details.append(node('p', 'run-card-refused', '허용하지 않은 요청'), refused);
+      details.append(node('p', 'run-card-refused', '허용하지 않은 요청'), itemList(model.refused));
     }
     const links = node('div', 'run-card-links');
     links.append(actionButton(model, { id: 'log', label: '실행 기록 보기' }));
@@ -641,6 +683,7 @@ export function createRunCards({ node, button, act }) {
     const row = inRow(model).map(action => actionButton(model, action));
     if (row.length === model.actions.length) return row;
     const trigger = button('quiet-button run-card-menu-open', '더 보기', () => {});
+    trigger.append(createTreeIcon('chevron', true));
     trigger.setAttribute('popovertarget', menuId(model));
     trigger.setAttribute('aria-haspopup', 'menu');
     return [...row, trigger];
@@ -657,8 +700,6 @@ export function createRunCards({ node, button, act }) {
     menu.setAttribute('aria-label', '더 보기');
     const items = rest.map(action => actionButton(model, action, 'msg-action-btn' + (action.apart ? ' is-apart' : '')));
     for (const item of items) item.setAttribute('role', 'menuitem');
-    // 열 때 화면이 초점을 주는 것은 첫 항목뿐입니다. 나머지에는 사용자가 화살표로 가므로 바로 이은 Enter를 받습니다.
-    for (const item of items.slice(1)) item.removeAttribute('data-press');
     menu.append(...items);
     // 동작보다 먼저 닫아, 동작이 연 창을 닫으면 초점이 더 보기 버튼으로 돌아옵니다.
     menu.addEventListener('click', ({ target }) => { if (target.closest('button')) menu.hidePopover?.(); }, true);
@@ -705,10 +746,11 @@ export function createRunCards({ node, button, act }) {
     const element = build(model);
     cards.set(model.runId, { signature, element });
     if (before?.element.parentElement) before.element.replaceWith(element);
-    // 목록을 열어 둔 채 카드가 바뀌면 새 카드의 목록을 엽니다. 고르던 동작이 사라졌으면 닫힌 채 카드가 초점을 받습니다.
+    // 목록을 열어 둔 채 카드가 바뀌면 새 카드의 목록을 엽니다. 고르던 동작이 사라졌으면 닫힌 채 카드가, 줄로 나왔으면 줄의 그 버튼이 초점을 받습니다.
     if (openMenu === model.runId) {
       const menu = element.querySelector('.run-card-menu');
-      if (menu && element.isConnected) menu.showPopover?.(); else openMenu = '';
+      const chosen = focused?.closest('.run-card-menu') && partOf(element, focused.dataset.action);
+      if (menu && element.isConnected && !chosen?.closest('.run-card-actions')) menu.showPopover?.(); else openMenu = '';
     }
     if (focused) focusPart(element, focused.dataset.action);
     return element;
