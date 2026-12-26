@@ -55,7 +55,7 @@ function screen(t, { link = old(), remote = false } = {}) {
 test('설정의 Claude 줄은 새 버전과 지금 버전, 터미널도 바뀐다는 것을 누르기 전에 말한다', t => {
   const view = screen(t);
   assert.match(view.row(), /Claude Code 새 버전\(2\.1\.358\)이 나왔습니다\. 지금 버전은 2\.1\.327입니다\. 업데이트하면 새 모델이 목록에 나타날 수 있습니다\./u);
-  assert.match(view.row(), /터미널에서 쓰는 claude 명령도 함께 바뀝니다\./u);
+  assert.match(view.row(), /터미널에서 쓰는 claude도 같은 버전으로 업데이트됩니다\./u);
   assert.equal(view.press().disabled, false);
   assert.equal(view.press().className, 'secondary');
   const none = screen(t, { link: { ...old(), update: undefined } });
@@ -84,7 +84,7 @@ test('누르면 버전을 보내지 않고, 하는 동안 단추가 꺼지며, �
   await settle();
   assert.deepEqual(view.read, [[true, true, { agent: 'claude' }]]);
   const done = view.list.querySelector('[role="status"]');
-  assert.equal(done.textContent, 'Claude Code를 2.1.358 버전으로 업데이트했습니다.');
+  assert.equal(done.textContent, 'Claude Code를 2.1.358 버전으로 업데이트했습니다. 팀 탭의 모델 목록에서 새 모델을 확인하세요.');
   assert.equal(view.doc.activeElement, done);
   assert.equal(view.press(), undefined);
   view.scope.showUsage();
