@@ -140,6 +140,28 @@ const FORMS: &[(&str, &str, &str)] = &[
         "08:00:11 token = \"[redacted]\n08:00:11 [redacted]\"\nn = 1",
         "08:00:11 token = \"\"\n08:00:11 y\"",
     ),
+    // Two backslashes are one sign of the value, and the quote behind them ends it.
+    (
+        "DB_PASSWORD=\"x\ny\\\\\" next\nz",
+        "DB_PASSWORD=\"[redacted]\n[redacted]\" next\nz",
+        "DB_PASSWORD=\"$PASSWORD\ny\\\\\" next\nz",
+    ),
+    (
+        "DB_PASSWORD='x\ny\\\\\\' z' next",
+        "DB_PASSWORD='[redacted]\n[redacted]' next",
+        "DB_PASSWORD=''\ny\\\\\\' z'",
+    ),
+    // Without an end the next line can belong to it.
+    (
+        "DB_PASSWORD=\"x\ny z\nn = 1",
+        "DB_PASSWORD=\"[redacted]\n[redacted]\nn = 1",
+        "DB_PASSWORD=\"${A}\ny z\nn = 1",
+    ),
+    (
+        "token: `x\n  y\n  z\nuser: `app`",
+        "token: `[redacted]\n  [redacted]\n  z\nuser: `app`",
+        "token: ``\n  y\nuser: `app`",
+    ),
     // This one has no end, for the next quote opens another text.
     (
         "token = \"x\nuser = \"app\"",
@@ -322,6 +344,42 @@ fn only_the_value_goes_and_a_harmless_text_stays() {
         // Hidden once, nothing more is found.
         assert_eq!(hide_values(shown), *shown);
         assert!(!contains_credential(shown), "{shown}");
+    }
+}
+
+/// Somebody forgot the second quote. Only a line that could be the rest of the
+/// value goes, and never the next sentences.
+#[test]
+fn a_quote_without_an_end_takes_no_paragraph() {
+    for (start, next) in [
+        (
+            "로그에 비밀번호: \"hunter2 값이 남습니다.",
+            "이 문단은 설정 파일을 읽는 순서를 설명합니다. 포트는 8080입니다.",
+        ),
+        (
+            "The log shows password: \"hunter2",
+            "The next paragraph tells how the settings are read. The port is 8080.",
+        ),
+        (
+            "It shows token: 'hunter2",
+            "It's read from a file, and the test doesn't change it.",
+        ),
+        (
+            "비밀번호: `hunter2",
+            "`config.json`을 읽은 뒤에 서버가 시작됩니다.",
+        ),
+    ] {
+        for gap in ["\n", "\n\n"] {
+            let more = format!("{gap}{next}{gap}{next}");
+            let shown = hide_values(&format!("{start}{more}"));
+            assert!(shown.ends_with(&more), "{shown}");
+        }
+    }
+    // The rest of a value can stand in front of a sentence.
+    for next in ["Inv2nted 값이 보입니다.", "Inv2nted is in the log."] {
+        let shown = hide_values(&format!("DB_PASSWORD=\"Inv1nted\n{next}\n{next}"));
+        let last = format!("DB_PASSWORD=\"[redacted]\n[redacted]\n{next}");
+        assert_eq!(shown, last);
     }
 }
 

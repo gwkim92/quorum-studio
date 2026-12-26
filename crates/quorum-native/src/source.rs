@@ -8,7 +8,7 @@ mod credentials;
 pub(crate) use credentials::{FAULT, tests::measured};
 pub(crate) use credentials::{
     HIDDEN, UNCHECKED, contains_credential, contains_key, hands_over_secret, hide_credentials,
-    hide_values,
+    hide_unfinished, hide_values,
 };
 
 const DENIED: &str = "SOURCE_UNAVAILABLE";

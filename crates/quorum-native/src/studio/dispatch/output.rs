@@ -1,12 +1,18 @@
 //! Per-step streaming and interruption checkpoints. Compute visibility once
 //! per invocation. Each agent owns its own buffer until the step finishes.
 use super::{Shared, interrupted, update, workflow};
-use crate::source::hide_values;
+use crate::source::hide_unfinished;
 use serde_json::Value;
-use std::time::{Duration, Instant};
-use tokio::sync::watch;
+use std::{
+    future::Future,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tokio::{sync::watch, time};
 
 const CHECKPOINT: Duration = Duration::from_secs(5);
+/// Between two looks for values in a growing text. Each one reads all of it.
+const PAUSE: Duration = Duration::from_millis(250);
 
 enum Visibility {
     Internal,
@@ -37,6 +43,33 @@ pub(super) struct StepOutput<'a> {
     form: workflow::Form,
     written: bool,
     checkpoint: Option<Instant>,
+    /// What the agent has said in a review, and whether that is not shown yet.
+    said: String,
+    waits: bool,
+    /// The same without its values, and since when.
+    shown: String,
+    cleaned: Option<Instant>,
+}
+
+/// The turn of an agent. Its last words are shown in time although it says
+/// nothing more for a while.
+pub(super) async fn follow<T>(output: &Mutex<StepOutput<'_>>, turn: impl Future<Output = T>) -> T {
+    tokio::pin!(turn);
+    let cleans = |output: &StepOutput<'_>| output.form == workflow::Form::Review;
+    let cleans = output.lock().is_ok_and(|output| cleans(&output));
+    let mut ticks = time::interval(PAUSE);
+    ticks.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            biased;
+            ended = &mut turn => return ended,
+            _ = ticks.tick(), if cleans => {
+                if let Ok(mut output) = output.lock() {
+                    output.catch_up();
+                }
+            }
+        }
+    }
 }
 
 impl<'a> StepOutput<'a> {
@@ -50,6 +83,10 @@ impl<'a> StepOutput<'a> {
             form: workflow::Form::of(run, step),
             written: false,
             checkpoint: None,
+            said: String::new(),
+            waits: false,
+            shown: String::new(),
+            cleaned: None,
         }
     }
 
@@ -58,23 +95,49 @@ impl<'a> StepOutput<'a> {
             return;
         }
         self.written = true;
-        let mut text = workflow::readable(raw, self.form);
-        if self.form == workflow::Form::Review {
-            text = text.map(hide_unfinished);
-        }
-        if let Some(text) = &text {
-            partial(self.shared, self.id, self.index, text);
-        } else {
+        let Some(text) = workflow::readable(raw, self.form) else {
             composing(self.shared, self.id, self.index);
+            // An empty checkpoint only tells that the agent has begun to write.
+            if self.checkpoint.is_none() {
+                self.checkpoint("");
+            }
+            return;
+        };
+        if self.form != workflow::Form::Review {
+            return self.show(&text);
         }
-        // An empty checkpoint only tells that the agent has begun to write.
-        let new = text.is_some() || self.checkpoint.is_none();
-        if new && matches!(self.visibility, Visibility::Recoverable) {
-            self.checkpoint(text.as_deref().unwrap_or_default());
+        self.waits |= text != self.said;
+        self.said = text;
+        self.catch_up();
+        let shown = std::mem::take(&mut self.shown);
+        self.show(&shown);
+        self.shown = shown;
+    }
+
+    fn catch_up(&mut self) {
+        if self.cleaned.is_none_or(|at| at.elapsed() >= PAUSE) {
+            self.clean();
         }
     }
 
+    fn clean(&mut self) {
+        if self.waits {
+            self.waits = false;
+            self.shown = hide_unfinished(&self.said);
+            partial(self.shared, self.id, self.index, &self.shown);
+            self.cleaned = Some(Instant::now());
+        }
+    }
+
+    fn show(&mut self, text: &str) {
+        partial(self.shared, self.id, self.index, text);
+        self.checkpoint(text);
+    }
+
     fn checkpoint(&mut self, text: &str) {
+        if !matches!(self.visibility, Visibility::Recoverable) {
+            return;
+        }
         let now = Instant::now();
         if self
             .checkpoint
@@ -93,7 +156,8 @@ impl<'a> StepOutput<'a> {
     /// something nobody can read, so its turn must not be sent again. A
     /// decision changes nothing: it can be asked again, and what was shown of
     /// it only stays when the person stops the run.
-    pub(super) fn finish(self, stop: &watch::Receiver<bool>) -> Option<String> {
+    pub(super) fn finish(mut self, stop: &watch::Receiver<bool>) -> Option<String> {
+        self.clean();
         // Somebody who stops the run has the room and waits for this channel.
         // So nobody may keep the channel and wait for the room.
         let stopped = *stop.borrow();
@@ -104,16 +168,6 @@ impl<'a> StepOutput<'a> {
             _ => text.or(self.written.then(String::new)),
         }
     }
-}
-
-/// Without the values, also without one whose closing quote is still to come.
-fn hide_unfinished(text: String) -> String {
-    ['"', '\''].into_iter().fold(text, |mut text, quote| {
-        text.push(quote);
-        text = hide_values(&text);
-        text.truncate(text.strip_suffix(quote).unwrap_or(&text).len());
-        text
-    })
 }
 
 fn composing(shared: &Shared, id: &str, index: usize) {
@@ -165,6 +219,7 @@ pub(super) fn partial(shared: &Shared, id: &str, index: usize, text: &str) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::hide_values;
     use crate::studio::{Live, Studio};
     use serde_json::json;
     use std::{sync::mpsc, thread};
@@ -316,17 +371,66 @@ mod tests {
 
     #[test]
     fn the_growing_text_of_a_review_shows_no_value_before_its_end() {
-        let said = "확인했습니다. DB_PASSWORD=\"Inv1nted\nInv2nted\" 값이 보입니다. it's 'fine'";
-        for (at, _) in said.char_indices() {
-            let shown = hide_unfinished(said[..at].to_owned());
-            assert!(
-                !shown.contains("Inv2n") && !shown.contains("Inv1n"),
-                "{shown}"
+        for quote in ["\"", "'", "`"] {
+            let value = format!("Inv1nted\nInv2nted\\{quote}x\\\\\nInv3nted\\\\");
+            let said = format!(
+                "확인했습니다. DB_PASSWORD={quote}{value}{quote} 값이 보입니다. it's `fine`"
             );
+            for (at, _) in said.char_indices() {
+                let shown = hide_unfinished(&said[..at]);
+                assert!(!shown.contains("Inv"), "{quote} {shown}");
+            }
+            let shown = hide_unfinished(&said);
+            assert_eq!(shown, hide_values(&said));
+            assert!(shown.ends_with("값이 보입니다. it's `fine`"), "{shown}");
         }
-        let shown = hide_unfinished(said.to_owned());
-        assert_eq!(shown, hide_values(said));
-        assert!(shown.ends_with("값이 보입니다. it's 'fine'"), "{shown}");
+    }
+
+    /// Every look for values reads the whole text, so there is a pause between
+    /// two of them. The last words are shown all the same, also if the agent then
+    /// says nothing for a while or the person stops the run inside of a value.
+    #[tokio::test]
+    async fn the_text_of_a_review_is_cleaned_in_steps_and_to_its_last_word() {
+        let run = json!({"id":"run","batch":"b","classic":true,"status":"running",
+            "requiresEdit":true,"steps":[{"agent":"codex","role":"review","status":"running"}]});
+        for quote in ["\\\"", "'", "`"] {
+            let (_dirs, app) = open(&run);
+            let text = || pending(&app)["text"].as_str().unwrap().to_owned();
+            let output = Mutex::new(StepOutput::new(&app, "r", 0, &run));
+            let say = |words: &str| {
+                let raw = format!("{{\"message\":\"{words}");
+                output.lock().unwrap().receive(&raw);
+            };
+            let turn = async {
+                say("할인");
+                assert_eq!(text(), "할인");
+                let at = Instant::now().checked_sub(PAUSE);
+                output.lock().unwrap().cleaned = at;
+                say("할인");
+                assert_eq!(output.lock().unwrap().cleaned, at, "nothing is new");
+                let at = Some(Instant::now() + PAUSE * 4);
+                output.lock().unwrap().cleaned = at;
+                say("할인 순서");
+                assert_eq!(text(), "할인");
+                while text() == "할인" {
+                    time::sleep(PAUSE / 10).await;
+                }
+                assert_eq!(text(), "할인 순서");
+                let at = Some(Instant::now() + PAUSE * 4);
+                output.lock().unwrap().cleaned = at;
+                say(&format!(
+                    "할인 순서와 DB_PASSWORD={quote}Inv1nted\\nInv2nted\\nInv3nted"
+                ));
+            };
+            let turn = follow(&output, turn);
+            let ended = time::timeout(Duration::from_secs(20), turn).await;
+            assert!(ended.is_ok(), "the last words are never shown");
+            let last = output.into_inner().unwrap().finish(&asked(true)).unwrap();
+            assert!(last.starts_with("할인 순서와 DB_PASSWORD="), "{last}");
+            assert!(!last.contains("Inv"), "{last}");
+            let room = app.lock().unwrap().data["rooms"][0].to_string();
+            assert!(!room.contains("Inv"), "{room}");
+        }
     }
 
     #[test]

@@ -39,6 +39,12 @@ pub(crate) fn hide_values(text: &str) -> String {
     guard::checked(text, shown::without_values, guard::unchecked)
 }
 
+/// The same for a text that somebody still writes: a value counts also before its
+/// closing quote is there.
+pub(crate) fn hide_unfinished(text: &str) -> String {
+    guard::checked(text, shown::without_open_values, guard::unchecked)
+}
+
 /// The text without the lines that could hold a key or a password, and how
 /// many lines that were.
 pub(crate) fn hide_credentials(text: &str) -> (String, usize) {
