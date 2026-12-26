@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createFolderField, createSidebarController, defaultSessionName, detectTestCommand, folderName, sessionName } from '../public/sidebar-ui.js';
+import { addedNumber, createFolderField, createSidebarController, defaultSessionName, detectTestCommand, folderName, sessionName } from '../public/sidebar-ui.js';
 import { sendControls } from '../public/composer-extras.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
 
@@ -85,6 +85,7 @@ function createForm(options) {
   doc.body.append(...[['nav', 'rooms'], ['button', 'needs-you-filter'], ['h2', 'create-title'], ['div', 'create-project-picks'], ['p', 'create-folder-hint'], ['p', 'create-error'], ['section', 'create-tests'], ['details', 'create-options'], ['dialog', 'create-dialog']].map(entry => make(...entry)));
   const dialogForm = make('form', 'create-form');
   dialogForm.append(...['workspace', 'folder', 'request', 'coordinator', 'ghAccount'].map(name => doc.element('input', { name })), doc.element('button', { type: 'submit' }));
+  dialogForm.elements.request.placeholder = repair;
   doc.body.append(dialogForm);
   const sidebar = createSidebarController({
     $: doc.getElementById, node: doc.node, button: doc.button, openModal: dialog => dialog.showModal(), t: key => key,
@@ -118,6 +119,7 @@ test('폴더를 고르기 전에는 아무 폴더도 고른 것으로 보이지 
 });
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+const repair = /id="create-request"[^>]*placeholder="([^"]+)"/.exec(form)[1];
 // 앱이 만든 폴더 하나만 있는, 처음 설치한 상태의 목록입니다.
 const onlyGeneral = () => [{ path: '/app/general', general: true, status: 'ready', rooms: 0 }];
 const withPlan = (options = {}) => {
@@ -140,7 +142,7 @@ test('연결한 프로젝트가 하나도 없을 때만 새 폴더를 고른 채
   await settle();
   assert.deepEqual([none.names(), none.pressed()], [['새 폴더 만들기', '폴더 없이 질문만', '폴더 선택…'], ['새 폴더 만들기']]);
   assert.deepEqual([none.dialogForm.elements.workspace.hidden, none.dialogForm.elements.folder.hidden, none.dialogForm.elements.folder.disabled], [true, false, false]);
-  assert.deepEqual([none.dialogForm.elements.folder.value, none.hint()], ['쓰던 요청', '만들 위치: ~/Quorum/쓰던 요청']);
+  assert.deepEqual([none.dialogForm.elements.folder.value, none.hint()], ['쓰던 요청', '~/Quorum/쓰던 요청 시작하면 이 폴더를 만듭니다.'], '언제 만드는지도 말한다');
   assert.equal(none.doc.activeElement, none.dialogForm.elements.request, '그대로 요청부터 적는다');
 
   const some = withPlan({ getProjects: () => [...onlyGeneral(), { path: '/work/shop', status: 'ready', rooms: 0 }] });
@@ -174,7 +176,7 @@ test('새로 시작을 누르면 프로젝트가 있어도 새 폴더를 고른 
   const { openCreateSession, dialogForm, doc, pressed, hint } = withPlan();
   openCreateSession({ making: true });
   await settle();
-  assert.deepEqual([pressed(), dialogForm.elements.folder.value, dialogForm.elements.request.value, hint()], [['새 폴더 만들기'], '쓰던 요청', '쓰던 요청', '만들 위치: ~/Quorum/쓰던 요청'], '입력창에 먼저 적은 글도 따라온다');
+  assert.deepEqual([pressed(), dialogForm.elements.folder.value, dialogForm.elements.request.value, hint()], [['새 폴더 만들기'], '쓰던 요청', '쓰던 요청', '~/Quorum/쓰던 요청 시작하면 이 폴더를 만듭니다.'], '입력창에 먼저 적은 글도 따라온다');
   assert.equal(doc.activeElement, dialogForm.elements.request);
   openCreateSession();
   assert.deepEqual(pressed(), [], '그냥 연 창에서는 대신 고르지 않는다');
@@ -202,9 +204,11 @@ test('새 폴더 이름은 요청을 따라가다가 사용자가 고치면 멈�
   assert.deepEqual([pressed(), workspace.value, folder.value], [['새 폴더 만들기'], '', '쓰던 요청']);
   assert.equal(doc.getElementById('create-title').textContent, '새 세션');
   await type(request, '가계부');
-  assert.deepEqual([folder.value, hint()], ['가계부', '만들 위치: ~/Quorum/가계부 2'], '이미 있는 이름이면 번호가 붙은 자리를 보인다');
+  assert.deepEqual([folder.value, hint()], ['가계부', '~/Quorum/가계부 2 시작하면 이 폴더를 만듭니다. 이름이 겹쳐 번호를 붙였습니다.'], '이미 있는 이름이면 번호가 붙은 자리와 까닭을 보인다');
+  const [, name, number] = doc.querySelectorAll('.folder-path span');
+  assert.deepEqual([name.className, name.textContent, number.textContent, number.className], ['folder-path-name', '가계부', ' 2', ''], '이름이 길어 줄여도 번호는 남는다');
   await type(folder, '../x');
-  assert.equal(hint(), '만들 위치: ~/Quorum/x');
+  assert.equal(hint(), '~/Quorum/x 시작하면 이 폴더를 만듭니다.');
   await type(request, '가계부 앱');
   assert.equal(folder.value, '../x', '고친 이름은 그대로 둔다');
   await type(folder, '');
@@ -214,12 +218,35 @@ test('새 폴더 이름은 요청을 따라가다가 사용자가 고치면 멈�
   assert.deepEqual([workspace.value, workspace.hidden, folder.hidden, folder.disabled, hint()], ['/work/shop', false, true, true, '']);
 });
 
+test('호스트가 붙인 번호만 까닭을 말하고, 이름에 있던 숫자는 붙인 것으로 여기지 않는다', () => {
+  for (const [wanted, place, number] of [
+    ['가계부', '가계부', ''], ['가계부', '가계부 2', '2'], ['가계부', '가계부 137', '137'],
+    ['버전 2', '버전 2', ''], ['버전 2', '버전 2 2', '2'], ['버전/2:', '버전 2', ''], ['v1.2', 'v1.2', ''],
+    ['', '새 프로젝트', ''], ['', '새 프로젝트 3', '3'], ['../x', 'x', ''], ['2026', '2026', ''],
+    ['가'.repeat(60), '가'.repeat(58) + ' 2', '2'],
+  ]) assert.equal(addedNumber(wanted, place), number, `${wanted} → ${place}`);
+});
+
+test('빈 이름 칸은 무엇을 적는 칸이고 비우면 어떻게 되는지 말하고, 새 폴더를 고르면 요청의 예시도 새로 만드는 일이다', () => {
+  assert.match(form, /<input name="folder"[^>]*placeholder="새 폴더 이름 · 비우면 첫 요청에서 따옵니다"/);
+  const { openCreateSession, dialogForm, pick } = withPlan(), { request } = dialogForm.elements;
+  openCreateSession({ workspace: '/work/shop' });
+  assert.equal(request.placeholder, repair, '있는 폴더에는 처음 예시 그대로다');
+  pick('새 폴더 만들기');
+  assert.match(request.placeholder, /^예: .*만들어 주세요$/);
+  for (const other of ['shop', '폴더 없이 질문만']) {
+    pick('새 폴더 만들기');
+    pick(other);
+    assert.equal(request.placeholder, repair, other);
+  }
+});
+
 test('늦게 온 답은 지금 이름의 자리를 덮지 않고, 물어보지 못하면 까닭을 말한다', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const doc = fakeDocument();
   const answers = [], [path, name] = ['input', 'input'].map(tag => doc.createElement(tag)), hint = doc.createElement('p');
   let said = '';
-  const field = createFolderField({ path, name, hint, node: doc.node, request: () => '첫째', plan: () => new Promise((resolve, reject) => answers.push({ resolve, reject })), report: text => { said = text; } });
+  const field = createFolderField({ path, name, hint, node: doc.node, request: () => '첫째', plan: () => new Promise((resolve, reject) => answers.push({ resolve, reject })), report: text => { said = text; }, when: '저장하면' });
   field.set(true);
   name.value = '둘째';
   name.dispatch('input');
@@ -228,7 +255,7 @@ test('늦게 온 답은 지금 이름의 자리를 덮지 않고, 물어보지 �
   await settle();
   answers[0].resolve({ name: '첫째' });
   await settle();
-  assert.equal(hint.textContent, '만들 위치: ~/Quorum/둘째');
+  assert.equal(hint.textContent, '~/Quorum/둘째 저장하면 이 폴더를 만듭니다.');
   field.set(true);
   answers[2].reject(Error('홈 폴더의 Quorum이라는 항목이 일반 폴더가 아닙니다.'));
   await settle();
@@ -292,7 +319,8 @@ function settingsForm({ room, answers }) {
     route: id => '/api/rooms/' + id, confirmNativeAccess: () => true, takeRoom: () => true,
     FormData: class { constructor() { this.rows = Object.entries({ workspace, folder }).filter(([, input]) => !input.disabled).map(([name, input]) => [name, input.value]); } [Symbol.iterator]() { return this.rows.values(); } },
   };
-  scope.settingsFolder = createFolderField({ path: workspace, name: folder, hint: $('settings-path-hint'), node: doc.node, request: () => room.name, plan: async name => ({ name }), report() {} });
+  Object.assign(scope, { createFolderField, node: doc.node, planFolder: async name => ({ name }) });
+  scope.settingsFolder = runPart('(' + body(app, 'const settingsFolder = ', ';\n').replace('const settingsFolder = ', '') + ')', scope);
   for (const name of ['showAttachConfirm', 'setSettingsFolder', 'resolveSessionFolder', 'saveSettingsForm']) {
     const head = (app.includes('async function ' + name) ? 'async ' : '') + 'function ' + name + '(';
     scope[name] = runPart(body(app, head) + '\n}', scope);
@@ -312,7 +340,7 @@ test('폴더 없이 나눈 대화에 새 폴더를 붙인다: 세션이 바뀐�
   const { $, scope, sent, workspace, folder, submit, confirm } = settingsForm({ room, answers: { [choose]: ({ action }) => ({ workspace: action === 'create' ? made : workspace.value }), [settings]: () => refused || room } });
   scope.setSettingsFolder(true);
   await settle();
-  assert.deepEqual([folder.value, $('settings-path-hint').textContent, workspace.closest('label').hidden, folder.closest('label').hidden], ['가계부 이야기', '만들 위치: ~/Quorum/가계부 이야기', true, false]);
+  assert.deepEqual([folder.value, $('settings-path-hint').textContent, workspace.closest('label').hidden, folder.closest('label').hidden], ['가계부 이야기', '~/Quorum/가계부 이야기 저장하면 이 폴더를 만듭니다.', true, false]);
   assert.deepEqual([$('settings-new-folder').textContent, $('settings-new-folder').className], ['있는 폴더 연결', ''], '저장해야 만들므로 지금 만드는 단추로 보이지 않고, 돌아가는 길을 보인다');
   assert.equal(folder.getAttribute('aria-describedby'), 'settings-path-hint', '생길 자리는 이름 칸의 설명이다');
   submit();

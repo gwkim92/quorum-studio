@@ -296,11 +296,11 @@ test('같은 프로젝트의 폴더는 목록을 열었을 때만 찾아 고르�
   await tick();
   assert.deepEqual(offered(), ['p2', 'p5'], '연 프로젝트부터, 옮긴 곳을 모르는 프로젝트만');
   assert.deepEqual(row(2).querySelectorAll('.project-offer').map(line => [...line.querySelectorAll('p'), line.querySelector('button')].map(item => item.textContent)), [
-    ['~/code/api', 'main · 마지막 커밋 3일 전', '이 폴더로 연결'],
-    ['~/old/api', '이름만 같은 폴더', '이 폴더로 연결'],
+    ['~/code/api', '같은 프로젝트 · main · 마지막 커밋 3일 전', '이 폴더로 연결'],
+    ['~/old/api', '이름만 같음 · 다른 프로젝트일 수 있음', '이 폴더로 연결'],
   ]);
   assert.deepEqual(row(2).querySelectorAll('.project-ways button').map(item => item.textContent), ['이 폴더로 연결', '이 폴더로 연결', '다른 폴더 선택…']);
-  assert.equal(row(2).querySelector('[role="status"]').textContent, '같은 프로젝트의 폴더를 찾았습니다.');
+  assert.equal(row(2).querySelector('[role="status"]').textContent, '연결할 수 있는 폴더 2개를 찾았습니다.', '모든 줄에 맞는 말만 한다');
   assert.equal(row(1).querySelector('[role="status"]').textContent, '연결할 수 있는 같은 프로젝트의 폴더를 찾지 못했습니다.');
   assert.equal(calls.some(([path]) => path.endsWith('/relocate')), false, '하나뿐이어도 사용자가 누른다');
   press('api 프로젝트를 ~/old/api 폴더로 연결');
@@ -308,11 +308,12 @@ test('같은 프로젝트의 폴더는 목록을 열었을 때만 찾아 고르�
   assert.deepEqual(calls.find(([path]) => path.endsWith('/relocate'))[1], { id: 'p2', workspace: '/home/me/old/api' });
   assert.equal(text('projects-error'), '처음 연결하는 폴더입니다.');
   assert.equal(row(2).querySelectorAll('.project-offer').length, 2, '거절해도 고를 폴더는 그대로 있다');
-  // 이름만 같은 폴더뿐이면 찾았다고 하지 않는다.
+  // 이름만 같은 폴더뿐이면 같은 프로젝트를 찾았다고 하지 않는다.
   pane.open = false;
   await createProjectListController({ ...openList(t, { folders: [named] }).tools }).show();
   await tick();
-  assert.match(document.getElementById('projects-list').textContent, /이름이 같은 폴더를 찾았습니다\. 같은 프로젝트인지 확인하세요\./u);
+  assert.match(document.getElementById('projects-list').textContent, /연결할 수 있는 폴더 1개를 찾았습니다\..*이름만 같음 · 다른 프로젝트일 수 있음/u);
+  assert.doesNotMatch(document.getElementById('projects-list').textContent, /같은 프로젝트/u);
 });
 
 test('옮긴 폴더를 이미 찾았거나 폴더가 없어진 것이 아니면 다른 폴더를 찾지 않는다', async t => {

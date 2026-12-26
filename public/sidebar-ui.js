@@ -311,21 +311,32 @@ export function folderName(typed, request) {
   return (typed.trim() || (name === defaultSessionName ? '' : name.replace(/…$/u, ''))).normalize('NFC');
 }
 
+// 이름이 이미 있으면 호스트가 뒤에 번호를 붙입니다. 붙은 번호만 돌려주고, 이름에 처음부터 있던 숫자는 세지 않습니다.
+// 호스트는 이름에 쓸 수 없는 글자를 빼므로 글자와 숫자만 견줍니다.
+export function addedNumber(wanted, place) {
+  const plain = text => text.replace(/[^\p{L}\p{N}]/gu, '');
+  const number = / ([2-9]|[1-9]\d{1,2})$/u.exec(place)?.[1] || '';
+  return plain(wanted) === plain(place) ? '' : number;
+}
+
 const folderLookupMs = 150;
 
 // 새 폴더의 이름 칸입니다. 고르면 경로 칸(path)의 자리에 나타납니다. 화면은 이름만 보내고, 생길 자리는 호스트에 물어 한 줄로 보입니다.
-// request(): 이름을 따올 글, plan(이름): 호스트가 정한 이름, report(글): 물어보지 못한 까닭
-export function createFolderField({ path, name, hint, node, request, plan, report }) {
+// request(): 이름을 따올 글, plan(이름): 호스트가 정한 이름, report(글): 물어보지 못한 까닭, when: 폴더를 만드는 때
+export function createFolderField({ path, name, hint, node, request, plan, report, when }) {
   const box = input => input.closest('label') || input;
   let on = false, own = false, asked = 0, timer = 0;
   async function locate() {
     const turn = ++asked;
     try {
-      const { name: place } = await plan(folderName(name.value, request()));
+      const wanted = folderName(name.value, request()), { name: place } = await plan(wanted);
       if (turn !== asked) return;
-      const line = node('span', 'folder-path', '만들 위치: ~/Quorum/' + place);
+      // 이름이 길면 가운데를 줄여, 어디에 생기는지와 붙은 번호는 늘 보입니다.
+      const number = addedNumber(wanted, place), line = node('span', 'folder-path');
       line.title = '~/Quorum/' + place;
-      hint.replaceChildren(line);
+      line.append(node('span', '', '~/Quorum/'), node('span', 'folder-path-name', number ? place.slice(0, -number.length - 1) : place));
+      if (number) line.append(node('span', '', ' ' + number));
+      hint.replaceChildren(line, ` ${when} 이 폴더를 만듭니다.` + (number ? ' 이름이 겹쳐 번호를 붙였습니다.' : ''));
     } catch (error) {
       if (turn === asked) report(error.message);
     }
@@ -608,8 +619,11 @@ export function createSidebarController({
     request: () => $('create-form').elements.request.value,
     plan: planFolder,
     report: text => { $('create-error').textContent = text; },
+    when: '시작하면',
   });
   if (newFolder) $('create-form').elements.request.addEventListener('input', newFolder.follow);
+  // 빈 폴더에는 고칠 것이 없으므로 예시도 새로 만드는 일로 바꿉니다.
+  const requestExample = newFolder && $('create-form').elements.request.placeholder;
 
   // selected: 고른 폴더 경로, ''는 폴더 없음, undefined는 아직 고르지 않음, making: 새 폴더를 고름
   function renderCreateProjectPicks(selected, making) {
@@ -666,6 +680,7 @@ export function createSidebarController({
       chip.classList.toggle('is-active', active);
       chip.setAttribute('aria-pressed', String(active));
     }
+    if (newFolder) $('create-form').elements.request.placeholder = making ? '예: 지출을 적고 월별 합계를 보는 가계부를 만들어 주세요' : requestExample;
     if (!making) $('create-folder-hint').textContent = selected === '' ? '질문에 답하기만 하고 파일은 만들거나 고치지 않습니다.' : '';
   }
 

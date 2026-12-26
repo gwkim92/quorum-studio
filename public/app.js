@@ -7614,6 +7614,7 @@ const settingsFolder = planFolder && createFolderField({
   request: () => room?.name || '',
   plan: planFolder,
   report: text => { $('settings-error').textContent = text; },
+  when: '저장하면',
 });
 function setSettingsFolder(making) {
   settingsFolder?.set(making);

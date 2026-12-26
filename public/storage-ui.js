@@ -344,12 +344,12 @@ export function createProjectListController({ $, node, button, openModal, toggle
       const { folders } = await api('/api/projects/offers', { id: project.id }).catch(() => ({ folders: [] }));
       if (!going()) return;
       lost.shift();
-      statusText(note, folders.some(folder => folder.same) ? '같은 프로젝트의 폴더를 찾았습니다.'
-        : folders.length ? '이름이 같은 폴더를 찾았습니다. 같은 프로젝트인지 확인하세요.' : '연결할 수 있는 같은 프로젝트의 폴더를 찾지 못했습니다.');
+      // 같은 프로젝트인지는 폴더마다 다르므로 그 폴더의 줄에 적습니다.
+      statusText(note, folders.length ? `연결할 수 있는 폴더 ${folders.length}개를 찾았습니다.` : '연결할 수 있는 같은 프로젝트의 폴더를 찾지 못했습니다.');
       note.after(...folders.map(folder => {
         const line = node('div', 'project-offer'), text = node('div');
         text.append(node('p', 'project-offer-path', folder.shown), node('p', 'field-hint', joined(
-          folder.same ? '' : '이름만 같은 폴더', folder.branch, folder.at && '마지막 커밋 ' + relativeAge(folder.at))));
+          folder.same ? '같은 프로젝트' : '이름만 같음 · 다른 프로젝트일 수 있음', folder.branch, folder.at && '마지막 커밋 ' + relativeAge(folder.at))));
         line.append(text, act('이 폴더로 연결', `프로젝트를 ${folder.shown} 폴더로 연결`, () => relocate(project, folder.path)));
         return line;
       }));
