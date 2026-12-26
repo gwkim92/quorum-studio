@@ -159,6 +159,7 @@ fn request(run: &Value) -> String {
 /// earlier versions did not, so nobody can tell their own files.
 pub(crate) fn record_edits(run: &mut Value) {
     run["recordsEdits"] = json!(true);
+    run["unedited"] = json!(true);
 }
 
 /// The paths that changed between two moments.
@@ -247,7 +248,13 @@ impl SourceWatch {
 
     /// Nobody knows what an attempt changed until it has ended.
     pub(crate) fn begin(&self, run: &mut Value, index: usize) {
-        if self.before.is_none() || run["steps"][index]["role"] != "work" {
+        if run["steps"][index]["role"] != "work" {
+            return;
+        }
+        if let Some(fields) = run.as_object_mut() {
+            fields.shift_remove("unedited");
+        }
+        if self.before.is_none() {
             return;
         }
         run["steps"][index]["editedFiles"] = json!(UNKNOWN);

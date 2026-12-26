@@ -333,6 +333,43 @@ fn declared_static_check_keeps_its_grant_and_new_failure_invalidates_prior_pass(
     ));
 }
 
+/// The stored plan of a correction has no value of a password in its commands.
+#[test]
+fn a_command_with_a_value_can_be_run_again_after_it_was_stored() {
+    let root = Path::new("/project");
+    let command = "npm test -- --grep=pin_secret=Inv1ntedZq7kP9wLx1";
+    let mut run = run();
+    let mut report = report();
+    report["checks"][1]["recheckCommand"] = json!(command);
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let ReviewOutcome::Correct(mut plan) = evaluate(&run, &proofs, "rev1", &report) else {
+        panic!("expected a targeted recheck");
+    };
+    assert_eq!(
+        plan["pending"][0]["command"],
+        "npm test -- --grep=pin_secret=[redacted]"
+    );
+    assert!(!plan.to_string().contains("Inv1nted"), "{plan}");
+    plan["runId"] = run["id"].clone();
+    run["steps"][2]["reviewCorrection"] = plan;
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    let asked = |command: &str| retry.target(&json!({"command":command,"checkId":"B"}), root);
+    assert!(asked(command).unwrap().is_some());
+    assert!(asked("npm test -- --grep=other").is_err());
+    let mut failed = json!({"command":command,"ok":false,"exitCode":1,"truncated":false});
+    let at = || Some("rev1".into());
+    let format = json!({"format":"command"});
+    retry
+        .record(primary("B"), at(), at(), &mut failed, format)
+        .unwrap();
+    let view = retry.view_at("rev1");
+    assert!(view.failed_recheck("B", &run["steps"][2]["reviewCorrection"]));
+    let good = record(&retry, "B", command, "rev1", json!({"format":"command"}));
+    pass(&mut report, &good);
+    let outcome = evaluate(&run, &retry, "rev1", &report);
+    assert!(matches!(outcome, ReviewOutcome::Pass));
+}
+
 #[tokio::test]
 async fn a_recheck_reopens_previously_verified_files_even_outside_the_checkout_stamp() {
     let tmp = tempfile::tempdir().unwrap();

@@ -10,6 +10,9 @@ use super::verdict::{Basis, Check, Review, UNRECORDED};
 use crate::terminal::review_test;
 use serde_json::Value;
 
+/// The items about which this run has asked whether they failed only as before.
+pub(super) const ASKED: &str = "askedOldFailures";
+
 const COUNTED: &str = "호스트가 실행한 결과에는 작업 전에도 실패하던 테스트만 남아 있습니다.";
 
 pub(super) struct Claim {
@@ -116,6 +119,21 @@ pub(super) fn about_old_failures(report: &Review, proofs: &ProofView) -> Vec<Cla
 }
 
 impl Claim {
+    pub(super) fn item(&self) -> &str {
+        &self.check
+    }
+
+    /// Whether this run has already asked about it. A repair is a new item about
+    /// the same work.
+    pub(super) fn asked_before(&self, run: &Value) -> bool {
+        let asked = Some(&run[ASKED]).filter(|asked| asked["runId"] == run["id"]);
+        let asked = asked.and_then(|asked| asked["items"].as_array());
+        asked.is_some_and(|items| {
+            let known = |item: &Value| *item == self.check;
+            items.iter().any(known) || !items.is_empty() && self.check.starts_with("repair")
+        })
+    }
+
     pub(super) fn blames(&self, check: &str) -> bool {
         self.check == check
     }

@@ -41,6 +41,9 @@ pub(super) struct Facts {
     pub(super) red: bool,
     /// An item that a report of this run left open, and nothing settled it.
     pub(super) open: bool,
+    /// The same for one with an unknown ID. It speaks of something that no check
+    /// here is about, so good tests do not answer it.
+    pub(super) stray: bool,
     pub(super) checks: Vec<Outcome>,
 }
 
@@ -76,7 +79,7 @@ pub(super) fn decide(facts: &Facts) -> Row {
         Row::NoResult
     } else if good && facts.changed {
         Row::Changed
-    } else if any(Outcome::Old) && facts.open {
+    } else if any(Outcome::Old) && facts.open || facts.stray {
         Row::LeftOpen
     } else if any(Outcome::Old) {
         Row::OldFailures
@@ -124,6 +127,7 @@ mod tests {
             unread: true,
             red: true,
             open: true,
+            stray: true,
             checks: vec![New, Unusable],
         };
         assert_eq!(row(facts), (Row::Documents, "verified"));
@@ -265,6 +269,21 @@ mod tests {
         ] {
             assert_eq!(open(checks, false, false), row);
         }
+    }
+
+    /// Nobody knows what an unknown ID is about, so no test answers it.
+    #[test]
+    fn an_open_item_with_an_unknown_id_is_never_done_in_its_attempt() {
+        let stray = |checks: &[Outcome]| {
+            row(Facts {
+                stray: true,
+                ..facts(checks)
+            })
+        };
+        for checks in [&[Passed][..], &[Old, Passed], &[Empty], &[]] {
+            assert_eq!(stray(checks), (Row::LeftOpen, "unverified"));
+        }
+        assert_eq!(stray(&[Old, New]), (Row::Broken, "failed"));
     }
 
     #[test]

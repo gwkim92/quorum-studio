@@ -692,6 +692,8 @@ impl Gate {
         if trace.len() >= 80 {
             trace.remove(0);
         }
+        // It can be a command with a password.
+        let detail = crate::source::hide_values(detail);
         trace.push(json!({"kind":kind,"label":label,"detail":detail,"at":now()}));
         if let Some(live) = s.active.get_mut(&self.room) {
             live.streams.entry(self.index).or_default();

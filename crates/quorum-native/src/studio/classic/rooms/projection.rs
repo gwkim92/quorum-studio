@@ -222,7 +222,14 @@ fn live_replies(s: &Studio, id: &str, r: &Value, out: &mut Value) {
             }
             if let Some(agent) = step["agent"].as_str() {
                 if out["run"]["progress"][agent].is_object() {
-                    out["run"]["progress"][agent]["messageId"] = pending["id"].clone();
+                    let progress = &mut out["run"]["progress"][agent];
+                    progress["messageId"] = pending["id"].clone();
+                    // What came before can be a check of the host that took
+                    // some minutes.
+                    let last = progress["updatedAt"].as_str().unwrap_or_default();
+                    if let Some(at) = live.spoke.get(&index).filter(|at| last < at.as_str()) {
+                        progress["updatedAt"] = json!(at);
+                    }
                 }
             }
             // A decision about one task has no task of its own.

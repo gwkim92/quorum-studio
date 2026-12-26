@@ -124,6 +124,28 @@ const FORMS: &[(&str, &str, &str)] = &[
         "  token = <<-EOT\n    [redacted]\n  EOT\n  n = 1",
         "  token = 1 << BITS;\n  x",
     ),
+    // A value in quotes goes on in the lines below.
+    (
+        "DB_PASSWORD=\"x y\nz\" next",
+        "DB_PASSWORD=\"[redacted]\n[redacted]\" next",
+        "DB_PASSWORD=\"${A}\nz\" next",
+    ),
+    (
+        "비밀번호: 'x\n\ny z\n'가 보입니다",
+        "비밀번호: '[redacted]\n\n[redacted]\n'가 보입니다",
+        "비밀번호: ''\ny z'",
+    ),
+    (
+        "08:00:11 token = \"x\n08:00:11 y\\\"z\"\nn = 1",
+        "08:00:11 token = \"[redacted]\n08:00:11 [redacted]\"\nn = 1",
+        "08:00:11 token = \"\"\n08:00:11 y\"",
+    ),
+    // This one has no end, for the next quote opens another text.
+    (
+        "token = \"x\nuser = \"app\"",
+        "token = \"[redacted]\nuser = \"app\"",
+        "token = \"\"\nuser = \"app\"",
+    ),
     // A tool puts signs of its own in front of each line.
     (
         " token = '''\n-x\n+y\n '''\n+n = 1",

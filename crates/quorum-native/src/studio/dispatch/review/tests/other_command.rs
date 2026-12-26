@@ -13,6 +13,10 @@ const OLD: &str = "설정 (cart.test.mjs)";
 const OPEN: &str = "가격을 확인하지 못했습니다.";
 /// What the card says if a later turn calls such an item passed.
 const TOLD: &str = "검토에서 확인하지 못한 항목이 있습니다: 가격을 확인하지 못했습니다.";
+/// The same beside a pass that was none of this command, for its sentence says
+/// that all is well.
+const NO_RESULT: &str =
+    "검토에서 확인하지 못한 항목이 있습니다: npm run typecheck의 실행 결과가 없습니다";
 
 /// A command that the reviewer starts, and whether it says for which item.
 type Tries = Option<(&'static str, bool)>;
@@ -131,10 +135,14 @@ async fn read_again(scene: &Scene) -> Value {
 
 /// Nothing is confirmed, nobody has to come, and the card names the item once.
 fn left_open(proof: &Value, command: &str) {
+    left_open_with(proof, TOLD, command);
+}
+
+fn left_open_with(proof: &Value, told: &str, command: &str) {
     assert_eq!(result(proof), ("unverified", "check_failed"), "{proof}");
     assert_eq!(proof["reviewed"], true, "{proof}");
     assert_eq!(proof["open"].as_array().unwrap().len(), 1, "{proof}");
-    assert_eq!(proof["open"][0]["evidence"], TOLD, "{proof}");
+    assert_eq!(proof["open"][0]["evidence"], told, "{proof}");
     assert_eq!(proof["open"][0]["command"], command, "{proof}");
     assert!(!notes(proof).contains(OPEN), "{proof}");
 }
@@ -280,8 +288,9 @@ async fn a_pass_beside_an_old_failure_is_about_the_command_that_it_names() {
             };
             let cites = says("passed", command);
             let proof = reviewed(&scene, None, cites, Then::SaysItAgain).await;
+            let told = NO_RESULT.replace(TYPES, command);
             match open {
-                true => left_open(&proof, command),
+                true => left_open_with(&proof, &told, command),
                 false => is_done(&proof),
             }
         }
@@ -437,7 +446,7 @@ async fn an_open_item_ends_by_a_green_result_of_its_own_command() {
             let first = says("passed", TYPES);
             let first = reviewed(&scene, None, first, Then::SaysItAgain).await;
             for proof in [first, read_again(&scene).await, read_again(&scene).await] {
-                left_open(&proof, TYPES);
+                left_open_with(&proof, NO_RESULT, TYPES);
             }
             next_attempt(&scene);
             scripts(
@@ -456,7 +465,148 @@ async fn an_open_item_ends_by_a_green_result_of_its_own_command() {
                     assert_ne!(proof["status"], "verified", "{proof}");
                     assert!(card(&proof).contains(TYPES), "{proof}");
                 }
-                _ => left_open(&proof, TYPES),
+                _ => left_open_with(&proof, NO_RESULT, TYPES),
+            }
+        }
+    }
+}
+
+/// The card cuts the text of a long command and shows none with a secret. Its
+/// green result settles the item all the same, and no other one does.
+#[tokio::test]
+async fn an_item_about_a_command_without_its_whole_text_ends_by_its_result() {
+    let long = format!("npm run test:unit -- {}", ["cart.js"; 25].join(" "));
+    let secret = "npm run test:unit -- --grep=pin_secret=Inv1ntedZq7kP9wLx1";
+    for (copy, command) in [
+        (true, &*long),
+        (false, &long),
+        (true, secret),
+        (false, secret),
+    ] {
+        for (runs, settled) in [
+            (command.to_owned(), true),
+            (command.replacen(" -- ", "  --  ", 1), true),
+            (format!("{command}2"), false),
+        ] {
+            let Some(scene) = edited(copy, true).await else {
+                return;
+            };
+            let asked = scene.reported(async |_| {
+                let mut said = report("BLOCKED", "not_run", "command", "");
+                said["checks"][0]["recheckCommand"] = json!(command);
+                said["checks"][0]["evidence"] = json!(OPEN);
+                said
+            });
+            asked.await;
+            assert_ne!(scene.proof()["status"], "verified", "{}", scene.proof());
+            let kept = scene.run()["redChecks"]["reported"].to_string();
+            assert!(!kept.contains(command), "{kept}");
+            next_attempt(&scene);
+            scene.change(|room| {
+                let step = room["nativeRun"]["steps"][1].as_object_mut().unwrap();
+                step.shift_remove("pendingVerification");
+            });
+            scripts(&scene, &json!({"test":CHECK,"test:unit":"true"}));
+            let round = scene.review(async |r| {
+                r.runs(&runs).await;
+                None
+            });
+            assert!(round.await.passed(), "{runs} {}", scene.proof());
+            let (proof, stored) = (scene.proof(), scene.run().to_string());
+            match settled {
+                true => is_done(&proof),
+                false => assert!(card(&proof).contains(OPEN), "{runs} {proof}"),
+            }
+            assert!(!stored.contains("Inv1nted"), "{stored}");
+        }
+    }
+}
+
+/// A row for a check that nobody asked for. The host asks about it, and the
+/// answer leaves it out. Without an old failure the next look at the code counts
+/// like every other one.
+#[tokio::test]
+async fn an_item_with_an_unknown_id_stays_open_if_the_answer_drops_it() {
+    for (copy, old) in [(false, true), (true, true), (false, false), (true, false)] {
+        for (status, command) in [("not_run", TYPES), ("not_run", ""), ("failed", TYPES)] {
+            let Some(scene) = edited(copy, old).await else {
+                return;
+            };
+            let round = scene.reported(async |_| {
+                let mut said = report("PASS", "passed", "inspection", "");
+                let row = json!({"id":"typecheck","status":status,"basis":"command",
+                    "evidence":OPEN,"recheckCommand":command});
+                said["checks"].as_array_mut().unwrap().push(row);
+                said
+            });
+            assert!(round.await.goes_on, "{}", scene.proof());
+            let round = scene.review(async |_| None).await;
+            assert!(round.passed(), "{}", round.step);
+            left_open(&scene.proof(), command);
+            let again = read_again(&scene).await;
+            match old {
+                true => left_open(&again, command),
+                false => is_done(&again),
+            }
+        }
+    }
+}
+
+/// Beside green tests only the item with the unknown ID is open. A finding that
+/// the reviewer takes back is a note there.
+#[tokio::test]
+async fn an_item_with_an_unknown_id_opens_nothing_else_beside_green_tests() {
+    for old in [true, false] {
+        let Some(scene) = edited(false, old).await else {
+            return;
+        };
+        let round = scene.reported(async |_| {
+            let mut said = report("PASS", "passed", "inspection", "");
+            said["findings"] = json!([{"scope":"review","evidence":"cart.js:1"}]);
+            let row = json!({"id":"typecheck","status":"not_run","evidence":OPEN,
+                "recheckCommand":TYPES});
+            said["checks"].as_array_mut().unwrap().push(row);
+            said
+        });
+        assert!(round.await.goes_on, "{}", scene.proof());
+        assert!(scene.review(async |_| None).await.passed());
+        let proof = scene.proof();
+        let open = proof["open"].to_string();
+        assert!(open.contains(OPEN), "{proof}");
+        assert_eq!(open.contains("cart.js:1"), old, "{proof}");
+        assert_eq!(notes(&proof).contains("cart.js:1"), !old, "{proof}");
+    }
+}
+
+/// Nobody has changed anything since the finding, whether the reviewer takes it
+/// back or a later review passes over it.
+#[tokio::test]
+async fn a_finding_beside_an_old_failure_is_an_open_item() {
+    for (copy, old) in [(false, true), (true, true), (false, false), (true, false)] {
+        for verdict in ["PASS", "FIX"] {
+            let Some(scene) = edited(copy, old).await else {
+                return;
+            };
+            let round = scene.reported(async |_| {
+                let mut said = report(verdict, "passed", "inspection", "");
+                said["findings"] = json!([{"scope":"review","evidence":OPEN}]);
+                said
+            });
+            assert_eq!(round.await.goes_on, verdict == "PASS", "{}", scene.proof());
+            if verdict == "FIX" {
+                next_attempt(&scene);
+            }
+            let round = scene.review(async |_| None).await;
+            assert!(round.passed(), "{}", round.step);
+            let proof = scene.proof();
+            match old {
+                true => left_open(&proof, ""),
+                false => assert_eq!(result(&proof), ("verified", "none"), "{proof}"),
+            }
+            let again = read_again(&scene).await;
+            match old {
+                true => left_open(&again, ""),
+                false => is_done(&again),
             }
         }
     }

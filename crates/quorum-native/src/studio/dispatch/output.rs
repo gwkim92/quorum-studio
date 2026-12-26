@@ -1,6 +1,7 @@
 //! Per-step streaming and interruption checkpoints. Compute visibility once
 //! per invocation. Each agent owns its own buffer until the step finishes.
 use super::{Shared, interrupted, update, workflow};
+use crate::source::hide_values;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -57,7 +58,10 @@ impl<'a> StepOutput<'a> {
             return;
         }
         self.written = true;
-        let text = workflow::readable(raw, self.form);
+        let mut text = workflow::readable(raw, self.form);
+        if self.form == workflow::Form::Review {
+            text = text.map(hide_unfinished);
+        }
         if let Some(text) = &text {
             partial(self.shared, self.id, self.index, text);
         } else {
@@ -102,6 +106,16 @@ impl<'a> StepOutput<'a> {
     }
 }
 
+/// Without the values, also without one whose closing quote is still to come.
+fn hide_unfinished(text: String) -> String {
+    ['"', '\''].into_iter().fold(text, |mut text, quote| {
+        text.push(quote);
+        text = hide_values(&text);
+        text.truncate(text.strip_suffix(quote).unwrap_or(&text).len());
+        text
+    })
+}
+
 fn composing(shared: &Shared, id: &str, index: usize) {
     let Ok(mut s) = shared.lock() else {
         return;
@@ -130,8 +144,10 @@ pub(super) fn partial(shared: &Shared, id: &str, index: usize, text: &str) -> Op
     let live = s.active.get_mut(id)?;
     live.composing.remove(&index);
     let previous = if text.is_empty() {
+        live.spoke.remove(&index);
         Some(live.streams.remove(&index)?)
     } else {
+        live.spoke.entry(index).or_insert_with(super::now);
         let current = live.streams.entry(index).or_default();
         if current == text {
             return None;
@@ -256,6 +272,61 @@ mod tests {
             StepOutput::new(&app, "r", 0, &run).finish(&asked(false)),
             None
         );
+    }
+
+    /// The step can have begun with a long check of the host, and a decision
+    /// saves nothing in the room.
+    #[test]
+    fn the_first_words_of_an_agent_have_their_own_time() {
+        let began = "2026-01-01T00:00:00.000Z";
+        let run = json!({"id":"run","batch":"b","classic":true,"status":"running","automatic":true,
+            "mode":"discuss","deciding":true,"startedAt":began,
+            "steps":[{"agent":"codex","role":"decide","stepId":"decide","status":"running"}]});
+        let (_dirs, app) = open(&run);
+        app.lock().unwrap().data["rooms"][0]["updatedAt"] = json!(began);
+        let since = || {
+            let room = crate::studio::classic::rooms::view(&app.lock().unwrap(), "r").unwrap();
+            let at = &room["run"]["progress"]["codex"]["updatedAt"];
+            at.as_str().unwrap().to_owned()
+        };
+        assert_eq!(since(), began);
+        let acts = |at: &str| {
+            let step = &mut app.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][0];
+            step["trace"] = json!([{"kind":"executing","label":"프로젝트 검사","at":at}]);
+        };
+        let check = "2026-01-01T00:02:00.000Z";
+        acts(check);
+        assert_eq!(since(), check);
+        let mut output = StepOutput::new(&app, "r", 0, &run);
+        output.receive(r#"{"message":"할인"#);
+        let first = since();
+        assert!(first.as_str() > check, "{first}");
+        thread::sleep(Duration::from_millis(5));
+        assert_eq!(since(), first);
+        // A time that moved would send the whole room with every word.
+        output.receive(r#"{"message":"할인 순서"#);
+        assert_eq!(since(), first);
+        // What it does later has a time of its own.
+        let later = "2999-01-01T00:00:00.000Z";
+        acts(later);
+        assert_eq!(since(), later);
+        output.finish(&asked(false));
+        assert!(app.lock().unwrap().active["r"].streams.is_empty());
+    }
+
+    #[test]
+    fn the_growing_text_of_a_review_shows_no_value_before_its_end() {
+        let said = "확인했습니다. DB_PASSWORD=\"Inv1nted\nInv2nted\" 값이 보입니다. it's 'fine'";
+        for (at, _) in said.char_indices() {
+            let shown = hide_unfinished(said[..at].to_owned());
+            assert!(
+                !shown.contains("Inv2n") && !shown.contains("Inv1n"),
+                "{shown}"
+            );
+        }
+        let shown = hide_unfinished(said.to_owned());
+        assert_eq!(shown, hide_values(said));
+        assert!(shown.ends_with("값이 보입니다. it's 'fine'"), "{shown}");
     }
 
     #[test]

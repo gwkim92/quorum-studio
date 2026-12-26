@@ -230,7 +230,10 @@ impl Attempt<'_> {
         } else {
             None
         };
-        if let Some(report) = evidence.as_ref().and_then(review::Evidence::report) {
+        if let Some(evidence) = &evidence {
+            // One that nobody could read stays in the words of the reviewer.
+            let hidden = || output["text"].as_str().map(crate::source::hide_values);
+            let report = evidence.report().or_else(hidden);
             output["text"] = json!(report);
         }
         let outcome = evidence.as_ref().and_then(review::Evidence::verdict);

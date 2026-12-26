@@ -24,12 +24,24 @@ pub(crate) fn open<'a>(run: &Value, step: &'a Value) -> Option<&'a Value> {
 }
 
 pub(super) fn unreadable(text: &str) -> Value {
+    let text = crate::source::hide_values(text);
     json!({"problems":[UNREADABLE],"text":bounded(&json!(text), 8000)})
 }
 
 /// Let the same reviewer answer. It keeps the results of its own checks.
 pub(crate) fn ask(run: &mut Value, index: usize, mut question: Value) {
     question["runId"] = run["id"].clone();
+    let blamed = question.as_object_mut();
+    let blamed = blamed.and_then(|fields| fields.shift_remove("blamed"));
+    let blamed = blamed.unwrap_or_default();
+    if !rows(&blamed).is_empty() {
+        if run[claims::ASKED]["runId"] != run["id"] {
+            run[claims::ASKED] = json!({"runId":run["id"],"items":[]});
+        }
+        if let Some(items) = run[claims::ASKED]["items"].as_array_mut() {
+            items.extend(rows(&blamed).iter().cloned());
+        }
+    }
     let step = &mut run["steps"][index];
     step["reportQuestion"] = question;
     step["status"] = json!("waiting");

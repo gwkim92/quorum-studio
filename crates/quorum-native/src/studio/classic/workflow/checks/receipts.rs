@@ -13,6 +13,7 @@ use super::tally::Tally;
 use super::verdict::Check;
 use super::*;
 use crate::{
+    source::{HIDDEN, hide_values},
     terminal::{checksum_digest, review_checksum},
     undo::{SourceState, verification_stamp},
 };
@@ -76,6 +77,7 @@ struct Suite {
     // Empty is always the current primary checkout, including after a repair.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     cwd: String,
+    #[serde(serialize_with = "super::verdict::without_values")]
     command: String,
     revision: String,
     names: String,
@@ -141,7 +143,14 @@ impl Suite {
     }
 
     fn same_run(&self, other: &Self) -> bool {
-        self.cwd == other.cwd && self.command == other.command
+        self.cwd == other.cwd && (self.calls(&other.command) || other.calls(&self.command))
+    }
+
+    /// The store keeps no value of a password in a command, so one from there is
+    /// the same call with any value.
+    fn calls(&self, command: &str) -> bool {
+        self.command == command
+            || self.command.contains(HIDDEN) && self.command == hide_values(command)
     }
 
     fn place(&self) -> [String; 2] {
@@ -469,7 +478,8 @@ impl ProofView {
 
     /// Whether this command came to an end in the project itself.
     pub(super) fn ran(&self, command: &str) -> bool {
-        let plain = |command: &str| command.replacen("python3", "python", 1);
+        // The run keeps the names of its commands without their values.
+        let plain = |command: &str| hide_values(command).replacen("python3", "python", 1);
         let mut ended = self.results_here().filter(|(_, tally)| tally.executed);
         ended.any(|(ran, tally)| speaks_for(tally.compared.outcome, &plain(ran), &plain(command)))
     }
@@ -776,7 +786,7 @@ impl ProofView {
                     return false;
                 }
                 let matches = |row: &Value| {
-                    row["command"] == suite.command
+                    row["command"] == json!(suite)["command"]
                         && row["cwd"].as_str().unwrap_or_default() == suite.cwd
                 };
                 if unpinned {
@@ -835,10 +845,11 @@ impl ProofView {
         self.primary.revision.as_deref()
     }
 
-    /// Whether this very call has passed on the current files.
-    pub(super) fn green(&self, command: &str, cwd: &str) -> bool {
-        let same = |suite: &Suite| suite.cwd == cwd && same_call(&suite.command, command);
-        let mut own = self.receipts.iter().filter(|r| same(&r.suite));
+    /// Whether this very call, as a command in its folder, has passed on the
+    /// current files.
+    pub(super) fn green(&self, call: impl Fn(&str, &str) -> bool) -> bool {
+        let own = |r: &&Receipt| call(&r.suite.command, &r.suite.cwd);
+        let mut own = self.receipts.iter().filter(own);
         !self.invalid && own.any(|r| self.current(&r.suite) && self.outcome(r) == Outcome::Passed)
     }
 
@@ -1287,7 +1298,7 @@ impl ReviewProofs {
                             && p.cwd == target.cwd
                             && (p.names.starts_with("cases:")
                                 || p.names.starts_with("total:")
-                                || p.command == command && p.loader_files().is_some()
+                                || p.calls(command) && p.loader_files().is_some()
                                 || view.coverage.after_repair(p))
                     })
             })
@@ -1355,13 +1366,13 @@ impl ReviewProofs {
                 .join(" ");
             let exact = plan
                 .iter()
-                .any(|s| s.check == check && s.cwd == cwd && s.command == cmd);
+                .any(|s| s.check == check && s.cwd == cwd && s.calls(&cmd));
             // A missing receipt can lack a recorded command. Never let that
             // ID be used to relabel a deferred suite. Supplemental case
             // coverage becomes available only after an observed skip.
             let reserved = plan
                 .iter()
-                .any(|s| s.check != check && s.cwd == cwd && s.command == cmd);
+                .any(|s| s.check != check && s.cwd == cwd && s.calls(&cmd));
             let pinned = plan.iter().any(|s| s.check == check);
             if view.invalid
                 || !exact
@@ -1739,6 +1750,7 @@ impl ReviewProofs {
             // Replace an inherited obligation with this observation rather
             // than queuing the exact same test again on every repair.
             existing.revision = suite.revision;
+            existing.command = suite.command;
         } else if matches!(outcome, Outcome::Unclear | Outcome::Old)
             || target.origin != Origin::Reviewer && outcome != Outcome::New
             || compared.lacking

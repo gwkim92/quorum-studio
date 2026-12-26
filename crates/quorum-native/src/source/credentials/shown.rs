@@ -289,15 +289,23 @@ fn values<'a>(known: &'a Known<'a>, word: &Range<usize>) -> Vec<Range<usize>> {
         at = start;
     }
     let schemed = listed && at.at > start.at;
+    let length = at.length(quote, slashes);
+    // It has no end in this line.
+    let goes_on = slashes == 0 && at.line().trim_end().len() == length;
     let value = Value {
         at,
-        length: at.length(quote, slashes),
+        length,
         sign: if schemed { Sign::Equals } else { sign },
         bare: quote.is_none(),
         below,
         ..value
     };
-    value.place().into_iter().collect()
+    let mut places: Vec<_> = value.place().into_iter().collect();
+    if let Some(quote) = quote.filter(|_| goes_on && !places.is_empty()) {
+        let lines = below::closed(line.unwrap_or_default(), at, quote).into_iter();
+        places.extend(lines.map(|part| at.at + part.start..at.at + part.end));
+    }
+    places
 }
 
 /// What stands behind the name of a secret

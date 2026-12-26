@@ -113,6 +113,18 @@ pub(super) fn same_call(one: &str, other: &str) -> bool {
     one == other || bare(one).is_some_and(|name| bare(other) == Some(name))
 }
 
+/// One name for all commands that are the same call, without their text. It is a
+/// digest, for a command can have a password in it.
+pub(super) fn call(command: &str) -> Option<String> {
+    let words: Vec<_> = command.split_whitespace().collect();
+    let command = words.join(" ");
+    let call = match bare(&command) {
+        Some(script) => format!("script {script}"),
+        None => format!("command {command}"),
+    };
+    (!command.is_empty()).then(|| digest(call))
+}
+
 fn fields(manifest: &Value) -> Vec<&Value> {
     SETTINGS.iter().map(|key| &manifest[*key]).collect()
 }

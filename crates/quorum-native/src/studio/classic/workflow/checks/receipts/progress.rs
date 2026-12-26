@@ -261,7 +261,15 @@ impl Progress {
                 .filter(|s| {
                     view.current(&s.suite) && !excluded.iter().any(|id| id == &s.suite.check)
                 })
-                .map(Observation::row)
+                .map(|s| {
+                    let mut row = s.row();
+                    // It says nothing about a repair of this run.
+                    let last = view.executions.get(&view.slot(&s.suite));
+                    if last.is_some_and(|last| last.tally.compared.outcome == Outcome::Old) {
+                        row["old"] = json!(true);
+                    }
+                    row
+                })
                 .collect(),
         )
     }

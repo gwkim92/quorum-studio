@@ -3,6 +3,7 @@
 //! texts of agents in it are data.
 use super::before;
 use super::changes::{Edits, only_documents};
+use super::report::described;
 use super::table::{Facts, Outcome, Row, decide};
 use super::tally::{HIDDEN, Tally, list};
 use super::verdict::{Check, UNRECORDED};
@@ -23,6 +24,7 @@ const PROJECT_CHECK: &str = "project-check";
 // What the reviews have left open. No other review speaks for it.
 const LEFT_OPEN: &str = "left-open";
 const TAKEN_OUT: &str = "검토자가 작업 전부터 실패한 테스트 때문이라고 본 항목: ";
+const WITHDRAWN: &str = "검토자가 다시 확인하고 철회한 지적: ";
 const NO_TESTS_ALONE: &str = "자동으로 시작한 작업이라 테스트를 실행하지 않았습니다. 이 세션에서 직접 요청하면 테스트를 실행할 수 있습니다.";
 const CHANGED: &str = "이번 작업에서 검사에 쓰이는 파일이 바뀌었습니다";
 const RED: &str = "redChecks";
@@ -30,6 +32,8 @@ const DOUBTS: usize = 64;
 const OPEN: usize = 8;
 const NOTES: usize = 5;
 const LABEL: usize = 160;
+// A command in a sentence that has to fit into a label
+const SAID: usize = 120;
 const EVIDENCE: usize = 240;
 const DETAIL: usize = 200;
 
@@ -150,7 +154,8 @@ fn distinct(mut open: Vec<Value>) -> Vec<Value> {
 /// report took back can be open for another one.
 fn repeats(note: &str, open: &[Value]) -> bool {
     // Three items share one line, so the words of each can end early.
-    let item = note.strip_prefix(TAKEN_OUT);
+    let mut kinds = [TAKEN_OUT, WITHDRAWN].into_iter();
+    let item = kinds.find_map(|kind| note.strip_prefix(kind));
     let item = item.and_then(|said| line(said.trim_start().lines().next()?, 60));
     let item = item.as_deref().map(|said| said.trim_end_matches('…'));
     let part = item.or(Some(note).filter(|note| *note == before::UNMEASURED));
@@ -302,13 +307,17 @@ fn own_check(run: &Value, proofs: &ProofView, command: &str) -> OwnCheck {
 
 /// A run gets the ID of its next attempt. The attempt goes on with the same
 /// change, so the red commands stay open in it, unless somebody took the change
-/// back.
+/// back. A good test counts beside an item with an unknown ID from then on.
 pub(crate) fn renew(run: &mut Value, id: Value) {
     let back = run["error"] == "RESTORED";
     let earlier = std::mem::replace(&mut run["id"], id.clone());
     let red = run.get_mut(RED).filter(|_| !back);
     if let Some(red) = red.filter(|red| red["runId"] == earlier) {
         red["runId"] = id;
+        let reported = red["reported"].as_array_mut().into_iter().flatten();
+        for doubt in reported.filter_map(Value::as_object_mut) {
+            doubt.shift_remove("stray");
+        }
     }
 }
 
@@ -319,7 +328,8 @@ fn kept<T: DeserializeOwned + Default>(run: &Value, key: &str) -> T {
     kept.unwrap_or_default()
 }
 
-/// An item that a report of this run left open.
+/// An item that a report of this run left open, or a defect that it found. That
+/// one has no ID and no command.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Doubt {
     id: String,
@@ -327,6 +337,13 @@ pub(crate) struct Doubt {
     said: String,
     command: String,
     cwd: String,
+    /// A digest of the whole command, for the text of a long one is cut and one
+    /// with a password has none.
+    #[serde(default)]
+    call: String,
+    /// None of the required checks has its ID.
+    #[serde(default)]
+    stray: bool,
     /// How many steps are known to have changed files. After another one it is
     /// another change.
     #[serde(default)]
@@ -340,16 +357,56 @@ pub(crate) struct Doubt {
 }
 
 impl Doubt {
-    pub(super) fn of(check: &Check, said: &str, proofs: &ProofView) -> Self {
-        let cwd = &check.recheck_cwd;
-        let said = said.trim_start().lines().next();
+    pub(super) fn of(check: &Check, proofs: &ProofView) -> Self {
+        let (command, cwd) = (&check.recheck_command, &check.recheck_cwd);
+        let said = described(&check.evidence).unwrap_or_default();
+        let named = line(command, SAID).filter(|named| !named.contains(source::HIDDEN));
+        let said = match check.status == "passed" {
+            // Its sentence says that all is well.
+            true => match named {
+                Some(command) => format!("{command}의 실행 결과가 없습니다"),
+                None => "통과했다고 보고한 검사의 실행 결과가 없습니다".into(),
+            },
+            false => said,
+        };
         Self {
             id: check.id.clone(),
-            said: said.and_then(|said| line(said, LABEL)).unwrap_or_default(),
-            command: whole(&check.recheck_command),
+            command: whole(command),
             cwd: proofs.folder(cwd).unwrap_or(cwd).to_owned(),
+            call: declared::call(command).unwrap_or_default(),
+            ..Self::found(&said)
+        }
+    }
+
+    pub(super) fn found(said: &str) -> Self {
+        let said = said.trim_start().lines().next();
+        Self {
+            said: said.and_then(|said| line(said, LABEL)).unwrap_or_default(),
             ..Self::default()
         }
+    }
+
+    pub(super) fn stray(check: &Check, proofs: &ProofView) -> Self {
+        Self {
+            stray: true,
+            ..Self::of(check, proofs)
+        }
+    }
+
+    fn is_same(&self, old: &Self) -> bool {
+        let item =
+            |doubt: &Self| [&doubt.id, &doubt.command, &doubt.call, &doubt.cwd].map(String::clone);
+        item(self) == item(old) && (!self.id.is_empty() || self.said == old.said)
+    }
+
+    /// Whether it waits for this very call. One from an earlier version has only
+    /// the text.
+    fn waits_for(&self, command: &str, cwd: &str) -> bool {
+        self.cwd == cwd
+            && match self.call.as_str() {
+                "" => declared::same_call(command, &self.command),
+                call => declared::call(command).is_some_and(|ran| ran == call),
+            }
     }
 }
 
@@ -370,9 +427,7 @@ fn doubts(run: &Value, proofs: &ProofView, judgement: &Judgement) -> Vec<Doubt> 
         doubt.edits == edits && !moved
     });
     for new in &judgement.doubts {
-        let same =
-            |old: &Doubt| (&old.id, &old.command, &old.cwd) == (&new.id, &new.command, &new.cwd);
-        if doubts.len() < DOUBTS && !doubts.iter().any(same) {
+        if doubts.len() < DOUBTS && !doubts.iter().any(|old| new.is_same(old)) {
             doubts.push(Doubt {
                 edits,
                 unknown,
@@ -385,14 +440,16 @@ fn doubts(run: &Value, proofs: &ProofView, judgement: &Judgement) -> Vec<Doubt> 
         let mut checks = rows(&judgement.report["checks"]).iter();
         checks.any(|check| check["id"] == id && check["status"] != "passed")
     };
-    doubts.retain(|doubt| open(&doubt.id) || !proofs.green(&doubt.command, &doubt.cwd));
+    let green = |doubt: &Doubt| proofs.green(|command, cwd| doubt.waits_for(command, cwd));
+    doubts.retain(|doubt| open(&doubt.id) || !green(doubt));
     doubts
 }
 
 /// The commands without any result. The card only names them.
 fn unstarted(run: &Value, proofs: &ProofView) -> BTreeSet<String> {
     let mut left: BTreeSet<String> = kept(run, "unstarted");
-    left.extend(proofs.unstarted().into_iter().cloned());
+    let new = proofs.unstarted().into_iter();
+    left.extend(new.map(|command| source::hide_values(command)));
     left.retain(|command| !proofs.ran(command));
     left
 }
@@ -405,12 +462,13 @@ fn red(run: &Value, proofs: &ProofView, cited: &BTreeSet<String>) -> BTreeMap<St
     let mut red: BTreeMap<_, _> = kept(run, "checks");
     for (command, tally) in proofs.results_here() {
         let absent = tally.compared.absent();
+        let kept = source::hide_values(command);
         if !absent {
-            red.remove(command);
+            red.remove(&kept);
         }
         if tally.compared.red() || absent && cited.contains(command) {
             let told = || tally.told().unwrap_or_default();
-            red.entry(command.to_owned()).or_insert_with(told);
+            red.entry(kept).or_insert_with(told);
         }
     }
     red
@@ -422,7 +480,7 @@ fn row(
     run: &Value,
     proofs: &ProofView,
     checks: &[OwnCheck],
-    [red, open]: [bool; 2],
+    [red, open, stray]: [bool; 3],
 ) -> Option<Row> {
     let lost = proofs.lost();
     let edits = Edits::of(run);
@@ -435,6 +493,7 @@ fn row(
             unread: !lost.unread.is_empty(),
             red,
             open,
+            stray,
             checks: checks.iter().map(|check| check.outcome).collect(),
         })
     })
@@ -444,7 +503,7 @@ fn row(
 /// project has none.
 pub(super) fn needs_no_test(run: &Value, proofs: &ProofView) -> bool {
     let red = !red(run, proofs, &BTreeSet::new()).is_empty();
-    let row = row(run, proofs, &own_checks(run, proofs), [red, false]);
+    let row = row(run, proofs, &own_checks(run, proofs), [red, false, false]);
     matches!(row, Some(Row::Documents | Row::NoCheck))
 }
 
@@ -648,7 +707,9 @@ impl Review<'_> {
                 vec![due("check_changed", &check.command, &said, told)]
             }
             // A review that did not pass names its own items.
-            Some(Row::LeftOpen) if self.passes() => vec![self.left_open()],
+            Some(Row::LeftOpen) if self.passes() => {
+                vec![self.left_open(first(Outcome::Old).is_some())]
+            }
             _ => Vec::new(),
         }
     }
@@ -657,10 +718,12 @@ impl Review<'_> {
         matches!(self.judgement.outcome, ReviewOutcome::Pass)
     }
 
-    /// The items that pass now although nothing has settled them.
-    fn left_open(&self) -> Due {
+    /// The items that pass now although nothing has settled them. Without an old
+    /// failure that is only one with an unknown ID.
+    fn left_open(&self, old: bool) -> Due {
+        let doubts = || self.doubts.iter().filter(|doubt| old || doubt.stray);
         let mut left: Vec<String> = Vec::new();
-        for doubt in &self.doubts {
+        for doubt in doubts() {
             let label = &named(self.run, &doubt.id, "", "")["label"];
             let words = match doubt.said.as_str() {
                 "" => label.as_str().unwrap_or_default(),
@@ -682,7 +745,7 @@ impl Review<'_> {
             "검토에서 확인하지 못한 항목이 있습니다: {}{more}",
             left.join(" · ")
         );
-        let mut commands = self.doubts.iter().map(|doubt| &doubt.command);
+        let mut commands = doubts().map(|doubt| &doubt.command);
         let command = commands
             .next()
             .filter(|first| commands.all(|one| one == *first));
@@ -912,7 +975,7 @@ impl Review<'_> {
             notes.push(text.into());
         }
         let withdrawn = self.judgement.withdrawn.iter();
-        let withdrawn = withdrawn.map(|said| format!("검토자가 다시 확인하고 철회한 지적: {said}"));
+        let withdrawn = withdrawn.map(|said| format!("{WITHDRAWN}{said}"));
         let overruled = self.judgement.overruled.iter();
         let overruled = overruled.map(|said| format!("{TAKEN_OUT}{said}"));
         notes.extend(withdrawn.chain(overruled).collect::<BTreeSet<_>>());
@@ -921,7 +984,8 @@ impl Review<'_> {
 
     fn prove(&self) -> Value {
         let own = own_checks(self.run, self.proofs);
-        let left = [!self.red.is_empty(), !self.doubts.is_empty()];
+        let stray = self.doubts.iter().any(|doubt| doubt.stray);
+        let left = [!self.red.is_empty(), !self.doubts.is_empty(), stray];
         let row = row(self.run, self.proofs, &own, left);
         let due = self.due(row, &own);
         let checks = main_result(self.proofs.results()).map(|(cmd, tally)| tests(cmd, tally));
