@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createProjectListController, createStorageController } from '../public/storage-ui.js';
-import { createSidebarController } from '../public/sidebar-ui.js';
+import { createSidebarController, watchEntry } from '../public/sidebar-ui.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
@@ -423,10 +423,148 @@ test('폴더를 찾지 못한 세션도 대화 위에는 아무것도 띄우지 
   assert.deepEqual(seen({ ...lost, studioPage: true }), [lostText, '', true], '원격 기기에서는 연결할 수 없다');
   assert.deepEqual(seen({ ...lost, composerError: lostText }), ['', '폴더 연결', true], '같은 말을 두 번 적지 않는다');
   // 읽는 동안에도 자리는 있어, 나타날 때 대화가 움직이지 않는다.
-  assert.match(css, /\n\.composer-area:not\(:focus-within, :has\(#draft:not\(:placeholder-shown\), [^{]*#compose-status\.error\)\) \.is-lost \{ visibility: hidden; \}/u);
-  assert.match(html, /<textarea id="draft" aria-describedby="composer-hint"/u, '초점을 받을 때 한 번 읽는다');
+  assert.match(css, /\n\.composer-hint-line\.is-quiet \{ visibility: hidden; \}/u);
+  assert.match(tools, /\n {2}showFolderLine\(\);\n\}/u);
   assert.match(app, /onList: \(\) => \{ if \(room\) renderRequestTools\(taskById\(composerTaskId\)\); \},/u, '폴더가 없어지거나 돌아온 소식은 세션 목록에 온다');
   assert.match(part("$('set-folder').onclick"), /if \(folderProblem\(\)\) return projectsUi\.show\(room\.workspace\);/u);
+});
+
+// 실제 배선 그대로 잇고, 초점은 브라우저가 옮기는 차례대로 옮긴다.
+function lostSession(t, more = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const doc = fakeDocument(), { getElementById: $ } = doc;
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.document; });
+  const add = (parent, tag, id) => { const item = doc.element(tag, { id }); parent.append(item); return item; };
+  const link = add(doc.body, 'a', 'session'), line = add(doc.body, 'span', 'line');
+  link.setAttribute('href', '#');
+  const hint = add(line, 'span', 'composer-hint'), connect = add(line, 'button', 'set-folder');
+  add(doc.body, 'div', 'composer-attachments').hidden = true;
+  const draft = add(doc.body, 'textarea', 'draft'), next = add(doc.body, 'button', 'next'), dialog = add(doc.body, 'dialog', 'dialog'), close = add(dialog, 'button', 'close');
+  for (const id of ['target-task', 'computer-use']) add(doc.body, 'input', id);
+  for (const id of ['draft', 'target-task', 'computer-use']) $(id).setAttribute('aria-describedby', 'composer-hint');
+  hint.textContent = lostText;
+  const scope = { $, watchEntry, room: { id: 'a' }, problem: lostText, folderProblem: () => scope.problem, writeAhead: () => false, composerError: '', citationsUi: { getCitations: () => [] }, ...more };
+  scope.showFolderLine = runPart('(' + part('function showFolderLine()') + ')', scope);
+  scope.draftEntry = runPart(app.match(/\nconst draftEntry = (watchEntry\(.*\));\n/u)[1], scope);
+  scope.showFolderLine();
+  const tell = (type, event) => { event.target.dispatch(type, event); for (const listener of doc.listeners[type] || []) listener(event); };
+  const move = target => {
+    const from = doc.activeElement, to = target || doc.body;
+    if (from === to) return;
+    doc.activeElement = doc.body;
+    if (from !== doc.body) tell('focusout', { target: from, relatedTarget: target });
+    doc.activeElement = to;
+    if (target) tell('focusin', { target, relatedTarget: from });
+  };
+  const later = () => t.mock.timers.tick(1);
+  return {
+    body: doc.body, scope, draft, connect, next, link, dialog, close, move, later,
+    tab: target => { tell('keydown', { target: doc.activeElement, key: 'Tab' }); move(target); later(); },
+    press: (target, focused = target) => { tell('mousedown', { target }); move(focused); later(); },
+    write: text => { draft.value = text; tell('input', { target: draft }); },
+    // 줄이 보이는지와, 입력창과 그 둘레의 칸이 그 줄을 설명으로 읽는지다. 둘은 늘 같아야 한다.
+    seen() {
+      const shown = !line.classList.contains('is-quiet');
+      for (const id of ['draft', 'target-task', 'computer-use']) assert.equal($(id).getAttribute('aria-describedby'), shown ? 'composer-hint' : null, id);
+      return shown;
+    },
+  };
+}
+
+test('폴더를 찾지 못한 세션을 골라 화면이 입력창에 초점을 두면 안내를 보이지도 읽지도 않는다', t => {
+  const { scope, draft, link, dialog, close, move, press, later, seen } = lostSession(t);
+  assert.equal(seen(), false);
+  press(link);
+  move(draft);
+  assert.equal(seen(), false, '세션을 고른 뒤');
+  dialog.showModal();
+  move(close);
+  dialog.close();
+  move(draft);
+  assert.equal(seen(), false, '창을 닫고 돌아온 뒤');
+  move(null);
+  later();
+  move(draft);
+  assert.equal(seen(), false);
+  scope.problem = '';
+  scope.showFolderLine();
+  assert.equal(seen(), true, '다른 안내는 언제나 그대로다');
+});
+
+test('폴더를 찾지 못한 세션에서 입력창을 누르면 안내가 보이고, 빈 채로 떠날 때까지 남는다', t => {
+  const { body, draft, connect, next, dialog, close, move, press, tab, seen } = lostSession(t);
+  move(draft);
+  press(draft);
+  assert.equal(seen(), true, '화면이 이미 초점을 둔 입력창을 눌러도 들어온 것이다');
+  tab(connect);
+  assert.equal(seen(), true, '연결 단추로 옮긴 것은 떠난 것이 아니다');
+  dialog.showModal();
+  move(close);
+  dialog.close();
+  move(connect);
+  assert.equal(seen(), true, '연결 단추로 연 창에서 그 단추로 돌아온다');
+  tab(draft);
+  press(connect, null);
+  assert.equal(seen(), true, '누른 단추에 초점을 주지 않는 브라우저에서도 누르는 동안 사라지지 않는다');
+  move(draft);
+  press(next);
+  assert.equal(seen(), false);
+  press(draft);
+  press(body, null);
+  assert.equal(seen(), false, '빈 곳을 눌러도');
+});
+
+test('폴더를 찾지 못한 세션에서 Tab으로 입력창에 들어가면 안내가 보인다', t => {
+  const { draft, next, tab, move, seen } = lostSession(t);
+  tab(next);
+  assert.equal(seen(), false);
+  tab(draft);
+  assert.equal(seen(), true);
+  tab(next);
+  assert.equal(seen(), false);
+  move(draft);
+  assert.equal(seen(), false, '앞서 누른 Tab은 뒤에 화면이 옮긴 초점까지 이어지지 않는다');
+});
+
+test('폴더를 찾지 못한 세션에서 첫 글자를 쓰면 안내가 보이고, 지워도 입력창에 있는 동안은 남는다', t => {
+  const { draft, next, move, press, write, seen } = lostSession(t);
+  move(draft);
+  assert.equal(seen(), false);
+  write('쿠');
+  assert.equal(seen(), true);
+  write('');
+  assert.equal(seen(), true);
+  press(next);
+  assert.equal(seen(), false);
+});
+
+test('폴더를 찾지 못한 세션에 쓰던 글이나 첨부, 인용, 오류가 있으면 안내가 바로 보인다', t => {
+  const { scope, draft, next, press, seen } = lostSession(t);
+  const after = change => { change(); scope.showFolderLine(); return seen(); };
+  assert.equal(after(() => { draft.value = '쿠폰을 막아줘'; }), true, '보관한 글');
+  press(draft);
+  press(next);
+  assert.equal(seen(), true, '글을 두고 떠나도 남는다');
+  assert.equal(after(() => { draft.value = ''; }), false);
+  assert.equal(after(() => { scope.$('composer-attachments').hidden = false; }), true);
+  assert.equal(after(() => { scope.$('composer-attachments').hidden = true; }), false);
+  assert.equal(after(() => { scope.citationsUi = { getCitations: id => [id] }; }), true);
+  assert.equal(after(() => { scope.citationsUi = { getCitations: () => [] }; }), false);
+  assert.equal(after(() => { scope.composerError = '연결이 끊겼습니다.'; }), true);
+  assert.equal(after(() => { scope.writeAhead = () => true; }), false, '연결이 끊겨 줄을 감춘 동안에는 읽지도 않는다');
+  // 화면이 글을 채우는 길은 모두 높이를 맞추는 함수를 지나고, 작업 대화에 쓴 글은 받는 곳이 같으면 입력창에도 옮긴다.
+  assert.match(part('function fitDraft('), /^function fitDraft\(textarea = \$\('draft'\)\) \{\n {2}if \(textarea === \$\('draft'\)\) showFolderLine\(\);\n/u);
+  for (const id of ['task-draft', 'split-task-draft']) assert.match(app.slice(app.indexOf(`\n$('${id}').addEventListener('input'`)).split('\n});\n')[0], /\.value = value;\n {2}showFolderLine\(\);$/u);
+});
+
+test('폴더를 찾지 못한 세션에서 다른 세션을 고르면 앞 세션에서 보이던 안내는 끝난다', t => {
+  const { scope, draft, press, seen } = lostSession(t);
+  press(draft);
+  scope.draftEntry.leave();
+  assert.equal(seen(), false, '초점이 입력창에 그대로 있어도');
+  assert.match(part('function beginOpening('), /\$\('draft'\)\.value = savedDraft\(id \|\| 'new'\);\n {4}draftEntry\.leave\(\);/u);
+  assert.match(part('async function selectRoom('), /\n {4}if \(switchingRoom && opening\?\.id !== id\) draftEntry\.leave\(\);\n/u, '여는 동안 쓰기 시작한 것은 그대로 둔다');
 });
 
 test('폴더를 찾지 못한 세션에서 보내면 폴더를 다시 확인해 돌아왔을 때만 보내고, 아니면 쓴 글을 두고 할 일로 옮긴다', async () => {

@@ -46,7 +46,7 @@ import { connectProjectBoard, projectCheckLabel } from './project-board.js';
 import { connectPreflight } from './project-recovery.js';
 import {
   createDrawers, createMessageKeys, createSettingsHub, createSidebarController, defaultSessionName, detectTestCommand,
-  keepFocus, moveFocus, panelRoom, roomsDrawer, sessionName, watchKeyboard, watchPanelPlace,
+  keepFocus, moveFocus, panelRoom, roomsDrawer, sessionName, watchEntry, watchKeyboard, watchPanelPlace,
 } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
 import { pressGuard, redrawn, startedTime } from './press-guard.js';
@@ -91,6 +91,7 @@ const fieldSizing = CSS.supports('field-sizing', 'content');
 
 // 입력란 높이: CSS field-sizing으로 1~8줄 사이에서 내용에 맞춥니다. 지원하지 않는 브라우저에서는 rows 속성으로 맞춥니다.
 function fitDraft(textarea = $('draft')) {
+  if (textarea === $('draft')) showFolderLine();
   if (fieldSizing || !textarea) return;
   textarea.rows = 1;
   const style = getComputedStyle(textarea);
@@ -3968,6 +3969,20 @@ function folderProblem() {
   const { reason, text } = item.projectProblem || {};
   return text && reason !== 'moved' ? text : '프로젝트 폴더를 찾을 수 없어 요청을 보낼 수 없습니다.';
 }
+// 세션을 고르면 화면이 입력창에 초점을 둡니다. 읽으려고 연 것일 수 있으므로, 스스로 들어왔거나 쓰던 것이 있을 때만 그 줄을 보입니다.
+// 감춘 동안에는 자리만 남기고, 입력창의 설명으로도 읽히지 않게 연결을 뗍니다.
+const draftEntry = watchEntry($('draft'), $('composer-hint').parentElement, showFolderLine);
+function showFolderLine() {
+  const written = () => $('draft').value || !$('composer-attachments').hidden || citationsUi.getCitations(room.id).length;
+  const quiet = Boolean(folderProblem()) && (writeAhead() || !(draftEntry.inside() || composerError || written()));
+  const { classList } = $('composer-hint').parentElement;
+  if (classList.contains('is-quiet') === quiet) return;
+  classList.toggle('is-quiet', quiet);
+  for (const id of ['draft', 'target-task', 'computer-use']) {
+    if (quiet) $(id).removeAttribute('aria-describedby');
+    else $(id).setAttribute('aria-describedby', 'composer-hint');
+  }
+}
 const roomCommands = () => memoryRoomId === room?.id ? roomMemory?.commands || [] : [];
 
 function currentWorkDraft() {
@@ -4046,6 +4061,7 @@ function renderRequestTools(task) {
   $('composer-hint').parentElement.classList.toggle('is-lost', Boolean(lost));
   $('set-folder').hidden = lost ? studioPage : !needsWorkspace;
   statusText($('set-folder'), lost ? '폴더 연결' : '폴더 지정');
+  showFolderLine();
 }
 
 // 스크립트가 굴리는 화면도 '동작 줄이기'를 따릅니다. styles.css의 규칙은 이 움직임까지 멈추지 못합니다.
@@ -5808,6 +5824,7 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
     clearTimeout(followTimer);
     const switchingRoom = room?.id !== id;
     const wrote = opening?.id === id && opening.wrote;
+    if (switchingRoom && opening?.id !== id) draftEntry.leave();
     if (opening && !switchingRoom) backToRoom();
     if (switchingRoom) {
       // 여는 동안에는 입력란이 이미 여는 세션의 것이고, 앞 세션의 글은 누를 때 보관했습니다.
@@ -5910,6 +5927,7 @@ function beginOpening(id) {
     composerTaskId = '';
     composerError = '';
     $('draft').value = savedDraft(id || 'new');
+    draftEntry.leave();
     fitDraft();
     closeRoomDialogs();
   }
@@ -8383,6 +8401,7 @@ $('task-draft').addEventListener('input', () => {
   keepDraft(draftScope(room.id, sessionTaskId), value);
   if (composerTaskId === sessionTaskId) $('draft').value = value;
   if (splitTaskId === sessionTaskId) $('split-task-draft').value = value;
+  showFolderLine();
 });
 $('split-task-draft').addEventListener('input', () => {
   // 스플릿 보기 입력칸(5C)도 본문 입력 상자와 같은 방식(field-sizing, 모르면 rows)으로 내용만큼 늘어납니다. 상한 6줄은 styles.css가 정합니다.
@@ -8392,6 +8411,7 @@ $('split-task-draft').addEventListener('input', () => {
   keepDraft(draftScope(room.id, splitTaskId), value);
   if (composerTaskId === splitTaskId) $('draft').value = value;
   if (sessionTaskId === splitTaskId) $('task-draft').value = value;
+  showFolderLine();
 });
 
 // 화면 폭이 620px 경계를 넘으면 입력란 안내 문구를 다시 고르고, 좁은 화면용 목록(입력 도구·메시지 동작·더 보기)이 열려 있으면 닫습니다.
