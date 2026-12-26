@@ -34,6 +34,7 @@ struct LooseCheck {
     basis: Option<Value>,
     evidence: Option<Value>,
     failed_before: Option<Value>,
+    only_failed_before: Option<Value>,
     verification_id: Option<Value>,
     recheck_command: Option<Value>,
     recheck_cwd: Option<Value>,
@@ -104,6 +105,7 @@ impl LooseCheck {
             recheck_cwd: plain(&self.recheck_cwd, FOLDER),
             evidence: word(&self.evidence).to_owned(),
             failed_before: tests(self.failed_before.as_ref()),
+            only_failed_before: self.only_failed_before == Some(json!(true)),
             verification_id: word(&self.verification_id).to_owned(),
         }
     }
@@ -159,6 +161,8 @@ pub(super) struct Reading {
     pub(super) problems: Vec<String>,
     /// What it leaves open in its own words.
     pub(super) doubts: Vec<Doubt>,
+    /// Open items with an ID that is none of the required ones.
+    pub(super) strays: Vec<Check>,
 }
 
 // How much a row says against the change. The worse of two rows counts.
@@ -183,7 +187,7 @@ impl ReviewSpec {
             .filter_map(|finding| described(&finding.text()))
             .collect();
         let mut doubts = Vec::new();
-        let checks = self.rows(&loose, proofs, &mut findings, &mut problems, &mut doubts);
+        let (checks, strays) = self.rows(&loose, proofs, &mut findings, &mut problems, &mut doubts);
         let mut message = word(&loose.message).to_owned();
         let mut verdict = word(&loose.verdict).trim().to_ascii_uppercase();
         if !matches!(verdict.as_str(), "PASS" | "FIX" | "BLOCKED") {
@@ -221,10 +225,12 @@ impl ReviewSpec {
             },
             problems,
             doubts,
+            strays,
         })
     }
 
-    // Exactly one row for each required check, in the order of the report.
+    // Exactly one row for each required check, in the order of the report, and
+    // the open ones that belong to none of them.
     fn rows(
         &self,
         loose: &Loose,
@@ -232,8 +238,8 @@ impl ReviewSpec {
         findings: &mut Vec<String>,
         problems: &mut Vec<String>,
         doubts: &mut Vec<Doubt>,
-    ) -> Vec<Check> {
-        let mut rows: Vec<Check> = Vec::new();
+    ) -> (Vec<Check>, Vec<Check>) {
+        let (mut rows, mut strays): (Vec<Check>, Vec<Check>) = Default::default();
         let mut unknown = Vec::new();
         for raw in loose.checks.iter().flatten() {
             let id = word(&raw.id).trim();
@@ -242,7 +248,16 @@ impl ReviewSpec {
                 if status == Some("failed") {
                     findings.extend(described(word(&raw.evidence)));
                 }
-                unknown.push(bounded(&json!(id), 60));
+                let id = bounded(&json!(id), 60);
+                if status == Some("not_run") {
+                    let mut row = raw.read(&id, "not_run");
+                    settle(&mut row, proofs, problems);
+                    strays.push(row);
+                    problems.push(format!(
+                        "검사 {id}: 필수 검사 목록에 없는 ID인데 status가 not_run입니다. 필수 검사에 필요한 확인이면 그 검사의 status를 not_run으로 바꾸고 이유와 명령을 옮겨 적으세요. 필요하지 않으면 이 항목을 빼고 message에 적으세요."
+                    ));
+                }
+                unknown.push(id);
                 continue;
             }
             if status.is_none() {
@@ -293,7 +308,7 @@ impl ReviewSpec {
                 .into_iter()
                 .map(|id| Check::not_run(id, NOT_REPORTED)),
         );
-        rows
+        (rows, strays)
     }
 }
 

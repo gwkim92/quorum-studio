@@ -81,6 +81,74 @@ fn a_slip_in_the_form_costs_one_question() {
     }
 }
 
+/// A report with one more row, for a check that nobody asked for.
+fn beside(status: &str) -> String {
+    let mut report = report();
+    let row = json!({"id":"typecheck","status":status,"basis":"command","evidence":UNTYPED,
+        "recheckCommand":"npm run typecheck"});
+    report["checks"].as_array_mut().unwrap().push(row);
+    report.to_string()
+}
+
+const UNTYPED: &str = "형식 검사를 실행하지 못했습니다.";
+
+#[test]
+fn an_open_item_with_an_unknown_id_is_never_dropped() {
+    let run = run();
+    let problems = &question(read(&run, &beside("not_run")))["problems"];
+    assert_eq!(rows(problems).len(), 1, "{problems}");
+    assert!(problems[0].as_str().unwrap().contains("typecheck"));
+    let tool = ReviewSpec::new(&run, &run["steps"][2]);
+    let value: Value = serde_json::from_str(&beside("not_run")).unwrap();
+    assert_eq!(json!(tool.problems(&value)), *problems);
+    let mut nameless = run.clone();
+    nameless["id"] = Value::Null;
+    let again = asked(&run, &beside("not_run"));
+    assert!(passes(&again, &report()));
+    for run in [again, nameless] {
+        let judged = read(&run, &beside("not_run"));
+        assert!(matches!(judged.outcome, ReviewOutcome::Blocked));
+        let row = &judged.report["checks"][2];
+        assert_eq!(row["evidence"], UNTYPED, "{row}");
+        assert_eq!(row["recheckCommand"], "npm run typecheck", "{row}");
+    }
+    assert!(matches!(
+        read(&run, &beside("passed")).outcome,
+        ReviewOutcome::Pass
+    ));
+}
+
+/// Every reviewer has to say it, and a report from before the field did not.
+#[test]
+fn the_word_that_only_old_tests_failed_is_a_field() {
+    let run = run();
+    let spec = ReviewSpec::new(&run, &run["steps"][2]);
+    let schema = spec.schema();
+    let check = &schema["properties"]["checks"]["items"];
+    let name = "onlyFailedBefore";
+    assert_eq!(check["properties"][name], json!({"type":"boolean"}));
+    assert!(rows(&check["required"]).contains(&json!(name)), "{check}");
+    assert_eq!(check["additionalProperties"], false);
+    let prompt = super::super::verdict::review_prompt(&run, &run["steps"][2]);
+    assert_eq!(prompt.matches(name).count(), 2, "{prompt}");
+    for (value, counts) in [
+        (Value::Null, false),
+        (json!(false), false),
+        (json!("true"), false),
+        (json!(1), false),
+        (json!(true), true),
+    ] {
+        let mut report = report();
+        report["checks"][0][name] = value.clone();
+        let read = spec.read(&report.to_string(), &ProofView::default());
+        let kept = json!(read.unwrap().report);
+        assert_eq!(kept["checks"][0][name] == true, counts, "{value} {kept}");
+        // The host reads its own copy again.
+        let again: Review = serde_json::from_value(kept.clone()).unwrap();
+        assert_eq!(json!(again), kept);
+    }
+}
+
 #[test]
 fn a_repeated_slip_leaves_the_check_open_and_never_passes() {
     let missing = with("/checks/1/id", json!("B2")).to_string();

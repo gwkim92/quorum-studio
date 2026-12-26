@@ -42,11 +42,15 @@ fn ran(proofs: &ReviewProofs, tests: Value) -> Value {
 }
 
 fn ran_for(proofs: &ReviewProofs, args: Value, tests: Value) -> Value {
+    ran_at("rev", proofs, args, tests)
+}
+
+fn ran_at(revision: &str, proofs: &ReviewProofs, args: Value, tests: Value) -> Value {
     let target = proofs.target(&args, Path::new("/project"));
     let failed = !rows(&tests["failed"]).is_empty();
     let mut result = json!({"command":args["command"],"ok":!failed,"exitCode":i32::from(failed),
         "truncated":false,"timedOut":tests["timedOut"]});
-    let stamp = || Some(Stamp::exact("rev".into()));
+    let stamp = || Some(Stamp::exact(revision.into()));
     proofs
         .record(
             target.unwrap().unwrap(),
@@ -635,9 +639,10 @@ fn opened(evidence: &str) -> Value {
     json!({"id":"a","status":"failed","basis":"inspection","evidence":evidence})
 }
 
-const LEFT: &str = "작업 전부터 실패한 테스트가 있어 이 항목을 확인하지 못했습니다: ";
+const LEFT: &str = "검토에서 확인하지 못한 항목이 있습니다: ";
 
-/// One turn of a review in a project with one failure from before the run.
+/// One turn of a review in a project with one failure from before the run. The
+/// room says how the files are now, if they are not as at first.
 async fn beside_an_old_failure(room: &mut Value, report: &Value) -> Value {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -650,10 +655,11 @@ async fn beside_an_old_failure(room: &mut Value, report: &Value) -> Value {
         run["declaredBefore"] = json!(declared::Declared::read(&root).await);
         changes::record_edits(run);
     }
+    let now = room["revision"].as_str().unwrap_or("rev").to_owned();
     let proofs = with_tool(room);
-    ran(&proofs, tests);
+    ran_at(&now, &proofs, json!({"command":TEST}), tests);
     proofs.miss(&root).await;
-    prove(room, report, &proofs.view_at("rev"))
+    prove(room, report, &proofs.view_at(&now))
 }
 
 /// The next attempt of the same run, whose review only reads.
@@ -662,6 +668,82 @@ async fn reads(room: &mut Value) -> Value {
     renew(run, json!(format!("{} again", run["id"].as_str().unwrap())));
     let good = report("PASS", [passed("a"), passed("b")]);
     beside_an_old_failure(room, &good).await
+}
+
+/// Two reviewers can use the same words for what one of them leaves open.
+#[test]
+fn a_card_never_says_twice_what_is_open() {
+    let taken =
+        |said: &str| format!("검토자가 작업 전부터 실패한 테스트 때문이라고 본 항목: {said}");
+    let long = "가".repeat(200);
+    for (said, evidence, shown) in [
+        ("합계가 다릅니다.", format!("{LEFT}합계가 다릅니다."), false),
+        (
+            "합계가 다릅니다.\ncart.js:7",
+            "합계가 다릅니다. cart.js:9".into(),
+            false,
+        ),
+        (
+            long.as_str(),
+            format!("{LEFT}{}… · 배송비", &long[..59 * 3]),
+            false,
+        ),
+        ("합계가 다릅니다.", format!("{LEFT}배송비"), true),
+    ] {
+        let mut room = room();
+        let run = &mut room["nativeRun"];
+        run["steps"][2]["proof"] = json!({"status":"verified","open":[],"notes":[taken(said)]});
+        let mut other = run["steps"][2].clone();
+        other["proof"] = json!({"status":"unverified","cause":"check_failed","notes":[],
+            "open":[item(LEFT_OPEN, "check", "검토 항목", &evidence, "")]});
+        run["steps"].as_array_mut().unwrap().push(other);
+        combine(run);
+        assert_eq!(
+            !rows(&run["proof"]["notes"]).is_empty(),
+            shown,
+            "{}",
+            run["proof"]
+        );
+    }
+}
+
+/// A later step that may have changed these files.
+fn repair(room: &mut Value, files: &Value) {
+    let steps = room["nativeRun"]["steps"].as_array_mut().unwrap();
+    steps.push(
+        json!({"stepId":"repair1","role":"work","write":true,"status":"done",
+        "editedFiles":files}),
+    );
+}
+
+/// The reviewer keeps an open item that is none of the required checks.
+#[tokio::test]
+async fn a_card_names_an_open_item_with_an_unknown_id() {
+    let row = command_named("typecheck", "npm run typecheck");
+    let mut said = report("PASS", [passed("a"), passed("b")]);
+    said["checks"].as_array_mut().unwrap().push(row.clone());
+    let check = |proof: &Value| {
+        assert_eq!(proof["status"], "unverified", "{proof}");
+        assert_ne!(proof["reviewed"], true, "{proof}");
+        assert_eq!(rows(&proof["open"]).len(), 1, "{proof}");
+        assert_eq!(proof["open"][0]["evidence"], row["evidence"], "{proof}");
+        assert_eq!(proof["open"][0]["command"], row["recheckCommand"]);
+    };
+    let asked = || {
+        let mut room = room();
+        room["nativeRun"]["steps"][2]["reportQuestion"] = json!({"runId":"run"});
+        room
+    };
+    let mut green = asked();
+    let proofs = with_tool(&green);
+    ran(&proofs, tap(&["합계"], &[], &[]));
+    check(&prove(&mut green, &said, &proofs.view_at("rev")));
+    // Beside an old failure another look at the code does not settle it.
+    let mut room = asked();
+    check(&beside_an_old_failure(&mut room, &said).await);
+    let proof = reads(&mut room).await;
+    assert_eq!(proof["reviewed"], true, "{proof}");
+    assert_eq!(proof["open"][0]["command"], row["recheckCommand"]);
 }
 
 #[tokio::test]
@@ -698,20 +780,33 @@ async fn a_card_names_what_an_earlier_review_left_open() {
     assert_eq!(proof["reviewed"], true, "{proof}");
     assert!(!room.to_string().contains("q8Zk2LmN4pRtVx7"), "{room}");
     // It is another change after a repair that is known to have changed a file.
-    for (files, stays) in [
-        (json!([]), true),
-        (Value::Null, true),
-        (json!([{"path":"src/cart.js","status":"M"}]), false),
+    // In a private copy nobody knows the files, and the new state tells.
+    let changed = json!([{"path":"src/cart.js","status":"M"}]);
+    for (files, now, stays) in [
+        (json!([]), "rev", true),
+        (json!([]), "other", true),
+        (Value::Null, "rev", true),
+        (Value::Null, "other", false),
+        (json!("unknown"), "other", false),
+        (changed, "rev", false),
     ] {
         let mut room = first("cart.js:7 합계가 다릅니다.").await;
-        let steps = room["nativeRun"]["steps"].as_array_mut().unwrap();
-        steps.push(
-            json!({"stepId":"repair1","role":"work","write":true,"status":"done",
-            "editedFiles":files}),
-        );
+        room["revision"] = json!(now);
+        repair(&mut room, &files);
         let proof = reads(&mut room).await;
-        assert_eq!(proof["status"] == "unverified", stays, "{proof}");
+        assert_eq!(proof["status"] == "unverified", stays, "{files} {proof}");
     }
+    // The files can move without a repair, and an older record has no state.
+    let mut room = first("cart.js:7 합계가 다릅니다.").await;
+    room["revision"] = json!("other");
+    assert_eq!(reads(&mut room).await["status"], "unverified");
+    let mut room = first("cart.js:7 합계가 다릅니다.").await;
+    let kept = &mut room["nativeRun"]["redChecks"]["reported"][0];
+    let kept = kept.as_object_mut().unwrap();
+    kept.retain(|key, _| ["id", "said", "command", "cwd", "edits"].contains(&key.as_str()));
+    room["revision"] = json!("other");
+    repair(&mut room, &Value::Null);
+    assert_eq!(reads(&mut room).await["status"], "unverified");
     // Nor is anything left if the files went back.
     let mut room = first("cart.js:7 합계가 다릅니다.").await;
     room["nativeRun"]["error"] = json!("RESTORED");

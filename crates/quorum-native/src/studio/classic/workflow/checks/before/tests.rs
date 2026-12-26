@@ -424,6 +424,15 @@ fn a_result_from_a_private_copy_says_where_it_comes_from() {
 }
 
 #[test]
+fn a_reviewer_learns_which_fields_speak_for_an_old_failure() {
+    let mut text = String::new();
+    let run = json!({"testsBefore":measured(&tap(&[], &[], &["old"]))});
+    prompt(&run, &mut text);
+    assert!(text.contains("failedBefore의 테스트 이름"), "{text}");
+    assert!(text.contains("onlyFailedBefore를 true로"), "{text}");
+}
+
+#[test]
 fn a_reviewer_learns_that_the_check_was_red_in_a_private_copy() {
     let told = |isolated: bool, mode: &str, report: &Value| {
         let mut text = String::new();

@@ -52,7 +52,7 @@ pub(crate) struct Declared {
     /// Digests of the files that decide what the checks mean, also of those
     /// that Git ignores.
     files: Digests,
-    /// The steps of each check, behind that one.
+    /// The checks that are a step of another one, behind that one.
     #[serde(skip)]
     inside: Vec<[String; 2]>,
 }
@@ -153,8 +153,9 @@ impl Declared {
             let files = Reader::of(root);
             let texts = Texts::of(&files, &checks);
             let inside = checks.iter().flat_map(|outer| {
-                let steps = steps(&files, outer).into_iter();
-                steps.map(move |inner| [outer.to_string(), inner])
+                let steps = steps(&files, outer);
+                let inner = checks.iter().filter(move |one| steps.contains(one));
+                inner.map(move |inner| [outer.to_string(), inner.to_string()])
             });
             let inside = inside.collect();
             found.files = texts.digests(&files);
@@ -242,10 +243,8 @@ pub(crate) struct Lost {
     pub(super) changed: Names,
     /// The tests that the project names now.
     pub(super) tests: Vec<String>,
-    /// The steps of each check, behind that one.
+    /// Those that are a step of another check, behind that one.
     pub(super) inside: Vec<[String; 2]>,
-    /// The names of all scripts.
-    pub(super) scripts: Names,
 }
 
 impl Lost {
@@ -316,7 +315,6 @@ impl Expected {
             unread: now.unread.clone(),
             tests: now.tests.clone(),
             inside: now.inside.clone(),
-            scripts: now.scripts.keys().cloned().collect(),
             ..Lost::default()
         }
     }
@@ -1098,16 +1096,16 @@ mod tests {
     fn a_step_of_a_check_is_known_by_its_whole_line() {
         const UNIT: &str = "python3 -m unittest";
         let phony = format!(".PHONY: test\ntest:\n\t{UNIT}\n");
-        let inside = |outer: &str, files: &[(&str, &str)]| {
+        let inside = |files: &[(&str, &str)]| {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().canonicalize().unwrap();
             fs::write(root.join("test_cart.py"), "import unittest\n").unwrap();
             for (path, text) in files {
                 fs::write(root.join(path), text).unwrap();
             }
-            let found = Declared::with_files(&root, &None, None).inside;
-            found.contains(&[outer.to_owned(), UNIT.to_owned()])
+            Declared::with_files(&root, &None, None).inside
         };
+        let pair = |outer: &str| vec![[outer.to_owned(), UNIT.to_owned()]];
         for (recipe, whole) in [
             ("\t@python3 -m unittest\n", true),
             ("\t@echo ok\n\tpython3 -m unittest\n", true),
@@ -1122,15 +1120,19 @@ mod tests {
             ("\techo \\\n\tpython3 -m unittest\n", false),
             ("\techo 'a && python3 -m unittest && b'\n", false),
         ] {
-            let found = inside("make test", &[("Makefile", &format!("test:\n{recipe}"))]);
-            assert_eq!(found, whole, "{recipe}");
+            let found = inside(&[("Makefile", &format!("test:\n{recipe}"))]);
+            let due = if whole { pair("make test") } else { Vec::new() };
+            assert_eq!(found, due, "{recipe}");
         }
         // Without the word of the project make takes a file for the target.
-        assert!(inside("make test", &[("Makefile", &phony), ("test", "")]));
+        assert_eq!(
+            inside(&[("Makefile", &phony), ("test", "")]),
+            pair("make test")
+        );
         let taken = phony.replace(".PHONY: test\n", "");
-        assert!(!inside("make test", &[("Makefile", &taken), ("test", "")]));
+        assert!(inside(&[("Makefile", &taken), ("test", "")]).is_empty());
         let script = json!({"scripts":{"test":UNIT}}).to_string();
-        assert!(inside("npm test", &[("package.json", &script)]));
+        assert_eq!(inside(&[("package.json", &script)]), pair("npm test"));
     }
 
     #[test]

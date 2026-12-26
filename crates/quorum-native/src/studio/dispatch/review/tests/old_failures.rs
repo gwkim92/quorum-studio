@@ -238,6 +238,7 @@ async fn blames(r: &Reviewer<'_>, verdict: &str, names: &[&str], evidence: &str)
     let mut report = report(verdict, "failed", "command", "");
     report["checks"][0]["evidence"] = json!(evidence);
     report["checks"][0]["failedBefore"] = json!(names);
+    report["checks"][0]["onlyFailedBefore"] = json!(true);
     report["checks"][0]["recheckCommand"] = json!(CHECK);
     report
 }
@@ -264,7 +265,7 @@ async fn an_answer_that_the_host_left_open_ends_no_run() {
     assert_eq!(scene.proof()["status"], "unverified", "{}", scene.proof());
 }
 
-// The words beside the names can say anything.
+// The words beside the fields can say anything.
 #[tokio::test]
 async fn an_old_failure_is_one_only_by_the_names_of_its_tests() {
     let Some(scene) = Scene::mixed(false) else {
@@ -372,6 +373,7 @@ async fn only_a_command_names_old_failures() {
             let id = result["verification"]["id"].as_str().unwrap();
             let mut report = report("FIX", status, basis, id);
             report["checks"][0]["failedBefore"] = json!([OLD]);
+            report["checks"][0]["onlyFailedBefore"] = json!(true);
             report["findings"] = findings.clone();
             report
         };

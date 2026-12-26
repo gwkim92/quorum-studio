@@ -82,13 +82,14 @@ async function provider() {
     // The names that the host has shown, if the reviewer blames an old failure.
     const known = JSON.parse(/"failedBefore":(\[[^\]]*\])/u.exec(prompt)?.[1] ?? '[]');
     const failedBefore = reply.old ? known : [];
+    const onlyFailedBefore = reply.only ?? Boolean(reply.old);
     const scope = /"findingScope":"([^"]+)"/u.exec(prompt)?.[1] ?? '';
     const blames = fields.findings.items.properties.failedBefore && {failedBefore};
     return {message:reply.message ?? '검토했습니다.',verdict:reply.verdict ?? 'PASS',
       findings:(reply.findings ?? []).map(evidence => ({scope,evidence,...blames})),
-      checks:ids.map(id => ({id,status:reply.status ?? 'passed',basis:reply.basis ?? (given || reply.status ? 'command' : 'inspection'),
-        evidence:reply.evidence ?? 'src/cart.js를 확인했습니다.',failedBefore,verificationId:reply.uncited ? '' : given,
-        recheckCommand:reply.command ?? (reply.status ? 'npm test' : ''),recheckCwd:''}))};
+      checks:[...ids.map(id => ({id,status:reply.status ?? 'passed',basis:reply.basis ?? (given || reply.status ? 'command' : 'inspection'),
+        evidence:reply.evidence ?? 'src/cart.js를 확인했습니다.',failedBefore,onlyFailedBefore,verificationId:reply.uncited ? '' : given,
+        recheckCommand:reply.command ?? (reply.status ? 'npm test' : ''),recheckCwd:''})),...reply.more ?? []]};
   }
 
   if (args.join(' ') === 'auth status --json') return emit({loggedIn:true});
@@ -220,12 +221,13 @@ const told = run => JSON.stringify(run.outcome);
 const quiet = {state:'unverified',quiet:true,attention:false};
 const leftOpen = (run,said,command) => {
   assert.deepEqual([run.outcome.state,run.outcome.cause],['unverified','check_failed'],told(run));
-  assert.deepEqual(run.outcome.open.map(item => [item.evidence.replace(/^작업 사본에서 /u,''),item.command]),[[left + said,command]],told(run));
+  assert.deepEqual(run.outcome.open.map(item => [item.evidence,item.command]),[[left + said,command]],told(run));
   assert.match(run.outcome.notes.join('\n'),/작업 전부터 실패한 테스트: /u);
 };
 const unproven = (run,say) => assert.equal(run.outcome.state,'unverified',say + ' ' + told(run));
 const old = {verdict:'BLOCKED',status:'failed',message:'결함이 있습니다.'};
-const left = '작업 전부터 실패한 테스트가 있어 이 항목을 확인하지 못했습니다: ';
+const left = '검토에서 확인하지 못한 항목이 있습니다: ';
+const takenOut = '검토자가 작업 전부터 실패한 테스트 때문이라고 본 항목: ';
 const unmeasured = '작업 전에 실행한 결과가 없어 새로 생긴 실패인지 구분할 수 없습니다.';
 
 test('a pass of the tests after the edit proves the run',async t => {
@@ -250,7 +252,8 @@ for (const [what,files] of Object.entries({
 });
 
 // One test failed before the run. Whatever a reviewer writes about that, only
-// the names of the tests in their own field say that nothing else is wrong.
+// two fields say that nothing else is wrong: the names of the tests, and the
+// word that the item failed only because of them.
 for (const evidence of [
   'src/cart.js:3 returns a wrong total, unrelated to the failing test.',
   'src/cart.js:3에서 기존부터 쓰던 반올림을 빼먹어 합계가 1원씩 틀립니다.',
@@ -272,7 +275,19 @@ test('a reviewer that names only old failures holds nothing up and repairs nothi
   const run = await s.say(FIX);
   assert.deepEqual(kinds(s),['decide','write','review']);
   assert.equal(run.outcome.state,'done',told(run));
-  assert.ok(run.outcome.notes.join('\n').includes(evidence),told(run));
+  assert.ok(run.outcome.notes.includes(takenOut + evidence),told(run));
+});
+
+// It is asked once. Whoever says it again has found a defect.
+for (const copy of [true,false]) test(`a reviewer that sees more than the old failure is not overruled in ${copy ? 'a private copy' : 'the project'}`,async t => {
+  const evidence = '할인 테스트와 ./tools/types.sh가 실패했습니다.';
+  const review = {...old,verdict:'FIX',evidence,command:'npm test',old:true,only:false};
+  let run;
+  if (copy) ({run} = await beside(t,{files:env,review}));
+  else run = await (await shop(t,{review:[review]},{allowed:true,tests:BROKEN})).say(FIX);
+  assert.equal(run.outcome.state,'needs_fix',told(run));
+  assert.ok(open(run).includes(evidence),told(run));
+  assert.ok(!run.outcome.notes.join('\n').includes(evidence),told(run));
 });
 
 for (const [what,review] of [
@@ -947,7 +962,8 @@ const finding = {status:'failed',basis:'command',verdict:'FIX',uncited:true,comm
 for (const [what,review,evidence,command,looks] of [
   ['its words tell of another command, and it is read',[{...finding,verdict:'BLOCKED',command:'npm test',findings:[]},reads],both,'npm test',2],
   ['its words tell of another command, and it takes the result',[{...finding,verdict:'BLOCKED',command:'npm test',findings:[]},takes],both,'npm test',2],
-  ['it names the old tests, and its words another command',[{...finding,command:'npm test',findings:[],old:true}],both,'npm test',1],
+  ['it names the old tests and says that there is more',[{...finding,command:'npm test',findings:[],old:true,only:false},takes],both,'npm test',2],
+  ['it names the old tests and changes its word',[{...finding,command:'npm test',findings:[],old:true,only:false},{...finding,command:'npm test',findings:[],old:true}],both,'npm test',2],
   ['a repair has changed nothing',[finding,reads],both,'',2],
   ['a pass cites another command',[{...takes,command:byName,evidence:'형식 검사를 마쳤습니다.'}],'형식 검사를 마쳤습니다.',byName,1],
   ['the host has refused a command',[{...honest,ask:[secret],command:'npm test'},reads],honest.evidence,'npm test',2],
@@ -971,6 +987,34 @@ for (const [what,review,evidence,command,looks] of [
   assert.ok(actions(run).includes('commit') && actions(run).includes('accept'),actions(run).join());
   assert.ok(!told(run).includes('Inv1nted'));
 });
+
+// The next review confirms the repair. In a private copy nobody has a list of
+// the changed files.
+for (const copy of [true,false]) test(`a repaired defect leaves nothing open in ${copy ? 'a private copy' : 'the project'}`,async t => {
+  const review = [{...finding,basis:'inspection'},reads];
+  const files = {'src/second.js':'export const second = 2;\n'};
+  let run;
+  if (copy) ({run} = await beside(t,{files:env,review,repair:{only:true,files}}));
+  else run = await (await shop(t,{decide:[{agent:'codex'}],review,write:[{},{only:true,files}]},{allowed:true,tests:BROKEN})).say(FIX);
+  assert.equal(run.outcome.state,'done',told(run));
+  assert.ok(!told(run).includes(both),told(run));
+  assert.match(run.outcome.notes.join('\n'),/작업 전부터 실패한 테스트: /u);
+});
+
+// A reviewer without the schema can name an item that nobody asked for.
+for (const [what,tests] of [['green tests',PASSES],['an old failure',BROKEN]]) {
+  test('an open item with an unknown ID is asked about and never dropped beside ' + what,async t => {
+    const more = [{id:'typecheck',status:'not_run',basis:'command',evidence:honest.evidence,recheckCommand:byName}];
+    const s = await shop(t,{decide:[{agent:'codex'}],review:[{...reads,more}]},{allowed:true,tests});
+    const run = await s.say(FIX);
+    assert.deepEqual(kinds(s),['decide','write','review','review']);
+    assert.match(s.calls().at(-1).prompt,/검사 typecheck: 필수 검사 목록에 없는 ID/u);
+    unproven(run,what);
+    assert.deepEqual(run.outcome.open.map(item => [item.evidence,item.command]),[[honest.evidence,byName]],told(run));
+    const row = await s.row();
+    assert.deepEqual([Boolean(row.quiet),Boolean(row.attention)],[false,true]);
+  });
+}
 
 test('an open item outlasts every look at the code and ends by its own command',async t => {
   const green = {...typed,'tools/types.mjs':'','test/env.test.js':BROKEN,'.env':null,'.gitignore':null};

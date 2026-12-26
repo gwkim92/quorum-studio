@@ -830,6 +830,11 @@ impl ProofView {
         place == cwd && speaks_for(self.outcome(receipt), ran, command)
     }
 
+    /// One name for the files that this review is about, if they were read.
+    pub(super) fn revision(&self) -> Option<&str> {
+        self.primary.revision.as_deref()
+    }
+
     /// Whether this very call has passed on the current files.
     pub(super) fn green(&self, command: &str, cwd: &str) -> bool {
         let same = |suite: &Suite| suite.cwd == cwd && same_call(&suite.command, command);
