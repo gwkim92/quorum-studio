@@ -383,7 +383,7 @@ async fn a_command_that_did_not_start_keeps_its_name_in_the_next_attempt() {
 #[tokio::test]
 async fn a_command_with_a_value_is_kept_without_it_until_its_next_result() {
     let command = format!("{UNIT} -- --grep=pin_secret=Inv1ntedZq7kP9wLx1");
-    for script in ["shop-tool-x", "false"] {
+    for (script, earlier) in [("shop-tool-x", false), ("false", false), ("false", true)] {
         let Some(scene) = beside_an_old_failure(script).await else {
             return;
         };
@@ -399,12 +399,28 @@ async fn a_command_with_a_value_is_kept_without_it_until_its_next_result() {
         assert!(!kept.contains("Inv1nted"), "{kept}");
         scene.change(|room| workflow::renew(&mut room["nativeRun"], json!("next")));
         scripts(&scene, &json!({"test":CHECK,"test:unit":"true"}));
-        let runs = async |r: &Reviewer<'_>| {
-            r.runs(&command).await;
-            r.receipt()
+        let runs = async |command: &str| {
+            let runs = async |r: &Reviewer<'_>| {
+                r.runs(command).await;
+                r.receipt()
+            };
+            scene.review(runs).await;
+            scene.run()
         };
-        scene.review(runs).await;
-        let run = scene.run();
+        // With another value it is another command.
+        let kept = scene.run()["redChecks"]["checks"].clone();
+        if earlier {
+            // An earlier version kept the whole command and no digest.
+            scene.change(|room| {
+                let red = room["nativeRun"]["redChecks"].as_object_mut().unwrap();
+                let reason = red["checks"].as_object().unwrap().values().next().cloned();
+                red.insert("checks".into(), json!({&command:reason}));
+                assert!(red.shift_remove("calls").is_some());
+            });
+        }
+        let run = runs(&format!("{command}2")).await;
+        assert_eq!(run["redChecks"]["checks"], kept, "{script}");
+        let run = runs(&command).await;
         let left = [&run["redChecks"]["checks"], &run["redChecks"]["unstarted"]];
         assert_eq!(left, [&json!({}), &json!([])], "{script}");
         assert!(!run.to_string().contains("Inv1nted"), "{run}");

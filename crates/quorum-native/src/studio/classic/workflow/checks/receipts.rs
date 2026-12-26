@@ -7,13 +7,13 @@ mod coverage;
 mod handover;
 mod progress;
 use super::before::{Before, Compared};
-use super::declared::{Expected, Lost, runs, same_call};
+use super::declared::{Expected, Lost, call, runs, same_call, sealed};
 use super::table::Outcome;
 use super::tally::Tally;
 use super::verdict::Check;
 use super::*;
 use crate::{
-    source::{HIDDEN, hide_values},
+    source::hide_values,
     terminal::{checksum_digest, review_checksum},
     undo::{SourceState, verification_stamp},
 };
@@ -79,11 +79,22 @@ struct Suite {
     cwd: String,
     #[serde(serialize_with = "super::verdict::without_values")]
     command: String,
+    // The store keeps no value of a password in a command. This tells such a
+    // command from the same one with another value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call: Option<String>,
     revision: String,
     names: String,
 }
 
 impl Suite {
+    /// One from the store. An earlier version kept the whole command.
+    fn stored(row: &Value) -> Option<Self> {
+        let mut suite: Self = serde_json::from_value(row.clone()).ok()?;
+        suite.call = suite.call.or_else(|| sealed(&suite.command));
+        Some(suite)
+    }
+
     // New reviews cannot reuse a prior pass. Collapse identical obligations
     // only after removing the old checkout stamp. Corrections on the same
     // attempt keep their original stamps.
@@ -93,7 +104,7 @@ impl Suite {
         }
         let mut pending = Vec::new();
         for row in rows(raw) {
-            let mut item: Self = serde_json::from_value(row.clone()).ok()?;
+            let mut item = Self::stored(row)?;
             if !correcting {
                 item.revision.clear();
             }
@@ -143,14 +154,23 @@ impl Suite {
     }
 
     fn same_run(&self, other: &Self) -> bool {
-        self.cwd == other.cwd && (self.calls(&other.command) || other.calls(&self.command))
+        self.cwd == other.cwd && self.name() == other.name()
     }
 
-    /// The store keeps no value of a password in a command, so one from there is
-    /// the same call with any value.
+    /// Two commands with a value can have one text in the store. So the text is
+    /// no name of them.
+    fn name(&self) -> &str {
+        self.call.as_deref().unwrap_or(&self.command)
+    }
+
     fn calls(&self, command: &str) -> bool {
-        self.command == command
-            || self.command.contains(HIDDEN) && self.command == hide_values(command)
+        self.name() == sealed(command).as_deref().unwrap_or(command)
+    }
+
+    /// Whether it could be this command. Nobody knows the value of one that was
+    /// stored before the last restart.
+    fn may_call(&self, command: &str) -> bool {
+        self.calls(command) || self.call.is_some() && self.command == hide_values(command)
     }
 
     fn place(&self) -> [String; 2] {
@@ -478,10 +498,15 @@ impl ProofView {
 
     /// Whether this command came to an end in the project itself.
     pub(super) fn ran(&self, command: &str) -> bool {
-        // The run keeps the names of its commands without their values.
-        let plain = |command: &str| hide_values(command).replacen("python3", "python", 1);
+        let plain = |command: &str| command.replacen("python3", "python", 1);
         let mut ended = self.results_here().filter(|(_, tally)| tally.executed);
         ended.any(|(ran, tally)| speaks_for(tally.compared.outcome, &plain(ran), &plain(command)))
+    }
+
+    /// The same for the name of a call.
+    pub(super) fn ran_call(&self, name: &str) -> bool {
+        let mut ended = self.results_here().filter(|(_, tally)| tally.executed);
+        ended.any(|(ran, _)| call(ran).is_some_and(|call| call == name))
     }
 
     /// A command in the project itself that this item still waits for.
@@ -681,6 +706,7 @@ impl ProofView {
                 let suite = Suite {
                     check: check.id.clone(),
                     cwd: check.recheck_cwd.clone(),
+                    call: sealed(&check.recheck_command),
                     command: check
                         .recheck_command
                         .split_ascii_whitespace()
@@ -752,7 +778,7 @@ impl ProofView {
     // named suite on a different revision can establish a recovery for
     // that same check. A count, a cached pass or a missing row cannot.
     pub(crate) fn recovered_suite(&self, prior: &Value) -> bool {
-        let Ok(old) = serde_json::from_value::<Suite>(prior.clone()) else {
+        let Some(old) = Suite::stored(prior) else {
             return false;
         };
         self.active
@@ -779,23 +805,21 @@ impl ProofView {
         // can use a newly observed failure, never another check's reserved suite.
         let unpinned = correction["issue"] == "insufficient_evidence"
             && !plan.iter().any(|row| row["check"] == check);
+        let plan: Vec<_> = plan.iter().filter_map(Suite::stored).collect();
         self.active
             && !self.invalid
             && self.failures.iter().any(|suite| {
                 if suite.check != check || !self.current(suite) {
                     return false;
                 }
-                let matches = |row: &Value| {
-                    row["command"] == json!(suite)["command"]
-                        && row["cwd"].as_str().unwrap_or_default() == suite.cwd
-                };
+                let reserved = |old: &Suite| old.cwd == suite.cwd && old.may_call(&suite.command);
                 if unpinned {
                     self.pending.contains(suite)
                         && crate::terminal::review_check(&suite.command)
                         && !crate::terminal::requests_inventory(&suite.command)
-                        && !plan.iter().any(matches)
+                        && !plan.iter().any(reserved)
                 } else {
-                    plan.iter().any(|row| row["check"] == check && matches(row))
+                    plan.iter().any(|old| old.same_command(suite))
                 }
             })
     }
@@ -1372,7 +1396,7 @@ impl ReviewProofs {
             // coverage becomes available only after an observed skip.
             let reserved = plan
                 .iter()
-                .any(|s| s.check != check && s.cwd == cwd && s.calls(&cmd));
+                .any(|s| s.check != check && s.cwd == cwd && s.may_call(&cmd));
             let pinned = plan.iter().any(|s| s.check == check);
             if view.invalid
                 || !exact
@@ -1519,6 +1543,7 @@ impl ReviewProofs {
         let mut suite = Suite {
             check: target.check,
             cwd: target.cwd,
+            call: sealed(&command),
             command,
             revision: before
                 .as_ref()

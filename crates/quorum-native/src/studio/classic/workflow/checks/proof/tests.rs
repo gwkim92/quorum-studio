@@ -889,6 +889,35 @@ fn a_result_settles_what_its_command_was_named_for() {
     }
 }
 
+/// The digest of its command is from another start of the app then. Nobody can
+/// compare it, and the item stays open.
+#[test]
+fn an_item_about_a_command_with_a_value_stays_open_after_a_restart() {
+    let secret = "npm test -- --grep=pin_secret=hunter2";
+    for (named, restarted, left) in [
+        (secret, false, false),
+        (secret, true, true),
+        (TEST, true, false),
+    ] {
+        let mut room = room();
+        let open = report("BLOCKED", [passed("a"), command_named("b", named)]);
+        prove(&mut room, &open, &ProofView::default());
+        let kept = &mut room["nativeRun"]["redChecks"]["reported"][0]["call"];
+        if restarted && kept.as_str().unwrap().len() == 64 {
+            *kept = json!("0".repeat(64));
+        }
+        let proofs = with_tool(&room);
+        let id = ran_for(&proofs, json!({"command":named}), tap(&["합계"], &[], &[]));
+        let mut row = command_named("b", named);
+        row["status"] = json!("passed");
+        row["verificationId"] = id;
+        let good = report("PASS", [passed("a"), row]);
+        prove(&mut room, &good, &proofs.view_at("rev"));
+        let reported = &room["nativeRun"]["redChecks"]["reported"];
+        assert_eq!(!rows(reported).is_empty(), left, "{named} {restarted}");
+    }
+}
+
 /// A row that the reviewer forgot or wrote in a wrong form is no open item.
 #[tokio::test]
 async fn a_slip_in_the_form_is_nothing_that_a_review_left_open() {

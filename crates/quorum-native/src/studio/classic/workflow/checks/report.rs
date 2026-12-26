@@ -160,7 +160,7 @@ pub(super) struct Reading {
     pub(super) report: Review,
     /// What the reviewer has to correct before this report can count as a pass.
     pub(super) problems: Vec<String>,
-    /// What it leaves open or calls a defect, in its own words.
+    /// What it leaves open in its own words.
     pub(super) doubts: Vec<Doubt>,
     /// Open items with an ID that is none of the required ones.
     pub(super) strays: Vec<Check>,
@@ -187,7 +187,7 @@ impl ReviewSpec {
             .flatten()
             .filter_map(|finding| described(&hide_values(&finding.text())))
             .collect();
-        let mut doubts: Vec<_> = findings.iter().map(|said| Doubt::found(said)).collect();
+        let mut doubts = Vec::new();
         let (checks, strays) = self.rows(&loose, proofs, &mut findings, &mut problems, &mut doubts);
         let mut message = hide_values(word(&loose.message));
         let mut verdict = word(&loose.verdict).trim().to_ascii_uppercase();
@@ -240,15 +240,23 @@ impl ReviewSpec {
         problems: &mut Vec<String>,
         doubts: &mut Vec<Doubt>,
     ) -> (Vec<Check>, Vec<Check>) {
+        // The host knows these folders, and any other text can hold a value.
+        let read = |raw: &LooseCheck, id: &str, status: &str| {
+            let mut row = raw.read(id, status);
+            if proofs.folder(&row.recheck_cwd).is_none() {
+                row.recheck_cwd = hide_values(&row.recheck_cwd);
+            }
+            row
+        };
         let (mut rows, mut strays): (Vec<Check>, Vec<Check>) = Default::default();
         let mut unknown = Vec::new();
         for raw in loose.checks.iter().flatten() {
             let id = word(&raw.id).trim();
             let status = status(&raw.status);
             if !self.ids.iter().any(|known| known == id) {
-                let id = bounded(&json!(id), 60);
+                let id = bounded(&json!(hide_values(id)), 60);
                 if let Some(status @ ("failed" | "not_run")) = status {
-                    let mut row = raw.read(&id, status);
+                    let mut row = read(raw, &id, status);
                     settle(&mut row, proofs, problems);
                     doubts.push(Doubt::stray(&row, proofs));
                     match row.status.as_str() {
@@ -269,7 +277,7 @@ impl ReviewSpec {
                     "검사 {id}의 status는 passed, failed, not_run 중 하나여야 합니다."
                 ));
             }
-            let row = raw.read(id, status.unwrap_or("not_run"));
+            let row = read(raw, id, status.unwrap_or("not_run"));
             if status.is_some() && claims::leaves_open(&row, proofs) {
                 doubts.push(Doubt::of(&row, proofs));
             }

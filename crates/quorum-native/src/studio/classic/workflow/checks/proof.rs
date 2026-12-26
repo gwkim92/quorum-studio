@@ -329,7 +329,7 @@ fn kept<T: DeserializeOwned + Default>(run: &Value, key: &str) -> T {
 }
 
 /// An item that a report of this run left open, or a defect that it found. That
-/// one has no ID and no command.
+/// one has no ID and no command, and it only stays in mind for the notes.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Doubt {
     id: String,
@@ -364,8 +364,9 @@ impl Doubt {
         let said = match check.status == "passed" {
             // Its sentence says that all is well.
             true => match named {
-                Some(command) => format!("{command}의 실행 결과가 없습니다"),
-                None => "통과했다고 보고한 검사의 실행 결과가 없습니다".into(),
+                // It may have run, before an edit or with a failure.
+                Some(command) => format!("지금 파일에서 {command} 검사가 통과한 결과가 없습니다"),
+                None => "통과했다고 보고한 검사가 지금 파일에서 통과한 결과가 없습니다".into(),
             },
             false => said,
         };
@@ -410,9 +411,9 @@ impl Doubt {
     }
 }
 
-/// What the reports about this change left open. Only a full pass of the command
-/// that the item named settles it, and never an old failure or a look at the code.
-fn doubts(run: &Value, proofs: &ProofView, judgement: &Judgement) -> Vec<Doubt> {
+/// What the run keeps of its reports under this key as long as nobody changes a
+/// file, and these new ones.
+fn since_edit(run: &Value, proofs: &ProofView, key: &str, new: &[Doubt]) -> Vec<Doubt> {
     let steps = rows(&run["steps"]).iter();
     let steps = steps.filter(|step| step["write"] == true && step["status"] != "waiting");
     let edited: Vec<_> = steps.map(|step| step["editedFiles"].as_array()).collect();
@@ -420,13 +421,13 @@ fn doubts(run: &Value, proofs: &ProofView, judgement: &Judgement) -> Vec<Doubt> 
     let edited = edited.into_iter().flatten();
     let edits = edited.filter(|files| !files.is_empty()).count();
     let revision = proofs.revision().map(str::to_owned);
-    let mut doubts: Vec<Doubt> = kept(run, "reported");
+    let mut doubts: Vec<Doubt> = kept(run, key);
     doubts.retain(|doubt| {
         let both = doubt.revision.is_some() && revision.is_some();
         let moved = both && doubt.revision != revision && unknown > doubt.unknown;
         doubt.edits == edits && !moved
     });
-    for new in &judgement.doubts {
+    for new in new {
         if doubts.len() < DOUBTS && !doubts.iter().any(|old| new.is_same(old)) {
             doubts.push(Doubt {
                 edits,
@@ -436,6 +437,13 @@ fn doubts(run: &Value, proofs: &ProofView, judgement: &Judgement) -> Vec<Doubt> 
             });
         }
     }
+    doubts
+}
+
+/// What the reports about this change left open. Only a full pass of the command
+/// that the item named settles it, and never an old failure or a look at the code.
+fn doubts(run: &Value, proofs: &ProofView, judgement: &Judgement) -> Vec<Doubt> {
+    let mut doubts = since_edit(run, proofs, "reported", &judgement.doubts);
     let open = |id: &str| {
         let mut checks = rows(&judgement.report["checks"]).iter();
         checks.any(|check| check["id"] == id && check["status"] != "passed")
@@ -445,12 +453,69 @@ fn doubts(run: &Value, proofs: &ProofView, judgement: &Judgement) -> Vec<Doubt> 
     doubts
 }
 
+/// The defects that the reports about this change named. The user can change a
+/// file as well, and then nobody took them back.
+fn findings(run: &Value, proofs: &ProofView, judgement: &Judgement) -> Vec<Doubt> {
+    let found = rows(&judgement.report["findings"]).iter();
+    let found = found.filter_map(|finding| finding["evidence"].as_str());
+    let found: Vec<_> = found.map(Doubt::found).collect();
+    let mut findings = since_edit(run, proofs, "findings", &found);
+    let now = proofs.revision();
+    let other = |then: &str| now.is_some_and(|now| now != then);
+    findings.retain(|finding| !finding.revision.as_deref().is_some_and(other));
+    findings
+}
+
+/// Commands that the run keeps by their text. A long one is cut there and one
+/// with a password misses it, so the name of such a call stands beside it.
+#[derive(Default)]
+struct Commands {
+    /// With the reason why there is no result that counts.
+    texts: BTreeMap<String, String>,
+    calls: BTreeMap<String, String>,
+}
+
+impl Commands {
+    /// An earlier version kept the values as well.
+    fn kept(run: &Value, texts: BTreeMap<String, String>, calls: &str) -> Self {
+        let mut commands = Self {
+            calls: kept(run, calls),
+            ..Self::default()
+        };
+        for (command, reason) in texts {
+            commands.add(source::hide_values(&command), &command, reason);
+        }
+        commands
+    }
+
+    fn add(&mut self, text: String, command: &str, reason: String) {
+        if !text.split_whitespace().eq(command.split_whitespace()) {
+            let call = declared::call(command);
+            self.calls.extend(call.map(|call| (call, text.clone())));
+        }
+        self.texts.entry(text).or_insert(reason);
+    }
+
+    /// Drop those that have ended. One text can stand for several calls.
+    fn end(&mut self, text: impl Fn(&str) -> bool, call: impl Fn(&str) -> bool) {
+        let named: BTreeSet<_> = self.calls.values().cloned().collect();
+        self.calls.retain(|name, _| !call(name));
+        let left: BTreeSet<_> = self.calls.values().collect();
+        let open = |one: &String| !text(one) && (left.contains(one) || !named.contains(one));
+        self.texts.retain(|one, _| open(one));
+        self.calls.retain(|_, one| self.texts.contains_key(one));
+    }
+}
+
 /// The commands without any result. The card only names them.
-fn unstarted(run: &Value, proofs: &ProofView) -> BTreeSet<String> {
-    let mut left: BTreeSet<String> = kept(run, "unstarted");
-    let new = proofs.unstarted().into_iter();
-    left.extend(new.map(|command| source::hide_values(command)));
-    left.retain(|command| !proofs.ran(command));
+fn unstarted(run: &Value, proofs: &ProofView) -> Commands {
+    let left: BTreeSet<String> = kept(run, "unstarted");
+    let left = left.into_iter().map(|command| (command, String::new()));
+    let mut left = Commands::kept(run, left.collect(), "unstartedCalls");
+    for command in proofs.unstarted() {
+        left.add(source::hide_values(command), command, String::new());
+    }
+    left.end(|text| proofs.ran(text), |call| proofs.ran_call(call));
     left
 }
 
@@ -458,17 +523,17 @@ fn unstarted(run: &Value, proofs: &ProofView) -> BTreeSet<String> {
 /// compare, each with the reason. The next review does not have to run them
 /// again, so the run keeps them. One that did not start only counts if the
 /// report rests on it, and it is no answer to an earlier result.
-fn red(run: &Value, proofs: &ProofView, cited: &BTreeSet<String>) -> BTreeMap<String, String> {
-    let mut red: BTreeMap<_, _> = kept(run, "checks");
+fn red(run: &Value, proofs: &ProofView, cited: &BTreeSet<String>) -> Commands {
+    let mut red = Commands::kept(run, kept(run, "checks"), "calls");
     for (command, tally) in proofs.results_here() {
         let absent = tally.compared.absent();
-        let kept = source::hide_values(command);
         if !absent {
-            red.remove(&kept);
+            let call = declared::call(command);
+            red.end(|text| text == command, |name| call.as_deref() == Some(name));
         }
         if tally.compared.red() || absent && cited.contains(command) {
-            let told = || tally.told().unwrap_or_default();
-            red.entry(kept).or_insert_with(told);
+            let told = tally.told().unwrap_or_default();
+            red.add(source::hide_values(command), command, told);
         }
     }
     red
@@ -502,7 +567,7 @@ fn row(
 /// Whether this run is done without a test: it changed only documents, or its
 /// project has none.
 pub(super) fn needs_no_test(run: &Value, proofs: &ProofView) -> bool {
-    let red = !red(run, proofs, &BTreeSet::new()).is_empty();
+    let red = !red(run, proofs, &BTreeSet::new()).texts.is_empty();
     let row = row(run, proofs, &own_checks(run, proofs), [red, false, false]);
     matches!(row, Some(Row::Documents | Row::NoCheck))
 }
@@ -514,9 +579,10 @@ struct Review<'a> {
     step: &'a Value,
     judgement: &'a Judgement,
     proofs: &'a ProofView,
-    red: BTreeMap<String, String>,
-    unstarted: BTreeSet<String>,
+    red: Commands,
+    unstarted: Commands,
     doubts: Vec<Doubt>,
+    findings: Vec<Doubt>,
 }
 
 impl Review<'_> {
@@ -647,7 +713,7 @@ impl Review<'_> {
                 let good = checks.iter().any(|check| check.outcome >= Outcome::Passed);
                 let own = first(Outcome::Unusable).filter(|_| !good);
                 let own = own.map(|check| (&check.command, &check.reason));
-                match own.or_else(|| self.red.iter().next()) {
+                match own.or_else(|| self.red.texts.iter().next()) {
                     Some((command, reason)) => {
                         let (cause, told) = self.no_result(command, reason);
                         vec![due(cause, command, reason, told)]
@@ -751,7 +817,11 @@ impl Review<'_> {
             .filter(|first| commands.all(|one| one == *first));
         Due {
             id: LEFT_OPEN,
-            cause: "check_failed",
+            // Without an old failure no check has failed here.
+            cause: match old {
+                true => "check_failed",
+                false => "report_incomplete",
+            },
             command: command.cloned().unwrap_or_default(),
             said: told.clone(),
             told,
@@ -814,7 +884,8 @@ impl Review<'_> {
             |ran: &str| none(ran) || checks.iter().any(|one| declared::runs(ran, &one.command));
         // An open item has its command beside it.
         let item = |ran: &str| missing.iter().any(|check| check["recheckCommand"] == *ran);
-        let others: BTreeSet<_> = self.red.keys().chain(&self.unstarted).collect();
+        let others = [&self.red, &self.unstarted].into_iter();
+        let others: BTreeSet<_> = others.flat_map(|commands| commands.texts.keys()).collect();
         let others = others.into_iter().filter(|ran| !told(ran) && !own(ran));
         open.extend(others.filter(|ran| !item(ran)));
         if row == Some(Row::NoCheck) && empty.is_empty() {
@@ -941,6 +1012,23 @@ impl Review<'_> {
         line(&text, DETAIL)
     }
 
+    /// The defects that the reviewer took back, and those that are gone from this
+    /// report although nobody has changed a file. As long as it names a defect,
+    /// that can be the same one in other words.
+    fn withdrawn(&self) -> Vec<String> {
+        let Judgement {
+            report, withdrawn, ..
+        } = self.judgement;
+        let first = |said: &String| Doubt::found(said).said;
+        let told: BTreeSet<_> = withdrawn.iter().map(first).collect();
+        let mut checks = rows(&report["checks"]).iter();
+        let defects = !rows(&report["findings"]).is_empty()
+            || checks.any(|check| check["status"] == "failed");
+        let gone = self.findings.iter().map(|finding| &finding.said);
+        let gone = gone.filter(|said| !report.is_null() && !defects && !told.contains(*said));
+        withdrawn.iter().chain(gone).cloned().collect()
+    }
+
     fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
         let mut note = |text: &str, names: &BTreeSet<String>| {
@@ -974,7 +1062,7 @@ impl Review<'_> {
             let text = "검토자가 파일 수정 도구를 썼지만 바뀐 파일을 찾지 못했습니다. Git이 무시하는 파일과 프로젝트 밖은 비교하지 않습니다";
             notes.push(text.into());
         }
-        let withdrawn = self.judgement.withdrawn.iter();
+        let withdrawn = self.withdrawn().into_iter();
         let withdrawn = withdrawn.map(|said| format!("{WITHDRAWN}{said}"));
         let overruled = self.judgement.overruled.iter();
         let overruled = overruled.map(|said| format!("{TAKEN_OUT}{said}"));
@@ -985,7 +1073,7 @@ impl Review<'_> {
     fn prove(&self) -> Value {
         let own = own_checks(self.run, self.proofs);
         let stray = self.doubts.iter().any(|doubt| doubt.stray);
-        let left = [!self.red.is_empty(), !self.doubts.is_empty(), stray];
+        let left = [!self.red.texts.is_empty(), !self.doubts.is_empty(), stray];
         let row = row(self.run, self.proofs, &own, left);
         let due = self.due(row, &own);
         let checks = main_result(self.proofs.results()).map(|(cmd, tally)| tests(cmd, tally));
@@ -1097,18 +1185,30 @@ pub(crate) fn prove_review(
         red: red(run, proofs, &judgement.cited),
         unstarted: unstarted(run, proofs),
         doubts: doubts(run, proofs, judgement),
+        findings: findings(run, proofs, judgement),
     };
     let proof = review.prove();
     // The next review may only read. Then nobody else names what is open here.
     let (_, missing) = review.checks();
     let here = missing.iter().filter(|check| check["recheckCwd"].is_null());
-    let open = here.filter_map(|check| Some(whole(check["recheckCommand"].as_str()?)));
+    let open = here.filter_map(|check| check["recheckCommand"].as_str());
     let mut left = review.unstarted;
     let done = matches!(judgement.outcome, ReviewOutcome::Pass);
-    left.extend(open.filter(|command| !done && !command.is_empty() && !proofs.ran(command)));
-    let empty = review.red.is_empty() && left.is_empty() && review.doubts.is_empty();
-    let red = json!({"runId":run["id"],"checks":review.red,"unstarted":left,
-        "reported":review.doubts});
+    for command in open.filter(|command| !done && !proofs.ran(command)) {
+        let text = whole(command);
+        if !text.is_empty() {
+            left.add(text, command, String::new());
+        }
+    }
+    let empty = [&review.red, &left]
+        .iter()
+        .all(|kept| kept.texts.is_empty())
+        && [&review.doubts, &review.findings]
+            .iter()
+            .all(|kept| kept.is_empty());
+    let red = json!({"runId":run["id"],"checks":review.red.texts,"calls":review.red.calls,
+        "unstarted":left.texts.keys().collect::<Vec<_>>(),"unstartedCalls":left.calls,
+        "reported":review.doubts,"findings":review.findings});
     let red = Some(red).filter(|_| !empty || run[RED].is_object());
     let run = &mut room["nativeRun"];
     if let Some(red) = red {

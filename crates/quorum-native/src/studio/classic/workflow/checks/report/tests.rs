@@ -275,3 +275,38 @@ fn a_pass_after_a_fix_needs_a_clear_word() {
     assert!(matches!(judged.outcome, ReviewOutcome::Pass));
     assert_eq!(judged.withdrawn, ["저장 순서를 고쳐야 합니다."]);
 }
+
+/// Both are texts of the reviewer as well, and the host stores them and repeats
+/// them in its question.
+#[test]
+fn no_id_and_no_folder_of_a_report_shows_a_value() {
+    let run = run();
+    let secret = "DB_PASSWORD=Inv1ntedZq7kP9wLx1";
+    let row = |id: &str, status: &str, folder: &str| {
+        json!({"id":id,"status":status,"basis":"command","evidence":"b.rs:1",
+            "recheckCommand":"npm run typecheck","recheckCwd":folder})
+    };
+    for status in ["not_run", "failed"] {
+        for (id, folder) in [("b", secret), (secret, ""), (secret, secret)] {
+            let mut report = report();
+            let checks = report["checks"].as_array_mut().unwrap();
+            checks.retain(|check| check["id"] != id);
+            checks.push(row(id, status, folder));
+            let judged = read(&run, &report.to_string());
+            let kept = json!([judged.report, judged.doubts]).to_string();
+            assert!(!kept.contains("Inv1nted"), "{kept}");
+            assert!(kept.contains("DB_PASSWORD=[redacted]"), "{kept}");
+            if let ReviewOutcome::Ask(question) = judged.outcome {
+                assert!(!question.to_string().contains("Inv1nted"), "{question}");
+            }
+        }
+    }
+    // A folder and an ID without a value stay as they are.
+    let mut plain = report();
+    plain["checks"][1] = row("b", "not_run", "packages/api");
+    let more = row("typecheck", "not_run", "");
+    plain["checks"].as_array_mut().unwrap().push(more);
+    let judged = read(&run, &plain.to_string()).report;
+    assert_eq!(judged["checks"][1]["recheckCwd"], "packages/api");
+    assert_eq!(judged["checks"][2]["id"], "typecheck");
+}

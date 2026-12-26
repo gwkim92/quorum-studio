@@ -125,10 +125,11 @@ impl Observation {
         } else {
             (skipped, None)
         };
+        // The room keeps a digest of this, so no value of the command goes in.
         let scope = json!([
             suite.check,
             suite.cwd,
-            suite.command,
+            suite.name(),
             environment,
             format,
             located
@@ -301,6 +302,7 @@ mod tests {
             check: "private-check".into(),
             cwd: String::new(),
             command: "npm test".into(),
+            call: None,
             revision: "a".repeat(64),
             names: String::new(),
         }
@@ -324,6 +326,29 @@ mod tests {
     fn skipped_report(count: usize) -> Value {
         let skipped = (0..count).map(|n| format!("skip{n}")).collect::<Vec<_>>();
         json!({"format":"libtest","passed":["ok"],"failed":[],"skipped":skipped})
+    }
+
+    /// The room keeps this name, and a short password could be guessed from it.
+    #[test]
+    fn the_name_of_a_scope_tells_no_value_of_its_command() {
+        let scope = |command: &str| {
+            let mut suite = suite();
+            suite.command = command.into();
+            suite.call = sealed(command);
+            let mut progress = Progress::default();
+            progress.observe(&suite, &report(), true, false);
+            progress.snapshot(&view())[0]["scope"].clone()
+        };
+        let plain = |command: &str| {
+            json!(hash(
+                &json!(["private-check", "", command, null, "tap", true]).to_string()
+            ))
+        };
+        assert_eq!(scope("npm test"), plain("npm test"));
+        let secret = "npm test -- --password=hunter2";
+        assert_ne!(scope(secret), plain(secret));
+        assert_eq!(scope(secret), scope(secret));
+        assert_ne!(scope(secret), scope("npm test -- --password=hunter3"));
     }
 
     #[test]
