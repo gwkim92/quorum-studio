@@ -2,7 +2,10 @@
 import { readGitInfo } from '../public/git-quickbar-ui.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runInContext, runInNewContext } from 'node:vm';
 import * as cards from '../public/run-card.js';
 import * as changesView from '../public/changes-ui.js';
@@ -1023,7 +1026,7 @@ test('되돌린 직후 기록을 읽는 동안에는 보던 파일을 치우지 
   Object.assign(context, { statusText() {}, setRequestText() {}, renderRunMeta() {}, runChangesText() {}, renderReviewProgress() {}, renderRunTasks() {}, syncChangesPanel() {} });
   context.changesView = { render: model => drawn.push(model.files.map(file => file.path)), shows: () => drawn.length > 0 };
   runInNewContext(part('function renderStudioRunDetail()', 'function renderHistory()').replaceAll('changesUi', 'changesView'), context);
-  context.renderHistory = context.render = context.renderStudioRunDetail;
+  context.renderHistory = context.renderStudioRunDetail;
   context.renderStudioRunDetail();
   Object.assign(run, { undo: { files: 1, maybeMine: 0, undone: 1 }, changes: { kind: 'git', files: [] } });
   context.renderStudioRunDetail();
@@ -1120,9 +1123,8 @@ test('화면으로 돌아오면 Git 상태만 5초에 한 번까지 다시 읽�
 
 test('카드에 넘기는 커밋 전의 수는 이 실행이 바꾼 파일 가운데 남은 것이고, 다 알 수 없으면 비운다', t => {
   const list = [{ path: 'src/a.js', status: 'M' }, { path: 'src/new.js', status: 'R', renamedFrom: 'src/old.js' }, { path: 'src/c.js', status: 'M' }];
-  const work = { id: 'a', lineageId: 'a', status: 'done', outcome: { version: 1, state: 'done', open: [], notes: [], commits: [{ sha: 'abcdef1' }], actions: [{ id: 'commit' }], files: { count: 3, hidden: 0, list } } };
+  const work = { id: 'a', lineageId: 'a', status: 'done', outcome: { version: 1, state: 'done', open: [], notes: [], commits: [{ sha: 'abcdef1' }], actions: [], files: { count: 3, hidden: 0, list } } };
   const { context } = appWith(t, roomOf({ run: work }));
-  withChanges(context);
   const dirty = (paths, extra) => { context.gitInfo = { isGit: true, changedCount: paths.length, files: paths.map(path => ({ path })), ...extra }; return [context.runCardOptions(work).uncommitted, context.runCardOptions(work).committable]; };
   assert.deepEqual(dirty(['src/a.js', 'src/new.js', 'src/old.js', 'src/c.js', 'other.js']), [3, true], '이름을 바꾼 파일은 하나다');
   assert.deepEqual(dirty(['src/c.js', 'other.js']), [1, true]);
@@ -1135,92 +1137,154 @@ test('카드에 넘기는 커밋 전의 수는 이 실행이 바꾼 파일 가�
   assert.deepEqual([context.runCardOptions(work).uncommitted, context.runCardOptions(work).committable], [undefined, false]);
 });
 
-// 호스트는 이 실행의 변경이 남아 있는 동안에만 커밋을 권하고, 지난 실행에는 권하지 않습니다.
-const endedAt = '2026-01-01T00:00:00.000Z', atEnd = Date.parse(endedAt);
-const committedRun = (paths, { offers = false, ...extra } = {}) => ({
-  id: 'a', lineageId: 'a', status: 'done', endedAt, undo: { files: paths.length, undone: 0 }, changes: { kind: 'git', earlier: [], files: paths.map(path => ({ path, before: '', after: ' M' })) },
-  outcome: { version: 1, state: 'done', open: [], notes: [], commits: [{ sha: 'abcdef1', subject: '수정' }], actions: ['view_changes', ...(offers ? ['commit'] : []), 'undo'].map(id => ({ id })), files: { count: paths.length, hidden: 0, list: paths.map(path => ({ path, status: 'M' })) } }, ...extra,
-});
-// after: 실행이 끝난 뒤 저장한 파일, still: 그대로인 파일
-function commitWords(t, room, { after = [], still = [], reply, studioPage = false }) {
-  const files = [...after.map(path => ({ path, after: ' M', modified: atEnd + 60_000 })), ...still.map(path => ({ path, after: ' M', modified: atEnd - 5000 }))];
-  const { context, calls } = appWith(t, room, { reply, context: { studioPage, gitInfo: { isGit: true, changedCount: files.length, files } } });
+// 실제 저장소의 상태로 카드의 말을 봅니다. 호스트처럼 git status와 저장한 시각을 넘깁니다. 실행은 한 시간 전에 끝났습니다.
+const endedAt = new Date(Date.now() - 3600_000).toISOString();
+function shop(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'quorum-commit-words-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: root, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] });
+  let edits = 0;
+  // 저장할 때마다 길이가 다릅니다. 길이와 시각이 같은 파일을 Git은 바뀌지 않은 것으로 볼 수 있습니다.
+  const hand = path => writeFileSync(join(root, path), `// ${'.'.repeat(edits += 1)}\n`);
+  const during = path => { hand(path); utimesSync(join(root, path), new Date(endedAt), new Date(Date.parse(endedAt) - 5000)); };
+  git('init', '-q');
+  for (const path of ['a.js', 'b.js', 'c.js', 'README.md']) hand(path);
+  git('add', '-A');
+  git('commit', '-qm', '첫 버전');
+  const runs = [], calls = [];
+  const { context } = appWith(t, roomOf({ run: null, history: runs, messages: [] }), { reply: path => { calls.push(path); return { files: [] }; } });
   withChanges(context);
-  let drawn = 0;
-  context.render = () => { drawn += 1; };
-  const say = (id = 'a') => { const model = context.runCardModels().get(id); return [model.title.replace(/^파일 \d+개를 바꿨습니다/u, ''), model.actions.some(({ primary }) => primary)]; };
-  return { say, calls, context, drawn: () => drawn };
+  return {
+    root, git, hand, runs, calls, context,
+    // 실행 하나가 파일을 고치고 끝났습니다. 호스트가 아는 이 실행의 커밋(commits)과 커밋을 권하는지(offers)는 그 뒤에 바뀝니다.
+    run(...paths) {
+      paths.forEach(during);
+      const id = 'run-' + (runs.length + 1), list = paths.map(path => ({ path, status: 'M' }));
+      const run = { id, lineageId: id, status: 'done', endedAt, undo: { files: paths.length, undone: 0 }, changes: { kind: 'git', files: paths.map(path => ({ path, before: '', after: ' M' })) }, outcome: { version: 1, state: 'done', open: [], notes: [], files: { count: paths.length, hidden: 0, list } } };
+      for (const past of runs) this.host(past, { offers: false });
+      runs.push(run);
+      return this.host(run, { commits: [], offers: true });
+    },
+    host(run, { commits = run.outcome.commits, offers }) {
+      Object.assign(run.outcome, { commits, actions: ['view_changes', ...(offers ? ['commit'] : []), 'undo'].map(id => ({ id })) });
+      return run;
+    },
+    // 앱에서 커밋했습니다. 호스트는 커밋을 마지막 실행에만 적고, 그 실행의 파일이 모두 들었으면 더 권하지 않습니다.
+    commit(run, ...paths) {
+      git('commit', '-qm', '정리', '--', ...paths);
+      this.host(run, { commits: [{ sha: git('rev-parse', 'HEAD').trim(), subject: '정리' }], offers: paths.length < run.outcome.files.count });
+    },
+    say() {
+      const files = git('status', '--porcelain', '-z', '-uall').split('\0').filter(Boolean).map(row => ({ path: row.slice(3), after: row.slice(0, 2) }))
+        .map(file => ({ ...file, modified: statSync(join(root, file.path), { throwIfNoEntry: false })?.mtimeMs }));
+      context.gitInfo = { isGit: true, changedCount: files.length, files };
+      const models = context.runCardModels();
+      return runs.map(({ id }) => models.get(id).title.replace(/^파일 \d+개를 바꿨습니다(?: · )?/u, ''));
+    },
+    strong: run => context.runCardModels().get(run.id).actions.filter(({ primary }) => primary).map(({ id }) => id),
+  };
 }
-const alone = run => roomOf({ run, history: [run], messages: [] });
 
-test('다 커밋한 실행은 그 뒤에 다른 세션이나 사용자가 파일을 다시 바꿔도 커밋함이고, 변경 보기를 채우지 않는다', t => {
-  const one = committedRun(['src/cart.js']);
-  assert.deepEqual(commitWords(t, alone(one), { after: ['src/cart.js'] }).say(), [' · 커밋함', false]);
-  assert.deepEqual(commitWords(t, alone(one), {}).say(), [' · 커밋함', false]);
-  const all = committedRun(['a.js', 'b.js', 'c.js']);
-  const words = commitWords(t, alone(all), { after: ['a.js', 'b.js'] });
-  words.context.gitInfo.files[1] = { path: 'b.js', after: ' D' };
-  assert.deepEqual(words.say(), [' · 커밋함', false], '지운 파일에는 저장한 시각이 없다');
-  assert.deepEqual(words.calls, [], '호스트의 말로 아는 것은 묻지 않는다');
-  // 터미널에서 커밋을 버리면 호스트는 모릅니다. 실행이 끝난 때 그대로인 파일이 남아 있으므로 커밋했다고 하지 않습니다.
-  assert.deepEqual(commitWords(t, alone(one), { still: ['src/cart.js'] }).say(), ['', true]);
-  assert.deepEqual(commitWords(t, alone({ ...one, outcome: { ...one.outcome, files: { ...one.outcome.files, hidden: 1 } } }), { after: ['src/cart.js'] }).say(), ['', false], '내용을 보이지 않는 파일은 커밋했는지 모른다');
+test('커밋을 터미널에서 되돌리면 커밋 전이고, 그 파일이 다시 바뀌면 커밋했다고도 안 했다고도 하지 않는다', t => {
+  for (const [name, back] of [['--soft', []], ['--mixed', []], ['--mixed', ['stash', 'stash pop']]]) {
+    const project = shop(t), run = project.run('a.js', 'b.js');
+    assert.deepEqual(project.say(), ['커밋 전']);
+    project.commit(run, 'a.js', 'b.js');
+    assert.deepEqual([project.say(), project.strong(run)], [['커밋함'], []]);
+    project.git('reset', '-q', name, 'HEAD~1');
+    assert.deepEqual([project.say(), project.strong(run)], [['커밋 전'], ['view_changes']], name);
+    for (const step of back) project.git(...step.split(' '), '-q');
+    if (back.length) assert.deepEqual(project.say(), [''], '넣었다 꺼낸 파일은 저장한 시각이 새것이라 그대로인지 모른다');
+    project.hand('a.js');
+    assert.deepEqual([project.say(), project.strong(run)], [[''], ['view_changes']], [name, ...back].join(', '));
+  }
 });
 
-test('같은 세션의 지난 실행은 커밋 전이라고 하지 않는다: 다음 실행이 깨끗한 파일에서 시작했으면 커밋함, 모르면 아무 말도 하지 않는다', t => {
-  const first = committedRun(['src/cart.js']);
-  const second = (earlier, paths = ['src/cart.js']) => ({ ...committedRun(paths, { offers: true }), id: 'b', lineageId: 'b', changes: { kind: 'git', files: paths.map(path => ({ path, before: '', after: ' M' })), ...(earlier && { earlier }) }, outcome: { ...committedRun(paths, { offers: true }).outcome, commits: [] } });
-  const words = (next, git = { after: ['src/cart.js'] }, run = first) => commitWords(t, roomOf({ history: [run, next], run: next, messages: [] }), git);
-  const clean = words(second([]));
-  assert.deepEqual([clean.say(), clean.say('b')], [[' · 커밋함', false], [' · 커밋 전', true]]);
-  assert.equal(words(second(['src/cart.js'])).say()[0], '', '다음 실행이 시작할 때 이미 바뀌어 있었다');
-  assert.equal(words(second(undefined)).say()[0], '', '시작할 때 어땠는지 모른다');
-  assert.equal(words(second([], ['README.md'])).say()[0], '', '다른 세션이나 사용자가 바꿨다');
-  assert.equal(words(second([], ['README.md']), { still: ['c.js'] }, committedRun(['a.js', 'b.js', 'c.js'])).say()[0], '', '일부만 커밋한 지난 실행');
-  assert.equal(words(second([], ['README.md']), {}).say()[0], ' · 커밋함');
-  assert.deepEqual(clean.calls, [], '지난 실행마다 기록을 읽지 않는다');
+test('커밋을 고쳐 쓴 뒤에도 커밋함이고, 커밋한 파일이 다시 바뀌면 말하지 않는다', t => {
+  const project = shop(t), run = project.run('a.js');
+  project.commit(run, 'a.js');
+  project.git('commit', '-q', '--amend', '-m', '다른 말');
+  assert.deepEqual(project.say(), ['커밋함']);
+  project.hand('a.js');
+  assert.deepEqual(project.say(), ['']);
+  const line = project.context.runCardModels().get(run.id).commits;
+  assert.deepEqual([line.length, line[0].subject], [1, '정리'], '카드의 커밋 줄은 그대로다');
 });
 
-test('질문만 오간 뒤에 남은 실행은 호스트가 커밋을 권하지 않을 때만 커밋함이고, 실행하는 동안에는 말하지 않는다', t => {
-  const work = committedRun(['a.js', 'b.js'], { offers: true });
-  Object.assign(work.outcome, { state: 'unverified', cause: 'permission_tests', quiet: true });
-  const answer = { id: 'b', lineageId: 'b', status: 'done', outcome: { ...work.outcome, state: 'answered', cause: null, quiet: false, commits: [], actions: [], files: null } };
-  const words = (outcome, run = answer) => commitWords(t, roomOf({ history: [work, answer], run, openRun: { id: 'a', status: 'done', outcome }, messages: [] }), { after: ['a.js'] }).say()[0];
-  const full = { ...work.outcome, actions: [{ id: 'view_changes' }, { id: 'undo' }] };
-  assert.deepEqual([words(full), words(work.outcome)], [' · 커밋함', '']);
-  assert.equal(words(full, { id: 'c', lineageId: 'c', status: 'running' }), '', '실행하는 동안에는 호스트가 아무 커밋도 권하지 않는다');
+test('일부만 커밋했으면 남은 수를, 다 커밋했으면 커밋함을 말한다', t => {
+  const project = shop(t), run = project.run('a.js', 'b.js', 'c.js');
+  project.commit(run, 'a.js', 'b.js');
+  assert.deepEqual([project.say(), project.strong(run)], [['1개 커밋 전'], ['view_changes']]);
+  project.hand('a.js');
+  assert.deepEqual(project.say(), [''], '다시 바뀐 a.js를 커밋하지 않은 이 실행의 파일로 세지 않는다');
+  project.git('checkout', '--', 'a.js');
+  assert.deepEqual(project.say(), ['1개 커밋 전']);
+  project.commit(run, 'c.js');
+  project.host(run, { offers: false });
+  assert.deepEqual([project.say(), project.strong(run)], [['커밋함'], []]);
+  rmSync(join(project.root, 'b.js'));
+  assert.deepEqual(project.say(), [''], '지운 파일에는 저장한 시각이 없어 상태로 안다');
 });
 
-test('일부만 커밋한 실행은 남은 수를 말하고, 끝난 뒤 다시 바뀐 파일은 되돌리기 기록에서 커밋했는지 본다', async t => {
-  const part = committedRun(['a.js', 'b.js', 'c.js'], { offers: true });
-  const plain = commitWords(t, alone(part), { still: ['c.js'] });
-  assert.deepEqual([plain.say(), plain.calls], [[' · 1개 커밋 전', true], []]);
-  const row = (path, commits, changedSince = false) => ({ path, kind: 'modify', commits, changedSince });
-  const settled = async words => { const before = words.say(); for (let i = 0; i < 8; i++) await Promise.resolve(); return [before, words.say(), words.calls.length, words.drawn() > 0]; };
-  const asked = (git, files, extra) => settled(commitWords(t, alone(part), { ...git, reply: () => ({ runId: 'a', files }), ...extra }));
-  // 커밋한 a.js를 다른 세션이 다시 바꿨습니다.
-  assert.deepEqual(await asked({ after: ['a.js'], still: ['c.js'] }, [row('a.js', ['abcdef1'], true), row('b.js', ['abcdef1']), row('c.js', [])]), [['', true], [' · 1개 커밋 전', true], 1, true]);
-  // 커밋한 뒤 되돌리기를 취소하면 두 파일이 다시 쓰이지만 내용은 실행의 결과 그대로입니다.
-  assert.deepEqual(await asked({ after: ['b.js', 'c.js'] }, [row('a.js', ['abcdef1']), row('b.js', []), row('c.js', [])]), [['', true], [' · 2개 커밋 전', true], 1, true]);
-  // 남은 파일을 사용자가 더 고쳤어도 커밋한 적은 없습니다.
-  assert.deepEqual((await asked({ after: ['c.js'] }, [row('a.js', ['abcdef1']), row('b.js', ['abcdef1']), row('c.js', [], true)]))[1], [' · 1개 커밋 전', true]);
-  // 호스트는 남았다고 하는데 남은 파일을 찾지 못하면 말하지 않습니다.
-  assert.deepEqual((await asked({ after: ['a.js'] }, [row('a.js', ['abcdef1'], true), row('b.js', []), row('c.js', [])]))[1], ['', true]);
-  // 기록을 읽지 못하면 말하지 않고, 같은 상태에서 다시 묻지 않습니다. 전에 읽은 기록을 지금 것으로 여기지도 않습니다.
-  const cut = commitWords(t, alone(part), { still: ['a.js'], reply: () => Promise.reject(Error('끊김')) });
-  runInContext("keepRecord(room.run, { files: ['a.js', 'b.js', 'c.js'].map(path => ({ path, commits: [], changedSince: false })) })", cut.context);
-  cut.context.gitInfo = { isGit: true, changedCount: 2, files: ['a.js', 'c.js'].map(path => ({ path, after: ' M', modified: atEnd + 60_000 })) };
-  assert.deepEqual(await settled(cut), [['', true], ['', true], 1, true]);
-  // 커밋 창을 열 때 읽은 기록에는 그 뒤에 한 커밋이 없습니다. 지난 기록으로 커밋이 없다고 하지 않습니다.
-  const run = structuredClone(part);
-  const old = commitWords(t, alone(run), { after: ['c.js'], reply: () => new Promise(() => {}) });
-  runInContext("keepRecord(room.run, { files: ['a.js', 'b.js', 'c.js'].map(path => ({ path, commits: [], changedSince: false })) })", old.context);
-  assert.deepEqual(old.say(), [' · 1개 커밋 전', true]);
-  run.outcome.actions = [{ id: 'view_changes' }, { id: 'undo' }];
-  old.context.gitInfo = { isGit: true, changedCount: 1, files: [{ path: 'a.js', after: ' M', modified: atEnd + 90_000 }] };
-  assert.deepEqual(old.say(), [' · 커밋함', false]);
-  // 짝지은 기기는 기록을 읽을 때마다 Mac이 물으므로 스스로 읽지 않습니다.
-  assert.deepEqual(await asked({ after: ['a.js'], still: ['c.js'] }, [], { studioPage: true }), [['', true], ['', true], 0, false]);
+test('다 커밋한 파일을 다른 실행이 다시 바꾸면 앞의 실행은 말하지 않고, 바꾼 실행만 커밋 전이다', t => {
+  const project = shop(t), run = project.run('a.js');
+  project.commit(run, 'a.js');
+  project.run('README.md');
+  assert.deepEqual(project.say(), ['커밋함', '커밋 전'], '다른 파일을 바꾼 실행은 상관이 없다');
+  project.run('a.js');
+  assert.deepEqual(project.say(), ['', '커밋 전', '커밋 전']);
+});
+
+test('두 실행의 변경을 한 번에 커밋한 뒤 세 번째 실행이 그 파일을 바꾸면 앞의 두 실행은 말하지 않는다', t => {
+  const project = shop(t);
+  project.run('a.js');
+  const second = project.run('a.js');
+  assert.deepEqual(project.say(), ['', '커밋 전']);
+  project.commit(second, 'a.js');
+  assert.deepEqual(project.say(), ['', '커밋함'], '앞의 실행에는 커밋이 적히지 않는다');
+  project.run('a.js');
+  assert.deepEqual(project.say(), ['', '', '커밋 전']);
+});
+
+test('뒤의 실행이 바꾼 파일을 커밋했으면, 앞의 실행에서 그대로 남은 파일의 수를 말한다', t => {
+  const project = shop(t);
+  project.run('a.js', 'b.js', 'c.js');
+  const second = project.run('a.js');
+  project.commit(second, 'a.js');
+  assert.deepEqual(project.say(), ['2개 커밋 전', '커밋함']);
+});
+
+test('파일 하나를 실행 전으로 돌려놓아 남은 것이 없어도 호스트가 아직 커밋을 권하면 커밋함이라고 하지 않는다', t => {
+  const project = shop(t), run = project.run('a.js', 'b.js', 'c.js');
+  project.commit(run, 'a.js', 'b.js');
+  project.git('checkout', '--', 'c.js');
+  assert.deepEqual([project.say(), project.strong(run)], [[''], []]);
+});
+
+test('커밋이 없는 실행도 남은 파일을 사용자가 고쳤으면 말하지 않고, 커밋하는 버튼은 그대로 있다', t => {
+  const project = shop(t), run = project.run('a.js', 'b.js');
+  assert.deepEqual(project.say(), ['커밋 전']);
+  project.hand('b.js');
+  assert.deepEqual([project.say(), project.strong(run)], [[''], ['view_changes']]);
+  assert.ok(ids(project.context.runCardModels().get(run.id)).includes('commit'));
+  project.git('commit', '-qam', '터미널');
+  assert.deepEqual(project.say(), [''], '터미널에서 한 커밋이 이 실행의 것인지는 모른다');
+});
+
+test('카드는 되돌리기 기록을 묻지 않고, 기록을 읽었어도 커밋의 말이 같다', t => {
+  const project = shop(t), run = project.run('a.js', 'b.js');
+  project.commit(run, 'a.js');
+  const read = files => { project.context.found = { files }; runInContext('keepRecord(room.history[0], found)', project.context); };
+  const row = (path, extra) => ({ path, kind: 'modify', commits: [], changedSince: false, ...extra });
+  assert.deepEqual(project.say(), ['1개 커밋 전']);
+  read([row('a.js', { commits: [run.outcome.commits[0].sha] }), row('b.js', { changedSince: true })]);
+  assert.deepEqual(project.say(), ['1개 커밋 전']);
+  project.hand('a.js');
+  assert.deepEqual(project.say(), ['']);
+  read([row('a.js'), row('b.js')]);
+  assert.deepEqual(project.say(), ['']);
+  assert.deepEqual(project.calls, []);
 });
 
 test('변경 보기를 누르면 줄이 옮겨 가도 그 자리의 시작 버튼이 쉬도록 알린다', () => {

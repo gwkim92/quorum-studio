@@ -1280,59 +1280,24 @@ function legacyAbilities(run) {
 const runPaths = run => [...new Set([...(run.changes?.files || []), ...(run.outcome?.files?.list || [])].flatMap(file => [file.path, file.renamedFrom].filter(Boolean)))];
 // 다른 폴더(작업 사본)에서 한 실행입니다. 커밋은 프로젝트 폴더의 파일을 기록합니다.
 const isElsewhere = run => Boolean(run.worktree) && run.worktree !== room.workspace;
-// 이 세션에서 그 뒤에 프로젝트 폴더의 파일을 바꾼 실행입니다.
-function runsAfter(run) {
-  const runs = room?.history || [];
-  const at = runs.findIndex(({ id }) => id === run.id);
-  return at < 0 ? [] : runs.slice(at + 1).filter(item => !isElsewhere(item));
-}
 const listsAll = info => (info.files?.length || 0) >= (info.changedCount || 0) && (info.leftOut?.length || 0) >= (info.skippedSensitive || 0);
 
 // 이 실행이 바꾼 파일 가운데 프로젝트 폴더에서 아직 커밋하지 않은 것의 수입니다. 이름을 바꾼 파일은 옛 이름이 남아 있어도 하나로 셉니다.
 // 상태를 모르거나 Git이 없거나, 어느 한쪽의 목록이 잘려 몇 개인지 알 수 없으면 undefined입니다.
 function uncommitted(run) {
   if (isElsewhere(run) || !gitInfo?.isGit) return undefined;
-  const { mine, left } = leftOf(run);
-  const { files = [], changedCount } = gitInfo;
-  const unlisted = mine.size < (run.outcome?.files?.count || 0) || !mine.size && files.length > 0;
-  return unlisted || files.length < changedCount && left.length < mine.size ? undefined : left.length;
-}
-// 이 실행이 바꾼 파일(mine)과, 그 가운데 커밋하지 않은 파일마다 남아 있는 이름(left)입니다.
-function leftOf(run) {
   const { files = [], leftOut = [] } = gitInfo;
   const dirty = new Set([...files, ...leftOut.filter(file => !file.hidden)].map(file => nameKey(file.path)));
   const mine = new Map([...(run.changes?.files || []), ...(run.outcome?.files?.list || [])].map(file => [file.path, file.renamedFrom]));
   for (const from of [...mine.values()]) mine.delete(from);
-  return { mine, left: [...mine].map(names => names.filter(name => name && dirty.has(nameKey(name)))).filter(names => names.length) };
+  const left = [...mine].filter(names => names.some(name => name && dirty.has(nameKey(name)))).length;
+  const unlisted = mine.size < (run.outcome?.files?.count || 0) || !mine.size && files.length > 0;
+  return unlisted || files.length < gitInfo.changedCount && left < mine.size ? undefined : left;
 }
-// 카드가 말하는 커밋 전의 수입니다. 이 실행의 커밋이 있으면 Git에 남은 파일을 세는 것만으로는 모릅니다. 커밋한 파일을 다른 실행이나 사용자가 다시 바꿨을 수 있습니다.
-// 호스트는 이 실행의 변경이 남아 있는 동안에만 커밋을 권하고, 지난 실행에는 권하지 않습니다. 그래서 지난 실행은 남은 수를 말하지 않습니다. 모르면 비워 둡니다.
-function commitsLeft(run) {
-  const count = uncommitted(run);
-  if (count === 0 || !run.outcome?.commits?.length || !gitInfo?.isGit || isElsewhere(run)) return count;
-  // 지난 기록에는 그 뒤에 한 커밋이 없습니다.
-  const record = freshRecord(run) ? heldRecord(run) : null;
-  if (!commitsOf(run, record).length) return count;
-  const { left } = leftOf(run);
-  const facts = byName(ownFiles(run, record, gitInfo));
-  const files = left.map(names => names.map(name => facts.get(name)).filter(Boolean));
-  const again = files.filter(file => file.some(({ later }) => later));
-  const latest = run.id === latestRunId();
-  const told = latest || !running() && run.id === room.openRun?.id;
-  const offers = run.outcome.actions?.some(({ id }) => id === 'commit');
-  if (told && !offers && again.length === files.length) return 0;
-  // 끝난 뒤 다시 바뀐 파일을 커밋했는지, 터미널에서 커밋을 버렸는지는 되돌리기 기록이 압니다. 읽고 나면 카드를 다시 그립니다.
-  if (told && !offers || latest && again.some(file => !file.some(({ commits }) => commits))) {
-    recordOf(run);
-    return undefined;
-  }
-  if (latest) return count && files.length - again.filter(file => file.some(({ commits }) => commits?.length)).length || undefined;
-  // 그 파일을 다음에 바꾼 실행이 시작할 때 깨끗했으면 이 실행의 변경은 이미 커밋한 것입니다.
-  const settled = path => {
-    const earlier = runsAfter(run).find(item => runPaths(item).includes(path))?.changes?.earlier;
-    return Boolean(earlier) && !earlier.includes(path);
-  };
-  return count && left.flat().every(settled) ? 0 : undefined;
+// 카드가 말하는 커밋 전의 수입니다. 남은 파일이 실행이 끝난 뒤 다시 바뀌었으면 이 실행의 변경을 이미 커밋했는지 알 수 없으므로 비워 둡니다.
+function knownUncommitted(run) {
+  const left = uncommitted(run);
+  return left && ownFiles(run, null, gitInfo).some(file => file.open && file.later) ? undefined : left;
 }
 // 커밋할 수 있는지입니다. 모르면 할 수 있는 것으로 봅니다.
 const hasUncommitted = run => !isElsewhere(run) && (!gitInfo || Boolean(gitInfo.isGit) && uncommitted(run) !== 0);
@@ -1366,7 +1331,7 @@ function runCardOptions(run) {
   const current = !run.copy && (run.id === latestRunId() || run.id === room.openRun?.id);
   const shared = {
     limited: room.messages.findLast(entry => entry.runId === run.id && entry.failure?.kind === 'quota')?.author,
-    busy: running() || sending || awaitingRun() || Boolean(enablingTaskId), committable: hasUncommitted(run), uncommitted: commitsLeft(run), saved: savedCopy(run), remote: studioPage,
+    busy: running() || sending || awaitingRun() || Boolean(enablingTaskId), committable: hasUncommitted(run), uncommitted: knownUncommitted(run), saved: savedCopy(run), remote: studioPage,
     reported: (!run.outcome && reportedCause(room.messages, run)) || toldReason(run),
     reading: !readingChanges ? '' : readingChanges === run.id ? 'this' : 'other',
   };
@@ -1603,7 +1568,7 @@ async function restoreRunFiles(run, files, { redo = false, roomId = room.id } = 
 const unclaimed = run => (run.changes?.files || []).filter(file => file.maybeMine);
 const unnamed = run => Math.max(0, (run.undo?.maybeMine || 0) - unclaimed(run).length);
 
-// 실행이 바꾼 파일마다 커밋할 때 알아야 할 것입니다: 직접 고쳤을 수 있는지(maybeMine), 실행이 끝난 뒤 다시 바뀌었는지(later), 실행 전부터 바뀌어 있었는지(earlier).
+// 실행이 바꾼 파일마다 커밋할 때 알아야 할 것입니다: 직접 고쳤을 수 있는지(maybeMine), 실행이 끝난 뒤 다시 바뀌었는지(later), 실행 전부터 바뀌어 있었는지(earlier), 지금 커밋하지 않은 채 남아 있는지(open).
 // 되돌리기 기록(record)이 있으면 내용을 견준 결과를 씁니다. 없거나 지난 기록이면(짝지은 기기, 예전 호스트) 그 뒤의 실행이 같은 파일을 바꿨는지와 파일을 저장한 시각으로 짐작합니다.
 // 짐작이 틀려도 골라 두지 않을 뿐이고, 사용자가 확인하고 고를 수 있습니다.
 function ownFiles(run, record, status) {
@@ -1613,7 +1578,9 @@ function ownFiles(run, record, status) {
   const ended = Date.parse(run.endedAt);
   const saved = byName([...(status?.files || []), ...(status?.leftOut || [])]);
   const left = byName(run.changes?.files || []);
-  const touched = new Set(runsAfter(run).flatMap(runPaths));
+  const runs = room?.history || [];
+  const next = runs.slice(runs.findIndex(({ id }) => id === run.id) + 1);
+  const touched = new Set((runs.some(({ id }) => id === run.id) ? next : []).filter(item => !isElsewhere(item)).flatMap(runPaths));
   const secrets = (record?.unrecorded || []).filter(file => file.hidden).map(({ path }) => ({ path, hidden: true }));
   return [...secrets, ...runFiles(run, record?.files).filter(file => !file.undone).flatMap(file => file.paths).map(path => {
     const facts = known.get(path);
@@ -1622,7 +1589,7 @@ function ownFiles(run, record, status) {
     // 터미널에서 실행 전으로 돌려놓은 파일(asBefore)에도 이 실행의 결과는 없습니다.
     const changed = Boolean(facts?.changedSince || facts?.asBefore);
     const later = changed || ((!facts || record.old) && guess());
-    return { path, later: Boolean(later), maybeMine: facts ? Boolean(facts.maybeMine) : Boolean(marked.get(path)), mixed: Boolean(facts?.mixed), earlier: earlier.has(path), changed, commits: facts?.commits };
+    return { path, open: Boolean(now), later: Boolean(later), maybeMine: facts ? Boolean(facts.maybeMine) : Boolean(marked.get(path)), mixed: Boolean(facts?.mixed), earlier: earlier.has(path), changed, commits: facts?.commits };
   })];
 }
 
@@ -4818,9 +4785,9 @@ function gitMark() {
   return gitMarks.get(gitInfo);
 }
 const recordKey = run => JSON.stringify([run.undo, gitMark()]);
-const freshRecord = run => undoRecords.get(run.id)?.key === recordKey(run) && undoRecords.get(run.id).read === true;
+const freshRecord = run => undoRecords.get(run.id)?.key === recordKey(run) && Boolean(undoRecords.get(run.id).found);
 const keepRecord = (run, found) => {
-  undoRecords.set(run.id, { key: recordKey(run), found, read: true });
+  undoRecords.set(run.id, { key: recordKey(run), found });
   // 짝지은 기기는 이 기록을 읽기 전에는 몇 개가 확인이 필요한지 짐작만 합니다.
   if (studioPage) recount();
 };
@@ -4840,9 +4807,9 @@ function recordOf(run) {
   if (kept?.key === key) return kept.found;
   const record = { key, found: kept?.found || null, loading: true };
   undoRecords.set(run.id, record);
-  undoRecord(run, id).then(found => Object.assign(record, { found, read: true }), () => {}).then(() => {
+  undoRecord(run, id).then(found => { record.found = found; }, () => {}).then(() => {
     record.loading = false;
-    if (stillIn(id)) render();
+    if (stillIn(id)) renderHistory();
   });
   return record.found;
 }

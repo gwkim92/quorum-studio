@@ -372,12 +372,13 @@ const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 
 const asSentence = text => (/[.!?…]$/u.test(text) ? text : text + '.');
 // 머리는 결과의 내용을 말합니다. 상태 말이 이미 한 말(실패했다, 중단했다, 고칠 것이 있다, 한도에 도달했다)은 되풀이하지 않습니다. 할 말이 없으면 빈 글자이고, 카드는 까닭을 적습니다.
-// 커밋은 아는 만큼만 말합니다. 내용을 보이지 않는 파일(hidden)은 커밋했는지 알 수 없습니다.
+// 커밋은 아는 만큼만 말합니다. 내용을 보이지 않는 파일(hidden)은 커밋했는지 알 수 없습니다. 남은 파일이 없는데 호스트가 아직 커밋을 권하면 커밋하지 않고 버린 파일이 있을 수 있습니다.
 function headText(state, { current, outcome, uncommitted, stopped, limit, ended, left, none }) {
   const count = changedCount(outcome.files), hidden = outcome.files?.hidden || 0;
   if (state === 'reverted') return '바꾼 파일이 작업 전으로 돌아갔습니다';
   if (stopped && count && current) return `바꾼 파일 ${count}개는 그대로 있습니다`;
-  const commit = !uncommitted ? (uncommitted === 0 && outcome.commits?.length && !hidden ? ' · 커밋함' : '') : uncommitted >= count - hidden ? ' · 커밋 전' : ` · ${uncommitted}개 커밋 전`;
+  const all = uncommitted === 0 && outcome.commits?.length && !hidden && !outcome.actions?.some(({ id }) => id === 'commit');
+  const commit = !uncommitted ? (all ? ' · 커밋함' : '') : uncommitted >= count - hidden ? ' · 커밋 전' : ` · ${uncommitted}개 커밋 전`;
   if ((ended || stopped) && count) return `파일 ${count}개를 바꿨습니다` + commit;
   return none ? '바꾼 파일 없음' : limit || (left ? `${state === 'needs_fix' ? '검토에서 찾은 문제' : '확인하지 못한 항목'} ${left}개` : '');
 }
