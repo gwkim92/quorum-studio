@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { askedFor, askedLine, createRequests, summaryOf } from '../public/requests-ui.js';
-import { isUnread } from '../public/run-state.js';
+import { isUnread, sessionSide } from '../public/run-state.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const read = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8');
@@ -15,16 +15,19 @@ const rule = selector => { const at = css.indexOf('\n' + selector + ' {'); asser
 function page(t, extra = {}) {
   const before = globalThis.document, doc = fakeDocument();
   globalThis.document = doc;
-  t.after(() => { globalThis.document = before; });
-  const ids = ['room-brief-toggle', 'room-brief-goal', 'request-count', 'scroll', 'messages', 'session-summary-time', 'session-summary-body'];
-  const bar = doc.element('section', { id: 'room-brief' }), list = doc.element('ol', { id: 'request-list' });
-  bar.append(...ids.slice(0, 3).map(id => doc.element('button', { id })), list);
-  doc.body.append(bar, doc.element('details', { id: 'session-summary' }), ...ids.slice(3).map(id => doc.element('div', { id })));
+  const resized = [];
+  globalThis.window = { addEventListener: (name, listener) => { if (name === 'resize') resized.push(listener); } };
+  t.after(() => { globalThis.document = before; delete globalThis.window; });
+  const ids = ['room-brief-toggle', 'room-brief-goal', 'request-place', 'request-count', 'scroll', 'messages', 'session-summary-time', 'session-summary-body'];
+  const bar = doc.element('section', { id: 'room-brief' }), list = doc.element('div', { id: 'request-list' }), box = doc.element('ol', { id: 'request-rows' });
+  list.append(doc.element('span', { id: 'request-list-count' }), box);
+  bar.append(...ids.slice(0, 4).map(id => doc.element('button', { id })), list);
+  doc.body.append(bar, doc.element('details', { id: 'session-summary' }), ...ids.slice(4).map(id => doc.element('div', { id })));
   const $ = doc.getElementById, gone = [];
   bar.offsetHeight = 40;
   $('scroll').box = { top: 100 };
-  const view = { $, bar, list, gone, doc, room: { id: 'r', messages: [], history: [], ...extra } };
-  const requests = createRequests({ $, node: doc.node, getRoom: () => view.room, stateOf: run => run.key, go: id => gone.push(id) });
+  const view = { $, bar, list, box, gone, doc, resize: () => resized.forEach(listener => listener()), room: { id: 'r', messages: [], history: [], ...extra } };
+  const requests = createRequests({ $, node: doc.node, getRoom: () => view.room, stateOf: run => run.key, isDropped: run => run.dropped === true, go: id => gone.push(id) });
   view.talk = lines => {
     view.room.messages = lines.map(([author, id, text, , , more]) => ({ id, author, text, at: '2026-01-02T03:04:00Z', ...more }));
     $('messages').replaceChildren(...lines.map(([author, id]) => doc.element('article', { className: 'message ' + author, dataset: { id } })));
@@ -85,22 +88,72 @@ test('키보드로 쓰는 막대와 목록을 연 막대는 첫 요청이 보여
 });
 
 test('요청이 둘이면 목록 버튼이 나오고, 목록은 모든 요청을 상태·첫 줄·시각과 함께 적는다', t => {
-  const view = page(t, { history: [{ id: 'r1', key: 'finished' }], run: { id: 'r3', key: 'failed' } });
+  const view = page(t, { history: [{ id: 'r1', key: 'done' }], run: { id: 'r3', key: 'failed' } });
   view.talk(three.slice(0, 2));
   assert.equal(view.$('request-count').hidden, true, '하나뿐이면 갈 곳도 하나다');
   view.talk(three.slice(0, 4));
-  assert.deepEqual([view.$('request-count').hidden, view.$('request-count').textContent], [false, '요청 2개']);
+  const count = () => [view.$('request-count').hidden, view.$('request-count').getAttribute('aria-label'), view.$('request-list-count').textContent];
+  assert.deepEqual(count(), [false, '요청 목록, 2개', '요청 2개']);
   const withRuns = three.map((line, index) => (line[0] === 'user' ? [...line, { runId: ['r1', '', 'lost', '', 'r3'][index] || undefined }] : line));
   view.talk(withRuns);
-  assert.deepEqual([view.$('request-count').hidden, view.$('request-count').textContent], [false, '요청 3개']);
+  assert.deepEqual(count(), [false, '요청 목록, 3개', '요청 3개']);
   view.scroll(...moved(500));
   view.list.showPopover();
   assert.deepEqual(view.rows().map(row => row.querySelector('.request-row-text').textContent), ['할인을 고쳐 주세요.', '배송비는 얼마인가요?', '표로 정리해 주세요.']);
-  assert.deepEqual(view.rows().map(row => row.querySelector('.state-mark')?.dataset.state ?? null), ['finished', null, 'failed'], '실행이 없으면 아이콘도 없다');
+  assert.deepEqual(view.rows().map(row => row.querySelector('.us-status-icon')?.dataset.icon ?? null), ['done', null, 'failed'], '실행이 없으면 아이콘도 없다');
   assert.ok(view.rows().every(row => row.querySelector('.request-row-time').textContent));
-  assert.deepEqual([...view.list.children].map(item => [item.tagName.toLowerCase(), item.children.length]), [['li', 1], ['li', 1], ['li', 1]], '목록에는 줄만 바로 놓입니다');
+  assert.deepEqual([...view.box.children].map(item => [item.tagName.toLowerCase(), item.children.length]), [['li', 1], ['li', 1], ['li', 1]], '목록에는 줄만 바로 놓입니다');
   assert.deepEqual(view.rows().map(row => [row.getAttribute('aria-current'), row.tabIndex]), [[null, -1], ['true', 0], [null, -1]]);
   assert.equal(view.doc.activeElement, view.rows()[1], '화면에 있는 요청의 줄에서 시작한다');
+});
+
+test('막대는 몇 번째 요청인지 적고, 자릿수가 달라져도 뒤의 글을 밀지 않는다', t => {
+  const view = page(t), place = () => view.$('request-place').children.map(part => part.textContent);
+  const talk = count => view.talk(Array.from({ length: count }, (_, index) => ['user', 'u' + index, '요청 ' + index, 0, 10]));
+  talk(1);
+  assert.deepEqual(place().join(''), '', '하나뿐이면 셀 것이 없다');
+  talk(12);
+  const at = index => { view.scroll(...Array.from({ length: 12 }, (_, item) => (item < index ? [0, 10] : [200, 210]))); return place(); };
+  assert.deepEqual([at(8), at(9), at(12)], [[' 9/12', '0'], [' 10/12', ''], [' 12/12', '']]);
+  at(9);
+  view.talk(Array.from({ length: 13 }, (_, index) => ['user', 'u' + index, '요청 ' + index, ...(index < 9 ? [0, 10] : [200, 210])]));
+  assert.deepEqual(place(), [' 10/13', ''], '보던 요청이 그대로여도 전체 수는 따라간다');
+  assert.match(rule('.request-place-rest'), /visibility: hidden;/, '읽지도 않는다');
+  assert.match(rule('.request-label'), /font-variant-numeric: tabular-nums;/);
+});
+
+test('사용자를 기다리는 실행의 줄만 세션 목록과 같은 말을 같은 색으로 적는다', t => {
+  const keys = ['failed', 'needs_fix', 'unverified', 'done', 'running', 'failed'];
+  const view = page(t, { history: keys.map((key, index) => ({ id: 'r' + index, key, dropped: index === 5 })) });
+  view.talk(keys.map((key, index) => ['user', 'u' + index, key, 0, 10, { runId: 'r' + index }]));
+  view.list.showPopover();
+  const words = view.rows().map(row => row.querySelector('.request-row-state')).map(word => word && [word.textContent, word.dataset.tone]);
+  assert.deepEqual(words, [['실패', 'danger'], ['고칠 것 있음', 'attention'], ['검증 안 됨', 'attention'], null, null, null], '확인할 일에서 뺀 실행은 그림만 남는다');
+  const told = sessionSide({ status: 'done', state: 'unverified', attention: 'review' });
+  assert.deepEqual(words[2], [told.text, told.tone]);
+  assert.deepEqual(view.rows().map(row => row.textContent.match(/실패|완료/gu)?.length ?? 0), [1, 0, 0, 1, 0, 1], '같은 말을 두 번 읽지 않는다');
+  for (const tone of ['attention', 'danger']) assert.match(css, new RegExp(`\\n:is\\([^)]*\\.session-time[^)]*\\.request-row-state\\)\\[data-tone="${tone}"\\]`));
+});
+
+test('창에 다 들어가지 않는 목록만 위아래 끝을 비우고, 창 크기가 달라지면 다시 잰다', t => {
+  const view = page(t), long = () => view.list.classList.contains('is-long');
+  view.talk(three);
+  Object.assign(view.box, { clientHeight: 80, scrollHeight: 100, scrollTop: 0 });
+  view.list.showPopover();
+  assert.equal(long(), true);
+  view.box.clientHeight = 100;
+  view.resize();
+  assert.equal(long(), false);
+  Object.assign(view.box, { clientHeight: 80, scrollTop: 12 });
+  view.resize();
+  assert.deepEqual([long(), view.box.scrollTop], [true, 12]);
+  view.box.clientHeight = 100;
+  view.talk(three);
+  assert.equal(long(), false, '연 채로 다시 그려도 잰다');
+  view.list.hidePopover();
+  view.box.clientHeight = 80;
+  view.resize();
+  assert.equal(long(), false, '닫힌 목록은 재지 않는다');
 });
 
 test('목록은 키보드로 움직이고, 고르면 닫고 가며, 다시 그려도 초점을 잃지 않는다', t => {
@@ -115,7 +168,9 @@ test('목록은 키보드로 움직이고, 고르면 닫고 가며, 다시 그�
   view.room.messages[4].text = '표로 정리하고 확인해 주세요.';
   view.render();
   assert.deepEqual([at(), view.rows()[2].querySelector('.request-row-text').textContent], [2, '표로 정리하고 확인해 주세요.']);
+  assert.equal(view.$('request-count').getAttribute('aria-expanded'), 'true');
   view.list.hidePopover();
+  assert.equal(view.$('request-count').getAttribute('aria-expanded'), 'false');
   assert.equal(view.doc.activeElement, view.$('request-count'));
   assert.deepEqual(view.gone, []);
   view.list.showPopover();
@@ -226,19 +281,35 @@ test('막대는 대화를 밀지 않고, 간 자리와 막대 사이는 16px이�
   assert.ok(bar > 0 && bar < html.indexOf('id="scroll"'), '대화 스크롤 밖에 있다');
   assert.match(rule('body:not(.native-ready) .request-bar'), /margin-bottom: calc\(-1 \* var\(--brief-h\)\);/);
   assert.match(rule('.request-bar-line'), / height: var\(--brief-h\);/, '겹치는 만큼이 곧 높이다');
-  assert.match(rule('.request-bar'), /box-shadow: 0 1px 0 var\(--line\);/);
+  assert.match(rule('.request-bar'), /box-shadow: 0 1px 0 var\(--line\), 0 1px 0 var\(--paper\);/, '선이 비쳐 그 밑의 글자가 보이지 않는다');
   assert.doesNotMatch(rule('.request-bar'), /border/, '선이 높이를 늘리지 않는다');
   assert.match(rule('.conversation-stage > .conversation-scroll'), /scroll-padding-top: calc\(var\(--brief-h\) \+ 16px\);/);
   // 대화 안의 .sr-only가 문서를 늘리면, 메시지로 갈 때 화면 전체가 위로 밀렸습니다.
   assert.match(rule('.conversation-scroll'), /position: relative;/);
 });
 
-test('목록은 320px에 여덟 줄이고, 휴대폰에서는 아래에 뜨는 여덟 줄이다', () => {
-  assert.match(html, /<button[^>]*id="request-count"[^>]*popovertarget="request-list"/);
-  assert.match(html, /<ol id="request-list" class="request-list anchored" popover aria-label="요청 목록">/);
-  assert.match(rule('.request-list'), /width: 320px; max-height: calc\(8 \* var\(--row-h\)/);
+test('목록 버튼은 다른 메뉴처럼 보이고, 휴대폰의 목록에는 굴러가지 않는 제목과 닫기 버튼이 있다', () => {
+  const [, toggle, label] = html.match(/(<button[^>]*id="request-count"[^>]*>)([\s\S]*?)<\/button>/);
+  assert.match(toggle, /popovertarget="request-list" aria-haspopup="dialog" aria-expanded="false"/);
+  assert.match(label, /^\s*목록\s*<svg /);
+  assert.match(rule('.request-count'), / color: var\(--ink\);/);
+  assert.match(rule('.request-count:is(:hover, [aria-expanded="true"])'), /background: var\(--surface-hover\);/);
+  const list = html.slice(html.indexOf('<div id="request-list"'), html.indexOf('<div class="conversation-stage">'));
+  assert.match(list, /^<div id="request-list" class="request-list anchored" popover role="dialog" aria-label="요청 목록">/);
+  assert.match(list, /id="request-list-close" data-press="leave" popovertarget="request-list" popovertargetaction="hide" aria-label="닫기">/);
+  assert.ok(list.indexOf('id="request-list-close"') < list.indexOf('<ol id="request-rows"'), '제목은 굴러가는 줄의 밖에 있다');
+  assert.match(rule('.request-list-head'), /display: none;/);
+  assert.match(css, /\n {2}\.request-list-head \{ display: flex;[^}]* height: var\(--touch-h\);/);
+  assert.match(css, /\n {2}\.request-list-head > \.icon-button \{ width: var\(--touch-h\); height: var\(--touch-h\); \}/);
+});
+
+test('목록은 창에 들어가는 만큼 열두 줄까지 보이고, 높이는 줄의 배수라 더 있으면 끝의 줄이 반만 보인다', () => {
+  assert.match(rule('.request-list'), /width: 320px;/);
+  assert.match(css, /\n@media \(min-width: 1180px\) \{ \.request-list \{ width: 420px; \} \}/);
+  assert.match(rule('.request-list.anchored:popover-open'), /max-height: calc\(min\(12 \* var\(--row-h\), round\(down, var\(--room\) - var\(--around\), var\(--row-h\)\)\) \+ var\(--around\)\);/);
+  assert.match(rule('.request-list.is-long'), /--end: calc\(var\(--row-h\) \/ 2\);/);
+  assert.match(rule('.request-rows'), /position: relative;.* padding: var\(--end\) 4px;.* scroll-padding-block: var\(--end\);.* transition: none;/, '여는 때 잰 값이 그 프레임에 쓰인다');
   assert.match(rule('.request-row'), / height: var\(--row-h\);/);
-  assert.match(css, /\n {2}\.request-list:popover-open \{ --rows-pad: 16px; max-height: min\(80dvh, calc\(8 \* var\(--row-h\)/);
 });
 
 test('화면은 요청을 요청이라고만 부르고, 요청의 자리를 알리던 점은 남지 않았다', () => {

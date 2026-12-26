@@ -316,7 +316,7 @@ test('기다리는 세션은 최근 세션에서도 상태를 프로젝트보다
   const side = item => item.querySelector('.palette-side'), icon = item => item.querySelector('.us-status-icon').className.split('is-')[1];
   assert.deepEqual(options().map(item => side(item).textContent), ['실패 · payment-api', '답변 대기 · shop-web', '응답 없음 · shop-web', 'shop-web', 'shop-web', 'shop-web']);
   assert.deepEqual(options().map(item => side(item).querySelector('.palette-state')?.dataset.tone), ['danger', 'attention', 'attention', undefined, undefined, undefined]);
-  for (const tone of ['attention', 'danger']) assert.match(css, new RegExp(`:is\\(\\.room-link \\.session-time, \\.palette-state\\)\\[data-tone="${tone}"\\] \\{ color: `));
+  for (const tone of ['attention', 'danger']) assert.match(css, new RegExp(`:is\\(\\.room-link \\.session-time, \\.palette-state, \\.request-row-state\\)\\[data-tone="${tone}"\\] \\{ color: `));
   assert.deepEqual(options().map(icon), ['failed', 'reply', 'review', 'running', 'done', 'failed']);
   assert.deepEqual(options().map(item => item.classList.contains('is-quiet')), [false, false, false, false, true, true], '끝났거나 뺀 세션의 그림은 두 곳 모두 회색이다');
   assert.match(css, /\.palette-row\.is-quiet \.us-status-icon \{ color: var\(--muted\); \}/);

@@ -4383,7 +4383,7 @@ function renderPlan(follow = false) {
 }
 
 // 요청 막대, 요청 목록, 작업 탭의 세션 요약
-const requests = createRequests({ $, node, getRoom: () => room, stateOf: recordStateKey, go: id => holdMessage(id) });
+const requests = createRequests({ $, node, getRoom: () => room, stateOf: recordStateKey, isDropped, go: id => holdMessage(id) });
 
 function showPlan() {
   const plan = room?.plan;

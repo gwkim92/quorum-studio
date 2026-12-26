@@ -560,8 +560,8 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .room-link.is-empty svg { flex: none; }
 .session-time { flex: none; color: var(--sidebar-muted); font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
 .room-link[aria-current="page"] .session-time { color: var(--body); }
-:is(.room-link .session-time, .palette-state)[data-tone="attention"] { color: color-mix(in srgb, var(--amber) 90%, var(--ink)); }
-:is(.room-link .session-time, .palette-state)[data-tone="danger"] { color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
+:is(.room-link .session-time, .palette-state, .request-row-state)[data-tone="attention"] { color: color-mix(in srgb, var(--amber) 90%, var(--ink)); }
+:is(.room-link .session-time, .palette-state, .request-row-state)[data-tone="danger"] { color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
 
 /* 바닥 한 줄: 에이전트 상태, 켜 둔 원격 접속, 설정. 점은 채움이 연결됨, 빈 원이 연결 전이며 문제가 있을 때만 주황이고 말로도 적습니다. */
 .sidebar-footer { flex: none; display: flex; align-items: center; gap: 4px; height: 40px; margin: auto 0 0; padding: 4px 0 0; border-top: 1px solid var(--sidebar-border); }
@@ -852,8 +852,8 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
 
 /* 요청 막대와 요청 목록 (requests-ui.js)
    제 높이만큼 아래의 대화를 끌어 올려 그 위에 겹치므로, 나타나거나 사라져도 대화가 움직이지 않습니다. 글자 줄은 대화 열과 같은 폭에 맞춥니다.
-   선은 그림자로 그어 높이에 들지 않습니다. */
-.request-bar { position: relative; z-index: 1; flex: none; background: var(--paper); box-shadow: 0 1px 0 var(--line); word-break: keep-all; }
+   선은 그림자로 그어 높이에 들지 않습니다. 선의 색이 비치므로 그 밑에 배경색을 한 겹 더 둡니다. */
+.request-bar { position: relative; z-index: 1; flex: none; background: var(--paper); box-shadow: 0 1px 0 var(--line), 0 1px 0 var(--paper); word-break: keep-all; }
 /* 막대 아래 16px에서 대화가 배경색으로 흐려져 글자가 경계에서 날카롭게 잘리지 않습니다. 선 바로 밑 3px은 배경색 그대로 둡니다. */
 .request-bar::before {
   content: "";
@@ -871,21 +871,30 @@ body:not(.native-ready) .request-bar { margin-bottom: calc(-1 * var(--brief-h));
 .request-bar-line { display: flex; align-items: stretch; gap: 8px; max-width: calc(var(--conversation-max) + 10px); height: var(--brief-h); margin: 0 auto; padding: 0 24px; }
 .request-bar-line > button { display: flex; align-items: center; border: 0; background: transparent; font-size: var(--font-sm); }
 .request-jump { flex: 1; gap: 8px; min-width: 0; padding: 0; color: var(--ink); text-align: left; }
-.request-label { flex: none; color: var(--muted); font-size: var(--text-min); }
+.request-label { flex: none; color: var(--muted); font-size: var(--text-min); font-variant-numeric: tabular-nums; white-space: pre; }
+.request-place-rest { visibility: hidden; }
 .request-bar-text, .request-row-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .request-bar-text { font-weight: 500; }
-.request-count { flex: none; margin-right: -8px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.request-count { align-self: center; flex: none; gap: 4px; height: var(--row-h); margin-right: -8px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--ink); font-weight: 500; }
 .request-jump:hover .request-bar-text { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
-.request-count:hover, .request-count:has(~ :popover-open) { color: var(--ink); }
+.request-count:is(:hover, [aria-expanded="true"]) { background: var(--surface-hover); }
 .request-bar-line > :focus-visible { outline-offset: -2px; border-radius: var(--radius-sm); }
-/* 여덟 줄이 보이고 그 뒤로는 목록 안에서 굴립니다. */
-.request-list { --rows-pad: 4px; width: 320px; max-height: calc(8 * var(--row-h) + 2 * var(--rows-pad) + 2px); padding: var(--rows-pad); scroll-padding-block: var(--rows-pad); overscroll-behavior: contain; list-style: none; }
-.request-row { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; width: 100%; height: var(--row-h); padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink); font-size: var(--font-sm); text-align: left; }
+/* 창에 들어가는 만큼(열두 줄까지) 보이고 그 뒤로는 목록 안에서 굴립니다. 높이는 늘 줄의 배수입니다.
+   넘치면(.is-long) 위아래 끝(--end)에 반 줄을 비워, 멈춘 자리에서 더 있는 쪽의 줄이 반만 보입니다. --around는 줄이 아닌 것의 높이입니다.
+   움직임을 줄인 화면은 모든 값을 한 프레임 늦게 바꾸므로(위의 transition-duration), 여는 때 재는 목록에서는 끕니다. */
+.request-list { --end: 4px; --around: calc(2 * var(--end) + 2px); --room: (100% - 18px); width: 320px; margin-block: 8px 10px; }
+.request-list.is-long { --end: calc(var(--row-h) / 2); --around: 2px; }
+.request-list.anchored:popover-open { display: flex; flex-direction: column; max-height: calc(min(12 * var(--row-h), round(down, var(--room) - var(--around), var(--row-h))) + var(--around)); padding: 0; overflow: clip; }
+@media (min-width: 1180px) { .request-list { width: 420px; } }
+.request-list-head { display: none; }
+.request-rows { position: relative; flex: 1 1 auto; min-height: 0; margin: 0; padding: var(--end) 4px; overflow: auto; scroll-padding-block: var(--end); overscroll-behavior: contain; list-style: none; transition: none; }
+.request-row { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px; width: 100%; height: var(--row-h); padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink); font-size: var(--font-sm); text-align: left; }
 .request-row:hover { background: var(--surface-2); }
 .request-row[aria-current] { background: var(--surface-hover); font-weight: 600; }
 .request-row:focus-visible { outline-offset: -2px; }
 .request-state { display: grid; place-items: center; }
-.request-row-time { color: var(--muted); font-size: var(--text-min); font-weight: 400; font-variant-numeric: tabular-nums; }
+.request-row-state { font-size: var(--text-min); font-weight: 500; }
+.request-row-time { grid-column: 4; color: var(--muted); font-size: var(--text-min); font-weight: 400; font-variant-numeric: tabular-nums; }
 /* 개발자용 화면(studio.js)은 이 막대에 실행 순서를 적고 여기에 펼칩니다. */
 .native-ready .request-label { display: none; }
 #room-brief-body { position: absolute; inset: 100% 16px auto; padding: 10px 12px 12px; border: 1px solid var(--line-strong); background: var(--surface); box-shadow: var(--shadow-md); }
@@ -2762,7 +2771,12 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   .composer-meta { padding-inline: 12px; }
   .plan-banner, .storage-banner { margin: 8px 12px 0; padding: 8px 10px; gap: 8px; flex-wrap: wrap; }
   .request-bar-line { padding-inline: 14px; }
-  .request-list:popover-open { --rows-pad: 16px; max-height: min(80dvh, calc(8 * var(--row-h) + 2 * var(--rows-pad) + 2px)); }
+  .request-list { --end: 8px; --around: calc(var(--touch-h) + 2 * var(--end) + 2px); --room: 80dvh; }
+  .request-list.is-long { --around: calc(var(--touch-h) + 2px); }
+  .request-list.anchored:popover-open { padding: 0; }
+  .request-list-head { display: flex; align-items: center; justify-content: space-between; flex: none; height: var(--touch-h); padding-left: 16px; font-size: var(--font-sm); font-weight: 600; }
+  .request-list-head > .icon-button { width: var(--touch-h); height: var(--touch-h); }
+  .request-rows { padding-inline: 8px; }
   .header-more:popover-open > .mobile-only { display: flex; }
   .header-more kbd { display: none; }
   .workspace-head:has(#git-branch-pill[hidden]) #open-git-mobile, .workspace-head:has(#open-team-panel[hidden]) [popovertarget="team-popover"].mobile-only { display: none; }

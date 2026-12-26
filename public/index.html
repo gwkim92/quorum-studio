@@ -185,13 +185,22 @@
       <section id="room-brief" class="request-bar" aria-label="요청" hidden>
         <div class="request-bar-line">
           <button type="button" id="room-brief-toggle" class="request-jump" title="이 요청으로 이동">
-            <span class="request-label">요청</span>
+            <span class="request-label">요청<span id="request-place" class="request-place"></span></span>
             <span id="room-brief-goal" class="request-bar-text"></span>
           </button>
-          <button type="button" id="request-count" class="request-count" popovertarget="request-list" title="요청 목록" hidden></button>
+          <button type="button" id="request-count" class="request-count" popovertarget="request-list" aria-haspopup="dialog" aria-expanded="false" hidden>
+            목록
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25 8 9.75l3.5-3.5"/></svg>
+          </button>
         </div>
         <div id="room-brief-body" hidden></div>
-        <ol id="request-list" class="request-list anchored" popover aria-label="요청 목록"></ol>
+        <div id="request-list" class="request-list anchored" popover role="dialog" aria-label="요청 목록">
+          <div class="request-list-head">
+            <span id="request-list-count"></span>
+            <button type="button" class="icon-button" id="request-list-close" data-press="leave" popovertarget="request-list" popovertargetaction="hide" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+          </div>
+          <ol id="request-rows" class="request-rows"></ol>
+        </div>
       </section>
       <div class="conversation-stage">
         <div class="conversation-scroll" id="scroll">
