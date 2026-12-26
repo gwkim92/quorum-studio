@@ -98,11 +98,11 @@ test('D: 팝오버 목록(입력 도구·메시지 동작·상단 ⋯·변경 �
 // 낮은 창도 입력창이 한 줄이라 같은 규칙을 씁니다.
 const hintCss = css.slice(css.indexOf('@media (max-width: 620px), (max-height: 480px) {'));
 test('D: 620px 이하에서 입력 안내 문구는 화면에서 빼고(설명은 유지) 상태 글이 있을 때만 그 줄을 둔다. 폴더 없는 방 안내는 그대로 보인다', () => {
-  assert.match(hintCss, /^[^@]*@[^@]*\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\)\)\) \.composer-hint-line \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); white-space: nowrap; \}/);
-  assert.match(hintCss, /^[^@]*@[^@]*\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\), #compose-status:not\(:empty\), #show-result:not\(\[hidden\]\)\)\) \{ padding: 0; \}/);
+  assert.match(hintCss, /^[^@]*@[^@]*\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\), \.is-lost\)\) \.composer-hint-line \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); white-space: nowrap; \}/);
+  assert.match(hintCss, /^[^@]*@[^@]*\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\), \.is-lost, #compose-status:not\(:empty\), #show-result:not\(\[hidden\]\)\)\) \{ padding: 0; \}/);
   assert.match(html, /<select id="target-task"[^>]*aria-describedby="composer-hint"/, '화면 읽기 프로그램은 계속 입력 안내를 읽는다');
   assert.match(html, /<span id="composer-hint">/);
-  assert.match(app, /\$\('set-folder'\)\.hidden = !needsWorkspace;/);
+  assert.match(app, /\$\('set-folder'\)\.hidden = lost \? studioPage : !needsWorkspace;/);
 });
 
 test('D: 390px에서 전송 버튼 너비와 높이는 44px을 유지한다', () => {

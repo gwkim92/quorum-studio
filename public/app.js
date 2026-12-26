@@ -392,7 +392,7 @@ function openModal(dialog) {
 function returnFocus(opener) {
   const held = document.activeElement;
   if (held !== document.body && held.checkVisibility({ checkVisibilityCSS: true })) return;
-  if (opener?.getClientRects().length) return opener.focus();
+  if (opener?.checkVisibility({ checkVisibilityCSS: true })) return opener.focus();
   // 결과 카드는 상태가 바뀌면 새로 그립니다. 같은 카드의 같은 버튼으로 돌아갑니다.
   const card = opener?.closest('.run-card');
   if (card) {
@@ -3961,6 +3961,13 @@ function renderWorktrees(modeValue, task) {
 }
 
 const folderHint = '파일을 수정하거나 테스트하려면 프로젝트 폴더를 지정하세요.';
+// 프로젝트 폴더를 쓸 수 없으면 어떤 요청도 실행되지 않습니다. 읽는 데는 문제가 없으므로 쓰려 할 때 입력창 위에서만 알립니다.
+function folderProblem() {
+  const item = room && byId(rooms, room.id);
+  if (!item?.workspace || item.projectStatus !== 'missing') return '';
+  const { reason, text } = item.projectProblem || {};
+  return text && reason !== 'moved' ? text : '프로젝트 폴더를 찾을 수 없어 요청을 보낼 수 없습니다.';
+}
 const roomCommands = () => memoryRoomId === room?.id ? roomMemory?.commands || [] : [];
 
 function currentWorkDraft() {
@@ -4025,7 +4032,9 @@ function renderRequestTools(task) {
   const browserWork = window.quorumNativeClassic && !task && nativeBrowserRequest(room, { mode: request.mode, text: request.text });
   const allowComputer = request.allowComputer && (!window.quorumNativeClassic || (!task && ['auto', 'work'].includes(request.mode)));
   const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && allowComputer), computerActive);
+  const lost = folderProblem();
   const hint = needsWorkspace ? folderHint
+    : lost ? (composerError === lost ? '' : lost)
     : readOnly ? '읽기 전용 · + 메뉴에서 변경'
     : computer && window.quorumNativeClassic ? (browserWork ? '작업에 전용 Chrome 창을 사용합니다.' : '전용 Chrome을 사용하려면 /work 뒤에 요청을 입력하세요.')
     : request.hint || (waitingForTeamAnswer && !task ? '질문에 답하면 원래 협업 작업을 이어갑니다.'
@@ -4034,7 +4043,9 @@ function renderRequestTools(task) {
       : !room?.run ? t('composer.shortcuts') : '');
   statusText($('composer-hint'), hint);
   $('composer-hint').parentElement.classList.toggle('is-away', writeAhead());
-  $('set-folder').hidden = !needsWorkspace;
+  $('composer-hint').parentElement.classList.toggle('is-lost', Boolean(lost));
+  $('set-folder').hidden = lost ? studioPage : !needsWorkspace;
+  statusText($('set-folder'), lost ? '폴더 연결' : '폴더 지정');
 }
 
 // 스크립트가 굴리는 화면도 '동작 줄이기'를 따릅니다. styles.css의 규칙은 이 움직임까지 멈추지 못합니다.
@@ -4142,11 +4153,6 @@ function showStatePlace() {
 function tasksBehind(key) {
   const run = [room?.run, room?.openRun && endedRun(room.openRun.id)].find(item => item && openStateKey(item) === key);
   return run ? runTasks(run, room.tasks) : [];
-}
-
-// 프로젝트 폴더를 찾지 못하면 어떤 요청도 실행되지 않습니다. 쓰고 나서 거절하지 않도록 대화 위에서 먼저 알립니다.
-function syncProjectBanner() {
-  $('project-banner').hidden = !room?.workspace || byId(rooms, room.id)?.projectStatus !== 'missing';
 }
 
 function syncPlanBanner() {
@@ -6196,8 +6202,26 @@ async function nameFromRequest(id, request) {
   takeRoom(updated);
 }
 
+// 폴더가 그사이 돌아왔는지 호스트에 다시 묻습니다. 돌아왔으면 보내고, 아니면 쓴 글을 그대로 두고 이어서 할 일로 초점을 옮깁니다.
+async function sendOnceFolderIsBack(request) {
+  const { id } = room;
+  await reloadSessions();
+  if (room?.id !== id) return;
+  const lost = folderProblem(), inRoom = request.textarea === $('draft');
+  if (!lost) return sendMessage(request);
+  if (request.taskId && !inRoom) {
+    $(request.textarea === $('split-task-draft') ? 'split-task-error' : 'task-error').textContent = lost;
+    return;
+  }
+  // 입력창에서 보낸 글이면 까닭은 그 위 줄에 이미 있습니다. 연결 단추가 없는 원격 기기에서는 상태 글로 다시 알립니다.
+  composerError = inRoom && !studioPage ? '' : lost;
+  renderComposer();
+  $('set-folder').focus();
+}
+
 async function sendMessage({ textarea, mode, preset, taskId }) {
   if (!room || sending || running() || awaitingRun() || savingComputerUse) return;
+  if (folderProblem() && !writeAhead()) return sendOnceFolderIsBack({ textarea, mode, preset, taskId });
   const roomId = room.id;
   const inRoom = textarea === $('draft');
   const inSplit = textarea === $('split-task-draft');
@@ -6895,7 +6919,7 @@ const storageUi = createStorageController({
   },
 });
 const projectsUi = createProjectListController({
-  $, node, button, openModal, togglePanel, statusText, api, pathBase,
+  $, node, button, openModal, togglePanel, statusText, api, pathBase, relativeAge,
   canChoose: canChooseFolder,
   getRooms: () => rooms,
   // 폴더가 없어지거나 돌아오거나, 프로젝트를 옮기거나 빼면 그 세션들도 달라집니다.
@@ -7049,8 +7073,9 @@ sidebarUi = createSidebarController({
   remote: studioPage,
   newRequest: () => savedDraft('new'),
   isReadOnlyProject,
-  openProjects: studioPage ? null : () => projectsUi.show(),
-  onList: syncProjectBanner,
+  openProjects: studioPage ? null : workspace => projectsUi.show(workspace),
+  // 폴더가 없어지거나 돌아온 것은 세션 목록에 적혀 옵니다.
+  onList: () => { if (room) renderRequestTools(taskById(composerTaskId)); },
   onWaiting: renderMenuCount,
   unreadSince, projectOrder, saveProjectOrder,
   // 세션을 읽기 전에는 모든 프로젝트가 비어 보이므로 아직 그리지 않습니다.
@@ -7665,6 +7690,7 @@ function openSettingsModal() {
 $('open-settings').onclick = openSettingsModal;
 $('open-settings-inline').onclick = openSettingsModal;
 $('set-folder').onclick = () => {
+  if (folderProblem()) return projectsUi.show(room.workspace);
   openSettingsModal();
   const field = $('settings-form').elements.workspace;
   if ($('settings-dialog').open && !field.disabled) field.focus();
@@ -8396,8 +8422,6 @@ if (!studioPage) storageUi.refreshStorage();
 // 세션과 함께 물어, 세션이 없는 프로젝트가 뒤늦게 끼어들며 줄을 밀지 않게 합니다. 폴더를 확인하느라 늦으면 기다리지 않습니다.
 const projectsRead = window.quorumNativeClassic && !studioPage ? projectsUi.start() : Promise.resolve();
 const projectsWaitMs = 500;
-$('open-projects-banner').hidden = studioPage;
-$('open-projects-banner').onclick = () => projectsUi.show();
 if (!staticPreview) remoteUi.refreshRemote();
 if (!staticPreview && !studioPage) {
   mcpUi.refreshMcp();

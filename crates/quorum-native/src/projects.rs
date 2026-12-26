@@ -3,6 +3,7 @@
 //! scope before handling the body, so a tab switch can never move a write.
 pub(crate) mod command;
 pub(crate) mod folder;
+pub(crate) mod offers;
 mod registry;
 use crate::{
     Result,

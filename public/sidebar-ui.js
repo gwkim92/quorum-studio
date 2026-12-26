@@ -601,7 +601,7 @@ export function createSidebarController({
     entry.access.setAttribute('popovertarget', 'project-access');
     entry.access.title = '읽기 전용 · 편집 허용 방법 보기';
     entry.access.setAttribute('aria-label', entry.access.title);
-    entry.missing = button('project-action-btn project-missing-btn', undefined, () => openProjects());
+    entry.missing = button('project-action-btn project-missing-btn', undefined, () => openProjects(entry.group.workspace));
     entry.missing.append(createStatusIcon('approval', 14));
     entry.missing.title = '폴더를 찾을 수 없음 · 다시 연결';
     entry.missing.setAttribute('aria-label', entry.missing.title);

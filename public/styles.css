@@ -2593,6 +2593,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .text-toggle:hover { background: var(--surface-hover); color: var(--ink); }
 .composer-hint-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; }
 .set-folder { margin-block: -6px; }
+.set-folder:focus-visible { outline-offset: -2px; }
 .run-tasks { display: grid; gap: 5px; }
 .run-tasks:empty { display: none; }
 /* 하위 작업(C)은 '하위 작업 N개 · 완료 N' 한 줄로 접고, 펼치면 구분선으로 나눈 줄 목록입니다. */
@@ -2696,6 +2697,11 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .project-problem { color: var(--amber); font-size: var(--font-xs); line-height: 1.48; }
 .project-ways { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .project-ways > p { flex: 1 0 100%; }
+.project-ways > p:empty { display: none; }
+.project-offer { flex: 1 0 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 6px 0; }
+.project-offer > div { min-width: 0; }
+.project-offer > button { flex: none; }
+.project-offer-path { font-size: var(--font-sm); line-height: 1.4; overflow-wrap: anywhere; }
 
 .message-body, .plan-banner, .plan-pick, .field-hint, .studio-run-request, .task-title, .task-recovery, .execution-progress { word-break: keep-all; }
 
@@ -2819,8 +2825,8 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 }
 /* 좁거나 낮은 창에서는 안내를 읽기 프로그램에 남기고 폴더 지정과 진행 결과를 우선합니다. */
 @media (max-width: 620px), (max-height: 480px) {
-  .composer-meta:not(:has(#set-folder:not([hidden]))) .composer-hint-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .composer-meta:not(:has(#set-folder:not([hidden]), #compose-status:not(:empty), #show-result:not([hidden]))) { padding: 0; }
+  .composer-meta:not(:has(#set-folder:not([hidden]), .is-lost)) .composer-hint-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .composer-meta:not(:has(#set-folder:not([hidden]), .is-lost, #compose-status:not(:empty), #show-result:not([hidden]))) { padding: 0; }
 }
 
 /* 계정 프로필: 주 620px 규칙 블록보다 뒤에 둡니다. */
@@ -4387,10 +4393,12 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 }
 .rooms-failed { padding: 4px 8px; color: var(--sidebar-muted); font-size: var(--font-sm); line-height: 20px; }
 .composer-hint-line.is-away { visibility: hidden; }
+/* 폴더를 찾지 못한 세션의 안내는 자리만 잡아 두고 쓰려 할 때 보입니다. 나타날 때 대화가 움직이지 않습니다. */
+.composer-area:not(:focus-within, :has(#draft:not(:placeholder-shown), :is(#composer-attachments, #composer-citations):not([hidden]), #compose-status.error)) .is-lost { visibility: hidden; }
 .opening.is-failed .opening-line { color: var(--ink); font-weight: 600; }
 body:not(.is-opening) .opening-spinner, .opening.is-failed .opening-spinner { display: none; }
 .is-opening :is(#scroll, .workspace-title > :not(h1), .workspace-actions, #show-result, .composer-left-tools > *, #composer-full-access, #composer-gh-account, #composer-target, #inspector > *, #terminal-drawer > *) { visibility: hidden; }
-.is-opening :is(#room-brief, #plan-banner, #project-banner, #room-mcp-permissions, #room-project-mcp, #room-project-cli, #room-progress, #review-progress, #selection-quote-bar, #diff-review-bar, #chat-jump-latest, #continuation-choice, #worktree-picker, #composer-citations, #composer-attachments, #composer-target-line) { display: none; }
+.is-opening :is(#room-brief, #plan-banner, #room-mcp-permissions, #room-project-mcp, #room-project-cli, #room-progress, #review-progress, #selection-quote-bar, #diff-review-bar, #chat-jump-latest, #continuation-choice, #worktree-picker, #composer-citations, #composer-attachments, #composer-target-line) { display: none; }
 /* 화면 알림: 머리 줄 바로 아래에 떠 있습니다. 자리를 차지하지 않아 나타나고 사라져도 대화가 움직이지 않고, 요약 띠가 쓰는 자리만 덮어
    대화 끝의 버튼을 가리지 않습니다. 폭과 가장자리는 입력창(.composer-area)과 같습니다. */
 .app-toast-place { position: relative; z-index: 2; flex: none; height: 0; }

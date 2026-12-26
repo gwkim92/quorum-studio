@@ -178,10 +178,10 @@ test('S1: 한 줄 에이전트 메시지에는 세로선 토막을 두지 않고
 });
 
 test('S1: 폴더 없는 방은 작업 폴더 안내와 폴더 지정 버튼(설정 열기)을 보인다', () => {
-  assert.match(html, /<span id="composer-hint">[^<]*<\/span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정<\/button>/);
+  assert.match(html, /<span id="composer-hint">[^<]*<\/span><button type="button" id="set-folder" class="text-toggle set-folder" aria-describedby="composer-hint" hidden>폴더 지정<\/button>/);
   assert.match(app, /const folderHint = '파일을 수정하거나 테스트하려면 프로젝트 폴더를 지정하세요\.';/);
   assert.match(app, /const hint = needsWorkspace \? folderHint/);
-  assert.match(app, /\$\('set-folder'\)\.hidden = !needsWorkspace;/);
+  assert.match(app, /\$\('set-folder'\)\.hidden = lost \? studioPage : !needsWorkspace;/);
   const open = app.slice(app.indexOf("$('set-folder').onclick"), app.indexOf('};', app.indexOf("$('set-folder').onclick")));
   assert.match(open, /openSettingsModal\(\);/);
   assert.match(open, /field\.focus\(\)/, '설정을 열면 폴더 칸으로 바로 간다');

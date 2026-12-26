@@ -748,6 +748,7 @@ mod tests {
             "/api/storage/sessions/restore",
             "/api/storage/copies/remove",
             "/api/projects/list",
+            "/api/projects/offers",
             "/api/projects/relocate",
             "/api/accounts",
             "/api/local-auth/status",

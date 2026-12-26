@@ -244,7 +244,7 @@ test('요청을 보내는 사이에 마지막 세션이 지워져도 보내기�
     const draft = { value: '고쳐 주세요' };
     const scope = {
       room: { id: 'a', name: '결제', messages: [] }, opening: null, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '',
-      running: () => false, awaitingRun: () => false, $: id => (id === 'draft' ? draft : { hidden: true }), composerRequest: text => ({ mode: 'auto', text }),
+      folderProblem: () => '', running: () => false, awaitingRun: () => false, $: id => (id === 'draft' ? draft : { hidden: true }), composerRequest: text => ({ mode: 'auto', text }),
       composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [], hideMentionPopover() {} }, citationsUi: undefined, savedDraft: () => '',
       route: id => '/api/rooms/' + id, nameFromRequest: async () => {}, api: async () => { scope.room = null; return answer(); },
     };

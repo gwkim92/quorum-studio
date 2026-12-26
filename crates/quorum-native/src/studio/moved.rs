@@ -2,7 +2,10 @@
 //! the folder moves, its conversations move along and stay the same.
 use super::*;
 use crate::{
-    projects::{folder, folder_key},
+    projects::{
+        folder, folder_key,
+        offers::{Commit, Evidence},
+    },
     refusal,
 };
 
@@ -28,6 +31,11 @@ const PATHS: [&str; 4] = ["workspace", "path", "worktree", "selectedWorktree"];
 /// The folders where this project was before. A backup of that time names it
 /// by one of them.
 const FORMER: &str = "nativeFormerFolders";
+/// The common folder of the repository, for a project that is a worktree. It
+/// is only true for the folder that is named next to it.
+const REPOSITORY: &str = "nativeRepository";
+/// One commit is enough to recognize a repository.
+const COMMITS: usize = 200;
 
 struct Move {
     from: PathBuf,
@@ -144,7 +152,8 @@ pub(crate) fn carry_over(dir: &Path, from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Without its folder a run would only report a missing CLI.
+/// Without its folder a run would only report a missing CLI. Whoever looks
+/// at the project notes for everybody whether the folder is there.
 pub(super) async fn folder_ready(shared: &Shared, project: &Path) -> Result<()> {
     let root = project.to_owned();
     let (problem, answer) =
@@ -201,6 +210,38 @@ pub(super) async fn place(shared: &Shared, folder: &Path) -> PathBuf {
     found.await.ok().flatten().unwrap_or(folder.to_owned())
 }
 
+fn rows(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array().into_iter().flatten()
+}
+
+/// The commits of the project that a session noted down: where a run started,
+/// what its copy came from, and what was committed in it.
+fn noted(room: &Value) -> Vec<Commit> {
+    let mut found = Vec::new();
+    let mut whole = |id: &Value| found.extend(Commit::read(id, &Value::Null));
+    let runs = ["nativeRun", "nativeOpenRun"].map(|key| &room[key]);
+    let runs: Vec<_> = runs
+        .into_iter()
+        .chain(rows(&room["nativeKeptRuns"]))
+        .collect();
+    for run in &runs {
+        whole(&run["startHead"]);
+        whole(&run["worktree"]["sourceHead"]);
+        whole(&run["worktree"]["base"]);
+        whole(&run["merge"]["head"]);
+        whole(&run["fingerprint"]["head"]);
+    }
+    rows(&room["savedTrees"]).for_each(|tree| whole(&tree["base"]));
+    rows(&room["decisionChain"]).for_each(|vote| whole(&vote["gitHead"]));
+    let made = runs.iter().map(|run| &run["facts"]["commits"]);
+    let made = made.chain(rows(&room["history"]).map(|run| &run["outcome"]["commits"]));
+    found.extend(
+        made.flat_map(rows)
+            .filter_map(|c| Commit::read(&c["sha"], &c["subject"])),
+    );
+    found
+}
+
 impl Studio {
     /// Writes everything that only this process knows, while nothing runs.
     pub(crate) fn flush(&mut self) -> Result<()> {
@@ -237,6 +278,43 @@ impl Studio {
 
     pub(crate) fn folder_missing(&self) -> bool {
         self.folder.is_some()
+    }
+
+    pub(crate) fn folder_problem(&self) -> Option<folder::Problem> {
+        self.folder
+    }
+
+    /// A worktree can be removed while its repository stays.
+    pub(crate) fn note_repository(&mut self, project: &Path, common: Option<PathBuf>) {
+        if self.fault || self.project != project || self.repository() == common {
+            return;
+        }
+        let mut next = self.data.clone();
+        match common {
+            Some(common) => next[REPOSITORY] = json!({"project":project,"common":common}),
+            None => {
+                next.as_object_mut()
+                    .map(|data| data.shift_remove(REPOSITORY));
+            }
+        }
+        // Without it the project only has less to be recognized by.
+        let _ = self.commit(next);
+    }
+
+    fn repository(&self) -> Option<PathBuf> {
+        let saved = &self.data[REPOSITORY];
+        let common = saved["common"].as_str().map(PathBuf::from);
+        common.filter(|_| saved["project"].as_str() == self.project.to_str())
+    }
+
+    /// By what another folder can prove that it holds the same project.
+    pub(crate) fn evidence(&self) -> Evidence {
+        let mut commits: Vec<_> = rows(&self.data["rooms"]).flat_map(noted).collect();
+        commits.truncate(COMMITS);
+        Evidence {
+            commits,
+            repository: self.repository(),
+        }
     }
 
     /// A removed project keeps its files. Nothing may write them any more,
@@ -344,5 +422,29 @@ mod tests {
             carry_over(&dir, &old, &new).unwrap();
             assert_eq!(fs::read(store(&new).join(RECORDS)).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn a_project_is_recognized_by_the_commits_that_its_sessions_noted_down() {
+        let id = |n: u8| format!("{n:040x}");
+        let short = |n: u8| json!([{"sha":format!("{n:07x}"),"subject":"Fix"}]);
+        let room = json!({
+            "nativeRun":{"startHead":id(1),"facts":{"commits":short(2)}},
+            "nativeOpenRun":{"worktree":{"base":id(3),"sourceHead":id(4)},"startHead":""},
+            "nativeKeptRuns":[{"merge":{"head":id(5)}},{"fingerprint":{"head":id(6)}}],
+            "savedTrees":[{"base":id(7)},{"base":"a"}],
+            "decisionChain":[{"gitHead":id(8)}],
+            "history":[{"outcome":{"commits":short(9)}},{"outcome":{}}],
+            // Not a commit of the project.
+            "projectRevision":3,"previousSessions":{"nativeRun":{"startHead":id(10)}}
+        });
+        let mut found: Vec<_> = noted(&room).iter().map(|c| c.id().to_owned()).collect();
+        found.sort_by_key(|id| u8::from_str_radix(id, 16).unwrap());
+        let mut all: Vec<_> = (1..10).map(id).collect();
+        for n in [2, 9] {
+            all[n - 1] = format!("{n:07x}");
+        }
+        assert_eq!(found, all);
+        assert!(noted(&json!({})).is_empty());
     }
 }

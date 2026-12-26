@@ -1,6 +1,6 @@
 //! The registered projects as their owner sees them. One that cannot be used
 //! stays in the list with its reason and a way to put it right.
-use super::{Project, Projects, Selection, folder, folder_key, overlaps};
+use super::{Project, Projects, Selection, folder, folder_key, offers, overlaps};
 use crate::{
     Result,
     installed::grants::{self, Grant},
@@ -87,7 +87,7 @@ impl Row {
     }
 }
 
-fn general_root(dir: &Path) -> Result<PathBuf> {
+pub(super) fn general_root(dir: &Path) -> Result<PathBuf> {
     Ok(dir.parent().ok_or("HOST_DIR")?.join("general"))
 }
 
@@ -514,6 +514,10 @@ pub(crate) async fn route(
     let action = path.strip_prefix("/api/projects/")?;
     Some(match (method, action) {
         ("GET", "list") => projects.list(dir).await,
+        ("POST", "offers") => match body["id"].as_str() {
+            Some(id) => offers::find(projects, dir, id).await,
+            None => Err("INVALID_INPUT"),
+        },
         #[cfg(target_os = "macos")]
         ("POST", "choose") => projects.choose_installed(dir, body).await,
         ("POST", "relocate" | "remove" | "reopen") => change(projects, dir, action, body).await,
