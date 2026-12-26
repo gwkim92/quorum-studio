@@ -57,6 +57,27 @@ async fn a_copy_is_measured_again_only_if_nobody_edited_it() {
     }
 }
 
+/// The user can stop the run before the check has begun, for example while the
+/// work is planned. No attempt to edit has started then.
+#[tokio::test]
+async fn a_copy_is_measured_when_a_run_goes_on_that_never_began_to_edit() {
+    for (began, runs) in [(false, 1), (true, 0)] {
+        let Some(mut scene) = Scene::mixed(false) else {
+            return;
+        };
+        scene.works_in_a_copy();
+        scene.change(|room| workflow::record_edits(&mut room["nativeRun"]));
+        if began {
+            let run = scene.run();
+            scene.attempt(&run, 0).watch_source().await.unwrap();
+        }
+        scene.change(|room| room["nativeRun"]["retry"] = json!(true));
+        scene.measure().await.unwrap();
+        assert_eq!(scene.runs(), runs, "began {began}");
+        assert_eq!(scene.run()["testsBefore"].is_object(), !began);
+    }
+}
+
 /// A run in a private copy, or in the project itself, that is about to edit.
 pub(super) async fn begins(copy: bool, tests: &str, script: &str) -> Option<Scene> {
     let mut scene = Scene::with_tests(tests)?;
@@ -354,6 +375,55 @@ async fn a_command_that_did_not_start_keeps_its_name_in_the_next_attempt() {
     for proof in [scene.proof(), reads().await] {
         assert_eq!(result(&proof), left, "{proof}");
         assert!(!notes(&proof).contains(UNIT), "{proof}");
+    }
+}
+
+/// The store has no value of it, and its next result is the last word all the
+/// same.
+#[tokio::test]
+async fn a_command_with_a_value_is_kept_without_it_until_its_next_result() {
+    let command = format!("{UNIT} -- --grep=pin_secret=Inv1ntedZq7kP9wLx1");
+    for (script, earlier) in [("shop-tool-x", false), ("false", false), ("false", true)] {
+        let Some(scene) = beside_an_old_failure(script).await else {
+            return;
+        };
+        let open = async |r: &Reviewer<'_>| {
+            r.runs(&command).await;
+            let mut report = not_run();
+            report["checks"][0]["recheckCommand"] = json!(TEST);
+            report
+        };
+        while scene.reported(open).await.goes_on {}
+        let kept = scene.run()["redChecks"].to_string();
+        assert!(kept.contains("--grep=pin_secret=[redacted]"), "{kept}");
+        assert!(!kept.contains("Inv1nted"), "{kept}");
+        scene.change(|room| workflow::renew(&mut room["nativeRun"], json!("next")));
+        scripts(&scene, &json!({"test":CHECK,"test:unit":"true"}));
+        let runs = async |command: &str| {
+            let runs = async |r: &Reviewer<'_>| {
+                r.runs(command).await;
+                r.receipt()
+            };
+            scene.review(runs).await;
+            scene.run()
+        };
+        // With another value it is another command.
+        let kept = scene.run()["redChecks"]["checks"].clone();
+        if earlier {
+            // An earlier version kept the whole command and no digest.
+            scene.change(|room| {
+                let red = room["nativeRun"]["redChecks"].as_object_mut().unwrap();
+                let reason = red["checks"].as_object().unwrap().values().next().cloned();
+                red.insert("checks".into(), json!({&command:reason}));
+                assert!(red.shift_remove("calls").is_some());
+            });
+        }
+        let run = runs(&format!("{command}2")).await;
+        assert_eq!(run["redChecks"]["checks"], kept, "{script}");
+        let run = runs(&command).await;
+        let left = [&run["redChecks"]["checks"], &run["redChecks"]["unstarted"]];
+        assert_eq!(left, [&json!({}), &json!([])], "{script}");
+        assert!(!run.to_string().contains("Inv1nted"), "{run}");
     }
 }
 

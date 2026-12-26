@@ -5,7 +5,8 @@ use super::question::{self, CONFLICT, RETRACTED, UNREADABLE};
 use super::receipts::ProofView;
 use super::report::Reading;
 use super::*;
-use serde::{Deserialize, Serialize};
+use crate::source::hide_values;
+use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeSet;
 
 const SCOPE_BLOCK: &str = "scope_block";
@@ -174,6 +175,14 @@ pub(super) enum Basis {
     Command,
 }
 
+/// Whoever stores a command keeps no key and no password.
+pub(super) fn without_values<S: Serializer>(
+    command: &str,
+    to: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    to.serialize_str(&hide_values(command))
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Check {
@@ -183,7 +192,11 @@ pub(super) struct Check {
     // satisfy an outstanding command or substitute for the project gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) basis: Option<Basis>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        serialize_with = "without_values"
+    )]
     pub(super) recheck_command: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) recheck_cwd: String,
@@ -608,7 +621,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let Some(Reading {
         mut report,
         mut problems,
-        mut doubts,
+        doubts,
         strays,
     }) = spec.read(text, proofs)
     else {
@@ -656,10 +669,15 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     claims::set_aside(&mut report, proofs);
     claims::take_records(&mut report, proofs);
     let overruled = claims::take_out_old_failures(&mut report, proofs);
-    let claims = claims::about_old_failures(&report, proofs);
+    let mut claims = claims::about_old_failures(&report, proofs);
     let mut unnamed = Vec::new();
+    // One answer about an item holds for the whole run, also after a repair.
+    if claims.iter().all(|claim| claim.asked_before(run)) {
+        claims::insist(&mut report, &std::mem::take(&mut claims));
+    }
     if question::possible(run, step) {
-        problems.extend(claims.iter().map(claims::Claim::question));
+        let fresh = claims.iter().filter(|claim| !claim.asked_before(run));
+        problems.extend(fresh.map(claims::Claim::question));
         problems.extend(claims::about_open_results(&report, proofs));
         // A correction already asks for new results.
         if correction.is_none() {
@@ -698,8 +716,9 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let mut outcome = if project_check_open(run, index) {
         ReviewOutcome::Blocked
     } else if !problems.is_empty() && !actionable && question::possible(run, step) {
+        let blamed: Vec<_> = claims.iter().map(claims::Claim::item).collect();
         ReviewOutcome::Ask(json!({"problems":problems,"confirm":conflict.is_some(),
-            "report":report,"unnamed":unnamed}))
+            "report":report,"unnamed":unnamed,"blamed":blamed}))
     } else if conflict.is_some() {
         ReviewOutcome::Blocked
     } else {
@@ -710,12 +729,8 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         outcome = ReviewOutcome::Pass;
     }
     // Nobody asks any more where these items belong, so they stay open.
-    if !strays.is_empty() && !matches!(outcome, ReviewOutcome::Ask(_)) {
-        let open = |row: &Check| proof::Doubt::of(row, &row.evidence, proofs);
-        doubts.extend(strays.iter().map(open));
-        if matches!(outcome, ReviewOutcome::Pass) {
-            outcome = ReviewOutcome::Blocked;
-        }
+    if !strays.is_empty() && matches!(outcome, ReviewOutcome::Pass) {
+        outcome = ReviewOutcome::Blocked;
     }
     Judgement {
         outcome,

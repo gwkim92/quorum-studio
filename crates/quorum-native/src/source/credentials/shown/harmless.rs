@@ -255,6 +255,13 @@ pub(super) fn sentence(value: &str) -> bool {
     value.contains(' ') && value.split(' ').any(word)
 }
 
+/// Whether nothing in this line looks like the rest of a value from the line
+/// above. That would stand at its start.
+pub(super) fn next_sentence(line: &Part) -> bool {
+    let first = line.text().split(|c: char| !c.is_ascii_alphanumeric());
+    !first.take(1).any(made) && (word(line, true) || sentence(line.text()))
+}
+
 /// "bearer tokens" or `Bearer realm="app"`
 pub(in super::super) fn behind_bearer(value: &str) -> bool {
     let next = value.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());

@@ -5,6 +5,7 @@ use super::receipts::Origin;
 use super::table::Outcome;
 use super::tally::{count, groups, list, names};
 use super::*;
+use crate::source::hide_values;
 use crate::terminal::{NOT_COPIED, in_copy, no_program, programs};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -218,10 +219,11 @@ impl Before {
             let outcome = if new { Outcome::New } else { Outcome::Old };
             return seen.with(outcome, None);
         }
+        let command = hide_values(command);
         if self.lacks() && !(same && self.got_worse(&now)) {
             let mut reason = format!(
                 "{}는 파일을 고치기 전에도 작업 사본에서 통과하지 못했습니다. {NOT_COPIED}",
-                self.command
+                hide_values(&self.command)
             );
             if !same {
                 reason = format!("{command}는 통과하지 못했습니다. {reason}");

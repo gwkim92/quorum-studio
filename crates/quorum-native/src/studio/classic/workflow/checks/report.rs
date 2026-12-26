@@ -6,6 +6,7 @@ use super::proof::Doubt;
 use super::receipts::ProofView;
 use super::verdict::{Basis, Check, Finding, Review, ReviewSpec, has_marker};
 use super::*;
+use crate::source::hide_values;
 use serde::Deserialize;
 use serde_json::Map;
 
@@ -56,7 +57,7 @@ fn usable(text: &str) -> bool {
 }
 
 /// The words of a defect without lines that only state a verdict.
-fn described(text: &str) -> Option<String> {
+pub(super) fn described(text: &str) -> Option<String> {
     let text = if has_marker(text) {
         let lines = text.lines().filter(|line| !has_marker(line));
         lines.collect::<Vec<_>>().join("\n")
@@ -103,7 +104,7 @@ impl LooseCheck {
             },
             recheck_command: plain(&self.recheck_command, COMMAND),
             recheck_cwd: plain(&self.recheck_cwd, FOLDER),
-            evidence: word(&self.evidence).to_owned(),
+            evidence: hide_values(word(&self.evidence)),
             failed_before: tests(self.failed_before.as_ref()),
             only_failed_before: self.only_failed_before == Some(json!(true)),
             verification_id: word(&self.verification_id).to_owned(),
@@ -184,11 +185,11 @@ impl ReviewSpec {
             .findings
             .iter()
             .flatten()
-            .filter_map(|finding| described(&finding.text()))
+            .filter_map(|finding| described(&hide_values(&finding.text())))
             .collect();
         let mut doubts = Vec::new();
         let (checks, strays) = self.rows(&loose, proofs, &mut findings, &mut problems, &mut doubts);
-        let mut message = word(&loose.message).to_owned();
+        let mut message = hide_values(word(&loose.message));
         let mut verdict = word(&loose.verdict).trim().to_ascii_uppercase();
         if !matches!(verdict.as_str(), "PASS" | "FIX" | "BLOCKED") {
             problems.push("verdict는 PASS, FIX, BLOCKED 중 하나여야 합니다.".into());
@@ -239,20 +240,31 @@ impl ReviewSpec {
         problems: &mut Vec<String>,
         doubts: &mut Vec<Doubt>,
     ) -> (Vec<Check>, Vec<Check>) {
+        // The host knows these folders, and any other text can hold a value.
+        let read = |raw: &LooseCheck, id: &str, status: &str| {
+            let mut row = raw.read(id, status);
+            if proofs.folder(&row.recheck_cwd).is_none() {
+                row.recheck_cwd = hide_values(&row.recheck_cwd);
+            }
+            row
+        };
         let (mut rows, mut strays): (Vec<Check>, Vec<Check>) = Default::default();
         let mut unknown = Vec::new();
         for raw in loose.checks.iter().flatten() {
             let id = word(&raw.id).trim();
             let status = status(&raw.status);
             if !self.ids.iter().any(|known| known == id) {
-                if status == Some("failed") {
-                    findings.extend(described(word(&raw.evidence)));
-                }
-                let id = bounded(&json!(id), 60);
-                if status == Some("not_run") {
-                    let mut row = raw.read(&id, "not_run");
+                let id = bounded(&json!(hide_values(id)), 60);
+                if let Some(status @ ("failed" | "not_run")) = status {
+                    let mut row = read(raw, &id, status);
                     settle(&mut row, proofs, problems);
-                    strays.push(row);
+                    doubts.push(Doubt::stray(&row, proofs));
+                    match row.status.as_str() {
+                        "failed" => findings.push(row.evidence),
+                        _ => strays.push(row),
+                    }
+                }
+                if status == Some("not_run") {
                     problems.push(format!(
                         "검사 {id}: 필수 검사 목록에 없는 ID인데 status가 not_run입니다. 필수 검사에 필요한 확인이면 그 검사의 status를 not_run으로 바꾸고 이유와 명령을 옮겨 적으세요. 필요하지 않으면 이 항목을 빼고 message에 적으세요."
                     ));
@@ -265,10 +277,9 @@ impl ReviewSpec {
                     "검사 {id}의 status는 passed, failed, not_run 중 하나여야 합니다."
                 ));
             }
-            let row = raw.read(id, status.unwrap_or("not_run"));
+            let row = read(raw, id, status.unwrap_or("not_run"));
             if status.is_some() && claims::leaves_open(&row, proofs) {
-                let said = described(&row.evidence).unwrap_or_default();
-                doubts.push(Doubt::of(&row, &said, proofs));
+                doubts.push(Doubt::of(&row, proofs));
             }
             let Some(kept) = rows.iter_mut().find(|r| r.id == id) else {
                 rows.push(row);

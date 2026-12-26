@@ -326,10 +326,16 @@ pub(super) fn assess(
         .as_object_mut()
         .and_then(|fields| fields.shift_remove("recoveredPriorSuite"))
         .is_some_and(|v| v == true);
-    let observed = report
+    let mut observed = report
         .as_object_mut()
         .and_then(|fields| fields.shift_remove("observedProgress"))
         .unwrap_or_default();
+    // What failed before the run is nothing that a repair has to solve.
+    for row in observed.as_array_mut().into_iter().flatten() {
+        if row["old"] == true {
+            row["failed"] = json!([]);
+        }
+    }
     let after = snapshot(&observed);
     let review = &run["steps"][index];
     let feedback =
@@ -532,6 +538,30 @@ mod tests {
         assert_eq!(compare(&after), Some(Comparison::Recovered));
         after[0]["skippedSet"] = json!("7".repeat(64));
         assert_eq!(compare(&after), Some(Comparison::Stalled));
+    }
+
+    /// The host files its check under another ID after each repair. What failed
+    /// before the run measures no repair, so the same defect ends the repairs
+    /// as it does beside green tests.
+    #[test]
+    fn an_old_failure_extends_no_repair_of_the_same_defect() {
+        let review = json!({"stepId":"review","role":"review","dependsOn":["repair1"]});
+        let writer = json!({"stepId":"repair1","role":"work","write":true,"status":"done"});
+        let mut run = json!({"steps":[writer,review]});
+        let next = |run: &Value, count, scope: &str, defect: &str| {
+            let row = json!({"scope":scope.repeat(64),"revision":"a".repeat(64),
+                "inventory":"b".repeat(64),"failed":["c".repeat(64)],"skipped":[],"old":true});
+            let mut report = json!({"verdict":"FIX","checks":[],"observedProgress":[row],
+                "findings":[{"scope":"review","evidence":defect}]});
+            assess(run, 1, count, "repair2", &mut report)
+        };
+        let Decision::Continue(feedback) = next(&run, 0, "1", "cart.js:1") else {
+            panic!("the first repair");
+        };
+        run["lastRepairFeedback"] = feedback;
+        assert!(matches!(next(&run, 1, "2", "cart.js:1"), Decision::Stalled));
+        let other = next(&run, 1, "2", "cart.js:9");
+        assert!(matches!(other, Decision::Continue(_)));
     }
 
     #[test]

@@ -83,9 +83,28 @@ const KNOWN: &[&str] = &[
 ];
 
 pub(super) fn without_values(text: &str) -> String {
+    without(text, places(text))
+}
+
+/// The same for a text that goes on: any quote can still be open at its end, and
+/// a backslash there would take the next sign for its own.
+pub(super) fn without_open_values(text: &str) -> String {
+    let length = text.trim_end_matches('\\').len();
+    let closed = QUOTES
+        .iter()
+        .map(|quote| format!("{}{quote}", &text[..length]));
+    let places = closed.flat_map(|closed| places(&closed));
+    let places = places.map(|at| match at.end < length {
+        true => at,
+        false => at.start.min(text.len())..text.len(),
+    });
+    without(text, places.collect())
+}
+
+fn without(text: &str, places: Vec<Range<usize>>) -> String {
     let mut shown = String::with_capacity(text.len());
     let mut end = 0;
-    for at in joined(places(text)) {
+    for at in joined(places) {
         shown.push_str(&text[end..at.start]);
         shown.push_str(HIDDEN);
         end = at.end;
@@ -289,15 +308,27 @@ fn values<'a>(known: &'a Known<'a>, word: &Range<usize>) -> Vec<Range<usize>> {
         at = start;
     }
     let schemed = listed && at.at > start.at;
+    let length = at.length(quote, slashes);
+    // It has no end in this line.
+    let goes_on = slashes == 0 && at.line().trim_end().len() == length;
     let value = Value {
         at,
-        length: at.length(quote, slashes),
+        length,
         sign: if schemed { Sign::Equals } else { sign },
         bare: quote.is_none(),
         below,
         ..value
     };
-    value.place().into_iter().collect()
+    let mut places: Vec<_> = value.place().into_iter().collect();
+    if let Some(quote) = quote.filter(|_| goes_on && !places.is_empty()) {
+        let (lines, ended) = below::closed(line.unwrap_or_default(), at, quote);
+        let lines = lines.into_iter();
+        let lines = lines.map(|part| at.at + part.start..at.at + part.end);
+        // Without its end the next line can be a sentence as well.
+        let part = |at: &Range<usize>| ended || !harmless::next_sentence(&known.part(at.clone()));
+        places.extend(lines.filter(part));
+    }
+    places
 }
 
 /// What stands behind the name of a secret

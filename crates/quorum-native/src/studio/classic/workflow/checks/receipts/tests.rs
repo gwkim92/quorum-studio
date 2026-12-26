@@ -333,6 +333,144 @@ fn declared_static_check_keeps_its_grant_and_new_failure_invalidates_prior_pass(
     ));
 }
 
+/// The stored plan of a correction has no value of a password in its commands.
+#[test]
+fn a_command_with_a_value_can_be_run_again_after_it_was_stored() {
+    let root = Path::new("/project");
+    let command = "npm test -- --grep=pin_secret=Inv1ntedZq7kP9wLx1";
+    let mut run = run();
+    let mut report = report();
+    report["checks"][1]["recheckCommand"] = json!(command);
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let ReviewOutcome::Correct(mut plan) = evaluate(&run, &proofs, "rev1", &report) else {
+        panic!("expected a targeted recheck");
+    };
+    assert_eq!(
+        plan["pending"][0]["command"],
+        "npm test -- --grep=pin_secret=[redacted]"
+    );
+    assert!(!plan.to_string().contains("Inv1nted"), "{plan}");
+    plan["runId"] = run["id"].clone();
+    run["steps"][2]["reviewCorrection"] = plan;
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    let asked = |command: &str| retry.target(&json!({"command":command,"checkId":"B"}), root);
+    assert!(asked(command).unwrap().is_some());
+    assert!(asked("npm test -- --grep=other").is_err());
+    let mut failed = json!({"command":command,"ok":false,"exitCode":1,"truncated":false});
+    let at = || Some("rev1".into());
+    let format = json!({"format":"command"});
+    retry
+        .record(primary("B"), at(), at(), &mut failed, format)
+        .unwrap();
+    let view = retry.view_at("rev1");
+    assert!(view.failed_recheck("B", &run["steps"][2]["reviewCorrection"]));
+    let good = record(&retry, "B", command, "rev1", json!({"format":"command"}));
+    pass(&mut report, &good);
+    let outcome = evaluate(&run, &retry, "rev1", &report);
+    assert!(matches!(outcome, ReviewOutcome::Pass));
+}
+
+/// What the store keeps of a command with a value: its text without the value,
+/// and a digest that tells it from the same command with another one.
+#[test]
+fn a_stored_command_is_the_same_call_only_with_the_same_value() {
+    let root = Path::new("/project");
+    let named = |value: &str| format!("npm test -- --grep=pin_secret={value}");
+    let command = &*named("Inv1ntedZq7kP9wLx1");
+    let run = run();
+    let mut report = report();
+    report["checks"][1]["recheckCommand"] = json!(command);
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let ReviewOutcome::Correct(mut plan) = evaluate(&run, &proofs, "rev1", &report) else {
+        panic!("expected a targeted recheck");
+    };
+    plan["runId"] = run["id"].clone();
+    let retry = |plan: &Value| {
+        let mut run = run.clone();
+        run["steps"][2]["reviewCorrection"] = plan.clone();
+        ReviewProofs::new(&run, &run["steps"][2])
+    };
+    let may = |plan: &Value, check: &str, command: &str| {
+        let args = json!({"command":command,"checkId":check});
+        retry(plan).target(&args, root).is_ok()
+    };
+    let others = [
+        "Inv2ntedZq7kP9wLx1",
+        "Zq7$(date)kP9wLx1",
+        "[redacted]",
+        "$PIN_SECRET",
+    ]
+    .map(named);
+    assert!(may(&plan, "B", command));
+    let kept = Suite::stored(&plan["pending"][0]).unwrap();
+    assert!(kept.calls(command) && kept.command == named("[redacted]"));
+    for other in &others {
+        assert!(!may(&plan, "B", other), "{other}");
+        assert!(!kept.calls(other), "{other}");
+    }
+    assert!(crate::terminal::review_test(&others[0]));
+
+    // Another check without a command of its own may not take this one either.
+    let mut open = plan.clone();
+    open["issue"] = json!("insufficient_evidence");
+    open["checkIds"] = json!(["A", "B"]);
+    assert!(may(&open, "A", "npm test"));
+    assert!(!may(&open, "A", command));
+
+    // A failure with another value is not the one that was asked for.
+    let fails = |command: &str| {
+        let retry = retry(&plan);
+        let mut failed = json!({"command":command,"ok":false,"exitCode":1,"truncated":false});
+        let at = || Some("rev1".into());
+        let format = json!({"format":"command"});
+        retry
+            .record(primary("B"), at(), at(), &mut failed, format)
+            .unwrap();
+        retry.view_at("rev1").failed_recheck("B", &plan)
+    };
+    assert!(fails(command));
+    assert!(!fails(&others[0]));
+
+    // After a restart nobody can tell, so the check stays open.
+    let mut unknown = open.clone();
+    unknown["pending"][0]["call"] = json!("0".repeat(64));
+    for check in ["A", "B"] {
+        assert!(!may(&unknown, check, command), "{check}");
+    }
+    let settles = |rows: Value| {
+        let mut run = run.clone();
+        run["steps"][2]["pendingVerification"] = rows;
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        record(&proofs, "B", command, "rev1", json!({"format":"command"}));
+        !proofs.view_at("rev1").missing("B")
+    };
+    let row = &plan["pending"][0];
+    assert!(settles(json!([row])));
+    assert!(!settles(json!([unknown["pending"][0]])));
+    // The same text is not one command with one value.
+    assert!(!settles(json!([row, unknown["pending"][0]])));
+
+    // A room of an earlier version has the whole command and no digest.
+    let mut earlier = plan.clone();
+    let row = earlier["pending"][0].as_object_mut().unwrap();
+    row.insert("command".into(), json!(command));
+    row.shift_remove("call");
+    assert!(may(&earlier, "B", command));
+    assert!(!may(&earlier, "B", &others[0]));
+    let row = &earlier["pending"][0];
+    assert!(settles(json!([row])));
+    let mut run = run.clone();
+    run["steps"][2]["pendingVerification"] = json!([row]);
+    let mut step = json!({});
+    ReviewProofs::new(&run, &run["steps"][2])
+        .view_at("rev1")
+        .preserve_unfinished(&mut step);
+    for key in ["command", "call"] {
+        let kept = &step["pendingVerification"][0][key];
+        assert_eq!(*kept, plan["pending"][0][key], "{step}");
+    }
+}
+
 #[tokio::test]
 async fn a_recheck_reopens_previously_verified_files_even_outside_the_checkout_stamp() {
     let tmp = tempfile::tempdir().unwrap();

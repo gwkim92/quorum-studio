@@ -6,11 +6,12 @@ use workflow::{Before, Declared};
 
 /// Nobody has touched a file of this run, and that is what starts now. An
 /// earlier attempt in a private copy leaves no list of its edits, so only the
-/// files from before it can tell.
+/// files from before it can tell, or that no step has ever begun to edit.
 fn begins_to_edit(run: &Value, starting: &[usize]) -> bool {
     let steps = || run["steps"].as_array().into_iter().flatten();
     let edits = |step: &Value| step["role"] == "work" && step["write"] == true;
     let known = run["isolated"] != true || run["measuredFrom"].is_string();
+    let known = known || run["unedited"] == true;
     run["classic"] == true
         && run["write"] == true
         && run["recordsEdits"] == true

@@ -6,8 +6,12 @@ use super::changes::Edits;
 use super::project::{Reader, declared_tests, is_script, plain_name, script_of, steps};
 use super::tally::{HIDDEN, holds_secret};
 use super::*;
+use crate::source::hide_values;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 mod files;
 mod manifest;
 use files::Texts;
@@ -111,6 +115,43 @@ pub(super) fn runs(command: &str, check: &str) -> bool {
 /// Whether both are one call. A file or an option makes it another one.
 pub(super) fn same_call(one: &str, other: &str) -> bool {
     one == other || bare(one).is_some_and(|name| bare(other) == Some(name))
+}
+
+// The host has no secret of its own on the disk, so this key is as old as the
+// process.
+static KEY: LazyLock<[u8; 64]> = LazyLock::new(|| {
+    let mut key = [0; 64];
+    for part in key.chunks_exact_mut(16) {
+        part.copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    }
+    key
+});
+
+/// A name for a command with a value that nobody stores. A short password could
+/// be guessed from a plain digest, so this one has a key (HMAC). After a restart
+/// it is no name of any command, and what waits for the command stays open.
+pub(super) fn sealed(command: &str) -> Option<String> {
+    let words: Vec<_> = command.split_ascii_whitespace().collect();
+    let command = words.join(" ");
+    let keyed = |pad: u8, text: &[u8]| {
+        let hash = Sha256::new().chain_update(KEY.map(|byte| byte ^ pad));
+        hash.chain_update(text).finalize()
+    };
+    (hide_values(&command) != command)
+        .then(|| format!("{:x}", keyed(0x5c, &keyed(0x36, command.as_bytes()))))
+}
+
+/// One name for all commands that are the same call, without their text. It is a
+/// digest, for the text of a long one is cut and one with a password has none.
+pub(super) fn call(command: &str) -> Option<String> {
+    let words: Vec<_> = command.split_whitespace().collect();
+    let command = words.join(" ");
+    let call = match bare(&command) {
+        Some(script) => format!("script {script}"),
+        None => format!("command {command}"),
+    };
+    let name = || sealed(&command).unwrap_or_else(|| digest(call));
+    (!command.is_empty()).then(name)
 }
 
 fn fields(manifest: &Value) -> Vec<&Value> {
@@ -1089,6 +1130,24 @@ mod tests {
         ] {
             assert_eq!(same_call(one, other), same, "{one} {other}");
             assert_eq!(same_call(other, one), same, "{other} {one}");
+        }
+    }
+
+    /// The room keeps this name, and a short password could be guessed from it.
+    #[test]
+    fn the_name_of_a_call_tells_no_value_of_its_command() {
+        let plain = |command: &str| {
+            let command = format!("command {command}");
+            format!("{:x}", Sha256::digest(command))
+        };
+        let open = "npm test -- test/cart.test.js";
+        assert_eq!(call(open).unwrap(), plain(open)[..16]);
+        for secret in ["npm test -- --password=hunter2", "PIN_SECRET=1234 npm test"] {
+            let name = call(secret).unwrap();
+            assert_ne!(name[..16], plain(secret)[..16], "{secret}");
+            let spaced = secret.replace(' ', "  ");
+            assert_eq!(call(&spaced).as_ref(), Some(&name), "{secret}");
+            assert_ne!(call(&format!("{secret}2")), Some(name), "{secret}");
         }
     }
 

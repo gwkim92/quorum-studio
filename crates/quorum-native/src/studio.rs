@@ -42,6 +42,9 @@ enum Origin<'a> {
 struct Live {
     stop: watch::Sender<bool>,
     streams: std::collections::BTreeMap<usize, String>,
+    // When the first readable words of a step came. A time for each word would
+    // make a whole room of every short update.
+    spoke: std::collections::BTreeMap<usize, String>,
     // Steps that write something nobody can read yet.
     composing: std::collections::BTreeSet<usize>,
     // What the user allowed on a card for the review of this turn alone.
@@ -52,6 +55,7 @@ impl Live {
         Self {
             stop,
             streams: Default::default(),
+            spoke: Default::default(),
             composing: Default::default(),
             checks: Vec::new(),
         }

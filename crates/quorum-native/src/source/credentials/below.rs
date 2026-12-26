@@ -90,6 +90,32 @@ pub(super) fn opened(
     Some(found)
 }
 
+/// The lines below of a value that begins behind a quote in this line, up to
+/// the next quote like it, and whether there is one. If it opens another text or
+/// is far away, only the first of them may belong to the value.
+pub(super) fn closed(above: &str, from: At, quote: char) -> (Vec<Range<usize>>, bool) {
+    let rest = from.rest();
+    let mut found = Vec::new();
+    for Line { at, .. } in lines(above, from).take_while(|line| line.at.start < REACH) {
+        let text = &rest[at.clone()];
+        let mut ends = text.match_indices(quote).map(|(end, _)| end);
+        // Two backslashes are one sign of the value.
+        let slashes = |end: usize| end - text[..end].trim_end_matches('\\').len();
+        let Some(end) = ends.find(|end| slashes(*end) % 2 == 0) else {
+            found.push(at);
+            continue;
+        };
+        if text[end + 1..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            break;
+        }
+        let length = text[..end].trim_end().len();
+        found.extend((length > 0).then_some(at.start..at.start + length));
+        return (found, true);
+    }
+    found.truncate(1);
+    (found, false)
+}
+
 /// What ends a text that begins in the next line
 enum End<'a> {
     Quotes(&'a str),
