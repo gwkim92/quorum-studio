@@ -26,10 +26,10 @@ const unknown = () => ({ id: 'claude', installed: true, loggedIn: null, version:
 const unclear = () => ({ ...unknown(), late: undefined, profiles: profiles(null) });
 const signedOut = () => ({ ...unclear(), loggedIn: false, profiles: profiles(false) });
 const lines = {
-  known: '확인이 늦어지고 있습니다. 마지막으로 확인한 상태를 보여 줍니다.',
+  known: '확인이 늦어지고 있습니다. 자동으로 다시 확인하는 동안 마지막으로 확인한 상태를 보여 줍니다.',
   unknown: '확인이 늦어지고 있습니다. 잠시 뒤 자동으로 다시 확인합니다.',
-  stoppedKnown: '응답이 늦어 상태를 확인하지 못해 마지막으로 확인한 상태를 보여 줍니다. 새로고침을 눌러 다시 확인하세요.',
-  stopped: '응답이 늦어 상태를 확인하지 못했습니다. 새로고침을 눌러 다시 확인하세요.',
+  stoppedKnown: '응답이 늦어 지금 상태를 확인하지 못했습니다. 마지막으로 확인한 상태를 보여 줍니다.',
+  stopped: '응답이 늦어 상태를 확인하지 못했습니다.',
 };
 
 // 설정의 에이전트 목록과 그것을 읽어 오는 곳을 app.js의 실제 함수로 돌린다. 타이머는 테스트가 돌린다.
@@ -55,7 +55,7 @@ function screen(t, { links = [good()], checking = false } = {}) {
     createLateCheck: account.createLateCheck, updateRows: account.updateRows,
     renderAgentStates: quiet => { drawn.push(Boolean(quiet)); scope.renderConnections(quiet); }, renderComposer() {}, renderTask() {}, renderEngineStrip() {},
   };
-  for (const name of ['connectionLabel', 'loginHelp', 'providerLoginBox', 'renderAccount', 'lateNote', 'renderConnections']) scope[name] = runPart(part(name), scope);
+  for (const name of ['connectionLabel', 'loginHelp', 'providerLoginBox', 'renderAccount', 'lateNote', 'checkAgain', 'renderConnections']) scope[name] = runPart(part(name), scope);
   scope.loginPending = runPart(constant('loginPending'), scope);
   scope.refreshConnections = runPart('async ' + part('refreshConnections'), scope);
   Object.assign(scope, account.createAccountController({ ...scope, renderConnections: () => scope.renderConnections() }));
@@ -67,6 +67,7 @@ function screen(t, { links = [good()], checking = false } = {}) {
     label: () => row().querySelector('.connection-state').textContent,
     colour: () => row().querySelector('.connection-state').className,
     note: () => row().querySelector('.connection-late'),
+    again: () => row().querySelectorAll('button').find(item => item.getAttribute('aria-label') === '클로 연결 다시 확인'),
     front: () => row().children.some(item => item.className === 'account-login'),
     folded: () => row().children.find(item => item.dataset.agent === 'claude:reconnect'),
     // 시간을 보내고, 물었으면 이 답을 준다.
@@ -117,22 +118,30 @@ test('늦은 줄은 마지막으로 안 상태를 그대로 두고 까닭만 조
   assert.match(view.row().textContent, /계정 정보를 확인하지 못했습니다/u);
 });
 
-test('6초, 15초, 40초 뒤에 늦은 줄만 다시 묻고 세 번째에도 늦으면 그만두며 새로고침을 권한다', async t => {
+test('6초, 15초, 40초 뒤에 늦은 줄만 다시 묻고 세 번째에도 늦으면 그만두며 그 줄에서 다시 확인하게 한다', async t => {
   const view = screen(t);
   await view.read([unknown()]);
   for (const ms of [6000, 15_000, 40_000]) {
     assert.equal(await view.pass(ms - 1), 0, ms / 1000 + '초 전에는 묻지 않는다');
-    assert.equal(view.note().textContent, lines.unknown);
+    assert.deepEqual([view.note().textContent, view.label(), view.again()], [lines.unknown, '확인 늦어짐', undefined], '기다리는 동안에는 누를 것이 없다');
     assert.equal(await view.pass(1, [unknown()]), 1);
     assert.equal(view.asked.at(-1).path, '/api/connections?details=yes', '늦은 줄만 다시 확인하게 refresh를 보내지 않는다');
   }
-  assert.equal(view.note().textContent, lines.stopped);
+  assert.deepEqual([view.note().textContent, view.label()], [lines.stopped, '확인하지 못함']);
   assert.equal(await view.pass(600_000), 0);
+  // 그 줄에서 다시 확인하면 그 에이전트만 새로 묻고 처음부터 다시 센다. 두 번 누를 수 없다.
+  const again = view.again();
+  again.click();
+  await settle();
+  assert.equal(view.asked.at(-1).path, '/api/connections?refresh=yes&details=yes&agent=claude');
+  assert.deepEqual([again.disabled, again.textContent], [true, '확인 중…']);
+  await view.answer([unknown()]);
+  assert.deepEqual([view.note().textContent, view.label(), view.again()], [lines.unknown, '확인 늦어짐', undefined]);
   // 새로고침을 누르면 처음부터 다시 센다.
   await view.read([known()]);
   assert.equal(view.note().textContent, lines.known);
   for (const ms of [6000, 15_000, 40_000]) assert.equal(await view.pass(ms, [known()]), 1);
-  assert.equal(view.note().textContent, lines.stoppedKnown);
+  assert.deepEqual([view.note().textContent, view.label(), view.again().textContent], [lines.stoppedKnown, '연결됨', '다시 확인']);
   // 자세한 것을 묻지 않은 화면은 다시 물을 때도 묻지 않는다.
   await view.read([unknown()], false);
   await view.pass(6000, [good()]);
@@ -302,17 +311,17 @@ test('옆줄, 팀, 새 세션 창은 늦은 에이전트를 고장이나 로그�
   t.after(() => { delete globalThis.window; });
   const pill = doc.element('span', { className: 'engine-pill' });
   pill.dataset.engine = 'claude';
-  doc.body.append(doc.element('div', { id: 'engine-dots' }), doc.element('button', { id: 'create-connection-action' }), doc.element('span', { id: 'create-connection-status' }), doc.element('ul', { id: 'welcome-agents' }), doc.element('p', { id: 'mcp-agent-state' }));
+  doc.body.append(doc.element('div', { id: 'engine-dots' }), doc.element('button', { id: 'create-connection-action' }), doc.element('span', { id: 'create-connection-status' }), doc.element('ul', { id: 'welcome-agents' }), doc.element('span', { id: 'sidebar-engines-text' }), doc.element('p', { id: 'mcp-agent-state' }));
   doc.getElementById('engine-dots').append(pill);
   const box = { checked: false }, state = doc.element('span');
   const form = { dataset: {}, elements: { workspace: { value: '' }, allowTests: {}, enabled_claude: box, enabled_codex: {}, coordinator: { value: 'claude', options: [] } }, querySelector: () => state };
-  const seen = link => {
+  const seen = (link, stopped = false) => {
     const scope = {
       $: id => (id === 'create-form' ? form : doc.getElementById(id) || doc.element('span')), document: doc, node: doc.node, button: doc.button, byId, links: [link], checking: false, agentIds: ['claude'],
       people: { claude: { name: '클로', product: 'Claude Code' } }, t: (key, vars) => say(key, vars, 'ko'), hostUnknown: () => false, testAnswers: new Map(), earliestBillingAlert: () => null,
-      statusText: (element, text) => { element.textContent = text; }, room: { id: 'a' },
+      statusText: (element, text) => { element.textContent = text; }, room: { id: 'a' }, lateCheck: { gaveUp: () => stopped },
     };
-    for (const name of ['engineBroken', 'engineReady']) scope[name] = runPart(constant(name), scope);
+    for (const name of ['engineBroken', 'engineReady', 'lateUnknown']) scope[name] = runPart(constant(name), scope);
     for (const name of ['connectionLabel', 'engineNotice', 'isAgentUnavailable', 'renderWelcomeAgents']) scope[name] = runPart(part(name), scope);
     // 연결된 에이전트가 또 있어야 이 에이전트를 고르지 않은 채로 둔다. 진행자도 그쪽으로 옮겨 가므로 되돌린다.
     const health = part('renderCreateCoordinatorHealth');
@@ -324,24 +333,27 @@ test('옆줄, 팀, 새 세션 창은 늦은 에이전트를 고장이나 로그�
     scope.renderWelcomeAgents();
     createMcpController({ ...scope, getRoom: () => null, openModal() {}, togglePanel() {}, api() {} }).renderAgentState();
     return {
-      ok: pill.classList.contains('is-ok'), warn: pill.classList.contains('is-warn'), notice: scope.engineNotice(), unavailable: scope.isAgentUnavailable('claude'),
+      ok: pill.classList.contains('is-ok'), warn: pill.classList.contains('is-warn'), late: pill.classList.contains('is-late'), text: doc.getElementById('sidebar-engines-text').textContent, notice: scope.engineNotice(), unavailable: scope.isAgentUnavailable('claude'),
       joins, tag: state.textContent, setup: !doc.getElementById('create-connection-action').hidden, connect: Boolean(doc.getElementById('welcome-agents').querySelector('button')),
       tools: doc.getElementById('mcp-agent-state').querySelectorAll('.is-warn').some(item => item.textContent.startsWith('Claude ')),
     };
   };
-  const calm = { ok: false, warn: false, notice: '', unavailable: false, joins: true, tag: '', setup: false, connect: false, tools: false };
+  const calm = { ok: false, warn: false, late: false, text: '에이전트', notice: '', unavailable: false, joins: true, tag: '', setup: false, connect: false, tools: false };
   assert.deepEqual(seen(good()), { ...calm, ok: true });
   assert.deepEqual(seen(known()), { ...calm, ok: true });
   assert.deepEqual(seen({ ...known(), connectionIssue: 'codex-start' }), { ...calm, ok: true });
-  assert.deepEqual(seen(unknown()), calm);
-  assert.deepEqual(seen({ ...unknown(), loggedIn: false }), calm, '마지막에 로그아웃이었어도 지금 그렇다고 하지 않는다');
+  // 모르는 동안에는 점만 남기지 않고 상태를 글로 적는다.
+  const waiting = { ...calm, late: true, text: '확인 늦어짐' };
+  assert.deepEqual(seen(unknown()), waiting);
+  assert.deepEqual(seen(unknown(), true), { ...waiting, text: '확인하지 못함' });
+  assert.deepEqual(seen({ ...unknown(), loggedIn: false }), waiting, '마지막에 로그아웃이었어도 지금 그렇다고 하지 않는다');
   // late가 없으면 전과 같다.
-  assert.deepEqual(seen(signedOut()), { ...calm, warn: true, notice: '클로 로그인 필요', unavailable: true, joins: false, tag: '로그인 필요', setup: true, connect: true, tools: true });
-  assert.deepEqual(seen(unclear()), { ...calm, notice: '에이전트 연결 필요', setup: true, connect: true, tools: true });
+  assert.deepEqual(seen(signedOut()), { ...calm, warn: true, text: '클로 로그인 필요', notice: '클로 로그인 필요', unavailable: true, joins: false, tag: '로그인 필요', setup: true, connect: true, tools: true });
+  assert.deepEqual(seen(unclear()), { ...calm, text: '에이전트 연결 필요', notice: '에이전트 연결 필요', setup: true, connect: true, tools: true });
 });
 
 test('늦은 확인의 글은 한국어와 영어에 모두 있다', () => {
-  for (const key of ['late', 'lateKnown', 'lateUnknown', 'lateStoppedKnown', 'lateStopped']) {
+  for (const key of ['late', 'lateKnown', 'lateUnknown', 'lateStoppedKnown', 'lateStopped', 'lateUnchecked', 'lateAgain']) {
     const [ko, en] = ['ko', 'en'].map(lang => say('account.' + key, {}, lang));
     assert.match(ko, /[가-힣]/u);
     assert.doesNotMatch(en, /[가-힣]|^account\./u);

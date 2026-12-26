@@ -644,7 +644,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
     if (!panel || !connectionLabel) return;
     panel.replaceChildren(...[['codex', 'Codex'], ['claude', 'Claude'], ['anti', 'Antigravity']].map(([id, name]) => {
       const label = connectionLabel(id);
-      return node('span', ['연결됨', t('account.late')].includes(label) ? '' : 'is-warn', name + ' ' + label);
+      return node('span', ['연결됨', t('account.late'), t('account.lateUnchecked')].includes(label) ? '' : 'is-warn', name + ' ' + label);
     }));
   }
 

@@ -891,6 +891,7 @@ function renderRoomModels() {
 // 답이 늦은 에이전트(late)는 로그아웃도 실패도 아닙니다. 호스트가 마지막으로 확인한 상태를 함께 보냅니다.
 const engineBroken = link => Boolean(link?.installed && !link.late && (link.loggedIn === false || link.connectionIssue));
 const engineReady = link => Boolean(link?.installed && link.loggedIn === true && (link.late || !link.connectionIssue));
+const lateUnknown = link => Boolean(link?.installed && link.late && link.loggedIn !== true);
 
 function engineNotice() {
   if (hostUnknown()) return '';
@@ -907,13 +908,16 @@ function renderEngineStrip() {
     const link = byId(links, pill.dataset.engine);
     pill.classList.toggle('is-ok', !hostUnknown() && engineReady(link));
     pill.classList.toggle('is-warn', !hostUnknown() && engineBroken(link));
+    pill.classList.toggle('is-late', !hostUnknown() && lateUnknown(link));
   }
   const notice = engineNotice();
   const label = [notice || t('sidebar.engines'), ...agentIds.map(id => people[id].name + ' ' + connectionLabel(id))].join(' · ');
   $('sidebar-engines').classList.toggle('is-warn', Boolean(notice));
   $('sidebar-engines').setAttribute('aria-label', label);
   $('sidebar-engines').title = label;
-  statusText($('sidebar-engines-text'), notice || t('sidebar.engines'));
+  // 늦어서 모르는 에이전트가 있으면 점만으로 끊긴 듯 보이지 않게 글로도 알립니다. 자리가 좁아 상태만 적습니다.
+  const late = !notice && !hostUnknown() && links.find(lateUnknown);
+  statusText($('sidebar-engines-text'), notice || (late ? connectionLabel(late.id) : t('sidebar.engines')));
   renderCreateCoordinatorHealth();
   if (!room) renderWelcomeAgents();
 }
@@ -2379,7 +2383,7 @@ function connectionLabel(id) {
   if (hostUnknown()) return '확인할 수 없음';
   const link = byId(links, id);
   if (!link) return checking ? '확인 중' : '확인 실패';
-  if (link.late) return link.loggedIn === true ? '연결됨' : checking ? '확인 중' : t('account.late');
+  if (link.late) return link.loggedIn === true ? '연결됨' : checking ? '확인 중' : t(lateCheck.gaveUp() ? 'account.lateUnchecked' : 'account.late');
   if (link.connectionIssue) return '실행 실패';
   if (!link.installed) return '설치 필요';
   if (link.loggedIn === false) return '로그인 필요';
@@ -6802,6 +6806,22 @@ function lateNote(link) {
   return t(known ? 'account.lateKnown' : 'account.lateUnknown');
 }
 
+// 새로고침은 목록 맨 위에 있어 아래쪽 줄에서는 보이지 않습니다. 그 줄에서 바로 다시 확인합니다.
+function checkAgain(id, person) {
+  const box = node('div', 'account-actions connection-late-actions');
+  const again = button('secondary', t('account.lateAgain'), async () => {
+    again.disabled = true;
+    statusText(again, '확인 중…');
+    await refreshConnections(true, true, { agent: id });
+    // 누른 버튼은 사라집니다. 초점이 화면 밖으로 떨어지지 않게 같은 줄에 둡니다.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    $('connection-list').children[agentIds.indexOf(id)]?.querySelector('summary, button:not(:disabled)')?.focus({ preventScroll: true });
+  });
+  again.setAttribute('aria-label', `${person.name} 연결 ${t('account.lateAgain')}`);
+  box.append(again);
+  return box;
+}
+
 // quiet면 달라진 조각만 바꿉니다. 화면이 스스로 다시 물은 답은 보고 있거나 쓰고 있는 것을 건드리지 않습니다.
 function renderConnections(quiet = false) {
   const list = $('connection-list');
@@ -6827,6 +6847,7 @@ function renderConnections(quiet = false) {
       // 말이 바뀌었을 때만 읽어 줍니다.
       if (list.querySelector(`[data-late="${id}"]`)?.textContent !== text) note.setAttribute('role', 'status');
       li.append(note);
+      if (lateCheck.gaveUp()) li.append(checkAgain(id, person));
     }
     const update = renderCliUpdate(id, link, remoteUi.isRemoteClient());
     if (update) li.append(update);
@@ -6937,7 +6958,7 @@ const lateCheck = createLateCheck({
       renderAgentStates(true);
       renderComposer();
       renderTask();
-    } else if (lateCheck.gaveUp()) renderConnections(true);
+    } else if (lateCheck.gaveUp()) renderAgentStates(true);
   },
 });
 

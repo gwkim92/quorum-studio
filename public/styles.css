@@ -588,6 +588,8 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .engine-dots { display: flex; flex: none; gap: 4px; }
 .engine-pill { width: 8px; height: 8px; border: 1.5px solid var(--sidebar-muted); border-radius: 50%; }
 .engine-pill.is-ok { background: var(--sidebar-muted); }
+/* 확인이 늦어 모르는 상태입니다. 빈 원은 끊긴 것처럼 보입니다. */
+.engine-pill.is-late { background: color-mix(in srgb, var(--sidebar-muted) 45%, transparent); }
 .engine-pill.is-warn { border-color: var(--amber); background: var(--amber); }
 
 /* Center Main Workspace */
@@ -2357,6 +2359,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .connection-fields dt { color: var(--muted); }
 .connection-fields dd { color: var(--ink); margin: 0; overflow-wrap: anywhere; }
 .connection-missing, .connection-late { margin-top: 6px; }
+.connection-late-actions { margin-top: 8px; }
 
 /* 계정 프로필(연결 · 사용량 창). docs/account-profiles.md */
 .account-box { margin-top: 12px; }
