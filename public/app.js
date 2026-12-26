@@ -17,7 +17,7 @@ import { createProjectListController, createStorageController } from './storage-
 import { commandKeys, createSearchController, pressedCommand } from './search-ui.js';
 import {
   attachmentErrorMessage, commandBodyStart, composerCommands, composerRequest, createComposerExtras, createPermissionMenu,
-  directWorkDraft, inlinePlanSelection, isDocumentAttachment, runNote, sendControls, stopAccepts,
+  directWorkDraft, filesOnlyText, inlinePlanSelection, isDocumentAttachment, runNote, sendControls, stopAccepts,
 } from './composer-extras.js';
 import { createCodeController } from './code-ui.js';
 import { createQuorumController } from './quorum-ui.js';
@@ -2098,11 +2098,24 @@ const liveFeeds = new WeakMap();
 let foundMessage;
 function followsEnd(scroll) {
   if (foundMessage && (foundMessage.unread || foundMessage.item === document.activeElement) && foundMessage.top === scroll.scrollTop) return false;
-  return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+  return nearEnd(scroll);
 }
+const nearEnd = scroll => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+// 읽지 않은 결과의 요청이 길어 답이 한 줄도 보이지 않으면 답부터 보입니다. 어느 요청인지는 요청 막대가 말합니다.
+// 끝까지 보이는 자리는 지킬 것이 없으므로 이어서 온 글을 따라갑니다.
 function holdMessage(id, unread = false) {
-  const scroll = $('scroll'), item = revealMessage($('messages'), id, !unread);
-  foundMessage = item ? { item, unread, top: scroll.scrollTop } : undefined;
+  const scroll = $('scroll');
+  let item = revealMessage($('messages'), id, !unread);
+  if (item && unread) {
+    let next = item.nextElementSibling;
+    if (next?.matches('.day-divider')) next = next.nextElementSibling;
+    if (next && !onScreen(next, 48)) {
+      item = next;
+      item.tabIndex = -1;
+      item.scrollIntoView({ block: 'start', inline: 'nearest' });
+    }
+  }
+  foundMessage = item && !(unread && nearEnd(scroll)) ? { item, unread, top: scroll.scrollTop } : undefined;
 }
 function patchLiveFeed(element, scroll, taskId) {
   const feed = liveFeeds.get(room)?.get(element);
@@ -6215,7 +6228,7 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   const staged = roomDraft ? composerExtras.getOutgoingAttachments() : [];
   const outgoingAttachments = staged.length ? staged : undefined;
   if (!content && !outgoingAttachments?.length && !stagedCitations.length) return;
-  const outgoingText = request.text || (staged.some(isDocumentAttachment) ? '첨부 파일을 확인해 주세요.' : '첨부 이미지를 확인해 주세요.');
+  const outgoingText = request.text || filesOnlyText[staged.some(isDocumentAttachment) ? 'document' : 'image'];
   const computerUse = request.allowComputer && computerOption.checked && !computerOption.disabled
     && (!window.quorumNativeClassic || (inRoom && !sourceTask && nativeBrowserRequest(room, {
       mode, text: outgoingText, taskId, preset, worktree: worktreeOption,

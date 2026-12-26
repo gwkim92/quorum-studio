@@ -1,5 +1,6 @@
 // 요청 막대와 요청 목록, 그리고 ‘작업’ 탭 맨 위의 세션 요약입니다.
 // 막대는 대화 위에 겹쳐 놓여 자리를 차지하지 않습니다. 맨 위에 보이는 답이 어느 요청의 것인지 적고, 누르면 그 요청으로 갑니다.
+import { filesOnlyText } from './composer-extras.js';
 import { requestLine } from './diff-review-ui.js';
 import { needsUser, renamed, sessionStateKey, stateInfo } from './run-state.js';
 import { moveFocus } from './sidebar-ui.js';
@@ -9,7 +10,8 @@ import { dayTime, shortDate, unquoted } from './ui-format.js';
 // 요청의 첫 줄입니다. 부른 이름(@이름)이나 인용만 보냈으면 그 글을, 글 없이 파일만 보냈으면 파일 이름을 적습니다.
 export function askedLine({ text, attachments }) {
   const [file, ...more] = attachments || [];
-  return requestLine(text) || unquoted(text).trim().split('\n')[0] || (file?.name || '첨부 파일') + (more.length ? ` 외 ${more.length}개` : '');
+  const said = file && Object.values(filesOnlyText).includes(text) ? '' : text;
+  return requestLine(said) || unquoted(said).trim().split('\n')[0] || (file?.name || '첨부 파일') + (more.length ? ` 외 ${more.length}개` : '');
 }
 
 // 마지막 결과가 답한 요청입니다. 스스로 이어서 한 실행에는 제 요청이 없으므로 마지막 요청으로 봅니다.
@@ -191,6 +193,15 @@ export function createRequests({ $, node, getRoom, stateOf, isDropped, go }) {
   });
   window.addEventListener('resize', () => { if (list.matches(':popover-open')) fit(); });
   box.addEventListener('keydown', event => moveFocus(event, rows()));
+  // Tab으로 목록을 나가면 닫습니다. 열린 채 두면 휴대폰에서는 초점이 목록에 가려진 곳으로 갑니다.
+  // 누름으로 나갈 때는 닫지 않습니다. 목록 버튼을 누른 것이면 그 누름이 닫기도 전에 닫혀 다시 열립니다.
+  let byTab = false;
+  list.addEventListener('keydown', event => { byTab = event.key === 'Tab'; });
+  list.addEventListener('focusout', ({ relatedTarget }) => {
+    const left = byTab && !list.contains(relatedTarget);
+    byTab = false;
+    if (left) list.hidePopover();
+  });
   box.addEventListener('click', event => {
     const row = event.target.closest('.request-row');
     if (!row) return;

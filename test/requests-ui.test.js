@@ -2,6 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { filesOnlyText } from '../public/composer-extras.js';
 import { askedFor, askedLine, createRequests, summaryOf } from '../public/requests-ui.js';
 import { isUnread, sessionSide } from '../public/run-state.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
@@ -178,6 +180,23 @@ test('목록은 키보드로 움직이고, 고르면 닫고 가며, 다시 그�
   assert.deepEqual([view.gone, view.list.matches(':popover-open')], [['u3'], false]);
 });
 
+test('Tab으로 목록을 나가면 닫히고, 목록 안에서 옮기거나 목록 버튼을 누르는 동안에는 그대로 있다', t => {
+  const view = page(t), open = () => view.list.matches(':popover-open'), close = view.doc.element('button', { id: 'request-list-close' });
+  view.list.prepend(close);
+  view.talk(three);
+  view.scroll(...moved(500));
+  const leave = (key, relatedTarget) => { if (key) view.rows()[1].dispatch('keydown', { key }); view.rows()[1].dispatch('focusout', { relatedTarget }); return open(); };
+  view.list.showPopover();
+  assert.equal(leave('Tab', close), true, '닫기 버튼도 목록 안이다');
+  assert.equal(leave('', view.$('request-count')), true, '앞서 누른 Tab이 남지 않는다');
+  assert.equal(leave('ArrowDown', view.$('messages')), true);
+  assert.equal(leave('Tab', view.$('messages')), false);
+  view.list.showPopover();
+  assert.equal(leave('Tab', view.$('request-count')), false, 'Shift+Tab도 같다');
+  view.list.showPopover();
+  assert.equal(leave('Tab', null), false, '브라우저의 단추로 나가도 닫는다');
+});
+
 test('다른 세션을 열면 목록을 닫고 앞 세션의 요청을 적지 않는다', t => {
   const view = page(t);
   view.talk(three);
@@ -194,6 +213,18 @@ test('글 없는 요청도 목록에서 빠지지 않는다', () => {
   assert.equal(askedLine({ text: '> 인용만 보냈습니다.' }), '인용만 보냈습니다.');
   assert.equal(askedLine({ text: '', attachments: [{ name: '화면.png' }, { name: '표.csv' }] }), '화면.png 외 1개');
   assert.equal(askedLine({ text: '' }), '첨부 파일');
+});
+
+test('파일만 보낸 요청은 입력창이 대신 적은 글이 아니라 파일 이름으로 나눈다', () => {
+  for (const text of Object.values(filesOnlyText)) {
+    assert.equal(askedLine({ text, attachments: [{ name: '요금표.csv' }] }), '요금표.csv');
+    assert.equal(askedLine({ text, attachments: [{ name: '요금표.csv' }, { name: '화면.png' }] }), '요금표.csv 외 1개');
+    assert.equal(askedLine({ text }), text, '파일이 없으면 사용자가 적은 글이다');
+    assert.equal(askedLine({ text: text + ' 둘째 열만요.', attachments: [{ name: '요금표.csv' }] }), text + ' 둘째 열만요.');
+    const written = readdirSync(new URL('../public/', import.meta.url)).filter(name => name.endsWith('.js') && read(name).includes(text));
+    assert.deepEqual(written, ['composer-extras.js'], '같은 글을 두 곳에 적지 않는다');
+  }
+  assert.match(app, /const outgoingText = request\.text \|\| filesOnlyText\[staged\.some\(isDocumentAttachment\) \? 'document' : 'image'\];/);
 });
 
 test('세션 요약은 작업 탭의 맨 위에 닫힌 채 있고, 다시 그려도 연 것을 닫지 않는다', t => {
@@ -262,6 +293,49 @@ test('읽지 않은 결과는 그 요청부터 열고, 읽었거나 실행 중�
   assert.deepEqual(await open({ seen: true }), ['그림', '읽음', '연결']);
   assert.deepEqual(await open({ seen: false, status: 'running' }), ['그림', '읽음', '연결']);
   assert.deepEqual(await open({ seen: false }, { messageId: 'u1' }), ['그림', '읽음', '연결', ['u1', false]], '메시지로 가는 링크');
+});
+
+// 자리는 [위, 높이]이고, 보이는 부분은 0에서 600px까지입니다.
+function holder({ answer, end, divider = false }) {
+  const scroll = { scrollTop: 0, scrollHeight: end, clientHeight: 600 }, went = [], asked = [];
+  const part = name => ({ name, matches: selector => selector === '.day-divider' && name === '날짜', scrollIntoView({ block }) { went.push([name, block]); scroll.scrollTop = Math.min(answer[0], end - 600); } });
+  const items = ['요청', ...(divider ? ['날짜'] : []), ...(answer ? ['답'] : [])].map(part);
+  items.forEach((item, index) => { item.nextElementSibling = items[index + 1] || null; });
+  const context = {
+    $: () => scroll, document: { activeElement: null }, revealMessage: () => { scroll.scrollTop = 0; return items[0]; },
+    onScreen: (item, least) => { asked.push([item.name, least]); return Math.min(600, answer[0] + answer[1]) - answer[0] >= Math.min(least, answer[1] / 2); },
+  };
+  runInNewContext(app.slice(app.indexOf('let foundMessage;'), app.indexOf('function patchLiveFeed(')) + '\nglobalThis.found = () => foundMessage;', context);
+  return { ...context, found: context.found, scroll, went, asked, items };
+}
+
+test('요청이 화면보다 길어 답이 한 줄도 보이지 않으면 답부터 보인다', () => {
+  const tall = holder({ answer: [1000, 2000], end: 3000 });
+  tall.holdMessage('u', true);
+  assert.deepEqual([tall.went, tall.asked, tall.found().item.name, tall.items[1].tabIndex], [[['답', 'start']], [['답', 48]], '답', -1]);
+  assert.equal(tall.followsEnd(tall.scroll), false, '옮긴 자리를 지킨다');
+  const plain = holder({ answer: [80, 2000], end: 3000 });
+  plain.holdMessage('u', true);
+  assert.deepEqual([plain.went, plain.found().item.name], [[], '요청']);
+  const night = holder({ answer: [1000, 2000], end: 3000, divider: true });
+  night.holdMessage('u', true);
+  assert.deepEqual(night.went, [['답', 'start']], '날짜는 답이 아니다');
+  const link = holder({ answer: [1000, 2000], end: 3000 });
+  link.holdMessage('u');
+  assert.deepEqual([link.went, link.found().item.name], [[], '요청'], '찾아간 메시지는 그 메시지를 보인다');
+  const alone = holder({ end: 3000 });
+  alone.holdMessage('u', true);
+  assert.equal(alone.found().item.name, '요청');
+});
+
+test('읽지 않은 결과가 끝까지 보이면 그 자리를 지키지 않고 이어서 온 글을 따라간다', () => {
+  const at = (end, unread) => { const view = holder({ answer: [80, 100], end }); view.holdMessage('u', unread); return view.followsEnd(view.scroll); };
+  assert.deepEqual([at(600, true), at(679, true), at(680, true)], [true, true, false]);
+  assert.equal(at(1400, true), false, '긴 답은 읽던 자리를 지킨다');
+  const link = holder({ answer: [80, 100], end: 600 });
+  link.document.activeElement = link.items[0];
+  link.holdMessage('u');
+  assert.equal(link.followsEnd(link.scroll), false, '찾아간 메시지는 끝이 가까워도 지킨다');
 });
 
 test('알림에서 연 다른 세션은 요청에서 시작하고, 보던 세션과 읽은 세션은 끝을 보인다', async t => {

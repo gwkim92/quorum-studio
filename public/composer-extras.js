@@ -289,6 +289,8 @@ export function attachmentErrorMessage(error) {
 export function isDocumentAttachment(att) {
   return Boolean(documentMimeType(att.file));
 }
+// 글 없이 파일만 보낼 때 입력창이 대신 적는 글입니다. 요청 막대와 목록은 이 글 대신 파일 이름을 적습니다.
+export const filesOnlyText = { document: '첨부 파일을 확인해 주세요.', image: '첨부 이미지를 확인해 주세요.' };
 
 // 다운로드 확장자는 서버가 검증해 저장한 형식과 일치시킵니다.
 function downloadName({ name, file }) {
