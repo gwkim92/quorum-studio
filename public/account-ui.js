@@ -1,5 +1,72 @@
 // Account action & OAuth polling helpers extracted from app.js (strict CSP safe).
 
+// 확인이 늦어진 연결을 화면이 스스로 다시 묻는 간격입니다. 앞의 답을 받은 때부터 셉니다.
+const lateWaits = [6000, 15_000, 40_000];
+const isLate = links => links.some(link => link.late || link.profiles?.some(profile => profile.late));
+
+// 늦은 줄이 있는 동안 조용히 다시 묻고, 마지막까지 늦으면 그만둡니다. 화면이 새로 물으면(stop·start) 처음부터 다시 셉니다.
+export function createLateCheck({ getLinks, isAway, read, show }) {
+  let timer = 0, tries = 0, round = 0, waiting = false, details = false;
+  const plan = () => { timer = setTimeout(ask, lateWaits[tries]); };
+  function stop() {
+    clearTimeout(timer);
+    round += 1;
+    tries = 0;
+    waiting = false;
+  }
+  async function ask() {
+    waiting = isAway();
+    if (waiting) return;
+    const mine = round;
+    const next = await read(details).catch(() => null);
+    if (mine !== round) return;
+    // 묻는 사이에 연결이 끊겼으면 센 것으로 치지 않습니다.
+    waiting = !next && isAway();
+    if (waiting) return;
+    tries += 1;
+    if (isLate(next || getLinks()) && tries < lateWaits.length) plan();
+    show(next);
+  }
+  return {
+    stop,
+    start(withDetails) {
+      stop();
+      details = withDetails;
+      if (isLate(getLinks())) plan();
+    },
+    // 숨겨 둔 화면이 다시 보입니다. 그사이 물을 때가 지났으면 바로 묻습니다.
+    wake() { if (waiting) ask(); },
+    gaveUp: () => tries >= lateWaits.length,
+  };
+}
+
+// 조용히 다시 그릴 때 줄마다 달라진 조각만 바꿔 끼웁니다. 그대로인 조각과 글을 쓰고 있는 칸은 건드리지 않습니다.
+export function updateRows(list, rows) {
+  const held = list.contains(document.activeElement) ? document.activeElement : null;
+  const at = [...list.children].findIndex(row => row.contains(held));
+  const writing = held?.matches('input, select, textarea') ? held : null;
+  const sameKind = (part, next) => part.className === next.className && part.dataset.agent === next.dataset.agent;
+  const stays = (part, next) => part.isEqualNode(next) || (writing && part.contains(writing) && sameKind(part, next));
+  rows.forEach((next, index) => {
+    const row = list.children[index];
+    let place = row.firstElementChild;
+    const drop = () => { const gone = place; place = place.nextElementSibling; gone.remove(); };
+    for (const part of [...next.children]) {
+      let same = place;
+      while (same && !stays(same, part)) same = same.nextElementSibling;
+      if (!same) { row.insertBefore(part, place); continue; }
+      while (place !== same) drop();
+      place = place.nextElementSibling;
+    }
+    while (place) drop();
+  });
+  if (!held || held.isConnected) return;
+  // 초점이 있던 단추가 새로 그려졌으면 같은 줄의 같은 단추로 옮깁니다.
+  const nameOf = item => item.dataset.focusKey || item.getAttribute('aria-label') || item.textContent;
+  const seen = [...list.children[at].querySelectorAll('summary, button, a, input, select, textarea')].filter(item => !item.disabled && item.checkVisibility());
+  (seen.find(item => item.tagName === held.tagName && nameOf(item) === nameOf(held)) || seen[0])?.focus({ preventScroll: true });
+}
+
 export function createAccountController({
   $,
   people,
@@ -31,9 +98,25 @@ export function createAccountController({
   function profileStatus(profile, link) {
     if (link?.installed === false) return ['unknown', 'CLI 설치 필요'];
     if (profile.loggedIn === true) return ['ok', '로그인됨'];
+    if (profile.late) return ['unknown', isChecking() ? '확인 중' : t('account.late')];
     if (profile.loggedIn === false) return ['warn', '로그인 필요'];
     if (profile.loggedIn === null && !isChecking()) return ['unknown', '로그인 확인 못 함'];
     return ['unknown', '확인 중'];
+  }
+
+  const wasOpen = key => Boolean($('connection-list').querySelector(`details[data-agent="${key}"]`)?.open);
+
+  // 로그인 방법을 접어 둡니다. 펼쳤으면 다시 그려도 펼친 채로 둡니다.
+  function reconnectBox(key, build, open = false) {
+    const box = node('details', 'connection-details');
+    box.dataset.agent = key;
+    box.open = open || wasOpen(key);
+    box.append(node('summary', 'disclosure', t('account.reconnect')));
+    if (box.open) box.append(build());
+    box.addEventListener('toggle', () => {
+      if (box.open && box.children.length === 1) box.append(build());
+    });
+    return box;
   }
 
   const liveKey = (id, profileId) => `${id}:${profileId || 'default'}`;
@@ -290,6 +373,7 @@ export function createAccountController({
       return {
         ...profile,
         ...(prev?.loggedIn !== undefined && { loggedIn: prev.loggedIn }),
+        ...(prev?.late && { late: true }),
         ...(prev?.plan && { plan: prev.plan }),
         ...(prev?.email && { email: prev.email }),
       };
@@ -298,6 +382,7 @@ export function createAccountController({
     link.profile = current ? { id: current.id, name: current.name } : link.profile;
     if (switched) {
       if (typeof current?.loggedIn === 'boolean') link.loggedIn = current.loggedIn;
+      link.late = current?.late;
       if (current?.email || current?.plan) {
         link.account = {
           ...(link.account || {}),
@@ -526,6 +611,8 @@ export function createAccountController({
     withObject,
     variableSubject,
     profileStatus,
+    wasOpen,
+    reconnectBox,
     stopLoginPolling,
     resumeLoginPolling,
     clearAntigravityDraft,

@@ -30,7 +30,7 @@ import {
   earliestBillingAlert as pickEarliestBillingAlert,
   renderBillingBox as renderBillingCard,
 } from './billing-ui.js';
-import { createAccountController } from './account-ui.js';
+import { createAccountController, createLateCheck, updateRows } from './account-ui.js';
 import { formatCapabilitiesSummary, recordFault } from './diagnostics-ui.js';
 import { createChangesView, joinPairs, openFiles, runFiles } from './changes-ui.js';
 import { createCitationsController } from './citations-ui.js';
@@ -596,7 +596,7 @@ function isAgentQuotaLimited(id, targetRoom = room) {
 
 function isAgentUnavailable(id) {
   const link = byId(links, id);
-  return Boolean(link && (!link.installed || link.loggedIn === false));
+  return Boolean(link && !link.late && (!link.installed || link.loggedIn === false));
 }
 
 function agentStatusKind(id, targetRoom = room) {
@@ -888,15 +888,16 @@ function renderRoomModels() {
 }
 
 // 설치하지 않은 에이전트는 문제가 아닙니다. 쓰려고 설치했는데 로그인이 풀렸거나 실행되지 않을 때만 알립니다.
-const engineBroken = link => Boolean(link?.installed && (link.loggedIn === false || link.connectionIssue));
-const engineReady = link => Boolean(link?.installed && link.loggedIn === true && !link.connectionIssue);
+// 답이 늦은 에이전트(late)는 로그아웃도 실패도 아닙니다. 호스트가 마지막으로 확인한 상태를 함께 보냅니다.
+const engineBroken = link => Boolean(link?.installed && !link.late && (link.loggedIn === false || link.connectionIssue));
+const engineReady = link => Boolean(link?.installed && link.loggedIn === true && (link.late || !link.connectionIssue));
 
 function engineNotice() {
   if (hostUnknown()) return '';
   const broken = agentIds.filter(id => engineBroken(byId(links, id)));
   if (broken.length > 1) return `에이전트 ${broken.length}개 확인 필요`;
   if (broken.length) return people[broken[0]].name + ' ' + connectionLabel(broken[0]);
-  if (links.length && !checking && !agentIds.some(id => engineReady(byId(links, id)))) return '에이전트 연결 필요';
+  if (links.length && !checking && !links.some(link => link.late || engineReady(link))) return '에이전트 연결 필요';
   const soon = earliestBillingAlert();
   return soon ? `${soon.agentName} ${t('billing.ddayBanner', { days: soon.daysLeft })}` : '';
 }
@@ -2378,6 +2379,7 @@ function connectionLabel(id) {
   if (hostUnknown()) return '확인할 수 없음';
   const link = byId(links, id);
   if (!link) return checking ? '확인 중' : '확인 실패';
+  if (link.late) return link.loggedIn === true ? '연결됨' : checking ? '확인 중' : t('account.late');
   if (link.connectionIssue) return '실행 실패';
   if (!link.installed) return '설치 필요';
   if (link.loggedIn === false) return '로그인 필요';
@@ -2399,7 +2401,7 @@ function renderCreateCoordinatorHealth({ init = false } = {}) {
     for (const id of agentIds) {
       const box = form.elements['enabled_' + id];
       const link = byId(links, id);
-      const ok = !link || (link.installed && link.loggedIn !== false);
+      const ok = !link || link.late || (link.installed && link.loggedIn !== false);
       if (box) {
         box.checked = ok;
         if (ok) checkedCount += 1;
@@ -2423,13 +2425,13 @@ function renderCreateCoordinatorHealth({ init = false } = {}) {
     const tag = form.querySelector(`[data-create-state="${id}"]`);
     if (!tag) continue;
     const link = byId(links, id);
-    const label = !link ? '' : !link.installed ? '미설치' : link.loggedIn === false ? '로그인 필요' : link.connectionIssue ? '확인 필요' : '';
+    const label = !link || link.late ? '' : !link.installed ? '미설치' : link.loggedIn === false ? '로그인 필요' : link.connectionIssue ? '확인 필요' : '';
     tag.hidden = !label;
     statusText(tag, label);
   }
   const id = coordSelect.value;
   const link = byId(links, id);
-  const needsSetup = link && (!link.installed || link.loggedIn !== true || link.connectionIssue);
+  const needsSetup = link && !link.late && (!link.installed || link.loggedIn !== true || link.connectionIssue);
   $('create-connection-action').hidden = !needsSetup;
   statusText($('create-connection-status'), needsSetup ? `${people[id].product} · ${connectionLabel(id)}` : '');
   // 접어 둔 설정도 지금 값은 보입니다.
@@ -5095,7 +5097,7 @@ function renderWelcomeAgents() {
     const name = node('span', 'empty-roster-name');
     name.append(node('span', 'room-model-dot'), node('strong', '', people[id].name), node('small', '', people[id].product));
     row.append(name, node('span', 'empty-roster-role', connectionLabel(id)));
-    if (link && !engineReady(link)) row.append(button('quiet-button', '연결하기', showUsage));
+    if (link && !link.late && !engineReady(link)) row.append(button('quiet-button', '연결하기', showUsage));
     return row;
   }));
 }
@@ -6450,7 +6452,7 @@ let billingSaving = false;
 const loginLive = {};
 
 const {
-  focusKey, withObject, variableSubject, profileStatus, stopLoginPolling, resumeLoginPolling,
+  focusKey, withObject, variableSubject, profileStatus, wasOpen, reconnectBox, stopLoginPolling, resumeLoginPolling,
   clearAntigravityDraft, renderAntigravityLogin,
   startOneClickLogin, accountAction, switchProfile, accountForm, textField, renderLoginLiveBox,
   renderCliUpdate, renderModelUpdate,
@@ -6511,6 +6513,8 @@ function loginHelp(id, profile) {
   const box = node('div', 'account-login');
   const local = !remoteUi.isRemoteClient();
   const terminal = node('details', 'connection-details');
+  terminal.dataset.agent = `${id}:${profileId}:terminal`;
+  terminal.open = wasOpen(terminal.dataset.agent);
   terminal.append(node('summary', 'disclosure', t('account.terminalLogin')));
   if (!local) box.append(node('p', 'field-hint', t('account.localLogin')));
   terminal.append(node('code', '', profile.loginCommand));
@@ -6543,6 +6547,9 @@ function loginHelp(id, profile) {
   if (liveBox) box.append(liveBox);
   return box;
 }
+
+// 하던 로그인은 상태를 다시 확인하는 동안에도 접히지 않습니다.
+const loginPending = (id, profile) => loginLive[`${id}:${profile?.id || 'default'}`]?.status === 'pending';
 
 function providerLoginBox(id, link) {
   if (id === 'anti') return renderAntigravityLogin(!remoteUi.isRemoteClient());
@@ -6665,8 +6672,10 @@ function renderAccount(id, link) {
       if (!profile.default) {
         item.append(node('p', 'field-hint account-path', (profile.managed ? '앱이 만든 설정 폴더: ' : '지정한 설정 폴더: ') + profile.dir));
       }
-      const needsLogin = profile.loggedIn === false || (!profile.default && profile.loggedIn === null && !checking);
-      if (needsLogin && !profile.active && link.installed !== false) item.append(loginHelp(id, profile));
+      if (!profile.active && link.installed !== false) {
+        if (profile.loggedIn === false) item.append(loginHelp(id, profile));
+        else if (!profile.default && profile.loggedIn === null) item.append(reconnectBox(`${id}:${profile.id}:reconnect`, () => loginHelp(id, profile), loginPending(id, profile)));
+      }
     }
     if (ui.mode === 'login:' + profile.id) {
       const confirm = node('div', 'account-confirm');
@@ -6786,13 +6795,22 @@ async function installAgentCli(id) {
   }
 }
 
-function renderConnections() {
+// 확인이 늦어진 줄에 적는 말입니다. 다시 묻기를 그만두었으면 새로고침을 권합니다.
+function lateNote(link) {
+  const known = link.loggedIn === true;
+  if (lateCheck.gaveUp()) return t(known ? 'account.lateStoppedKnown' : 'account.lateStopped');
+  return t(known ? 'account.lateKnown' : 'account.lateUnknown');
+}
+
+// quiet면 달라진 조각만 바꿉니다. 화면이 스스로 다시 물은 답은 보고 있거나 쓰고 있는 것을 건드리지 않습니다.
+function renderConnections(quiet = false) {
   const list = $('connection-list');
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : '';
   const expanded = new Set([...list.querySelectorAll('details[open]')].map(item => item.dataset.agent));
-  list.replaceChildren(...agentIds.map(id => {
+  const rows = agentIds.map(id => {
     const person = people[id];
     const link = byId(links, id);
+    const issue = !link?.late && link?.connectionIssue;
     const li = node('li', 'connection-row');
     const bar = node('div', 'connection-lead');
     const name = node('strong', 'member-name', person.name + ' · ' + person.product);
@@ -6802,6 +6820,14 @@ function renderConnections() {
     state.append(node('span', 'state-dot'), document.createTextNode(stateText));
     bar.append(avatar(id, true), name, state);
     li.append(bar);
+    if (link?.late && !checking) {
+      const text = lateNote(link);
+      const note = node('p', 'field-hint connection-late', text);
+      note.dataset.late = id;
+      // 말이 바뀌었을 때만 읽어 줍니다.
+      if (list.querySelector(`[data-late="${id}"]`)?.textContent !== text) note.setAttribute('role', 'status');
+      li.append(note);
+    }
     const update = renderCliUpdate(id, link, remoteUi.isRemoteClient());
     if (update) li.append(update);
     li.append(renderAccount(id, link), renderQuota(link, person, { checking, node, quantity, shortDate }));
@@ -6843,30 +6869,24 @@ function renderConnections() {
           detailsEl.append(node('summary', 'disclosure', '계정·모델 정보'), fields);
           li.append(detailsEl);
         }
-      } else if ($('connection-dialog').open && !checking) {
+      } else if ($('connection-dialog').open && !checking && !link.late) {
         li.append(node('p', 'field-hint connection-missing', '계정 정보를 확인하지 못했습니다. 연결을 다시 확인하세요.'));
       }
     }
-    if (link?.connectionIssue) {
+    if (issue) {
       const issues = { 'codex-start': 'account.codexStartFailed', 'cli-path': 'account.cliPathFailed', 'cli-start': 'account.cliStartFailed' };
-      const issue = node('p', 'account-login-live is-error', t(issues[link.connectionIssue]));
-      issue.setAttribute('role', 'status');
-      li.append(issue);
+      const failure = node('p', 'account-login-live is-error', t(issues[issue]));
+      failure.setAttribute('role', 'status');
+      li.append(failure);
     }
-    if (link?.installed && !link.loggedIn && !link.connectionIssue) {
+    // 로그인이 풀린 것을 알 때만 로그인을 앞에 둡니다. 모르면 연결된 에이전트처럼 접어 둡니다.
+    if (link?.installed && link.loggedIn === false && !issue) {
       li.append(providerLoginBox(id, link));
-    } else if (link?.loggedIn && !remoteUi.isRemoteClient()) {
-      const reconnect = node('details', 'connection-details');
-      reconnect.dataset.agent = `${id}:reconnect`;
-      reconnect.open = expanded.has(reconnect.dataset.agent);
-      reconnect.append(node('summary', 'disclosure', t('account.reconnect')));
-      if (reconnect.open) reconnect.append(providerLoginBox(id, link));
-      reconnect.addEventListener('toggle', () => {
-        if (reconnect.open && reconnect.children.length === 1) reconnect.append(providerLoginBox(id, link));
-      });
-      li.append(reconnect);
+    } else if ((link?.loggedIn || (link?.installed && !issue)) && !remoteUi.isRemoteClient()) {
+      const pending = !link.loggedIn && loginPending(id, link.profiles?.find(profile => profile.active));
+      li.append(reconnectBox(`${id}:reconnect`, () => providerLoginBox(id, link), pending));
     }
-    if (link && (!link.installed || link.connectionIssue === 'cli-start')) {
+    if (link && (!link.installed || issue === 'cli-start')) {
       const hrefs = { claude: 'https://code.claude.com/docs/en/setup', codex: 'https://learn.chatgpt.com/docs/cli', anti: 'https://antigravity.google/docs/cli/acp' };
       const ui = accountState(id);
       const actions = node('div', 'account-actions');
@@ -6889,23 +6909,42 @@ function renderConnections() {
     }
     li.append(renderBillingBox(id, link));
     return li;
-  }));
+  });
+  if (quiet) return updateRows(list, rows);
+  list.replaceChildren(...rows);
   const target = accountFocus || focused;
   accountFocus = '';
   if (target) list.querySelector(`[data-focus-key="${CSS.escape(target)}"]`)?.focus();
 }
 
-function renderAgentStates() {
+function renderAgentStates(quiet = false) {
   renderEngineStrip();
-  renderConnections();
+  renderConnections(quiet);
   mcpUi.renderAgentState();
   renderRoomModels();
   renderMembers();
 }
 
+// 늦어진 확인을 화면이 스스로 다시 묻습니다. refresh를 보내지 않아 호스트는 늦은 줄만 다시 확인합니다.
+const lateCheck = createLateCheck({
+  getLinks: () => links,
+  isAway: () => document.hidden || hostUnknown(),
+  read: details => api('/api/connections' + (details ? '?details=yes' : '')),
+  show(next) {
+    const same = !next || JSON.stringify(next) === JSON.stringify(links);
+    if (next) links = next;
+    if (!same) {
+      renderAgentStates(true);
+      renderComposer();
+      renderTask();
+    } else if (lateCheck.gaveUp()) renderConnections(true);
+  },
+});
+
 let connectionRequest = 0;
 async function refreshConnections(refresh = false, details = false, { agent = '' } = {}) {
   const request = ++connectionRequest;
+  lateCheck.stop();
   checking = true;
   $('refresh-connections').disabled = true;
   statusText($('connection-status'), '계정 사용량을 불러오는 중입니다…');
@@ -6925,6 +6964,7 @@ async function refreshConnections(refresh = false, details = false, { agent = ''
     if (request === connectionRequest) {
       checking = false;
       $('refresh-connections').disabled = false;
+      lateCheck.start(details);
       renderAgentStates();
       renderComposer();
       renderTask();
@@ -8523,6 +8563,7 @@ document.addEventListener('visibilitychange', () => {
   redrawLimits();
   rereadGit();
   hostLink.wake();
+  lateCheck.wake();
   recoverLiveConnection();
 });
 window.addEventListener('focus', rereadGit);

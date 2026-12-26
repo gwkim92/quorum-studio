@@ -405,6 +405,9 @@ async fn details(
     Ok(catalog)
 }
 
+/// How long the details of one connection may take.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 8000 });
+
 async fn exchange(
     provider: &str,
     full: bool,
@@ -506,7 +509,9 @@ async fn exchange(
         }
         Ok::<(), &'static str>(())
     };
-    let _ = timeout(Duration::from_secs(8), exchange).await;
+    if timeout(PATIENCE, exchange).await.is_err() {
+        link["late"] = json!(true);
+    }
     if !started {
         return Err("CLI_START");
     }
@@ -538,6 +543,15 @@ async fn exchange(
     Ok(())
 }
 
+/// Only a check that ran out of time is late. The rest is an answer.
+fn unanswered(error: &str) -> Value {
+    match error {
+        "TIMEOUT" => json!({"loggedIn":null,"late":true}),
+        "CLI_START" => json!({"loggedIn":null,"connectionIssue":"cli-start"}),
+        _ => json!({"loggedIn":null}),
+    }
+}
+
 async fn status(provider: &str, profile: &str, full: bool) -> Value {
     let args: &[&str] = match provider {
         "claude" => &["auth", "status", "--json"],
@@ -546,8 +560,7 @@ async fn status(provider: &str, profile: &str, full: bool) -> Value {
     };
     let (ok, out, err) = match capture(provider, profile, args, 8).await {
         Ok(v) => v,
-        Err("CLI_START") => return json!({"loggedIn":null,"connectionIssue":"cli-start"}),
-        Err(_) => return json!({"loggedIn":null}),
+        Err(error) => return unanswered(error),
     };
     let mut result = json!({"loggedIn":match classify(provider,ok,&out,&err) {
         "connected"|"models"=>Some(true),
@@ -573,11 +586,14 @@ pub(super) async fn active(provider: &str, profile: &str, full: bool) -> Value {
         status(provider, profile, full),
         capture(provider, profile, &["--version"], 4)
     );
+    let asked = link["late"] == true;
+    let mut late = asked || matches!(reported, Err("TIMEOUT"));
+    let mut failed = !link["connectionIssue"].is_null();
     if let Ok((true, out, _)) = reported {
         link["version"] = json!(version(&out));
     }
     if provider == "anti" && full && link["loggedIn"] != false {
-        if let Ok((true, out, _)) = capture(
+        let usage = capture(
             provider,
             profile,
             &[
@@ -590,8 +606,9 @@ pub(super) async fn active(provider: &str, profile: &str, full: bool) -> Value {
             ],
             11,
         )
-        .await
-        {
+        .await;
+        late |= matches!(usage, Err("TIMEOUT"));
+        if let Ok((true, out, _)) = usage {
             if let Ok(report) = serde_json::from_str::<Value>(&out) {
                 let quota = quota::anti(&report);
                 if !quota.is_empty() {
@@ -605,11 +622,25 @@ pub(super) async fn active(provider: &str, profile: &str, full: bool) -> Value {
         }
     } else if link["loggedIn"] == true && (provider == "codex" || (provider == "claude" && full)) {
         let result = details(provider, profile, full, &mut link).await;
+        let slow = link["late"] == true;
+        late |= slow;
         if provider == "codex" && result.is_err() {
             link["connectionIssue"] = json!("codex-start");
+            failed = !slow;
         }
     }
+    mark(&mut link, late && !failed, asked);
     link
+}
+
+/// A sign-out and an unclear login state are answers, however long the other
+/// checks took.
+fn mark(link: &mut Value, late: bool, asked: bool) {
+    if late && (link["loggedIn"] == true || (asked && link["loggedIn"].is_null())) {
+        link["late"] = json!(true);
+    } else if let Some(fields) = link.as_object_mut() {
+        fields.shift_remove("late");
+    }
 }
 
 pub(super) async fn connection(provider: &'static str, view: &Value, full: bool) -> Value {
@@ -668,6 +699,9 @@ pub(super) async fn connection(provider: &'static str, view: &Value, full: bool)
 }
 fn profile_status(profile: &mut Value, link: &Value) {
     profile["loggedIn"] = link["loggedIn"].clone();
+    if link["late"] == true {
+        profile["late"] = json!(true);
+    }
     for field in ["email", "plan"] {
         if link["account"][field]
             .as_str()
@@ -807,6 +841,65 @@ mod tests {
         let sent = String::from_utf8(sent).unwrap();
         assert_eq!(sent.lines().count(), 1);
         assert!(!sent.contains("get_usage"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_an_exchange_that_ran_out_of_time_is_late() {
+        let hello = "{\"id\":1,\"result\":{}}\n";
+        let models = "{\"id\":3,\"result\":{\"data\":[{\"id\":\"demo\"}]}}\n";
+        let cwd = std::path::Path::new("/fixture");
+        // Nothing in time, and only a part of it.
+        for (rows, expected) in [
+            (String::new(), Err("CLI_START")),
+            (format!("{hello}{models}"), Ok(())),
+        ] {
+            let (mut writer, reader) = tokio::io::duplex(1024);
+            writer.write_all(rows.as_bytes()).await.unwrap();
+            let mut link = json!({});
+            let result = exchange("codex", true, &mut link, &mut Vec::new(), reader, cwd).await;
+            assert_eq!(result, expected);
+            assert_eq!(link["late"], true);
+            assert_eq!(link["availableModels"].is_array(), expected.is_ok());
+        }
+        // A program that ends or refuses has answered.
+        for rows in ["", hello, "{\"id\":1,\"error\":{}}\n"] {
+            let mut link = json!({});
+            let _ = exchange(
+                "codex",
+                true,
+                &mut link,
+                &mut Vec::new(),
+                rows.as_bytes(),
+                cwd,
+            )
+            .await;
+            assert_eq!(link, json!({}));
+        }
+    }
+
+    #[test]
+    fn a_failure_a_sign_out_and_an_unclear_answer_are_never_late() {
+        assert_eq!(unanswered("TIMEOUT"), json!({"loggedIn":null,"late":true}));
+        for error in ["CLI_MISSING", "INVALID_RESPONSE", "CLEANUP", "BUSY"] {
+            assert_eq!(unanswered(error), json!({"loggedIn":null}));
+        }
+        assert_eq!(
+            unanswered("CLI_START"),
+            json!({"loggedIn":null,"connectionIssue":"cli-start"})
+        );
+        for (login, late, asked, expected) in [
+            (json!(true), true, false, true),
+            (json!(true), true, true, true),
+            (json!(true), false, false, false),
+            (json!(false), true, false, false),
+            (Value::Null, true, true, true),
+            (Value::Null, true, false, false),
+        ] {
+            let mut link = json!({"loggedIn":login,"late":true});
+            mark(&mut link, late, asked);
+            assert_eq!(link["late"] == true, expected, "{link}");
+            assert_eq!(link.get("late").is_some(), expected);
+        }
     }
 
     #[test]

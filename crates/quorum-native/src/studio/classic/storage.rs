@@ -169,11 +169,10 @@ async fn doctor(c: &Call<'_>) -> Result<Value> {
         );
     }
     let probe = Call {
-        path: "/api/connections",
         query: "refresh=yes",
         ..*c
     };
-    let connections = super::accounts::route(&probe).await.ok_or("ACCOUNTS")??;
+    let connections = super::accounts::checked(&probe).await?;
     for row in connections.as_array().into_iter().flatten() {
         let ready = row["loggedIn"] == true;
         check(
@@ -183,6 +182,8 @@ async fn doctor(c: &Call<'_>) -> Result<Value> {
                 "연결됨"
             } else if row["installed"] == false {
                 "설치 필요"
+            } else if row["late"] == true {
+                "확인이 늦어지고 있습니다."
             } else {
                 "계정 연결을 확인하세요."
             },

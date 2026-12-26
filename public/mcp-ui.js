@@ -1,4 +1,5 @@
 // 설정의 연결(MCP) 화면입니다.
+import { t } from './i18n.js';
 
 const sourceNames = {
   antigravity: 'Antigravity',
@@ -643,7 +644,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
     if (!panel || !connectionLabel) return;
     panel.replaceChildren(...[['codex', 'Codex'], ['claude', 'Claude'], ['anti', 'Antigravity']].map(([id, name]) => {
       const label = connectionLabel(id);
-      return node('span', label === '연결됨' ? '' : 'is-warn', name + ' ' + label);
+      return node('span', ['연결됨', t('account.late')].includes(label) ? '' : 'is-warn', name + ' ' + label);
     }));
   }
 

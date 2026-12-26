@@ -17,6 +17,7 @@ use uuid::Uuid;
 pub struct Accounts {
     login: Arc<Mutex<Option<Login>>>,
     pub(crate) snapshots: tokio::sync::Mutex<ConnectionSnapshots>,
+    pub(crate) remembered: crate::studio::classic::accounts::Remembered,
     pub(crate) newest: crate::studio::classic::accounts::Newest,
 }
 pub(crate) type ConnectionSnapshots =

@@ -520,7 +520,7 @@ async fn project_route(c: &Call<'_>, action: &str) -> Result<Value> {
         } else {
             ""
         };
-        let connections = super::accounts::connections(&Call { query, ..*c }).await?;
+        let connections = super::accounts::checked(&Call { query, ..*c }).await?;
         let mut s = shared.lock().map_err(|_| "STATE")?;
         if s.active.contains_key(&id) || s.recovery.available_permits() == 0 {
             return Err("BUSY");

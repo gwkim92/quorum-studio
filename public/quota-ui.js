@@ -1,4 +1,5 @@
 // 토큰·컨텍스트 요약과 에이전트 할당량 패널입니다.
+import { t } from './i18n.js';
 import { createQuotaRing } from './uistacks-ui.js';
 
 export function formatTokens(value) {
@@ -35,6 +36,7 @@ export function renderQuota(link, person, { checking, node, quantity, shortDate 
     const matches = quotas.filter(item => item.period === period);
     if (!matches.length) {
       const state = checking ? '확인 중' : !link?.installed ? '연결 확인 필요'
+        : link.late && !quotas.length ? t('account.late')
         : link.loggedIn === false ? '로그인 필요' : quotas.length ? '제공된 값 없음' : '조회할 수 없음';
       section.append(node('p', 'field-hint quota-empty', state));
     } else {

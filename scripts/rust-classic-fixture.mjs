@@ -71,14 +71,14 @@ export function fixture(t,{env={},groupProjects=false,names=['workspace 0','work
       assert.equal(res.status,status,path);
       if(status===200)return res.json();
     }
-    async function classic(path,{key=token,body,status=200}={}){
+    async function classic(path,{key=token,body,status=200,patience=10000}={}){
       // Without a folder or a name the host would ask for one in a window on this Mac.
       if(/^projects\/(?:choose|relocate)$/u.test(path))assert.equal(typeof (body?.workspace??body?.name),'string');
       const headers={'content-type':'application/json','x-quorum-classic':'1'};
       if(key)headers['x-quorum-auth']=key;
       const res=await fetch(new URL('/api/'+path,address),{
         method:body===undefined?'GET':'POST',headers,body:JSON.stringify(body),
-        redirect:'error',credentials:'omit',signal:AbortSignal.timeout(10000),
+        redirect:'error',credentials:'omit',signal:AbortSignal.timeout(patience),
       });
       const data=await res.json();
       assert.equal(res.status,status,path+' '+(data.code||data.error||''));

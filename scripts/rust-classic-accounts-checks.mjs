@@ -14,6 +14,8 @@ const find=(rows,id)=>rows.find(row=>row.id===id);
 
 function mock(home,name,script){
   writeFileSync(join(home,name),'#!/bin/sh\n'+
+    // The allowance of agy is asked after its models and has its own limit.
+    `if [ -f "$HOME/slow-${name}" ]; then [ "$2" != "/usage" ] || exit 99; exec /bin/sleep 20; fi\n`+
     'if [ "$1" = "--version" ]; then printf "%s\\n" "fixture 1.2.3"; exit 0; fi\n'+
     script+'\nexit 99\n',{mode:0o700});
 }
@@ -70,6 +72,7 @@ function mockProviders(home){
         printf '%s\n' 'Logged in using ChatGPT' >&2
         exit 0;;
       "app-server --listen stdio://"*)
+        if [ -f "$HOME/slow-server" ]; then exec /bin/sleep 20; fi
         while IFS= read -r row; do
           case "$row" in
             *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}';;
@@ -196,6 +199,61 @@ test('connection strip uses actual CLI states and detail requests expose only se
   assert.deepEqual(refreshed.map(r=>r.loggedIn),[true,true,false]);
   assert.equal(find(refreshed,'codex').account,undefined);
   assert.equal(find(refreshed,'codex').quota,undefined);
+});
+
+// Every program answers later than the 8 seconds that a check waits. The
+// hosts wait side by side.
+test('a check that runs out of time shows the last known state and is asked again without a refresh',async t=>{
+  const slow=(home,names,on)=>names.forEach(name=>{
+    const flag=join(home,'slow-'+name);
+    if(on)writeFileSync(flag,'');else rmSync(flag);
+  });
+  const patience=30_000, query='connections?details=yes';
+  async function known(){
+    const {home,start}=fixture(t);
+    mockProviders(home);
+    const {classic}=await start();
+    const good=await classic(query,{patience});
+    const names=['agy','claude','codex'];
+    slow(home,names,true);
+    const late=await classic(query+'&refresh=yes',{patience});
+    for(const [i,row] of late.entries()){
+      assert.deepEqual([row.late,row.loggedIn,row.connectionIssue,row.quota],[true,true,undefined,undefined],row.id);
+      for(const field of ['version','account','defaultModel','availableModels'])assert.deepEqual(row[field],good[i][field],row.id+' '+field);
+    }
+    assert.equal(find(late,'claude').profiles[0].email,'default@example.org');
+    assert.deepEqual(await classic(query),late);
+    slow(home,names,false);
+    await delay(5100);
+    assert.deepEqual(await classic(query,{patience}),good);
+  }
+  async function unknown(){
+    const {home,start}=fixture(t);
+    mockProviders(home);
+    const {classic}=await start();
+    const names=['agy','claude','server'];
+    slow(home,names,true);
+    const late=await classic(query,{patience});
+    assert.deepEqual(late.map(row=>[row.late,row.loggedIn,row.connectionIssue]),
+      [[true,null,undefined],[true,null,undefined],[true,true,'codex-start']]);
+    for(const row of late)assert.equal(row.account?.email,undefined);
+    slow(home,names,false);
+    await delay(5100);
+    const rows=await classic(query,{patience});
+    assert.deepEqual(rows.map(row=>[row.late,row.loggedIn,row.quota.length>0]),Array(3).fill([undefined,true,true]));
+  }
+  // A decision of the host sees that nothing answered, whatever was known.
+  async function decided(){
+    const {home,start}=fixture(t);
+    mockProviders(home);
+    const {classic}=await start();
+    const good=await classic('connections',{patience});
+    assert.deepEqual(good.map(row=>row.loggedIn),[true,true,true]);
+    slow(home,['agy','claude','codex'],true);
+    const {checks}=await classic('doctor',{patience});
+    assert.deepEqual(checks.slice(-3),good.map(({id})=>({label:id,status:'warn',detail:'확인이 늦어지고 있습니다.'})));
+  }
+  await Promise.all([known(),unknown(),decided()]);
 });
 
 async function poll(classic,body,done){

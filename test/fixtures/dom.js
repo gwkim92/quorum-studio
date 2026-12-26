@@ -78,6 +78,11 @@ class FakeElement {
   detach(nodes) { for (const item of nodes) if (item instanceof FakeElement) item.remove(); return nodes.map(item => { if (item instanceof FakeElement) item.parentElement = this; return item instanceof FakeElement ? item : String(item); }); }
   append(...nodes) { this.childNodes.push(...this.detach(nodes)); }
   prepend(...nodes) { this.childNodes.unshift(...this.detach(nodes)); }
+  // 속성과 글자만 봅니다. 브라우저처럼 입력한 값과 리스너는 보지 않습니다.
+  isEqualNode(other) {
+    const look = item => JSON.stringify([item.tagName, item.className, item.id, item.hidden, item.disabled, item.open, [...item.attributes].sort(), item.childNodes.map(child => (child instanceof FakeElement ? look(child) : child))]);
+    return look(this) === look(other);
+  }
   insertBefore(item, next) { this.detach([item]); this.childNodes.splice(next ? this.childNodes.indexOf(next) : this.childNodes.length, 0, item); return item; }
   before(...nodes) { for (const item of nodes) this.parentElement.insertBefore(item, this); }
   after(...nodes) { const next = this.nextElementSibling; for (const item of nodes) this.parentElement.insertBefore(item, next); }

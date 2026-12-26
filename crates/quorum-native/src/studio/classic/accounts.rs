@@ -1,5 +1,6 @@
 //! Installed UI account adapters. Private CLI output never leaves the host.
 mod allowance;
+mod late;
 mod notifications;
 mod probes;
 mod quota;
@@ -7,6 +8,7 @@ mod update;
 use super::Call;
 use crate::{Result, accounts, profiles, tools};
 pub(in crate::studio) use allowance::Evidence;
+pub(crate) use late::Remembered;
 pub(crate) use notifications::{
     enable_notifications, notifications_supported, notify_approval, notify_finished, notify_silence,
 };
@@ -38,7 +40,49 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
     })
 }
 
-pub(super) async fn connections(c: &Call<'_>) -> Result<Value> {
+/// The rows for the screen. A late check shows the last complete answer.
+async fn connections(c: &Call<'_>) -> Result<Value> {
+    rows(c, true).await
+}
+
+/// The rows for a decision of the host: only what these checks found.
+pub(super) async fn checked(c: &Call<'_>) -> Result<Value> {
+    rows(c, false).await
+}
+
+/// How long an answer is good for, in seconds.
+fn keep(item: &Value) -> u64 {
+    if item["loggedIn"].is_null()
+        || item["installed"] != true
+        || !item["connectionIssue"].is_null()
+        || late::pending(item)
+    {
+        5
+    } else {
+        60
+    }
+}
+
+/// Keeps a new row as the check found it, for everything that the host
+/// decides, and gives the row that the screen shows.
+fn settle(
+    accounts: &accounts::Accounts,
+    cache: &mut accounts::ConnectionSnapshots,
+    key: (&'static str, bool),
+    view: &Value,
+    item: &Value,
+    changed: bool,
+) -> Value {
+    if changed {
+        cache.insert(key, (Instant::now(), view.clone(), item.clone()));
+        accounts.remembered.learn(key, view, item);
+    }
+    let mut shown = item.clone();
+    accounts.remembered.complete(key, view, &mut shown);
+    shown
+}
+
+async fn rows(c: &Call<'_>, screen: bool) -> Result<Value> {
     let details = c.param("details") == "yes";
     let refresh = c.param("refresh") == "yes";
     let agent = c.param("agent");
@@ -48,16 +92,8 @@ pub(super) async fn connections(c: &Call<'_>) -> Result<Value> {
     let probe = |id: &'static str| {
         let account = &accounts[id];
         let previous = cache.get(&(id, details)).and_then(|(at, view, item)| {
-            let ttl = if item["loggedIn"].is_null()
-                || item["installed"] != true
-                || !item["connectionIssue"].is_null()
-            {
-                5
-            } else {
-                60
-            };
             (*view == *account
-                && at.elapsed() < Duration::from_secs(ttl)
+                && at.elapsed() < Duration::from_secs(keep(item))
                 && if target { id != agent } else { !refresh })
             .then(|| item.clone())
         });
@@ -78,17 +114,23 @@ pub(super) async fn connections(c: &Call<'_>) -> Result<Value> {
     );
     let mut rows = vec![];
     for (id, (mut item, changed)) in AGENTS.into_iter().zip([anti, claude, codex]) {
-        if changed {
-            cache.insert(
-                (id, details),
-                (Instant::now(), accounts[id].clone(), item.clone()),
-            );
-        }
+        let shown = settle(
+            c.accounts,
+            &mut cache,
+            (id, details),
+            &accounts[id],
+            &item,
+            changed,
+        );
         // Kept apart from the row, which is read again much more often.
-        if id == "claude" {
-            if let Some(version) = newest.offer(native, &item["version"]) {
-                item["update"] = json!({"version":version});
-            }
+        let update = (id == "claude")
+            .then(|| newest.offer(native, &shown["version"]))
+            .flatten();
+        if screen {
+            item = shown;
+        }
+        if let Some(version) = update {
+            item["update"] = json!({"version":version});
         }
         // Private comparison keys belong to the cache, not the connections API.
         if let Some(account) = item.get_mut("account").and_then(Value::as_object_mut) {
@@ -148,6 +190,7 @@ pub(crate) async fn refresh_allowances(accounts: &accounts::Accounts) -> Value {
         }
         if link["loggedIn"] != true || !link["connectionIssue"].is_null() {
             cache.remove(&(id, true));
+            accounts.remembered.contradict(id, &link, false);
             continue;
         }
         // A single probe can serve rooms with different model preferences.
@@ -165,6 +208,8 @@ pub(crate) async fn refresh_allowances(accounts: &accounts::Accounts) -> Value {
             {
                 item["quota"] = link["quota"].clone();
             } else {
+                let differs = item["late"] != true;
+                accounts.remembered.contradict(id, &link, differs);
                 cache.remove(&(id, true));
             }
         }
@@ -440,13 +485,17 @@ async fn action(c: &Call<'_>, parts: &[&str]) -> Result<Value> {
             }
         }
     };
-    c.accounts
-        .snapshots
-        .lock()
-        .await
-        .retain(|(provider, _), _| *provider != id);
-    probes::clear_catalog(id);
+    changed(c.accounts, id).await;
     Ok(result)
+}
+
+/// A login, another program or another profile: nothing that was known about
+/// this provider holds any longer.
+async fn changed(accounts: &accounts::Accounts, id: &str) {
+    let mut cache = accounts.snapshots.lock().await;
+    cache.retain(|(provider, _), _| *provider != id);
+    accounts.remembered.forget(id);
+    probes::clear_catalog(id);
 }
 
 fn login_view(job: &Value) -> Value {

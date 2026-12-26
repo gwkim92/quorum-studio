@@ -2356,7 +2356,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .connection-fields > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; font-size: var(--font-xs); line-height: 1.45; }
 .connection-fields dt { color: var(--muted); }
 .connection-fields dd { color: var(--ink); margin: 0; overflow-wrap: anywhere; }
-.connection-missing { margin-top: 6px; }
+.connection-missing, .connection-late { margin-top: 6px; }
 
 /* 계정 프로필(연결 · 사용량 창). docs/account-profiles.md */
 .account-box { margin-top: 12px; }
