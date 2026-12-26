@@ -21,19 +21,29 @@ end run"#;
     let choice = dialog_with_args(source, &[path.to_str().ok_or("PROJECT_MISSING")?]).await?;
     Ok(choice == "편집 허용")
 }
-/// The folder does not exist yet. Only the button that makes it says yes.
-pub(crate) async fn new_folder_permission(path: &std::path::Path) -> Result<()> {
-    let source = r#"on run argv
+/// Enter says no, so that a second Enter on the button that sent the request
+/// does not hand anything over.
+const NEW_FOLDER: &str = r#"on run argv
     activate
     set thePath to item 1 of argv
     set prompt to "새 폴더를 만들고 이 Mac의 합류에 연결할까요?" & return & return & thePath & return & return & "에이전트가 이 폴더에서 파일을 바꾸고 터미널 명령을 실행할 수 있습니다."
-    return button returned of (display dialog prompt buttons {"취소","만들기"} default button "만들기" cancel button "취소" with title "Quorum Studio")
+    return button returned of (display dialog prompt buttons {"취소","만들기"} default button "취소" cancel button "취소" with title "Quorum Studio")
 end run"#;
-    let choice = dialog_with_args(source, &[path.to_str().ok_or("INVALID_INPUT")?]).await?;
+/// The folder does not exist yet. Only the button that makes it says yes.
+pub(crate) async fn new_folder_permission(path: &std::path::Path) -> Result<()> {
+    let choice = dialog_with_args(NEW_FOLDER, &[path.to_str().ok_or("INVALID_INPUT")?]).await?;
     (choice == "만들기").then_some(()).ok_or("CANCELLED")
 }
+/// Every window of this file starts here. A test build has none, whatever is
+/// broken in it: the windows would ask the person at this Mac.
+fn osascript() -> Result<Command> {
+    if cfg!(test) {
+        return Err("DIALOG");
+    }
+    Ok(Command::new("/usr/bin/osascript"))
+}
 async fn dialog_with_args(source: &str, args: &[&str]) -> Result<String> {
-    let mut child = Command::new("/usr/bin/osascript")
+    let mut child = osascript()?
         .arg("-")
         .args(args)
         .stdin(Stdio::piped())
@@ -130,4 +140,29 @@ return POSIX path of (choose folder with prompt "세션 내용과 원본 미디�
     tokio::task::spawn_blocking(move || crate::media::bundle(&source, &dir))
         .await
         .map_err(|_| "COPY_FAILED")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This only prepares the program and never starts it. A test that called
+    /// for a window would open one as soon as the guard is gone.
+    #[test]
+    fn a_test_build_has_no_way_to_a_window() {
+        assert_eq!(osascript().map(drop), Err("DIALOG"));
+        // Nothing in this file goes past it.
+        let source = include_str!("desktop.rs");
+        let program = ["Command::new(\"/usr/bin/", "osascript\")"].concat();
+        assert_eq!(source.matches(&program).count(), 1);
+    }
+
+    #[test]
+    fn enter_does_not_make_a_new_folder() {
+        assert!(
+            NEW_FOLDER.contains(
+                r#"buttons {"취소","만들기"} default button "취소" cancel button "취소""#
+            )
+        );
+    }
 }
