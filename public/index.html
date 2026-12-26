@@ -227,8 +227,11 @@
             </div>
             <section id="welcome" class="empty-state" aria-labelledby="welcome-title" hidden>
               <h2 id="welcome-title">프로젝트 폴더를 열어 시작하세요</h2>
-              <p>원하는 결과를 적으면 에이전트가 폴더 안에서 작업하고 결과를 확인합니다.</p>
-              <button type="button" id="welcome-open" class="primary">폴더 열기</button>
+              <p id="welcome-text">원하는 결과를 적으면 에이전트가 폴더 안에서 작업하고 결과를 확인합니다.</p>
+              <div class="welcome-actions">
+                <button type="button" id="welcome-new" class="primary" hidden>새로 시작</button>
+                <button type="button" id="welcome-open" class="primary">폴더 열기</button>
+              </div>
               <ul id="welcome-agents" class="empty-roster" aria-label="에이전트 상태"></ul>
             </section>
           </div>
@@ -956,7 +959,7 @@
           <label class="field" hidden>새 폴더 이름<input name="folder" maxlength="60" spellcheck="false" autocomplete="off" disabled></label>
           <label class="field">프로젝트 폴더<input name="workspace" maxlength="2500" spellcheck="false" list="recent-workspaces" placeholder="예: ~/projects/checkout" aria-describedby="settings-path-hint"></label>
           <datalist id="recent-workspaces"></datalist>
-          <div class="project-picks" id="settings-new-folder-row" hidden><button type="button" id="settings-new-folder" class="project-pick-chip" aria-pressed="false">새 폴더 만들기</button></div>
+          <div class="project-picks" id="settings-new-folder-row" hidden><button type="button" id="settings-new-folder" class="project-pick-chip">새 폴더 만들기</button></div>
           <p class="field-hint" id="settings-path-hint"></p>
         </div>
         <div class="setting">

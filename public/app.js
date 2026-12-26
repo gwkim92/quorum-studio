@@ -7546,6 +7546,14 @@ $('open-create').onclick = () => {
     projectName: collectProjects().find(p => p.workspace && p.workspace === room.workspace)?.name || '',
   });
 };
+// 새 폴더를 만들 수 있는 곳에서는 첫 화면이 두 길을 다 보입니다. 폴더가 없는 사람도 바로 시작할 수 있습니다.
+if (planFolder) {
+  $('welcome-title').textContent = '새로 시작하거나 있는 폴더를 여세요';
+  $('welcome-text').textContent = '만들고 싶은 것을 적으면 에이전트가 새 폴더에서 작업하고 결과를 확인합니다. 이미 있는 프로젝트는 폴더를 열어 이어서 하세요.';
+  $('welcome-new').hidden = false;
+  $('welcome-open').className = 'secondary';
+}
+$('welcome-new').onclick = () => openCreateSession({ making: true });
 $('welcome-open').onclick = async event => {
   const opener = event.currentTarget;
   opener.disabled = true;
@@ -7610,8 +7618,8 @@ const settingsFolder = planFolder && createFolderField({
 function setSettingsFolder(making) {
   settingsFolder?.set(making);
   if (!making) $('settings-path-hint').textContent = settingsPathNote;
-  $('settings-new-folder').classList.toggle('is-active', making);
-  $('settings-new-folder').setAttribute('aria-pressed', String(making));
+  // 폴더는 저장할 때 생깁니다. 고른 뒤에는 지금 만드는 단추로 보이지 않게, 같은 자리에 돌아가는 길을 둡니다.
+  $('settings-new-folder').textContent = making ? '있는 폴더 연결' : '새 폴더 만들기';
 }
 $('settings-new-folder').onclick = () => setSettingsFolder(!settingsFolder.on());
 const settingsPathField = () => $('settings-form').elements[settingsFolder?.on() ? 'folder' : 'workspace'];

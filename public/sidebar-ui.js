@@ -611,8 +611,8 @@ export function createSidebarController({
   });
   if (newFolder) $('create-form').elements.request.addEventListener('input', newFolder.follow);
 
-  // selected: 고른 폴더 경로, ''는 폴더 없음, undefined는 아직 고르지 않음. 연결한 프로젝트가 하나도 없으면 새 폴더를 고른 채로 엽니다.
-  function renderCreateProjectPicks(selected) {
+  // selected: 고른 폴더 경로, ''는 폴더 없음, undefined는 아직 고르지 않음, making: 새 폴더를 고름
+  function renderCreateProjectPicks(selected, making) {
     const box = $('create-project-picks');
     const form = $('create-form');
     const pick = (workspace, projectName = '', coordinator = '', ghAccount = '') => {
@@ -653,8 +653,9 @@ export function createSidebarController({
       });
       box.append(choose);
     }
+    // 연결한 프로젝트가 하나도 없으면 새 폴더를 고른 채로 엽니다.
     // 목록을 아직 받지 못했으면 프로젝트가 없는지 알 수 없습니다. 받은 목록에는 앱이 만든 폴더라도 하나는 있습니다.
-    newFolder?.set(selected === undefined && getProjects().length > 0 && !collectProjects().some(group => group.workspace));
+    newFolder?.set(making || (selected === undefined && getProjects().length > 0 && !collectProjects().some(group => group.workspace)));
     markCreateProject(selected);
   }
 
@@ -677,7 +678,7 @@ export function createSidebarController({
     form.elements.workspace.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
-  function openCreateSession({ workspace, coordinator = '', ghAccount = '', projectName = '' } = {}) {
+  function openCreateSession({ workspace, coordinator = '', ghAccount = '', projectName = '', making = false } = {}) {
     const form = $('create-form');
     form.reset();
     form.hidden = false;
@@ -692,7 +693,7 @@ export function createSidebarController({
     // 원격 기기에서는 세션을 만들 수 없습니다. 요청을 다 쓴 뒤에 거절하지 않도록 먼저 알립니다.
     form.elements.request.disabled = form.querySelector('[type=submit]').disabled = Boolean(remote);
     $('create-error').textContent = remote ? '새 세션은 Quorum을 실행 중인 Mac에서만 만들 수 있습니다. 여기서는 이미 있는 세션에 요청을 보내세요.' : '';
-    renderCreateProjectPicks(workspace);
+    renderCreateProjectPicks(workspace, making);
     renderCreateCoordinatorHealth?.({ init: true });
     openModal($('create-dialog'));
     form.elements.request.focus();

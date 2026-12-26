@@ -1353,7 +1353,7 @@ body:not(.native-ready) .request-bar { margin-bottom: calc(-1 * var(--brief-h));
 .empty-state { max-width: 520px; margin: 0 auto; padding: 64px 0 24px; }
 .empty-state h2 { margin-bottom: 4px; font-size: var(--font-lg); line-height: 26px; font-weight: 600; }
 .empty-state p { color: var(--muted); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; }
-.empty-state > .primary { margin-top: 16px; }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 
 /* Pro Command Composer Dock. 위에 떠 있는 '맨 아래로'와 @ 목록까지 한 층으로 묶어, 열린 서랍과 그 가림막 아래에 둡니다. */
 .composer-area { position: relative; isolation: isolate; flex: none; width: 100%; max-width: calc(var(--conversation-max, 780px) + 10px); margin: 0 auto; padding: 6px 24px 12px; }

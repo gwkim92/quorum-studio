@@ -154,6 +154,32 @@ test('연결한 프로젝트가 하나도 없을 때만 새 폴더를 고른 채
   assert.deepEqual(folderless.pressed(), ['폴더 없이 질문만'], '폴더 없는 묶음에서 열면 그대로다');
 });
 
+test('첫 화면은 폴더를 만들 수 있으면 새로 시작하는 길을 먼저 보이고, 없으면 폴더 열기만 보인다', () => {
+  const part = body(app, 'if (planFolder) {', '\n}\n') + '\n}\n' + body(app, "$('welcome-new').onclick = ", ';\n') + ';';
+  for (const planFolder of [() => {}, null]) {
+    const doc = fakeDocument(), opened = [];
+    const put = (id, tag, props = {}) => doc.body.append(doc.element(tag, { id, ...props }));
+    put('welcome-title', 'h2'); put('welcome-text', 'p'); put('welcome-new', 'button', { hidden: true, className: 'primary' }); put('welcome-open', 'button', { className: 'primary' });
+    runPart('(() => {' + part + '})()', { $: doc.getElementById, planFolder, openCreateSession: options => opened.push(options) });
+    const [title, text, start, open] = ['title', 'text', 'new', 'open'].map(id => doc.getElementById('welcome-' + id));
+    assert.deepEqual([start.hidden, open.className], planFolder ? [false, 'secondary'] : [true, 'primary']);
+    assert.deepEqual([/새로 시작.*폴더를 여세요/.test(title.textContent), /새 폴더.*이미 있는 프로젝트/.test(text.textContent)], [Boolean(planFolder), Boolean(planFolder)], '제목과 글이 두 길을 다 말한다');
+    start.click();
+    assert.deepEqual(opened, [{ making: true }]);
+  }
+  assert.match(html, /<button type="button" id="welcome-new" class="primary" hidden>새로 시작<\/button>\s*<button type="button" id="welcome-open" class="primary">폴더 열기</, '만들 수 없는 화면은 그대로다');
+});
+
+test('새로 시작을 누르면 프로젝트가 있어도 새 폴더를 고른 채로 열고, 초점은 첫 요청에 있다', async () => {
+  const { openCreateSession, dialogForm, doc, pressed, hint } = withPlan();
+  openCreateSession({ making: true });
+  await settle();
+  assert.deepEqual([pressed(), dialogForm.elements.folder.value, dialogForm.elements.request.value, hint()], [['새 폴더 만들기'], '쓰던 요청', '쓰던 요청', '만들 위치: ~/Quorum/쓰던 요청'], '입력창에 먼저 적은 글도 따라온다');
+  assert.equal(doc.activeElement, dialogForm.elements.request);
+  openCreateSession();
+  assert.deepEqual(pressed(), [], '그냥 연 창에서는 대신 고르지 않는다');
+});
+
 test('폴더를 만들 수 없는 화면에는 새 폴더 만들기가 없다', () => {
   const { openCreateSession, names, dialogForm } = createForm({ getRooms: () => [], getProjects: onlyGeneral, chooseProject: null });
   openCreateSession();
@@ -287,7 +313,7 @@ test('폴더 없이 나눈 대화에 새 폴더를 붙인다: 세션이 바뀐�
   scope.setSettingsFolder(true);
   await settle();
   assert.deepEqual([folder.value, $('settings-path-hint').textContent, workspace.closest('label').hidden, folder.closest('label').hidden], ['가계부 이야기', '만들 위치: ~/Quorum/가계부 이야기', true, false]);
-  assert.equal($('settings-new-folder').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual([$('settings-new-folder').textContent, $('settings-new-folder').className], ['있는 폴더 연결', ''], '저장해야 만들므로 지금 만드는 단추로 보이지 않고, 돌아가는 길을 보인다');
   assert.equal(folder.getAttribute('aria-describedby'), 'settings-path-hint', '생길 자리는 이름 칸의 설명이다');
   submit();
   assert.deepEqual([sent, $('settings-attach-confirm').hidden], [[], false], '확인하기 전에는 아무것도 만들지 않는다');
@@ -295,6 +321,7 @@ test('폴더 없이 나눈 대화에 새 폴더를 붙인다: 세션이 바뀐�
   await settle();
   assert.deepEqual(sent.splice(0).map(([path, payload]) => [path, payload.action || payload.workspace, payload.name || payload.confirmNewSessions, 'folder' in payload]), [[choose, 'create', '가계부 이야기', false], [settings, made, true, false]]);
   assert.deepEqual([workspace.value, folder.disabled, $('settings-error').textContent, $('settings-attach-confirm').hidden], [made, true, '세션을 옮기지 못했습니다.', true]);
+  assert.equal($('settings-new-folder').textContent, '새 폴더 만들기');
   refused = null;
   submit();
   confirm();
