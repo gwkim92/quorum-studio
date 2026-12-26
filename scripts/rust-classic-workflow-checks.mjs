@@ -13,7 +13,8 @@ import {fixture} from './rust-classic-fixture.mjs';
 const hash = input => createHash('sha256').update(input).digest('hex');
 
 async function finished(classic, path, runId, expected = 'done') {
-  for (let i = 0; i < 150; i++) {
+  // A debug build needs more than 6 seconds for a check that prints 8 MB.
+  for (let i = 0; i < 500; i++) {
     const room = await classic(path);
     if (room.run?.id === runId && !['running', 'stopping'].includes(room.run.status)) {
       assert.equal(room.run.status, expected, room.run.error || path);
