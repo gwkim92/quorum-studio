@@ -167,6 +167,14 @@ test('every private Chrome starts without a clone of the app that only a normal 
   assert.deepEqual(rust.match(/--disable-features=[^"]*/g), [list]);
 });
 
+// 키체인을 찾지 못한 macOS는 사용자의 화면에 창을 띄웁니다. 지울 프로필에는 지킬 비밀이 없습니다.
+test('a Chrome whose profile is deleted never asks for the keychain of the user', async () => {
+  for (const options of [undefined, { allowExternal: true }, { headed: true, allowExternal: true }]) {
+    assert.ok(chromeArgs('/tmp/p1', options).includes('--use-mock-keychain'));
+  }
+  assert.equal(chromeArgs('/tmp/p2', { headed: true, allowExternal: true, keepsProfile: true }).includes('--use-mock-keychain'), false, 'a kept profile could no longer read its saved logins');
+});
+
 test('createBrowserService keeps headed room browser alive across turns and closes cleanly via closeRoom', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'quorum-headed-pool-'));
   const fakeChrome = join(dir, 'fake-chrome');
@@ -250,6 +258,7 @@ setInterval(() => {}, 1000);
   const lines = (await launches).trim().split('\n');
   assert.equal(lines.length, 1, 'Chrome should only be spawned once across both turns');
   assert.equal(JSON.parse(lines[0]).includes('--headless=new'), false);
+  assert.equal(JSON.parse(lines[0]).includes('--use-mock-keychain'), false, 'the profile of the room stays, and so does the key of its logins');
 
   assert.equal(await service.closeRoom('room-1'), true);
   assert.equal(service.activeRoomBrowsers(), 0);
