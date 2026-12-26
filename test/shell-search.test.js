@@ -578,7 +578,7 @@ test('변경 보기의 단축키는 그 키가 누르는 마지막 결과의 버
 });
 
 test('손가락 화면에는 어떤 단추에도 단축키를 적지 않는다', () => {
-  const from = app.indexOf('const apple ='), to = app.indexOf('// 누르는 것이 44px인 화면입니다.');
+  const from = app.indexOf('const apple ='), to = app.indexOf('const fieldSizing =');
   const texts = (platform, touch) => {
     const doc = fakeDocument();
     for (const id of ['open-create', 'open-run-search']) doc.body.append(doc.element('button', { id, title: '검색 (⌘K)' }));

@@ -613,7 +613,7 @@ test('화면 다듬기: 알림은 머리 줄 아래에 떠서 대화를 밀지 �
   assert.match(ruleOf('.app-toast-place'), /position: relative;[^}]*height: 0;/);
   assert.match(ruleOf('.app-toast'), /position: absolute; inset: var\(--space-2\) 0 auto;/);
   // 머리 줄 바로 아래, 요약 띠가 겹치는 자리에 뜹니다. 대화 끝의 버튼은 가리지 않습니다.
-  assert.match(html, /class="app-toast-place">\s*<div id="app-toast"[\s\S]*id="room-brief"[^>]*>(?:(?!<section|<\/section>)[\s\S])*<\/section>\s*<div class="conversation-stage">/, '알림, 요약 띠, 대화 순서');
+  assert.match(html, /class="app-toast-place">\s*<div id="app-toast"[\s\S]*id="room-brief"[^>]*>(?:(?!<section|<\/section>)[\s\S])*<\/section>\s*<div class="conversation-stage">/, '알림, 요청 막대, 대화 순서');
   assert.match(html, /id="app-toast-view" class="quiet-button" hidden>보기</);
 });
 

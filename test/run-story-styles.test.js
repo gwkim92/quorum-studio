@@ -86,13 +86,14 @@ test('휴대폰의 맨 아래로는 오른쪽의 44px 화살표이고, 이름은
   assert.deepEqual([name['clip-path'], name.display], ['inset(50%)', undefined]);
 });
 
-test('찾아간 메시지는 요약 띠와 떠 있는 알림 아래에 놓인다', () => {
+test('찾아간 메시지는 요청 막대와 떠 있는 알림 아래에 놓인다', () => {
   assert.equal(style(css.slice(0, css.indexOf('@media (max-width: 620px)')), '.conversation-stage > .conversation-scroll')['scroll-padding-top'], 'calc(var(--brief-h) + 16px)');
-  assert.ok(parseFloat(style(phone, '.conversation-stage > .conversation-scroll')['scroll-padding-top']) >= 80);
+  assert.ok(parseFloat(style(phone, '.app-toast-place:has(> .app-toast:not([hidden])) ~ .conversation-stage > .conversation-scroll')['scroll-padding-top']) >= 80, '두 줄짜리 알림이 떠 있는 동안');
+  assert.doesNotMatch(phone, /\n\s*\.conversation-stage > \.conversation-scroll \{/u, '알림이 없으면 휴대폰에서도 막대 아래 16px이다');
   assert.equal(style(css, ':is(.show-inspector, .show-rooms) .app-toast-place').visibility, 'hidden', '덮은 목록 위로 나오지 않는다');
   const top = parseFloat(style(phone, '.conversation-inner').padding) + parseFloat(style(phone, '.messages:not(:empty)')['padding-top']) + parseFloat(style(css, '.day-divider').margin);
   assert.equal(top, 32, '휴대폰에서도 날짜 위는 32px이다');
-  assert.doesNotMatch(css, /\.app-toast[^{]*~[^{]*\{/u, '알림이 뜨고 사라질 때 대화를 밀지 않는다');
+  assert.deepEqual([...css.matchAll(/\.app-toast[^{}]*~[^{}]*\{([^}]*)\}/gu)].map(match => match[1].trim()), ['scroll-padding-top: 80px;'], '알림이 뜨고 사라질 때 대화를 밀지 않는다');
 });
 
 test('결과 카드의 파일 줄에서 바뀐 줄 수는 긴 경로 옆에서도 꺾이지 않는다', () => {

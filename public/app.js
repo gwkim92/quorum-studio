@@ -38,7 +38,7 @@ import {
   branchBlock, byName, changeTotal, checkNote, commitChoices, commitCounts, commitFacts, commitLead, commitLine, commitOpener, commitParts, commitRows, commitText, createDiffReviewController, createFilePicker,
   finishedTitles, nameKey, needsCheck, orderFiles, otherName, requestLine, runName, undoChoices, wholeRunChoice, withinLimit,
 } from './diff-review-ui.js';
-import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
+import { askedFor, createRequests } from './requests-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
 import { createGhAccountController } from './gh-account-ui.js';
 import { connectSessionMail } from './session-mail.js';
@@ -57,7 +57,7 @@ import {
   runDate, runDateSeconds, shortDate, snapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, discardWarning, isOpen, mostUrgent, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
+import { RUN_ACTIONS, discardWarning, isOpen, isUnread, mostUrgent, needsLook, needsUser, openStateKey, pastStateKey, renamed, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { changedCount, commitsNext, createRunCards, goingOnLabel, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, reachable, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress, reviewCount,
@@ -87,8 +87,6 @@ for (const item of document.querySelectorAll('kbd')) {
 }
 $('open-run-search').title = keyTitle('검색', commandKey + 'K');
 $('open-create').title = keyTitle('새 세션', keyLabels.create);
-// 누르는 것이 44px인 화면입니다. styles.css가 --hit-h를 키우는 조건과 같습니다.
-const largeTargets = matchMedia('(pointer: coarse), (max-width: 620px)');
 const fieldSizing = CSS.supports('field-sizing', 'content');
 
 // 입력란 높이: CSS field-sizing으로 1~8줄 사이에서 내용에 맞춥니다. 지원하지 않는 브라우저에서는 rows 속성으로 맞춥니다.
@@ -1973,8 +1971,8 @@ function setOpinionOpen(group, open) {
   if (group.open !== open) group.open = open;
 }
 
-// 메시지로 이동합니다. 접힌 참여자 의견 묶음 안에 있으면 먼저 펼칩니다(펼친 상태는 이 화면에서 유지합니다).
-function revealMessage(container, id) {
+// 메시지로 이동합니다. 접힌 참여자 의견 묶음 안에 있으면 먼저 펼칩니다(펼친 상태는 이 화면에서 유지합니다). focus가 false면 초점은 그대로 둡니다.
+function revealMessage(container, id, focus = true) {
   const item = id && container.querySelector('[data-id="' + CSS.escape(id) + '"]');
   if (!item) return false;
   const group = item.closest('.message-opinions');
@@ -1988,9 +1986,9 @@ function revealMessage(container, id) {
     retries.open = true;
   }
   if (!item.hasAttribute('tabindex')) item.tabIndex = -1;
-  item.focus({ preventScroll: true });
+  if (focus) item.focus({ preventScroll: true });
   item.scrollIntoView({ block: 'start', inline: 'nearest' });
-  return true;
+  return item;
 }
 
 // 화면 맨 위에 걸친 최상위 요소와 그 위치입니다. 의견 묶음이 접힐 때 읽던 자리를 지키는 데 씁니다.
@@ -2095,11 +2093,16 @@ function renderOpinionPreview(previewEl, entries, unit) {
 // room 이벤트는 새 객체를 주고, room-delta만 기존 메시지의 글·기록과 진행 상태를 바꿉니다.
 // 화면별로 쓰는 중인 답변과 해당 의견 묶음만 기억합니다. 이전 방의 기록을 붙들지 않습니다.
 const liveFeeds = new WeakMap();
-// 대화의 끝을 보고 있으면 새 글을 따라갑니다. 검색에서 연 메시지(foundMessage)는 끝이 가까워도 그 자리에 두고, 사용자가 굴리거나 다른 곳을 고르면 다시 따라갑니다.
+// 대화의 끝을 보고 있으면 새 글을 따라갑니다. 검색이나 요청 목록에서 연 메시지(foundMessage)는 끝이 가까워도 그 자리에 두고, 사용자가 굴리거나 다른 곳을 고르면 다시 따라갑니다.
+// 읽지 않은 결과를 연 자리(unread)는 초점이 입력창에 있으므로 굴릴 때까지 지킵니다.
 let foundMessage;
 function followsEnd(scroll) {
-  if (foundMessage && foundMessage.item === document.activeElement && foundMessage.top === scroll.scrollTop) return false;
+  if (foundMessage && (foundMessage.unread || foundMessage.item === document.activeElement) && foundMessage.top === scroll.scrollTop) return false;
   return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+}
+function holdMessage(id, unread = false) {
+  const scroll = $('scroll'), item = revealMessage($('messages'), id, !unread);
+  foundMessage = item ? { item, unread, top: scroll.scrollTop } : undefined;
 }
 function patchLiveFeed(element, scroll, taskId) {
   const feed = liveFeeds.get(room)?.get(element);
@@ -4379,154 +4382,8 @@ function renderPlan(follow = false) {
   $('approve-plan').textContent = selected ? '작업 ' + selected + '개 실행' : '선택한 작업 실행';
 }
 
-// 펼친 보드 묶음 순서: 시킨 일 → 남은 문제 → 다음 할 일 → 끝난 것. 시킨 일은 drawBrief가 맨 앞에 둡니다.
-// 실패와 보류는 대화의 실행 카드가 말하므로 접힌 줄에는 올리지 않습니다.
-const briefGroups = [['blocked', '남은 문제'], ['next', '다음 할 일'], ['done', '끝난 것']];
-const briefOpenKey = id => 'quorum:brief-open:' + id;
-
-function briefOf(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const line = item => (typeof item === 'string' ? item.trim() : '');
-  const list = items => (Array.isArray(items) ? items.map(line).filter(Boolean).slice(0, 5) : []);
-  const brief = { goal: unquoted(line(value.goal)), done: list(value.done), next: list(value.next), blocked: list(value.blocked).map(renamed), updatedAt: value.updatedAt };
-  return brief.goal || brief.done.length || brief.next.length || brief.blocked.length ? brief : null;
-}
-
-// 저장된 요약에서 지난 이야기를 뺍니다. 이전 실행의 문제는 세션에 볼 일이 있을 때만 보이고,
-// 질문은 대화의 ‘확인할 내용’이 묻습니다(답한 뒤에도 요약에는 할 일로 남아 있습니다).
-function currentBrief() {
-  const { brief } = room;
-  if (!brief) return null;
-  const asked = new Set(room.messages.flatMap(entry => entry.questions || []));
-  return {
-    ...brief, next: Array.isArray(brief.next) ? brief.next.filter(item => !asked.has(item)) : [],
-    blocked: needsUser(sessionStateKey(room)) ? brief.blocked : [],
-  };
-}
-
-function briefOpen(id) {
-  try { return localStorage.getItem(briefOpenKey(id)) === '1'; } catch { return false; }
-}
-
-// 펼친 보드가 넘쳐 아래에 더 읽을 것이 남았을 때만 아래 끝 흐림 띠(::after)를 보입니다. 끝까지 내리면 지웁니다.
-function syncBriefFade() {
-  const body = $('room-brief-body');
-  body.classList.toggle('has-more', body.scrollHeight - body.clientHeight - body.scrollTop > 2);
-}
-$('room-brief-body').addEventListener('scroll', syncBriefFade, { passive: true });
-new ResizeObserver(syncBriefFade).observe($('room-brief-body'));
-
-// 접힌 띠의 높이입니다(styles.css의 --brief-h와 선 1px).
-const briefHeight = () => (largeTargets.matches ? 45 : 41);
-const inBriefLine = text => unquoted(String(text || '')).split(/\s+/u).filter(word => word && !word.startsWith('@')).join(' ');
-
-// 띠에 적을 요청입니다. 위로 지나간 요청 가운데 마지막 것이므로, 띠 바로 아래에 보이는 답을 시킨 말입니다.
-// 앞선 요청이 있으면 띠는 이미 나와 있어 띠에 가린 요청도 지나간 것입니다. 첫 요청은 거의 가려진 뒤에야 띠가 나옵니다.
-function passedRequest() {
-  const top = $('scroll').getBoundingClientRect().top;
-  const items = [...$('messages').querySelectorAll('.message.user[data-id]')];
-  const index = items.findLastIndex((item, order) => {
-    const box = item.getBoundingClientRect();
-    return box.height > 0 && box.bottom - top <= (order ? briefHeight() : Math.min(24, box.height / 2));
-  });
-  // 글 없이 파일만 보낸 요청이면 그 앞의 것을 적습니다.
-  for (const item of items.slice(0, index + 1).reverse()) {
-    const entry = byId(room.messages, item.dataset.id), text = entry && inBriefLine(entry.text);
-    if (text) return { id: entry.id, label: '시킨 일', text, full: unquoted(entry.text).trim() };
-  }
-  // 대화에 요청이 하나도 없는 세션(다른 앱에서 가져온 것 등)은 저장된 요약으로 말합니다.
-  const { goal, next = [], done = [] } = items.length ? {} : briefNow.brief || {};
-  if (goal) return { id: '', label: '시킨 일', text: goal, full: goal };
-  if (next.length || done.length) return { id: '', label: next.length ? '다음 할 일' : '끝난 것', text: next[0] || done.at(-1), full: '' };
-  return null;
-}
-
-// 지금 세션의 저장된 요약입니다. 실행 중에는 진행 띠 하나만 두므로 null입니다.
-let briefNow = null;
-let briefLine = null;
-let briefDrawn = '';
-function renderBrief() {
-  briefNow = room && !running() ? { room: room.id, brief: briefOf(currentBrief()) } : null;
-  if (briefNow) syncBriefPlace();
-  else $('room-brief').hidden = true;
-}
-
-// 대화를 굴릴 때마다 띠에 적을 요청을 다시 고릅니다. 띠를 키보드로 쓰거나 펼쳐 읽는 동안에는 바꾸거나 치우지 않습니다.
-function syncBriefPlace() {
-  if (!room || briefNow?.room !== room.id) return;
-  const section = $('room-brief'), at = document.activeElement;
-  const inUse = !section.hidden && section.contains(at) && (briefOpen(room.id) || at.matches(':focus-visible'));
-  if (!inUse || briefLine?.room !== room.id) briefLine = { room: room.id, ...passedRequest() };
-  section.hidden = !briefLine.text;
-  // 펼친 채 사라진 보드가 대화를 굴리는 중에 다시 펼쳐져 나오지 않게 합니다.
-  if (section.hidden) return briefOpen(room.id) && keepBriefOpen(false);
-  const groups = briefGroups.filter(([key]) => briefNow.brief?.[key].length);
-  const drawn = JSON.stringify([briefLine, briefNow, briefOpen(room.id), section.clientWidth]);
-  if (drawn === briefDrawn) return;
-  briefDrawn = drawn;
-  drawBrief(groups);
-}
-
-function drawBrief(groups) {
-  const { brief } = briefNow;
-  const toggle = $('room-brief-toggle'), goal = $('room-brief-goal'), status = $('room-brief-status');
-  const text = node('span', 'room-brief-text', briefLine.text);
-  goal.replaceChildren(node('span', 'room-brief-label', briefLine.label), text);
-  goal.hidden = false;
-  status.hidden = true;
-  // 줄이 다 보이고 남은 문제나 할 일도 없으면 펼쳐도 새로 볼 것이 없습니다.
-  const more = groups.length > 0 || text.scrollWidth > text.clientWidth;
-  if (!more) keepBriefOpen(false);
-  const open = briefOpen(room.id);
-  toggle.disabled = !more;
-  if (more) toggle.setAttribute('aria-expanded', String(open));
-  else toggle.removeAttribute('aria-expanded');
-  $('room-brief').classList.toggle('is-open', open);
-  // 펼친 동안 접힌 줄은 같은 높이로 '세션 요약 · 마지막 갱신'만 보이고, 내용은 아래 목록에 한 번만 보입니다.
-  goal.hidden = open;
-  status.hidden = !open;
-  const updatedAt = Number.isFinite(Date.parse(brief?.updatedAt)) ? ' · 마지막 갱신 ' + shortDate.format(new Date(brief.updatedAt)) : '';
-  statusText(status, open ? '세션 요약' + updatedAt : '');
-  const body = $('room-brief-body');
-  body.hidden = !open;
-  if (!open) return body.replaceChildren();
-  // 펼친 보드는 접힌 줄과 같은 높이를 유지하고, 시킨 일 전체 문장은 겹쳐 열리는 목록의 첫 묶음에 둡니다.
-  const goalGroup = briefLine.full ? [node('section', 'room-brief-group is-goal')] : [];
-  goalGroup[0]?.append(node('h3', 'room-brief-heading', '시킨 일'), node('p', 'room-brief-goal-text', briefLine.full));
-  const grid = node('div', 'room-brief-groups');
-  grid.append(...goalGroup, ...groups.map(([key, name]) => {
-    const group = node('section', 'room-brief-group is-' + key);
-    const list = node('ul', 'room-brief-list');
-    list.append(...brief[key].map(item => node('li', '', item)));
-    group.append(node('h3', 'room-brief-heading', name), list);
-    return group;
-  }));
-  body.replaceChildren(grid);
-  syncBriefFade();
-}
-
-function keepBriefOpen(open) {
-  try {
-    if (open) localStorage.setItem(briefOpenKey(room.id), '1');
-    else localStorage.removeItem(briefOpenKey(room.id));
-  } catch {}
-}
-function setBriefOpen(open) {
-  if (!room) return;
-  keepBriefOpen(open);
-  renderBrief();
-}
-
-$('room-brief-toggle').addEventListener('click', () => {
-  if (room) setBriefOpen(!briefOpen(room.id));
-});
-// 펼친 보드는 대화 위에 겹쳐 열리므로 Esc로도 닫고, 초점은 펼침 버튼으로 돌려 둡니다.
-$('room-brief').addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !room || !briefOpen(room.id)) return;
-  event.preventDefault();
-  setBriefOpen(false);
-  $('room-brief-toggle').focus();
-});
+// 요청 막대, 요청 목록, 작업 탭의 세션 요약
+const requests = createRequests({ $, node, getRoom: () => room, stateOf: recordStateKey, go: id => holdMessage(id) });
 
 function showPlan() {
   const plan = room?.plan;
@@ -5119,39 +4976,6 @@ function renderHistory() {
     list.replaceChildren(...rows);
   }
   renderStudioRunDetail();
-  renderRoomDiffRail();
-}
-
-function renderRoomDiffRail() {
-  renderDiffRail({
-    container: $('chat-diff-rail'),
-    room,
-    gitInfo,
-    selectedRunId,
-    node,
-    runDate,
-    changeLabel,
-    onSelectEntry: entry => {
-      if (!entry) return;
-      if (entry.hasDiff && entry.run) openRunRecord(entry.run);
-      const targetMsg = entry.msgId
-        ? $('messages')?.querySelector(`[data-msg-id="${CSS.escape(entry.msgId)}"]`)
-        : entry.runId
-          ? $('messages')?.querySelector(`[data-run-id="${CSS.escape(entry.runId)}"]`)
-          : null;
-      targetMsg?.scrollIntoView({ behavior: glide(), block: 'center' });
-    },
-    onSelectRun: targetRun => {
-      if (!targetRun) return;
-      openRunRecord(targetRun);
-      const targetMsg = $('messages')?.querySelector(`[data-run-id="${CSS.escape(targetRun.id)}"]`);
-      targetMsg?.scrollIntoView({ behavior: glide(), block: 'center' });
-    },
-    onSelectFile: (targetRun, filePath) => {
-      if (targetRun) showRunChanges(targetRun, filePath);
-    },
-    onOpenWorkingTree: path => showUncommitted(path),
-  });
 }
 
 function roomFeedEntries() {
@@ -5299,12 +5123,11 @@ function render(force = false) {
   ensureRoomMemory();
   draw('대화', () => renderFeed($('messages'), entries, scroll, follow, undefined, true, undefined, runCardModels()));
   markChangesKey();
-  draw('변경 위치', () => { renderRoomDiffRail(); syncActiveDiffRailDot($('chat-diff-rail'), scroll, $('messages')); });
   draw('계획', () => renderPlan(follow));
   draw('작업 대화', renderTask);
   syncStateJump();
-  // 띠에 적을 요청은 대화가 놓인 자리를 보고 고릅니다.
-  draw('요약', renderBrief);
+  // 막대에 적을 요청은 대화가 놓인 자리를 보고 고릅니다.
+  draw('요청', requests.render);
   updateJumpLatest();
 }
 
@@ -5582,8 +5405,12 @@ function tellOpenRoom(previous) {
   });
 }
 
+// 알림에서 연 다른 세션도 읽지 않은 결과면 그 요청부터 보입니다.
 async function openNotice(id) {
-  if ((id === room?.id && !opening) || await selectRoom(id)) showLatest();
+  if (id === room?.id && !opening) return showLatest();
+  if (!await selectRoom(id)) return;
+  if (foundMessage?.unread) foundMessage.item.focus({ preventScroll: true });
+  else showLatest();
 }
 
 // 대화의 항목이 절반 이상 보이는지입니다. least(px)를 주면 그만큼만 보여도 됩니다.
@@ -5996,7 +5823,11 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
     if (acceptedRun?.roomId === id) acceptedRun = undefined;
     composerError = runId && !run ? missingRun : '';
     renderRooms();
+    if (switchingRoom) foundMessage = undefined;
     render(switchingRoom);
+    // 읽지 않은 결과는 그 요청부터 보입니다. 질문과 답과 카드가 한 화면에 들어오면 더 굴릴 것이 없어 끝이 보입니다.
+    const asked = switchingRoom && !message && !run && isUnread(byId(rooms, id) || room, unreadSince) && askedFor(room);
+    if (asked) holdMessage(asked.id, true);
     if (switchingRoom) restChat();
     markSeen();
     if (switchingRoom) previewUi?.onRoomChanged(selected);
@@ -6007,7 +5838,7 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
     if (fromSearch) searchUi.closeIfOpen();
     else if (switchingRoom) searchUi.roomChanged();
     // 찾은 메시지가 접힌 의견 안이면 펼친 뒤 이동합니다.
-    if (message) foundMessage = revealMessage($('messages'), message) ? { item: document.activeElement, top: $('scroll').scrollTop } : undefined;
+    if (message) holdMessage(message);
     else if (run) {
       openRunRecord(run, { info: true });
       changesUi.focusTitle();
@@ -7569,22 +7400,21 @@ for (const chip of document.querySelectorAll('[data-verify-preset]')) {
   });
 }
 
-let railScrollRaf = 0;
+let scrollFrame = 0;
 $('scroll')?.addEventListener('scroll', () => {
   updateJumpLatest();
   syncPlanBanner();
-  if (railScrollRaf) return;
-  railScrollRaf = requestAnimationFrame(() => {
-    railScrollRaf = 0;
+  if (scrollFrame) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
     syncStateJump();
-    syncBriefPlace();
-    syncActiveDiffRailDot($('chat-diff-rail'), $('scroll'), $('messages'));
+    requests.sync();
   });
 }, { passive: true });
 // 창의 크기나 입력창의 높이가 바뀌면 굴리지 않아도 카드가 가려지거나 드러납니다.
 new ResizeObserver(() => requestAnimationFrame(() => {
   syncStateJump();
-  syncBriefPlace();
+  requests.sync();
 })).observe($('scroll'));
 $('show-result').onclick = showStatePlace;
 $('skip-to-draft').onclick = () => {

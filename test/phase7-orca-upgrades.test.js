@@ -5,7 +5,6 @@ import { once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collectDiffRailEntries } from '../public/diff-rail-ui.js';
 import { collectNeedsYouItems } from '../public/needs-you-ui.js';
 import { encodeClaudeProjectDir, listExternalSessions, readExternalSessionTranscript } from '../lib/session-adoption.js';
 import { loadProjectContext, readWorkspaceMarkdownDocs, writeWorkspaceMarkdownDoc } from '../lib/project-memory.js';
@@ -23,25 +22,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-test('screenshot-matched diff rail renders turns as dots and git-changed turns as pills + needs-you sorting', () => {
-  const room = {
-    demo: false,
-    messages: [
-      { id: 'm1', author: 'user', text: '그냥 질문', runId: 'r1', at: '2026-12-07T01:00:00Z' },
-      { id: 'm2', author: 'user', text: '코드 고쳐줘', runId: 'r2', at: '2026-12-07T02:00:00Z' },
-    ],
-    history: [
-      { id: 'r1', status: 'done', changes: { kind: 'git', files: [] } },
-      { id: 'r2', status: 'done', changes: { kind: 'git', files: [{ path: 'src/app.js', after: ' M' }] } },
-    ],
-  };
-  const rail = collectDiffRailEntries(room, { isGit: true, branch: 'main', changedCount: 1, files: ['src/app.js'] });
-  assert.equal(rail.length, 3);
-  assert.equal(rail[0].hasDiff, false);
-  assert.equal(rail[1].hasDiff, true);
-  assert.equal(rail[2].kind, 'working-tree');
-  assert.equal(rail[2].hasDiff, true);
-
+test('needs-you items are sorted by urgency', () => {
   const inbox = collectNeedsYouItems([
     { id: 'demo', name: 'Demo', demo: true, attention: 'approval' },
     { id: 'r-rev', name: '확인방', attention: 'review' },
@@ -245,7 +226,7 @@ test('automations schedule parsing/dedup, env doctor, and hang watchdog behave d
 });
 
 test('Phase 7 Orca UI modules follow strict CSP and server endpoints respond properly', async t => {
-  for (const file of ['diff-rail-ui.js', 'needs-you-ui.js', 'orca-tools-ui.js', 'gh-account-ui.js', 'sidebar-ui.js']) {
+  for (const file of ['requests-ui.js', 'needs-you-ui.js', 'orca-tools-ui.js', 'gh-account-ui.js', 'sidebar-ui.js']) {
     const src = await readFile(new URL(`../public/${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(
       src,
@@ -298,7 +279,7 @@ test('Phase 7 Orca UI modules follow strict CSP and server endpoints respond pro
   const [output] = await once(child.stdout, 'data');
   const base = output.toString().match(/http:\/\/127\.0\.0\.1:\d+/u)[0];
 
-  for (const asset of ['/diff-rail-ui.js', '/needs-you-ui.js', '/orca-tools-ui.js', '/gh-account-ui.js', '/sidebar-ui.js']) {
+  for (const asset of ['/requests-ui.js', '/needs-you-ui.js', '/orca-tools-ui.js', '/gh-account-ui.js', '/sidebar-ui.js']) {
     const res = await fetch(base + asset);
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type'), /text\/javascript/);

@@ -837,7 +837,7 @@ test('여는 동안의 말은 대화 자리 위에 놓이고, 앞 세션에 관�
   assert.match(html, /<p id="rooms-failed"[^>]* hidden>목록을 불러오지 못했습니다\.<\/p>\s*<nav id="rooms"/u);
   assert.match(rule(css, '.opening'), /position: absolute; inset: 0;/u);
   const kept = css.match(/\n\.is-opening :is\(([^{]*)\) \{ visibility: hidden; \}/u)[1], gone = css.match(/\n\.is-opening :is\(([^{]*)\) \{ display: none; \}/u)[1];
-  for (const id of ['#scroll', '#chat-diff-rail', '.workspace-actions', '#inspector > *', '#terminal-drawer > *']) assert.ok(kept.includes(id), id);
+  for (const id of ['#scroll', '.workspace-actions', '#inspector > *', '#terminal-drawer > *']) assert.ok(kept.includes(id), id);
   for (const id of ['#room-brief', '#plan-banner', '#room-mcp-permissions', '#room-progress', '#composer-attachments', '#continuation-choice']) assert.ok(gone.includes(id), id);
   for (const [, id] of (kept + gone).matchAll(/#([\w-]+)/gu)) assert.ok(html.includes(`id="${id}"`), id + '가 화면에 있다');
 });

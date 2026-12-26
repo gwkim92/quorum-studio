@@ -1,13 +1,13 @@
 // 화면 모듈을 브라우저 없이 돌려 보는 작은 DOM입니다. 이 저장소의 화면 코드가 쓰는 만큼만 흉내 냅니다.
-const simple = /^([a-z0-9*]+)?((?:#[\w-]+|\.[\w-]+|\[[^\]]+\]|:not\([^)]+\)|:disabled|:focus(?:-visible)?)*)$/iu;
+const simple = /^([a-z0-9*]+)?((?:#[\w-]+|\.[\w-]+|\[[^\]]+\]|:not\([^)]+\)|:disabled|:focus(?:-visible)?|:popover-open)*)$/iu;
 
 function matchesSimple(element, selector) {
   const [, tag, rest] = simple.exec(selector) || (() => { throw new Error('이 DOM이 모르는 선택자: ' + selector); })();
   if (tag && tag !== '*' && element.tagName !== tag.toUpperCase()) return false;
-  for (const part of rest.match(/#[\w-]+|\.[\w-]+|\[[^\]]+\]|:not\([^)]+\)|:disabled|:focus(?:-visible)?/gu) || []) {
+  for (const part of rest.match(/#[\w-]+|\.[\w-]+|\[[^\]]+\]|:not\([^)]+\)|:disabled|:focus(?:-visible)?|:popover-open/gu) || []) {
     if (part[0] === '#' ? element.id !== part.slice(1)
       : part[0] === '.' ? !element.classList.contains(part.slice(1))
-        : part === ':disabled' ? !element.disabled
+        : part === ':disabled' ? !element.disabled : part === ':popover-open' ? !element.popoverOpen
           : part.startsWith(':focus') ? element.ownerDocument.activeElement !== element
             : part.startsWith(':not(') ? matchesSimple(element, part.slice(5, -1))
               : !matchesAttribute(element, part.slice(1, -1))) return false;
@@ -67,6 +67,7 @@ class FakeElement {
   get firstElementChild() { return this.children[0] || null; }
   get lastElementChild() { return this.children.at(-1) || null; }
   get nextElementSibling() { const all = this.parentElement?.children || []; return all[all.indexOf(this) + 1] || null; }
+  get previousElementSibling() { const all = this.parentElement?.children || []; return all[all.indexOf(this) - 1] || null; }
   get isConnected() { return this === this.ownerDocument.body || Boolean(this.parentElement?.isConnected); }
   get textContent() { return this.childNodes.map(child => (child instanceof FakeElement ? child.textContent : child)).join(''); }
   set textContent(value) { this.replaceChildren(...(value === '' ? [] : [String(value)])); }
@@ -102,6 +103,18 @@ class FakeElement {
   click() { if (!this.disabled) this.dispatch('click'); }
   showModal() { this.open = true; }
   close() { if (!this.open) return; this.open = false; this.dispatch('close'); }
+  // 열기 전과 연 뒤에 알리고, 닫으면 열기 전의 초점으로 돌아갑니다. 부모로는 올라가지 않습니다.
+  togglePopover(open) {
+    if (Boolean(this.popoverOpen) === open) return;
+    const tell = type => { for (const listener of this.listeners[type] || []) listener({ type, newState: open ? 'open' : 'closed' }); };
+    if (open) this.focusBefore = this.ownerDocument.activeElement;
+    tell('beforetoggle');
+    this.popoverOpen = open;
+    if (!open && this.contains(this.ownerDocument.activeElement)) this.focusBefore?.focus();
+    tell('toggle');
+  }
+  showPopover() { this.togglePopover(true); }
+  hidePopover() { this.togglePopover(false); }
   focus() { if (!this.disabled && !this.hidden) this.ownerDocument.activeElement = this; }
   get tabIndex() { return Number(this.getAttribute('tabindex') ?? (/^(?:BUTTON|A|INPUT|TEXTAREA|SELECT|SUMMARY)$/u.test(this.tagName) ? 0 : -1)); }
   set tabIndex(value) { this.setAttribute('tabindex', value); }

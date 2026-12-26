@@ -766,7 +766,3 @@ test('제목은 한 줄로 줄고, 그 아래의 수는 자리가 모자라면 �
   for (const part of ['flex-wrap: wrap', 'height: 18px', 'line-height: 18px', 'overflow: hidden']) assert.ok(rule('changes-facts').includes(part), part);
   assert.match(css, /\.changes-facts > span \{ flex: none; white-space: nowrap; \}/u);
 });
-
-test('패널이 대화를 덮으면 대화의 변경 표시가 그 위로 비치지 않는다', () => {
-  assert.ok(css.includes(':is(.show-inspector, .show-rooms) .chat-diff-rail { z-index: auto; }'));
-});

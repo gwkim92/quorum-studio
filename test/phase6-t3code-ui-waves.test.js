@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { formatOutgoingWithCitations, normalizeSelectionText } from '../public/citations-ui.js';
 import { formatDiffReviewPrompt, isTestFilePath } from '../public/diff-review-ui.js';
-import { collectDiffRailEntries } from '../public/diff-rail-ui.js';
 
 test('citations-ui and diff-review-ui pure formatters format quotes, terminal output, and diff comments accurately', () => {
   assert.equal(normalizeSelectionText('hello\r\n\r\n\r\nworld', 50), 'hello\n\nworld');
@@ -32,27 +31,11 @@ test('citations-ui and diff-review-ui pure formatters format quotes, terminal ou
   assert.equal(reviewPrompt, '변경 내용에 남긴 의견 2건을 반영해 고치고 확인해 주세요.\n\n> lib/app.js:42\n> const x = `y`;\n\nnull 가드 필요\n\n> a.js\n\n지워 주세요');
 });
 
-test('collectDiffRailEntries gathers chronological diff runs, deduplicates, and includes working tree', () => {
-  assert.deepEqual(collectDiffRailEntries({ demo: true, history: [{ id: 'r1', changes: { kind: 'git', files: [{ path: 'a.js' }] } }] }), []);
-  const room = {
-    demo: false,
-    history: [
-      { id: 'r1', request: '첫 수정', status: 'done', changes: { kind: 'git', files: [{ path: 'a.js', after: ' M' }] } },
-      { id: 'r2', request: '파일 변화 없음', status: 'done', changes: { kind: 'git', files: [] } },
-    ],
-    run: { id: 'r3', request: '진행 중 수정', status: 'done', changes: { kind: 'git', files: [{ path: 'b.js', after: '??' }] } },
-  };
-  const entries = collectDiffRailEntries(room, { isGit: true, branch: 'main', changedCount: 2, files: ['c.js', 'd.js'] });
-  assert.equal(entries.length, 3);
-  assert.deepEqual(entries.map(e => e.runId), ['r1', 'r3', '__working_tree__']);
-  assert.equal(entries[2].files.length, 2);
-});
-
 test('Phase 6 UI modules comply with strict CSP and index.html contains all 6 UI anchors', async () => {
   const uiFiles = [
     'citations-ui.js',
     'diff-review-ui.js',
-    'diff-rail-ui.js',
+    'requests-ui.js',
     'sound-ui.js',
     'git-quickbar-ui.js',
     'terminal-drawer-ui.js',
@@ -72,7 +55,7 @@ test('Phase 6 UI modules comply with strict CSP and index.html contains all 6 UI
   for (const id of [
     'git-branch-pill',
     'git-quickbar-popover',
-    'chat-diff-rail',
+    'request-list',
     'toggle-terminal',
     'permission-menu-extras',
     'selection-quote-bar',
@@ -109,7 +92,7 @@ test('server serves all 6 Phase 6 UI modules and enforces terminal execution pol
   for (const asset of [
     '/citations-ui.js',
     '/diff-review-ui.js',
-    '/diff-rail-ui.js',
+    '/requests-ui.js',
     '/sound-ui.js',
     '/git-quickbar-ui.js',
     '/terminal-drawer-ui.js',

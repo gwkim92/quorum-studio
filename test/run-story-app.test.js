@@ -365,9 +365,9 @@ test('실행 기록은 확인을 기다리는 계획을 사이드바와 같은 �
   const asked = { id: 'a', status: 'done', mode: 'discuss', request: '어디를 볼까', awaitingReply: true };
   const context = {
     $, ...format, ...icons, ...states, node, button, changeTotal: choices.changeTotal, room: { id: 'r', run, history: [asked, run], plan: { status: 'pending' } }, rooms: [], selectedRunId: '', gitInfo: null,
-    byId: (list, id) => list.find(item => item.id === id), modeNames: {}, runModeName: () => '계획', elapsedLabel: () => '', renderStudioRunDetail() {}, renderRoomDiffRail() {}, openRunRecord() {}, showUncommitted() {},
+    byId: (list, id) => list.find(item => item.id === id), modeNames: {}, runModeName: () => '계획', elapsedLabel: () => '', renderStudioRunDetail() {}, openRunRecord() {}, showUncommitted() {},
   };
-  runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('// 실행 기록의 머리 줄입니다.', 'function showUncommitted(') + part('function renderHistory()', 'function renderRoomDiffRail()'), context);
+  runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('// 실행 기록의 머리 줄입니다.', 'function showUncommitted(') + part('function renderHistory()', 'function roomFeedEntries()'), context);
   const words = () => $('history').querySelectorAll('.state-word').map(item => item.textContent);
   context.renderHistory();
   assert.deepEqual(words(), ['계획 확인', '완료']);
@@ -1549,7 +1549,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
     opening: null, hostLink: { open() {}, beat: () => log.link.push('답'), lost: () => log.link.push('끊김') }, reopenLost() {},
     sessionMail: { sync() {} }, previewUi: null, codeUi: {}, storageUi: {}, fetchReputation() {}, fetchGitInfo() {}, handleServerVersion() {}, applyRoomDelta() {}, renderComposer() {},
-    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} }, drawers: { current: () => '' },
+    foundMessage: undefined, selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} }, drawers: { current: () => '' },
     ...extra.context,
   };
   runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('function updateRoomSummary(', '// 이름을 바꾼 프로젝트의 이름입니다')

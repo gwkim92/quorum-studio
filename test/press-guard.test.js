@@ -625,7 +625,7 @@ test('화면은 다른 처리보다 먼저 한 번만 지켜보고, 글을 보�
 });
 
 test('첨부 빼기, 쪽 넘기기, 펼치기는 잇따라 누를 수 있고, 화면이 초점을 주는 시작 버튼은 쉰다고 적혀 있다', () => {
-  for (const [file, name] of [['composer-extras.js', 'removeBtn'], ['citations-ui.js', 'remove'], ['session-mail.js', 'clear'], ['sidebar-ui.js', 'entry.toggle'], ['diff-rail-ui.js', 'list'], ['code-ui.js', 'item'], ['diff-review-ui.js', 'element']]) {
+  for (const [file, name] of [['composer-extras.js', 'removeBtn'], ['citations-ui.js', 'remove'], ['session-mail.js', 'clear'], ['sidebar-ui.js', 'entry.toggle'], ['code-ui.js', 'item'], ['diff-review-ui.js', 'element']]) {
     assert.ok(read(file).includes(`${name}.dataset.press = 'repeat';`), file);
   }
   for (const label of ['이전 200줄', '다음 200줄']) assert.ok(read('code-ui.js').includes(`pageButton('${label}'`), label);

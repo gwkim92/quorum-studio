@@ -32,29 +32,12 @@ test('B: 진행자 선택은 공통 꺾쇠 클래스(.select-chevron)를 select�
   assert.doesNotMatch(rule(css, '.coordinator-chip select'), /background:|padding:/, '공통 꺾쇠의 오른쪽 여백·배경을 덮어쓰지 않는다');
 });
 
-test('B: 접힌 보드 아래 16px 흐림 띠는 대화 배경색에서 투명으로 흐리고 누르는 동작을 막지 않는다', () => {
-  const fade = rule(css, '.room-brief::before');
-  assert.match(fade, /top: calc\(100% \+ 1px\);/, '보드 아래 선 바로 밑에서 시작한다');
+test('B: 요청 막대 아래 16px 흐림 띠는 대화 배경색에서 투명으로 흐리고 누르는 동작을 막지 않는다', () => {
+  const fade = rule(css, '.request-bar::before');
+  assert.match(fade, /top: calc\(100% \+ 1px\);/, '막대 아래 선 바로 밑에서 시작한다');
   assert.match(fade, /height: 16px;/);
   assert.match(fade, /background: linear-gradient\(to bottom, var\(--paper\) 3px, transparent\);/, '선 바로 밑 3px은 배경색 그대로');
   assert.match(fade, /pointer-events: none;/);
-});
-
-test('B: 펼친 보드는 넘칠 때만 아래 끝 24px 흐림 띠를 두고, 끝까지 내리면 띠를 지운다', () => {
-  const body = rule(css, '.room-brief-body');
-  assert.match(body, /display: block;/, '띠(::after)가 격자 칸 사이 간격을 받지 않는다');
-  assert.match(body, /box-shadow: var\(--shadow-md\), var\(--shadow-lg\);/, '라이트 테마에서도 경계 바로 아래 그림자가 보인다');
-  const fade = rule(css, '.room-brief-body::after');
-  assert.match(fade, /position: sticky; bottom: -12px;/, '아래 안쪽 여백(12px)까지 내려 스크롤 영역 끝에 붙인다');
-  assert.match(fade, /height: 24px;/);
-  assert.match(fade, /background: linear-gradient\(to bottom, transparent, var\(--surface\)\);/, '보드 배경색으로 흐린다');
-  assert.match(fade, /pointer-events: none;/);
-  assert.match(fade, /opacity: 0;/);
-  assert.match(css, /\.room-brief-body\.has-more::after \{ opacity: 1; \}/);
-  assert.match(app, /body\.classList\.toggle\('has-more', body\.scrollHeight - body\.clientHeight - body\.scrollTop > 2\)/);
-  assert.match(body, /max-height: calc\(40dvh - 42px\);/);
-  assert.doesNotMatch(narrowCss(), /\.room-brief-body\s*\{[^}]*max-height\s*:/u,
-    '좁은 화면의 보드도 넓은 화면과 같은 높이 상한을 사용한다');
 });
 
 test('B: 사이드바에서 선택된 방 제목은 굵기를 바꾸지 않아 선택 안 된 때보다 짧게 잘리지 않는다', () => {

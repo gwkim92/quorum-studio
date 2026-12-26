@@ -124,7 +124,7 @@ test('한 부분을 그리지 못해도 나머지는 그리고, 같은 오류는
 
 test('화면 그리기는 부분마다 따로 감싸고, 대화는 메시지마다 감싼다', () => {
   const render = part('function render(force = false)', '\n}\n');
-  for (const call of ['renderMembers', 'renderTasks', 'renderHistory', 'renderBrief', 'renderComposer', 'renderTask']) assert.match(render, new RegExp(`draw\\('[^']+', ${call}\\)`, 'u'), call);
+  for (const call of ['renderMembers', 'renderTasks', 'renderHistory', 'requests.render', 'renderComposer', 'renderTask']) assert.match(render, new RegExp(`draw\\('[^']+', ${call}\\)`, 'u'), call);
   assert.doesNotMatch(render, /^ {2}render\w+\(/mu, '감싸지 않은 부분이 없다');
   assert.match(part('function renderFeed(', 'const dividerPool'), /draw\('대화', \(\) => fillMessage\(/u);
 });

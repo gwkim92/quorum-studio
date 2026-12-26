@@ -40,7 +40,6 @@ test('누르는 것의 크기는 창의 폭이 아니라 누르는 도구를 따
   assert.match(large, /--hit-gap: 8px;/);
   const known = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1]));
   assert.deepEqual([...new Set([...css.matchAll(/var\((--(?:hit|touch|field|row|brief|control|head)-[\w-]+)\)/g)].map(match => match[1]))].filter(name => !known.has(name)), []);
-  assert.match(app, /const largeTargets = matchMedia\('\(pointer: coarse\), \(max-width: 620px\)'\);/, '스크립트도 같은 조건을 쓴다');
 });
 
 test('손가락과 좁은 창에서는 규칙 하나가 모든 버튼·칸·펼치는 줄을 44px로 올리고, 부품마다 따로 적지 않는다', () => {
@@ -82,9 +81,9 @@ test('낮은 창과 휴대폰에서 세션 목록은 서랍이고, 스크립트�
   assert.match(app, /const listDrawer = matchMedia\(roomsDrawer\);\n\$\('toggle-rooms'\)\.onclick = \(\) => \(listDrawer\.matches \? togglePanel\('rooms'\) : setSidebarOpen\(true\)\);/);
 });
 
-test('낮은 창은 머리 줄 44px, 한 줄 표시줄, 한 줄 입력창만 남기고 요청 띠를 접는다', () => {
+test('낮은 창은 머리 줄 44px, 한 줄 표시줄, 한 줄 입력창만 남기고 요청 막대를 접는다', () => {
   assert.match(style(low, ':root'), /--head-h: 44px;/);
-  assert.equal(style(low, '.room-brief'), 'display: none;');
+  assert.equal(style(low, '.request-bar'), 'display: none;');
   assert.match(style(low, '.run-strip'), /min-height: 28px;/);
   assert.equal(style(low, '.run-strip-line + .run-strip-line'), 'display: none;');
   const composer = style(low, '.composer');
@@ -118,7 +117,7 @@ test('키보드가 올라온 휴대폰에서는 내용 위에서 민 손가락�
   assert.equal(last(inner).trim(), 'overscroll-behavior: auto;', '뒤의 규칙이 되돌리지 않는다');
   // 창 안에서 굴리는 곳이 새로 contain을 쓰면 위 규칙에도 넣어야 합니다. 나머지 셋은 창(dialog) 밖에 있거나 제목 줄이 없는 창에 있습니다.
   const kept = rulesOf('').filter(([, body]) => /overscroll-behavior: contain/.test(body)).map(([selector]) => selector);
-  assert.deepEqual(kept.sort(), ['.changes-body', '.dialog-content', '.pick-form > .dialog-content', '.project-mcp-scroll', '.room-brief-body', '.settings-pane']);
+  assert.deepEqual(kept.sort(), ['.changes-body', '.dialog-content', '.pick-form > .dialog-content', '.project-mcp-scroll', '.request-list', '.settings-pane']);
 });
 
 test('창이 줄어 굴린 자리가 맨 위로 돌아가도 쓰던 칸은 보이는 곳에 있고, 마우스로 줄인 창은 옮기지 않는다', () => {

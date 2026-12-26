@@ -31,7 +31,7 @@ test('화면에 보이는 글자는 12px보다 작지 않다', () => {
 
 test('글자 크기는 12·13·15·18·22px, 굵기는 400·500·600만 쓴다', () => {
   // 대화와 그 위에 겹치는 알림·연결 띠, 실행, 작업과 통계 그림은 그 화면의 규칙에서 따로 정합니다. 여기에 없는 이름은 모두 이 단계를 따라야 합니다.
-  const drawings = /^\.(message|avatar|room-brief|trace|question-option|code-block|markdown|run-|review-head|live-task|inline-plan|plan-agent|execution-progress|task-|split-task|history|studio-run|diff-|mcp-badge|app-toast|connection-banner|workflow|agent-checklist|pb-|us-approval)|^#pb-totals/;
+  const drawings = /^\.(message|avatar|request-|trace|question-option|code-block|markdown|run-|review-head|live-task|inline-plan|plan-agent|execution-progress|task-|split-task|history|studio-run|diff-|mcp-badge|app-toast|connection-banner|workflow|agent-checklist|pb-|us-approval)|^#pb-totals/;
   // 휴대폰에서 16px보다 작은 입력란을 누르면 화면이 저절로 커집니다.
   const phoneFields = selector => selector.startsWith(':root :is(input, select, textarea)');
   const sizes = ['12px', '13px', '15px', '18px', '22px', '0', 'inherit', '1em'], weights = ['400', '500', '600', 'normal', 'inherit'];
@@ -70,7 +70,7 @@ test('입력란과 선택 상자는 한 모양을 나눠 쓰고, 클래스로 �
 
 test('글자를 흐리게 할 때 투명도 대신 보조 글자 색을 쓴다', () => {
   // 투명도는 글자 대비를 배경에 따라 바꿉니다. 꾸밈 모양(점·막대·아이콘)과 나타남·사라짐에만 씁니다.
-  const allowed = /::before|::after|@|pulse|shimmer|checkbox|input:disabled|chevron|spinner|gh-account-icon|diff-rail|chat-diff|us-|run-metrics-empty-day|^(0%|50%|100%|0%, 100%|from|to)/;
+  const allowed = /::before|::after|@|pulse|shimmer|checkbox|input:disabled|chevron|spinner|gh-account-icon|us-|run-metrics-empty-day|^(0%|50%|100%|0%, 100%|from|to)/;
   const faded = rules.filter(({ body }) => /(^|[;\s])opacity: *0?\.\d+/.test(body)).map(rule => rule.selector).filter(selector => !allowed.test(selector));
   assert.deepEqual(faded, []);
 });
@@ -82,7 +82,7 @@ test('한국어는 낱말 가운데에서 줄을 바꾸지 않고, 긴 경로는
 
 test('점과 번호를 지운 목록은 브라우저가 주는 왼쪽 여백도 지운다', () => {
   const lists = rules.filter(({ body }) => /list-style: none/.test(body) && /margin: 0/.test(body));
-  assert.ok(lists.some(rule => rule.selector === '.diff-rail-list'));
+  assert.ok(lists.length > 1);
   assert.deepEqual(lists.filter(({ body }) => !/padding/.test(body)).map(rule => rule.selector), []);
 });
 

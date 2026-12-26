@@ -80,7 +80,7 @@ const spoken = source => (source.replace(/^\s*(\/\/|\*|\/\*).*$/gmu, '').replace
   .match(/'(?:[^'\\\n]|\\.)*'|`[^`]*`/gu) || []).filter(text => /[가-힣]/u.test(text));
 
 test('실행 화면은 한 가지를 한 이름으로 부른다', () => {
-  const files = ['run-card', 'run-state', 'layout-rules', 'ui-format', 'page-title', 'quota-ui', 'project-recovery', 'diff-rail-ui', 'diff-review-ui', 'diff', 'project-board'];
+  const files = ['run-card', 'run-state', 'layout-rules', 'ui-format', 'page-title', 'quota-ui', 'project-recovery', 'requests-ui', 'diff-review-ui', 'diff', 'project-board'];
   const sources = [...files.map(name => [name, readFileSync(new URL(`../public/${name}.js`, import.meta.url), 'utf8')]),
     ['app.js 계획·작업', between('const planDetail =', '// 요청한 에이전트가 이번 실행에서')], ['app.js 계획 확인', between('function inlinePlanExecutionMeta(', 'function syncInlinePlanControls(')],
     ['app.js 승인 카드', between('// 요청한 에이전트가 이번 실행에서', '// 계속 허용 목록의 표시 이름입니다')], ['app.js 작업 대화', between('function renderSplitTask(', 'function renderTaskReadOnly(')]];

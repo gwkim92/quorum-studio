@@ -85,12 +85,6 @@ test('C1: 받는 곳이 있어도 도구 줄은 어느 폭에서나 한 줄이�
   assert.match(app, /\$\('composer-target-line'\)\.hidden = !task;/);
 });
 
-// 4차 B가 390px 상한을 32%에서 45% 이하로 바꿨고(넓은 화면과 같은 40%), 라이트 테마용 가까운 그림자를 겹쳤다(test/polish-4-b.test.js).
-test('B1: 펼친 보드는 큰 그림자로 떠 있고, 좁은 화면에서는 넓은 화면과 같은 높이 상한을 쓴다', () => {
-  assert.match(rule(css, '.room-brief-body'), /box-shadow: var\(--shadow-md\), var\(--shadow-lg\);/);
-  assert.match(narrowCss(), /\.room-brief-body \{ left: 6px; right: 6px; \}/);
-});
-
 test('B1: 입력 영역 바로 위 24px 띠에서 대화가 배경색으로 흐려지고, 띠는 클릭을 막지 않는다', () => {
   assert.match(rule(css, '.composer-area'), /position: relative;/);
   const fade = rule(css, '.composer-area::before');

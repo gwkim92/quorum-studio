@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { renderDiffRail, syncActiveDiffRailDot } from '../public/diff-rail-ui.js';
 import { createMessageKeys, keepFocus } from '../public/sidebar-ui.js';
 import { attachInlineTitleEdit } from '../public/uistacks-ui.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
@@ -128,40 +127,6 @@ test('단추 안에서는 화살표가 메시지를 넘기지 않고, 원래 tab
   focus(messages[2]);
   assert.equal(scrollable.getAttribute('tabindex'), '0');
   assert.equal(doc.getElementById('copy-m2').hasAttribute('tabindex'), false);
-});
-
-test('요청 위치를 알리는 점들도 Tab 정거장 하나이고, 누를 자리는 24px이다', () => {
-  const doc = fakeDocument();
-  globalThis.document = doc;
-  const container = doc.createElement('nav');
-  doc.body.append(container);
-  const messages = Array.from({ length: 30 }, (_, index) => ({ id: 'u' + index, author: 'user', text: '요청 ' + index, at: '2026-01-01T00:00:00Z' }));
-  renderDiffRail({ container, room: { id: 'r', messages, history: [] }, node: doc.node });
-  const dots = container.querySelectorAll('.diff-rail-dot');
-  assert.equal(dots.length, 30);
-  assert.deepEqual(dots.map(dot => dot.tabIndex).filter(index => index === 0).length, 1);
-  dots[29].focus();
-  dots[29].dispatch('keydown', { key: 'ArrowUp' });
-  assert.equal(doc.activeElement, dots[28]);
-  const feed = doc.createElement('div');
-  globalThis.CSS ??= { escape: value => value };
-  syncActiveDiffRailDot(container, { scrollTop: 0, clientHeight: 100 }, feed);
-  assert.equal(dots.filter(dot => dot.tabIndex === 0).length, 1);
-  assert.match(css, /\.diff-rail-item \{[^}]*flex: 0 1 24px;/);
-  assert.match(css, /\.diff-rail-dot \{[^}]*width: 24px;/);
-});
-
-test('요청 위치를 알리는 점은 요청이 다섯 개일 때부터 나오고, 커밋하지 않은 변경은 요청으로 세지 않는다', () => {
-  const doc = fakeDocument();
-  globalThis.document = doc;
-  const container = doc.createElement('nav');
-  const gitInfo = { isGit: true, branch: 'main', changedCount: 1, files: ['a.js'] };
-  const dots = count => {
-    const messages = Array.from({ length: count }, (_, index) => ({ id: 'u' + index, author: 'user', text: '요청 ' + index }));
-    renderDiffRail({ container, room: { id: 'r', messages, history: [] }, gitInfo, node: doc.node });
-    return container.hidden ? 0 : container.querySelectorAll('.diff-rail-dot').length;
-  };
-  assert.deepEqual([4, 5, 4].map(dots), [0, 6, 0]);
 });
 
 function page(t) {
