@@ -3,6 +3,7 @@ mod allowance;
 mod notifications;
 mod probes;
 mod quota;
+mod update;
 use super::Call;
 use crate::{Result, accounts, profiles, tools};
 pub(in crate::studio) use allowance::Evidence;
@@ -16,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::time::sleep;
+pub(crate) use update::Newest;
 
 const AGENTS: [&str; 3] = ["anti", "claude", "codex"];
 
@@ -66,7 +68,14 @@ pub(super) async fn connections(c: &Call<'_>) -> Result<Value> {
             }
         }
     };
-    let (anti, claude, codex) = tokio::join!(probe("anti"), probe("claude"), probe("codex"));
+    let native = update::native();
+    let newest = &c.accounts.newest;
+    let (anti, claude, codex, ()) = tokio::join!(
+        probe("anti"),
+        probe("claude"),
+        probe("codex"),
+        newest.learn(details, native)
+    );
     let mut rows = vec![];
     for (id, (mut item, changed)) in AGENTS.into_iter().zip([anti, claude, codex]) {
         if changed {
@@ -74,6 +83,12 @@ pub(super) async fn connections(c: &Call<'_>) -> Result<Value> {
                 (id, details),
                 (Instant::now(), accounts[id].clone(), item.clone()),
             );
+        }
+        // Kept apart from the row, which is read again much more often.
+        if id == "claude" {
+            if let Some(version) = newest.offer(native, &item["version"]) {
+                item["update"] = json!({"version":version});
+            }
         }
         // Private comparison keys belong to the cache, not the connections API.
         if let Some(account) = item.get_mut("account").and_then(Value::as_object_mut) {
@@ -313,7 +328,9 @@ async fn action(c: &Call<'_>, parts: &[&str]) -> Result<Value> {
         check_idle(c, id)?;
     }
     let result = match op {
-        ["install"] => {
+        ["install"] | ["update"] => {
+            let update = *op == ["update"];
+            let version = c.accounts.newest.offered().filter(|_| update);
             if tools::configured_cli(crate::agent::program(id)?).is_some()
                 || c.body.as_object().is_none_or(|o| !o.is_empty())
             {
@@ -323,7 +340,7 @@ async fn action(c: &Call<'_>, parts: &[&str]) -> Result<Value> {
                 .accounts
                 .request_as(
                     c.owner,
-                    json!({"action":"install","provider":id,"confirmed":true}),
+                    json!({"action":op[0],"provider":id,"confirmed":true}),
                 )
                 .await?;
             loop {
@@ -337,9 +354,16 @@ async fn action(c: &Call<'_>, parts: &[&str]) -> Result<Value> {
                     .await?;
                 match current["state"].as_str() {
                     Some("downloading" | "installing" | "verifying") => continue,
-                    Some("installed") => break json!({"ok":true,"agent":id}),
+                    Some("installed") => {
+                        break match version {
+                            Some(version) => json!({"ok":true,"agent":id,"version":version}),
+                            None => json!({"ok":true,"agent":id}),
+                        };
+                    }
                     Some("INSTALL_TIMEOUT") => return Err("INSTALL_TIMEOUT"),
                     Some("INSTALL_DOWNLOAD") => return Err("INSTALL_DOWNLOAD"),
+                    Some("INSTALL_VERIFY") if update => return Err("INSTALL_VERIFY"),
+                    _ if update => return Err("UPDATE_FAILED"),
                     _ => return Err("INSTALL_FAILED"),
                 }
             }

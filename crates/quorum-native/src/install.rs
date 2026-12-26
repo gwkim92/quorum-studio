@@ -5,7 +5,7 @@ use nix::fcntl::{Flock, FlockArg, OFlag};
 use quorum_process::child::{self, AgentChild};
 use std::{
     fs::{self, File, OpenOptions},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -16,7 +16,93 @@ pub struct Install {
     name: &'static str,
     shell: &'static str,
     url: &'static str,
+    update: Option<(Native, String)>,
     _lock: Flock<File>,
+}
+
+/// Three numbers between dots, and nothing else.
+pub(crate) fn numbers(version: &str) -> Option<[u64; 3]> {
+    let mut parts = version.split('.').map(|part| {
+        ((1..=10).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse().ok())
+            .flatten()
+    });
+    let found = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(found)
+}
+pub(crate) fn newer(version: &str, than: &str) -> bool {
+    numbers(version)
+        .zip(numbers(than))
+        .is_some_and(|(version, than)| version > than)
+}
+
+/// Claude Code as its own installer leaves it: a link to one file for each
+/// version. Only this one updates itself. npm and Homebrew have their own way.
+pub(crate) struct Native {
+    link: PathBuf,
+    target: PathBuf,
+    file: PathBuf,
+}
+impl Native {
+    pub(crate) fn find() -> Option<Self> {
+        if tools::configured_cli("claude").is_some() {
+            return None;
+        }
+        Self::at(&tools::home().ok()?, &tools::locate("claude").ok()?)
+    }
+
+    /// `program` is the one that Quorum starts.
+    fn at(home: &Path, program: &Path) -> Option<Self> {
+        let link = home.join(".local/bin/claude");
+        if program != link {
+            return None;
+        }
+        let target = fs::read_link(&link).ok()?;
+        let file = link.parent()?.join(&target);
+        let versions = home.join(".local/share/claude/versions");
+        (file.symlink_metadata().ok()?.is_file()
+            && file.parent()?.canonicalize().ok()? == versions.canonicalize().ok()?)
+        .then_some(Self { link, target, file })
+    }
+
+    /// Puts the link back to the version from before. False if that one is
+    /// gone, or if something else than a link has taken its place.
+    fn restore(&self) -> bool {
+        if !tools::executable(&self.file) {
+            return false;
+        }
+        match self.link.symlink_metadata() {
+            Ok(now) if !now.is_symlink() => return false,
+            Ok(_) if fs::read_link(&self.link).is_ok_and(|now| now == self.target) => return true,
+            _ => (),
+        }
+        let spare = self
+            .link
+            .with_file_name(format!(".claude-{}", uuid::Uuid::new_v4().simple()));
+        let done = symlink(&self.target, &spare).is_ok() && fs::rename(&spare, &self.link).is_ok();
+        if !done {
+            let _ = fs::remove_file(&spare);
+        }
+        done
+    }
+}
+/// An update that fails, takes too long or is cancelled leaves the version
+/// from before.
+struct Keep<'a>(Option<&'a Native>);
+impl Drop for Keep<'_> {
+    fn drop(&mut self) {
+        if let Some(native) = self.0 {
+            native.restore();
+        }
+    }
+}
+
+/// What a program has to say before its success counts.
+#[derive(Clone, Copy)]
+enum Check<'a> {
+    Nothing,
+    Version,
+    Exactly(&'a str),
 }
 
 fn vacant(target: &Path) -> Result<()> {
@@ -49,6 +135,42 @@ impl Install {
             return Err("INSTALL_UNSUPPORTED");
         }
         vacant(&home.join(".local/bin").join(name))?;
+        let lock = Self::lock(&home)?;
+        Ok(Self {
+            home,
+            name,
+            shell,
+            url,
+            update: None,
+            _lock: lock,
+        })
+    }
+
+    /// `version` is what the host learned and showed, never what a request
+    /// says.
+    pub fn update(version: String) -> Result<Self> {
+        let native = Native::find().ok_or("UPDATE_NONE")?;
+        Self::renewal(tools::home()?, native, version)
+    }
+
+    fn renewal(home: PathBuf, native: Native, version: String) -> Result<Self> {
+        // The terminal may have been faster since the notice.
+        let present = native.file.file_name().and_then(|name| name.to_str());
+        if present.is_some_and(|name| numbers(name).is_some() && !newer(&version, name)) {
+            return Err("UPDATE_NONE");
+        }
+        let lock = Self::lock(&home)?;
+        Ok(Self {
+            home,
+            name: "claude",
+            shell: "",
+            url: "",
+            update: Some((native, version)),
+            _lock: lock,
+        })
+    }
+
+    fn lock(home: &Path) -> Result<Flock<File>> {
         let dir = home.join(".cache/quorum-native");
         fs::DirBuilder::new()
             .recursive(true)
@@ -63,17 +185,10 @@ impl Install {
             .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
             .open(dir.join("install.lock"))
             .map_err(|_| "INSTALL_DIR")?;
-        let lock = Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|_| "LOGIN_BUSY")?;
-        Ok(Self {
-            home,
-            name,
-            shell,
-            url,
-            _lock: lock,
-        })
+        Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|_| "LOGIN_BUSY")
     }
 
-    async fn command(&self, dir: &Path, exe: &Path, args: &[&str], version: bool) -> Result<()> {
+    async fn command(&self, dir: &Path, exe: &Path, args: &[&str], check: Check<'_>) -> Result<()> {
         let mut cmd = Command::new(exe);
         cmd.env_clear()
             .env("HOME", &self.home)
@@ -94,12 +209,16 @@ impl Install {
         drop(stdin);
         async fn drain(
             mut stream: impl tokio::io::AsyncRead + Unpin,
-            verify: bool,
+            check: Check<'_>,
         ) -> std::io::Result<bool> {
-            if !verify {
-                tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
-                return Ok(false);
-            }
+            let wanted = match check {
+                Check::Nothing => {
+                    tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+                    return Ok(false);
+                }
+                Check::Version => None,
+                Check::Exactly(version) => Some(version.as_bytes()),
+            };
             let mut bytes = Vec::new();
             stream.take(16385).read_to_end(&mut bytes).await?;
             Ok(bytes.len() <= 16384
@@ -109,22 +228,65 @@ impl Install {
                         let mut parts = token.split(|b| *b == b'.');
                         (0..3).all(|_| parts.next().is_some_and(|s| !s.is_empty() && s.len() <= 10))
                             && parts.next().is_none()
+                            && wanted.is_none_or(|version| token == version)
                     }))
         }
-        let result = tokio::try_join!(
-            guard.leader(),
-            drain(stdout, version),
-            drain(stderr, version)
-        );
+        let result = tokio::try_join!(guard.leader(), drain(stdout, check), drain(stderr, check));
         guard.stop().await.map_err(|_| "INSTALL_FAILED")?;
         match result {
-            Ok((status, a, b)) if status.success() && (!version || a || b) => Ok(()),
+            Ok((status, a, b))
+                if status.success() && (matches!(check, Check::Nothing) || a || b) =>
+            {
+                Ok(())
+            }
             _ => Err("INSTALL_FAILED"),
         }
     }
 
+    /// The only way to a real installer. A test build has none, whatever is
+    /// broken in it.
     pub async fn run(&self, stage: impl Fn(&'static str)) -> Result<()> {
-        self.execute(Path::new("/usr/bin/curl"), stage).await
+        if cfg!(test) {
+            return Err("INSTALL_FAILED");
+        }
+        match &self.update {
+            Some((native, version)) => self.renew(native, version, stage).await,
+            None => self.execute(Path::new("/usr/bin/curl"), stage).await,
+        }
+    }
+
+    /// The installed program brings its own next version.
+    async fn renew(
+        &self,
+        native: &Native,
+        version: &str,
+        stage: impl Fn(&'static str),
+    ) -> Result<()> {
+        let tmp = tempfile::tempdir().map_err(|_| "INSTALL_DIR")?;
+        let mut keep = Keep(Some(native));
+        stage("installing");
+        let install = ["install", version];
+        let mut done = self
+            .command(tmp.path(), &native.link, &install, Check::Nothing)
+            .await;
+        if done.is_ok() {
+            stage("verifying");
+            let check = Check::Exactly(version);
+            let answer = self.command(tmp.path(), &native.link, &["--version"], check);
+            done = timeout(Duration::from_secs(12), answer)
+                .await
+                .unwrap_or(Err("INSTALL_VERIFY"));
+        }
+        if done.is_err() {
+            // Only say that the version from before works if it is in place.
+            return Err(if native.restore() {
+                "UPDATE_FAILED"
+            } else {
+                "INSTALL_VERIFY"
+            });
+        }
+        keep.0 = None;
+        Ok(())
     }
     async fn execute(&self, curl: &Path, stage: impl Fn(&'static str)) -> Result<()> {
         let tmp = tempfile::tempdir().map_err(|_| "INSTALL_DIR")?;
@@ -148,7 +310,7 @@ impl Install {
                 "install.sh",
                 self.url,
             ],
-            false,
+            Check::Nothing,
         )
         .await
         .map_err(|_| "INSTALL_DOWNLOAD")?;
@@ -159,12 +321,12 @@ impl Install {
         }
         vacant(&target)?;
         stage("installing");
-        self.command(dir, Path::new(self.shell), &["install.sh"], false)
+        self.command(dir, Path::new(self.shell), &["install.sh"], Check::Nothing)
             .await?;
         stage("verifying");
         timeout(
             Duration::from_secs(12),
-            self.command(dir, &target, &["--version"], true),
+            self.command(dir, &target, &["--version"], Check::Version),
         )
         .await
         .map_err(|_| "INSTALL_VERIFY")?
@@ -301,5 +463,212 @@ touch "$HOME/late""#,
         }
         tokio::time::sleep(Duration::from_millis(1100)).await;
         assert!(!home.path().join("late").exists());
+    }
+
+    #[test]
+    fn versions_are_compared_as_numbers_and_nothing_else_is_a_version() {
+        assert!(newer("2.1.10", "2.1.9"));
+        assert!(newer("3.0.0", "2.99.99"));
+        assert!(!newer("2.1.9", "2.1.10"));
+        assert!(!newer("2.1.10", "2.1.10"));
+        for wrong in [
+            "",
+            "2.1",
+            "2.1.3.4",
+            "2.1.",
+            "v2.1.3",
+            "2.1.3-beta",
+            "2.1.+3",
+            "2.1.12345678901",
+        ] {
+            assert_eq!(numbers(wrong), None, "{wrong}");
+            assert!(!newer(wrong, "0.0.1"));
+            assert!(!newer("2.1.3", wrong));
+        }
+    }
+
+    /// A home as the official installer leaves it, with a program that says
+    /// `2.1.9` and does `body` when it is asked to install.
+    fn installed(home: &Path, body: &str) -> Native {
+        let versions = home.join(".local/share/claude/versions");
+        fs::create_dir_all(&versions).unwrap();
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        let program = versions.join("2.1.9");
+        fs::write(
+            &program,
+            format!(
+                r#"#!/bin/sh
+set -eu
+V="$HOME/.local/share/claude/versions"
+offer() {{
+  printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$2" > "$V/$1"
+  chmod +x "$V/$1"
+  ln -sfn "$V/$1" "$HOME/.local/bin/claude"
+}}
+if test "$1" = --version; then echo "2.1.9 (Claude Code)"; exit; fi
+echo "$*" > "$HOME/asked"
+{body}
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = home.join(".local/bin/claude");
+        symlink(&program, &link).unwrap();
+        Native::at(home, &link).unwrap()
+    }
+    fn says(home: &Path) -> String {
+        let answer = std::process::Command::new(home.join(".local/bin/claude"))
+            .arg("--version")
+            .env("HOME", home)
+            .output()
+            .unwrap();
+        String::from_utf8(answer.stdout).unwrap()
+    }
+    async fn renew(home: &Path, body: &str) -> (Result<()>, Vec<&'static str>) {
+        let install =
+            Install::renewal(home.into(), installed(home, body), "2.1.10".into()).unwrap();
+        let (native, version) = install.update.as_ref().unwrap();
+        let stages = std::cell::RefCell::new(vec![]);
+        let done = install
+            .renew(native, version, |s| stages.borrow_mut().push(s))
+            .await;
+        (done, stages.into_inner())
+    }
+
+    #[tokio::test]
+    async fn an_update_asks_the_installed_program_for_exactly_that_version() {
+        let home = tempfile::tempdir().unwrap();
+        let (done, stages) = renew(home.path(), "offer 2.1.10 2.1.10").await;
+        assert_eq!(done, Ok(()));
+        assert_eq!(stages, ["installing", "verifying"]);
+        let asked = fs::read_to_string(home.path().join("asked")).unwrap();
+        assert_eq!(asked, "install 2.1.10\n");
+        assert_eq!(says(home.path()), "2.1.10 (Claude Code)\n");
+        // Quorum itself takes nothing away.
+        assert!(
+            home.path()
+                .join(".local/share/claude/versions/2.1.9")
+                .is_file()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_update_leaves_the_version_from_before() {
+        for body in [
+            "exit 1",
+            "offer 2.1.10 2.1.10; exit 1",
+            // It says that all went well, and it did not.
+            "exit 0",
+            "offer 2.1.10 2.1.11",
+            "offer 2.1.10 broken",
+            r#"rm "$HOME/.local/bin/claude"; exit 1"#,
+            r#"ln -sfn missing "$HOME/.local/bin/claude""#,
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let (done, _) = renew(home.path(), body).await;
+            assert_eq!(done, Err("UPDATE_FAILED"), "{body}");
+            assert_eq!(says(home.path()), "2.1.9 (Claude Code)\n", "{body}");
+            let names = fs::read_dir(home.path().join(".local/bin")).unwrap();
+            assert_eq!(names.count(), 1, "{body}");
+        }
+        // Nothing to go back to: the answer does not claim that there is.
+        for body in [
+            r#"rm "$V/2.1.9"; exit 1"#,
+            r#"rm "$HOME/.local/bin/claude"; echo mine > "$HOME/.local/bin/claude"; exit 1"#,
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            assert_eq!(
+                renew(home.path(), body).await.0,
+                Err("INSTALL_VERIFY"),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_update_stops_the_program_and_goes_back() {
+        let home = tempfile::tempdir().unwrap();
+        let body = r#"offer 2.1.10 2.1.10; touch "$HOME/started"; sleep 1; touch "$HOME/late""#;
+        tokio::select! {
+            _=renew(home.path(), body)=>panic!("unexpected exit"),
+            _=async{while !home.path().join("started").exists(){tokio::time::sleep(Duration::from_millis(10)).await}}=>{}
+        }
+        assert_eq!(says(home.path()), "2.1.9 (Claude Code)\n");
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(!home.path().join("late").exists());
+    }
+
+    #[test]
+    fn an_update_needs_a_newer_version_and_the_lock_of_the_installation() {
+        let home = tempfile::tempdir().unwrap();
+        let link = home.path().join(".local/bin/claude");
+        let install = Install::renewal(
+            home.path().into(),
+            installed(home.path(), ""),
+            "2.1.10".into(),
+        );
+        let native = || Native::at(home.path(), &link).unwrap();
+        assert!(matches!(
+            Install::renewal(home.path().into(), native(), "2.1.10".into()),
+            Err("LOGIN_BUSY")
+        ));
+        drop(install);
+        for old in ["2.1.9", "2.1.8"] {
+            assert!(matches!(
+                Install::renewal(home.path().into(), native(), old.into()),
+                Err("UPDATE_NONE")
+            ));
+        }
+    }
+
+    #[test]
+    fn only_the_layout_of_the_official_installer_updates_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        installed(home, "");
+        let link = home.join(".local/bin/claude");
+        let versions = home.join(".local/share/claude/versions");
+        // Another program comes first, for example the one of npm or Homebrew.
+        assert!(Native::at(home, &home.join("other/claude")).is_none());
+        fs::create_dir(versions.join("deep")).unwrap();
+        fs::copy(versions.join("2.1.9"), versions.join("deep/2.1.9")).unwrap();
+        fs::copy(versions.join("2.1.9"), home.join("cli.js")).unwrap();
+        symlink("2.1.9", versions.join("current")).unwrap();
+        for target in [
+            home.join("cli.js"),
+            versions.join("deep/2.1.9"),
+            versions.join("current"),
+            versions.join("missing"),
+            versions.join("deep"),
+        ] {
+            fs::remove_file(&link).unwrap();
+            symlink(&target, &link).unwrap();
+            assert!(Native::at(home, &link).is_none(), "{target:?}");
+        }
+        fs::remove_file(&link).unwrap();
+        assert!(Native::at(home, &link).is_none());
+        fs::copy(versions.join("2.1.9"), &link).unwrap();
+        assert!(Native::at(home, &link).is_none());
+        fs::remove_file(&link).unwrap();
+        symlink("../share/claude/versions/2.1.9", &link).unwrap();
+        assert!(Native::at(home, &link).is_some());
+    }
+
+    /// Only the update is tried here, in a home of its own: without the guard
+    /// an installation would go to the network.
+    #[tokio::test]
+    async fn a_test_never_starts_a_real_installer() {
+        let home = tempfile::tempdir().unwrap();
+        let native = installed(home.path(), "offer 2.1.10 2.1.10");
+        let install = Install::renewal(home.path().into(), native, "2.1.10".into()).unwrap();
+        assert_eq!(install.run(|_| {}).await, Err("INSTALL_FAILED"));
+        assert!(!home.path().join("asked").exists());
+        let source = include_str!("install.rs")
+            .split("mod tests {")
+            .next()
+            .unwrap();
+        assert_eq!(source.matches("/usr/bin/curl").count(), 1);
+        assert_eq!(source.matches("Command::new(").count(), 1);
     }
 }

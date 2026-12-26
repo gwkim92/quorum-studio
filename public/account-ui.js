@@ -449,7 +449,79 @@ export function createAccountController({
     return box;
   }
 
+  // 새 버전이 나온 CLI를 그 자리에서 업데이트합니다. 어느 버전을 설치할지는 Mac의 Quorum이 정하므로 보내지 않습니다.
+  async function updateCli(id) {
+    const ui = accountState(id);
+    const link = byId(getLinks(), id);
+    if (ui.updating || !link?.update) return;
+    // 설치하는 동안 연결을 다시 읽어도 진행 안내가 사라지지 않게 따로 둡니다.
+    ui.updating = { version: link.update.version, current: link.version };
+    ui.updated = '';
+    ui.updateError = '';
+    renderConnections();
+    let next = '';
+    try {
+      const result = await api('/api/accounts/' + id + '/update', {});
+      await refreshConnections(true, true, { agent: id });
+      ui.updated = result.version;
+      next = 'updated-' + id;
+    } catch (error) {
+      ui.updateError = error.message;
+      next = 'update-' + id;
+    } finally {
+      ui.updating = null;
+      // 기다리는 동안 다른 곳을 보고 있으면 초점을 빼앗지 않습니다.
+      const at = document.activeElement;
+      if (!at?.matches('button, a, input, select, textarea, summary') || $('connection-list').contains(at)) setAccountFocus(next);
+      renderConnections();
+    }
+  }
+
+  function renderCliUpdate(id, link, remote) {
+    const ui = accountState(id);
+    const product = people[id].product;
+    const offer = ui.updating || (link?.update && { version: link.update.version, current: link.version });
+    if (!offer) {
+      if (!ui.updated) return null;
+      const done = focusKey(node('p', 'account-message', t('account.updated', { product, version: ui.updated })), 'updated-' + id);
+      done.setAttribute('role', 'status');
+      done.tabIndex = -1;
+      return done;
+    }
+    const box = node('div', 'account-update');
+    const text = focusKey(node('p', 'account-message', t('account.updateReady', { product, ...offer })), 'update-' + id);
+    text.tabIndex = -1;
+    box.append(text, node('p', 'field-hint', t(remote ? 'account.updateLocal' : 'account.updateTerminal', { command: id })));
+    if (remote) return box;
+    const actions = node('div', 'account-actions');
+    const update = button('secondary', t(ui.updating ? 'account.updating' : 'account.update'), () => updateCli(id));
+    update.disabled = Boolean(ui.updating);
+    actions.append(update);
+    box.append(actions);
+    if (ui.updating || ui.updateError) {
+      const note = node('p', 'account-login-live' + (ui.updateError ? ' is-error' : ''), ui.updateError || t('account.updatingWait', { product }));
+      note.setAttribute('role', ui.updateError ? 'alert' : 'status');
+      box.append(note);
+    }
+    return box;
+  }
+
+  // 모델 목록은 설치된 CLI에서 옵니다. 찾는 모델이 없을 때 까닭을 알 수 있게 고르는 자리에 적습니다.
+  function renderModelUpdate(id, link, open) {
+    if (!link?.update) return null;
+    const box = node('div', 'member-role-note member-model-update');
+    box.append(node('span', '', t('account.updateModels', { product: people[id].product })));
+    box.append(button('quiet-button member-reset', t('account.updateShow'), () => {
+      setAccountFocus('update-' + id);
+      open();
+    }));
+    return box;
+  }
+
   return {
+    updateCli,
+    renderCliUpdate,
+    renderModelUpdate,
     focusKey,
     withObject,
     variableSubject,

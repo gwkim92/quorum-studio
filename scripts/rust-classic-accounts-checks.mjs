@@ -2,7 +2,8 @@
 // shell builtins so no provider program, credential store or network is used.
 import assert from 'node:assert/strict';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -113,6 +114,59 @@ test('classic account endpoints require a browser grant and blank settings never
   assert.deepEqual(await classic('gh/accounts'),{available:false,accounts:[]});
   assert.deepEqual((await classic('billing')).entries,{});
   assert.equal(existsSync(join(home,'.quorum-native','profiles','profiles.json')),false);
+});
+
+// The network and the installer are both scripts in temporary folders.
+test('a newer Claude Code is offered with the details and one request installs exactly that version',async t=>{
+  const tools=mkdtempSync(join(tmpdir(),'quorum-update-'));
+  t.after(()=>rmSync(tools,{recursive:true,force:true}));
+  const curl=join(tools,'curl');
+  writeFileSync(curl,`#!/bin/sh\nprintf 'x' >> '${tools}/asked'\nprintf '2.1.10\\n'\n`,{mode:0o700});
+  const {home,start}=fixture(t,{env:{QUORUM_TEST_CURL:curl}});
+  const versions=join(home,'.local/share/claude/versions'), link=join(home,'.local/bin/claude');
+  mkdirSync(versions,{recursive:true});
+  mkdirSync(join(home,'.local/bin'));
+  writeFileSync(join(versions,'2.1.9'),String.raw`#!/bin/sh
+    V="$HOME/.local/share/claude/versions"
+    if [ "$1" = "--version" ]; then echo "2.1.9 (Claude Code)"; exit 0; fi
+    [ "$1" = "install" ] || exit 99
+    echo "$*" >> "$HOME/installed"
+    printf '#!/bin/sh
+[ "$1" = "--version" ] || exit 99
+echo "%s (Claude Code)"
+' "$2" > "$V/$2"
+    /bin/chmod 700 "$V/$2"
+    /bin/ln -sfn "$V/$2" "$HOME/.local/bin/claude"
+    [ ! -f "$HOME/broken" ]
+  `,{mode:0o700});
+  symlinkSync(join(versions,'2.1.9'),link);
+  const asked=()=>existsSync(join(tools,'asked'))?readFileSync(join(tools,'asked'),'utf8').length:0;
+  const {classic}=await start();
+  const row=async query=>find(await classic('connections'+query),'claude');
+  const plain=await row('?refresh=yes');
+  assert.deepEqual([plain.version,plain.update,asked()],['2.1.9',undefined,0]);
+  await classic('accounts/claude/update',{body:{},status:409});
+  assert.deepEqual((await row('?details=yes')).update,{version:'2.1.10'});
+  assert.deepEqual((await row('')).update,{version:'2.1.10'});
+  await classic('accounts/claude/update',{body:{},key:null,status:401});
+  for(const [path,body] of [['claude',{version:'9.9.9'}],['codex',{}],['anti',{}]]) {
+    await classic(`accounts/${path}/update`,{body,status:400});
+  }
+  assert.equal(existsSync(join(home,'installed')),false);
+  writeFileSync(join(home,'broken'),'');
+  const failed=await classic('accounts/claude/update',{body:{},status:400});
+  assert.equal(failed.code,'UPDATE_FAILED');
+  assert.equal(readlinkSync(link),join(versions,'2.1.9'));
+  const still=await row('?details=yes&refresh=yes');
+  assert.deepEqual([still.version,still.update],['2.1.9',{version:'2.1.10'}]);
+  rmSync(join(home,'broken'));
+  assert.deepEqual(await classic('accounts/claude/update',{body:{}}),{ok:true,agent:'claude',version:'2.1.10'});
+  assert.equal(readFileSync(join(home,'installed'),'utf8'),'install 2.1.10\ninstall 2.1.10\n');
+  // Read again without a wish for it: what was kept about the old program is gone.
+  const done=await row('');
+  assert.deepEqual([done.version,done.update],['2.1.10',undefined]);
+  await classic('accounts/claude/update',{body:{},status:409});
+  assert.equal(asked(),1);
 });
 
 test('connection strip uses actual CLI states and detail requests expose only selected fields',async t=>{

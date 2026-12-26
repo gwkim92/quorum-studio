@@ -392,6 +392,8 @@ mod tests {
             "/api/projects/offers",
             "/api/mcp/servers",
             "/api/accounts/install",
+            "/api/accounts/claude/install",
+            "/api/accounts/claude/update",
             "/api/rooms/r/terminal",
         ] {
             assert_eq!(send(path, true).await.status(), 403, "{path}");

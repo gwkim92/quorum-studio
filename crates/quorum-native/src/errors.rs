@@ -115,6 +115,7 @@ pub(crate) fn status(code: &str) -> u16 {
         | "UNDO_CONFLICT"
         | "UNDO_GIT_CHANGED"
         | "UNDO_PARTIAL"
+        | "UPDATE_NONE"
         | "WORKTREE_GRANT"
         | "WORKTREE_PENDING"
         | "WORKTREE_UNMERGED"
@@ -657,6 +658,10 @@ fn account(code: &str) -> Option<&'static str> {
         }
         "INSTALL_TIMEOUT" => {
             "설치가 제한 시간 안에 끝나지 않아 멈췄습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요."
+        }
+        "UPDATE_NONE" => "설치할 새 버전을 확인하지 못했습니다. 새로고침한 뒤 다시 시도하세요.",
+        "UPDATE_FAILED" => {
+            "업데이트하지 못했습니다. 쓰던 버전은 그대로 쓸 수 있습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요."
         }
         _ => return None,
     })

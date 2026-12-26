@@ -751,6 +751,8 @@ mod tests {
             "/api/projects/offers",
             "/api/projects/relocate",
             "/api/accounts",
+            "/api/accounts/claude/install",
+            "/api/accounts/claude/update",
             "/api/local-auth/status",
             "/api/preferences/notify",
             "/api/mcp/servers",

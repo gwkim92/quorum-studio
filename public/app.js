@@ -2457,6 +2457,8 @@ const defaultModelCatalog = {
     { id: 'gpt-6-sol', label: 'GPT-6-Sol' },
   ],
   claude: [
+    { id: 'claude-opus-5-6', label: 'Opus 5.6' },
+    { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6' },
     { id: 'claude-opus-5-5', label: 'Opus 5.5' },
     { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
     { id: 'claude-fable-5-2', label: 'Fable 5.2' },
@@ -2622,7 +2624,7 @@ function renderMembers() {
   const sessions = agentIds.map(id => Boolean(!room?.demo && hasSharedSession(room, id)));
   const linkCatalogKey = agentIds.map(id => {
     const link = byId(links, id);
-    return [link?.availableModels, link?.defaultModel, link?.defaultEffort, link?.capabilities?.effortLevels];
+    return [link?.availableModels, link?.defaultModel, link?.defaultEffort, link?.capabilities?.effortLevels, link?.update];
   });
   const customKey = [...memberModelCustom].sort();
   const feedbackKey = agentIds.map(id => memberModelFeedback[id] || null);
@@ -2817,6 +2819,8 @@ function renderMembers() {
         });
         customForm.append(modelInput, applyBtn, cancelBtn);
         moreBody.append(customForm);
+        const update = renderModelUpdate(id, byId(links, id), showUsage);
+        if (update) moreBody.append(update);
 
         const effortRow = node('div', 'member-effort-row');
         const effortLabel = node('label', '', 'Effort');
@@ -6449,6 +6453,7 @@ const {
   focusKey, withObject, variableSubject, profileStatus, stopLoginPolling, resumeLoginPolling,
   clearAntigravityDraft, renderAntigravityLogin,
   startOneClickLogin, accountAction, switchProfile, accountForm, textField, renderLoginLiveBox,
+  renderCliUpdate, renderModelUpdate,
 } = createAccountController({
   $,
   people,
@@ -6796,7 +6801,10 @@ function renderConnections() {
     const state = node('span', 'member-state connection-state' + (/실패|필요/.test(stateText) ? ' inactive' : ''));
     state.append(node('span', 'state-dot'), document.createTextNode(stateText));
     bar.append(avatar(id, true), name, state);
-    li.append(bar, renderAccount(id, link), renderQuota(link, person, { checking, node, quantity, shortDate }));
+    li.append(bar);
+    const update = renderCliUpdate(id, link, remoteUi.isRemoteClient());
+    if (update) li.append(update);
+    li.append(renderAccount(id, link), renderQuota(link, person, { checking, node, quantity, shortDate }));
     if (link?.loggedIn) {
       const account = link.account;
       if (account) {
@@ -7568,6 +7576,7 @@ $('welcome-open').onclick = async event => {
   }
 };
 function showUsage() {
+  for (const id of agentIds) accountState(id).updated = '';
   openModal($('connection-dialog'));
   refreshConnections(true, true);
   refreshBilling();

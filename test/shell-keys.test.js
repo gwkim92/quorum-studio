@@ -184,7 +184,7 @@ test('답이 바로 와서 단추가 꺼지자마자 다시 켜져도 그 단추
 });
 
 // 팀 탭의 카드를 그린다. room이 바뀌면 다시 그린다.
-function teamTab(room) {
+function teamTab(room, extra) {
   const doc = fakeDocument();
   globalThis.document = doc;
   globalThis.CSS ??= { escape: value => value };
@@ -197,7 +197,8 @@ function teamTab(room) {
     memberOpen: new Set(['anti']), memberModelCustom: new Set(), memberModelFeedback: {}, effortLabels: {}, ROLE_PRESETS: ['구현 · 백엔드', '리서치 · 분석'], quotaRejoined: new Map(),
     isAgentQuotaLimited: () => false, isAgentRejoined: () => false, roomModel: () => null, hasSharedSession: () => false, modelText: () => '모델', selectedEffort: () => '', contextSummary: () => null,
     agentModelOptions: () => [], agentEffortOptions: () => ['high'], effortModel: () => null, avatar: () => doc.node('span', 'avatar'), statusText: (element, text) => { element.textContent = text; },
-    stateWords: { disabled: /const stateWords = \{[^}]*disabled: '([^']+)'/.exec(app)[1] },
+    stateWords: { disabled: /const stateWords = \{[^}]*disabled: '([^']+)'/.exec(app)[1] }, renderModelUpdate: () => null, showUsage() {},
+    ...extra,
   };
   const draw = runPart(cut('function renderMembers(', '\n}\n') + '\n}', scope);
   draw();

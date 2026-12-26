@@ -17,6 +17,7 @@ use uuid::Uuid;
 pub struct Accounts {
     login: Arc<Mutex<Option<Login>>>,
     pub(crate) snapshots: tokio::sync::Mutex<ConnectionSnapshots>,
+    pub(crate) newest: crate::studio::classic::accounts::Newest,
 }
 pub(crate) type ConnectionSnapshots =
     std::collections::HashMap<(&'static str, bool), (std::time::Instant, Value, Value)>;
@@ -373,7 +374,7 @@ impl Accounts {
             return check(provider, profile).await;
         }
         let mut slot = self.login.lock().map_err(|_| "STATE")?;
-        if matches!(action, "start" | "install") {
+        if matches!(action, "start" | "install" | "update") {
             if let Some(job) = slot.as_ref().filter(|job| job.active()) {
                 if action == "start"
                     && !owner.is_empty()
@@ -399,12 +400,19 @@ impl Accounts {
                 device_code: None,
                 tx,
             };
-            if action == "install" {
+            if action != "start" {
                 if v["confirmed"] != true || v.as_object().is_none_or(|body| body.len() != 3) {
                     return Err("INVALID_INPUT");
                 }
-                let install = crate::install::Install::prepare(provider)?;
-                job.state = "downloading";
+                let install = if action == "install" {
+                    job.state = "downloading";
+                    crate::install::Install::prepare(provider)?
+                } else if provider == "claude" {
+                    job.state = "installing";
+                    crate::install::Install::update(self.newest.offered().ok_or("UPDATE_NONE")?)?
+                } else {
+                    return Err("INVALID_INPUT");
+                };
                 tokio::spawn(install_cli(install, self.login.clone(), rx));
             } else {
                 let args: &[&str] = match provider {
@@ -578,6 +586,22 @@ async fn install_cli(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_update_never_takes_a_version_from_the_request() {
+        let accounts = Accounts::default();
+        let ask = |v| accounts.request_as("first", v);
+        for wrong in [
+            json!({"action":"update","provider":"claude","confirmed":true,"version":"9.9.9"}),
+            json!({"action":"update","provider":"claude"}),
+            json!({"action":"update","provider":"codex","confirmed":true}),
+        ] {
+            assert_eq!(ask(wrong).await, Err("INVALID_INPUT"));
+        }
+        // Nothing newer was shown, so there is nothing to install.
+        let update = json!({"action":"update","provider":"claude","confirmed":true});
+        assert_eq!(ask(update).await, Err("UPDATE_NONE"));
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn only_the_initiating_browser_can_poll_a_login() {

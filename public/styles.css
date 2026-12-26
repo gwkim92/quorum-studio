@@ -1920,6 +1920,8 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .member-model-row label, .member-effort-row label, .member-role-row label { font-size: var(--text-min); color: var(--muted); flex: none; min-width: 38px; }
 .member-role-presets { padding: 2px 0 4px 81px; }
 .member-role-note { margin: 2px 0 4px; padding: 0 0 0 37px; font-size: var(--text-min); color: var(--muted); line-height: 1.4; }
+.member-model-update { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.member-model-update > span { flex: 1 1 160px; min-width: 0; word-break: keep-all; }
 .member-role-tag {
   flex: 0 1 auto;
   min-width: 0;
@@ -2408,6 +2410,8 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
    화면 읽기 프로그램이 읽도록 초점은 옮기되(app.js accountFocus), 초점 테두리는 키보드로 왔을 때(:focus-visible)만 보입니다. */
 .account-message { margin-top: 8px; color: var(--body); font-size: var(--font-sm); line-height: 1.5; overflow-wrap: anywhere; }
 .account-message:empty { display: none; }
+.account-update { display: grid; gap: 4px; }
+.account-update > .account-actions { margin-top: 4px; }
 .account-message:focus, .account-box .form-error:focus { outline: none; }
 .account-message:focus-visible, .account-box .form-error:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
 /* 계정 삭제는 되돌리기 어려운 동작이라 글자를 빨강으로 둡니다(배경·테두리는 조용한 버튼 그대로). */
