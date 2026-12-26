@@ -2307,6 +2307,9 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .project-pick-chip { min-height: var(--hit-h); padding: 0 10px; border-radius: var(--radius-sm); background: var(--quiet-fill); color: var(--body); font-size: var(--font-sm); font-weight: 500; }
 .project-pick-chip:hover { background: var(--surface-hover); color: var(--ink); }
 .project-pick-chip.is-active { background: var(--primary-bg); color: var(--primary-ink); }
+/* 새 폴더가 생길 자리입니다. 고른 것을 바꾸어도 아래 칸과 단추가 움직이지 않도록 늘 한 줄을 차지합니다. */
+.folder-place { min-height: 1lh; margin-top: 5px; font-weight: 400; }
+.folder-path { display: block; overflow: hidden; color: var(--body); text-overflow: ellipsis; white-space: nowrap; }
 .form-error { font-size: var(--font-sm); line-height: 1.48; margin-top: 6px; }
 .form-error:empty { display: none; }
 .dialog-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }

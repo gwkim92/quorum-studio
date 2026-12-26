@@ -3,6 +3,8 @@
 //! scope before handling the body, so a tab switch can never move a write.
 pub(crate) mod command;
 pub(crate) mod folder;
+#[cfg(target_os = "macos")]
+mod fresh;
 mod registry;
 use crate::{
     Result,
@@ -257,6 +259,9 @@ impl Projects {
     pub async fn choose_installed(self: &Arc<Self>, dir: &Path, body: &Value) -> Result<Value> {
         if !self.persistent {
             return Err("INVALID_INPUT");
+        }
+        if let Some(answer) = fresh::route(self, dir, body).await {
+            return answer;
         }
         let _permit = self.changing.try_lock().map_err(|_| "BUSY")?;
         let typed = body["action"] == "register";

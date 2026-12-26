@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createSidebarController, defaultSessionName, detectTestCommand, sessionName } from '../public/sidebar-ui.js';
+import { createFolderField, createSidebarController, defaultSessionName, detectTestCommand, folderName, sessionName } from '../public/sidebar-ui.js';
 import { sendControls } from '../public/composer-extras.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
 
@@ -82,31 +82,234 @@ function createForm(options) {
   const doc = fakeDocument();
   globalThis.document = doc;
   const make = (tag, id) => Object.assign(doc.createElement(tag), { id });
-  doc.body.append(...[['nav', 'rooms'], ['button', 'needs-you-filter'], ['h2', 'create-title'], ['div', 'create-project-picks'], ['p', 'create-error'], ['section', 'create-tests'], ['details', 'create-options'], ['dialog', 'create-dialog']].map(entry => make(...entry)));
+  doc.body.append(...[['nav', 'rooms'], ['button', 'needs-you-filter'], ['h2', 'create-title'], ['div', 'create-project-picks'], ['p', 'create-folder-hint'], ['p', 'create-error'], ['section', 'create-tests'], ['details', 'create-options'], ['dialog', 'create-dialog']].map(entry => make(...entry)));
   const dialogForm = make('form', 'create-form');
-  dialogForm.append(...['workspace', 'request', 'coordinator', 'ghAccount'].map(name => doc.element('input', { name })), doc.element('button', { type: 'submit' }));
+  dialogForm.append(...['workspace', 'folder', 'request', 'coordinator', 'ghAccount'].map(name => doc.element('input', { name })), doc.element('button', { type: 'submit' }));
   doc.body.append(dialogForm);
-  const { openCreateSession } = createSidebarController({
+  const sidebar = createSidebarController({
     $: doc.getElementById, node: doc.node, button: doc.button, openModal: dialog => dialog.showModal(), t: key => key,
     pathBase: path => path.split('/').at(-1), relativeAge: () => '', agentIds: ['codex', 'claude', 'anti'], collapsedProjects: new Set(), saveCollapsedProjects() {},
     projectKeyForRoom: room => room.workspace, getRooms: () => [{ id: 'a', name: '세션', workspace: '/work/shop' }], getRoom: () => undefined, selectRoom() {},
     chooseProject: async () => ({}), newRequest: () => '쓰던 요청', ...options,
   });
-  return { openCreateSession, dialogForm, doc };
+  const chips = () => doc.querySelectorAll('.project-pick-chip');
+  return {
+    ...sidebar, dialogForm, doc,
+    pressed: () => chips().filter(chip => chip.classList.contains('is-active')).map(chip => chip.textContent),
+    pick: name => chips().find(chip => chip.textContent === name).click(),
+    names: () => chips().map(chip => chip.textContent),
+    hint: () => doc.getElementById('create-folder-hint').textContent,
+  };
 }
 
 test('폴더를 고르기 전에는 아무 폴더도 고른 것으로 보이지 않고, 쓰던 첫 요청은 다시 열어도 남는다', () => {
-  const { openCreateSession, dialogForm, doc } = createForm();
-  const pressed = () => doc.querySelectorAll('.project-pick-chip').filter(chip => chip.classList.contains('is-active')).map(chip => chip.textContent);
+  const { openCreateSession, dialogForm, doc, pressed, pick, hint } = createForm();
   openCreateSession();
-  assert.deepEqual(pressed(), [], '폴더 없음도 폴더 선택…도 미리 고르지 않는다');
+  assert.deepEqual(pressed(), [], '폴더 없이 질문만도 폴더 선택…도 미리 고르지 않는다');
   assert.equal(dialogForm.elements.request.value, '쓰던 요청');
   assert.equal(doc.activeElement, dialogForm.elements.request, '바로 적을 수 있게 초점을 첫 요청에 둔다');
   openCreateSession({ workspace: '/work/shop' });
   assert.deepEqual(pressed(), ['shop']);
-  doc.querySelectorAll('.project-pick-chip').find(chip => chip.textContent === '폴더 없음').click();
-  assert.deepEqual(pressed(), ['폴더 없음']);
+  assert.equal(hint(), '');
+  pick('폴더 없이 질문만');
+  assert.deepEqual(pressed(), ['폴더 없이 질문만']);
   assert.equal(dialogForm.elements.workspace.value, '');
+  assert.match(hint(), /질문에 답하기만 하고 파일은 만들거나 고치지 않습니다/, '고르면 무엇을 할 수 없는지 말한다');
+});
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+// 앱이 만든 폴더 하나만 있는, 처음 설치한 상태의 목록입니다.
+const onlyGeneral = () => [{ path: '/app/general', general: true, status: 'ready', rooms: 0 }];
+const withPlan = (options = {}) => {
+  const asked = [];
+  return { asked, ...createForm({ planFolder: async name => { asked.push(name); return { name: name || '새 프로젝트' }; }, ...options }) };
+};
+
+test('새 폴더 이름은 첫 요청에서 따오고, 이름이 될 말이 없으면 호스트에 맡긴다', () => {
+  assert.equal(folderName('', '가계부 앱을 만들어 줘\n표로 보여 줘'), '가계부 앱을 만들어 줘');
+  assert.equal(folderName('  용돈 기록 ', '가계부 앱을 만들어 줘'), '용돈 기록', '적은 이름이 먼저다');
+  assert.equal(folderName('', ''), '');
+  assert.equal(folderName('', '/work'), '', '새 세션이라는 이름은 폴더에 쓰지 않는다');
+  assert.doesNotMatch(folderName('', '할인 쿠폰을 쓰면 결제 금액이 달라지는 문제를 찾아서 고치고 비슷한 곳이 더 있는지도 확인해 주세요'), /…/);
+  assert.equal(folderName('cafe\u0301', ''), 'caf\u00e9', '나눠 적힌 글자를 합쳐서 보낸다');
+});
+
+test('연결한 프로젝트가 하나도 없을 때만 새 폴더를 고른 채로 연다', async () => {
+  const none = withPlan({ getRooms: () => [], getProjects: onlyGeneral });
+  none.openCreateSession();
+  await settle();
+  assert.deepEqual([none.names(), none.pressed()], [['새 폴더 만들기', '폴더 없이 질문만', '폴더 선택…'], ['새 폴더 만들기']]);
+  assert.deepEqual([none.dialogForm.elements.workspace.hidden, none.dialogForm.elements.folder.hidden, none.dialogForm.elements.folder.disabled], [true, false, false]);
+  assert.deepEqual([none.dialogForm.elements.folder.value, none.hint()], ['쓰던 요청', '만들 위치: ~/Quorum/쓰던 요청']);
+  assert.equal(none.doc.activeElement, none.dialogForm.elements.request, '그대로 요청부터 적는다');
+
+  const some = withPlan({ getProjects: () => [...onlyGeneral(), { path: '/work/shop', status: 'ready', rooms: 0 }] });
+  some.openCreateSession();
+  assert.deepEqual([some.names(), some.pressed(), some.asked], [['shop', '새 폴더 만들기', '폴더 없이 질문만', '폴더 선택…'], [], []], '프로젝트가 있으면 대신 고르지 않는다');
+  const unread = withPlan({ getRooms: () => [], getProjects: () => [] });
+  unread.openCreateSession();
+  assert.deepEqual(unread.pressed(), [], '목록을 받기 전에는 프로젝트가 없다고 여기지 않는다');
+  const folderless = withPlan({ getRooms: () => [], getProjects: onlyGeneral });
+  folderless.openCreateSession({ workspace: '' });
+  assert.deepEqual(folderless.pressed(), ['폴더 없이 질문만'], '폴더 없는 묶음에서 열면 그대로다');
+});
+
+test('폴더를 만들 수 없는 화면에는 새 폴더 만들기가 없다', () => {
+  const { openCreateSession, names, dialogForm } = createForm({ getRooms: () => [], getProjects: onlyGeneral, chooseProject: null });
+  openCreateSession();
+  assert.deepEqual(names(), ['폴더 없이 질문만']);
+  assert.equal(dialogForm.elements.workspace.hidden, false);
+  assert.match(form, /<input name="folder"[^>]*\shidden disabled>/, '고르기 전에는 보이지도 보내지도 않는다');
+  assert.match(app, /const planFolder = canChooseFolder \? /);
+  assert.match(app, /const canChooseFolder = Boolean\(window\.quorumNativeClassic && !studioPage && navigator\.platform\.startsWith\('Mac'\)\);/);
+});
+
+test('새 폴더 이름은 요청을 따라가다가 사용자가 고치면 멈추고, 생길 자리를 한 줄로 보인다', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const places = { '가계부': '가계부 2', '../x': 'x' };
+  const { openCreateSession, dialogForm, asked, pick, pressed, hint, doc } = withPlan({ planFolder: async name => { asked.push(name); return { name: places[name] || name }; } });
+  const { request, folder, workspace } = dialogForm.elements;
+  const type = async (field, value) => { field.value = value; field.dispatch('input'); t.mock.timers.tick(1000); await settle(); };
+  openCreateSession({ workspace: '/work/shop' });
+  pick('새 폴더 만들기');
+  await settle();
+  assert.deepEqual([pressed(), workspace.value, folder.value], [['새 폴더 만들기'], '', '쓰던 요청']);
+  assert.equal(doc.getElementById('create-title').textContent, '새 세션');
+  await type(request, '가계부');
+  assert.deepEqual([folder.value, hint()], ['가계부', '만들 위치: ~/Quorum/가계부 2'], '이미 있는 이름이면 번호가 붙은 자리를 보인다');
+  await type(folder, '../x');
+  assert.equal(hint(), '만들 위치: ~/Quorum/x');
+  await type(request, '가계부 앱');
+  assert.equal(folder.value, '../x', '고친 이름은 그대로 둔다');
+  await type(folder, '');
+  await type(request, '가계부 앱을');
+  assert.equal(folder.value, '가계부 앱을', '비우면 다시 요청을 따라간다');
+  pick('shop');
+  assert.deepEqual([workspace.value, workspace.hidden, folder.hidden, folder.disabled, hint()], ['/work/shop', false, true, true, '']);
+});
+
+test('늦게 온 답은 지금 이름의 자리를 덮지 않고, 물어보지 못하면 까닭을 말한다', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const doc = fakeDocument();
+  const answers = [], [path, name] = ['input', 'input'].map(tag => doc.createElement(tag)), hint = doc.createElement('p');
+  let said = '';
+  const field = createFolderField({ path, name, hint, node: doc.node, request: () => '첫째', plan: () => new Promise((resolve, reject) => answers.push({ resolve, reject })), report: text => { said = text; } });
+  field.set(true);
+  name.value = '둘째';
+  name.dispatch('input');
+  t.mock.timers.tick(1000);
+  answers[1].resolve({ name: '둘째' });
+  await settle();
+  answers[0].resolve({ name: '첫째' });
+  await settle();
+  assert.equal(hint.textContent, '만들 위치: ~/Quorum/둘째');
+  field.set(true);
+  answers[2].reject(Error('홈 폴더의 Quorum이라는 항목이 일반 폴더가 아닙니다.'));
+  await settle();
+  assert.equal(said, '홈 폴더의 Quorum이라는 항목이 일반 폴더가 아닙니다.');
+  field.set(true);
+  field.set(false);
+  answers[3].resolve({ name: '첫째' });
+  await settle();
+  assert.deepEqual([hint.textContent, said], ['', ''], '다른 것을 고른 뒤에 온 답도 쓰지 않는다');
+});
+
+test('새 폴더는 시작을 누른 뒤에 한 번만 만든다: 세션을 만들지 못하면 만든 폴더로 다시 시작한다', async () => {
+  const { openCreateSession, useCreatedFolder, markCreateProject, dialogForm, pick, pressed } = withPlan();
+  openCreateSession();
+  pick('새 폴더 만들기');
+  dialogForm.elements.workspace.addEventListener('input', event => markCreateProject(event.target.value));
+  useCreatedFolder('/home/Quorum/가계부');
+  const { workspace, folder } = dialogForm.elements;
+  assert.deepEqual([workspace.value, workspace.hidden, folder.hidden, folder.disabled, pressed()], ['/home/Quorum/가계부', false, true, true, []]);
+
+  const resolve = scope => runPart(body(app, 'async function resolveSessionFolder(') + '\n}', { studioPage: false, window: { quorumNativeClassic: true }, navigator: { platform: 'MacIntel' }, rooms: [], ...scope });
+  const calls = [];
+  const payload = { name: '가계부', folder: '가계부' };
+  const made = await resolve({ api: async (path, sent) => { calls.push([path, sent]); return { workspace: '/home/Quorum/가계부' }; } })(payload);
+  assert.deepEqual(calls, [['/api/projects/choose', { action: 'create', name: '가계부' }]], '경로가 아니라 이름만 보낸다');
+  assert.deepEqual([made, payload], ['/home/Quorum/가계부', { name: '가계부', workspace: '/home/Quorum/가계부' }]);
+  const kept = { folder: '가계부' };
+  await assert.rejects(resolve({ api: async () => ({ cancelled: true }) })(kept), /새 폴더를 만들지 않았습니다/);
+  assert.deepEqual(kept, { folder: '가계부' }, '취소하면 이름이 남는다');
+});
+
+test('새 폴더를 만든 뒤에 세션이 실패하면 창에 그 폴더가 남고, 만들지 못하면 이름 칸으로 간다', async t => {
+  t.after(() => { delete globalThis.document; });
+  const failed = await startWith({ typed: '', folder: '가계부', made: '/home/Quorum/가계부', roomError: '세션을 만들지 못했습니다.' });
+  await failed.done;
+  assert.deepEqual([failed.scope.used, failed.doc.getElementById('create-error').textContent], [['/home/Quorum/가계부'], '세션을 만들지 못했습니다.']);
+  const cancelled = await startWith({ typed: '', folder: '가계부', folderError: '새 폴더를 만들지 않았습니다.' });
+  await cancelled.done;
+  assert.deepEqual([cancelled.scope.used, cancelled.doc.activeElement], [[], cancelled.doc.getElementById('create-form').elements.folder]);
+  const worked = await startWith({ typed: '', saved: '', folder: '가계부', made: '/home/Quorum/가계부' });
+  await worked.done;
+  assert.deepEqual(worked.scope.used, []);
+});
+
+// 세션 설정 창에서 새 폴더를 고르고 저장한다. answers는 주소마다 서버가 하는 답이다.
+function settingsForm({ room, answers }) {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  const make = (tag, id, ...inside) => { const item = doc.element(tag, { id }); item.append(...inside); return item; };
+  const field = name => { const label = doc.createElement('label'); label.append(doc.element('input', { name })); return label; };
+  const actions = doc.element('div', { className: 'settings-actions' });
+  actions.append(doc.element('button', { type: 'submit' }));
+  doc.body.append(make('dialog', 'settings-dialog', make('form', 'settings-form', field('workspace'), field('folder'), make('section', 'settings-attach-confirm', make('button', 'settings-attach-save'), make('button', 'settings-attach-back')), actions)),
+    ...['settings-path-hint', 'settings-error'].map(id => make('p', id)), make('button', 'settings-new-folder'));
+  const $ = doc.getElementById, formBox = $('settings-form'), { workspace, folder } = formBox.elements;
+  Object.defineProperty(formBox, 'elements', { value: Object.assign(formBox.querySelectorAll('input, button'), { workspace, folder }) });
+  const sent = [];
+  const scope = {
+    $, document: doc, room, rooms: [room], studioPage: false, window: { quorumNativeClassic: true }, navigator: { platform: 'MacIntel' }, folderName, settingsPathNote: '첫 안내', settingsPayload: undefined,
+    api: async (path, body) => { sent.push([path, body]); const answer = answers[path]?.(body); if (answer instanceof Error) throw answer; return answer; },
+    route: id => '/api/rooms/' + id, confirmNativeAccess: () => true, takeRoom: () => true,
+    FormData: class { constructor() { this.rows = Object.entries({ workspace, folder }).filter(([, input]) => !input.disabled).map(([name, input]) => [name, input.value]); } [Symbol.iterator]() { return this.rows.values(); } },
+  };
+  scope.settingsFolder = createFolderField({ path: workspace, name: folder, hint: $('settings-path-hint'), node: doc.node, request: () => room.name, plan: async name => ({ name }), report() {} });
+  for (const name of ['showAttachConfirm', 'setSettingsFolder', 'resolveSessionFolder', 'saveSettingsForm']) {
+    const head = (app.includes('async function ' + name) ? 'async ' : '') + 'function ' + name + '(';
+    scope[name] = runPart(body(app, head) + '\n}', scope);
+  }
+  scope.attachableRoom = runPart('(' + body(app, 'const attachableRoom = ', ';\n').replace('const attachableRoom = ', '') + ')', scope);
+  scope.settingsPathField = runPart('(' + body(app, 'const settingsPathField = ', ';\n').replace('const settingsPathField = ', '') + ')', scope);
+  const handler = head => runPart(body(app, head + ' = ', '\n};').replace(head + ' = ', '(') + '\n})', scope);
+  const submit = handler("$('settings-form').onsubmit"), confirm = handler("$('settings-attach-save').onclick");
+  return { $, scope, sent, workspace, folder, submit: () => submit({ preventDefault() {}, currentTarget: formBox }), confirm: () => confirm({ currentTarget: $('settings-attach-save') }) };
+}
+
+test('폴더 없이 나눈 대화에 새 폴더를 붙인다: 세션이 바뀐다고 확인받은 뒤에 만들고, 붙이지 못하면 만든 폴더가 남는다', async t => {
+  t.after(() => { delete globalThis.document; });
+  const room = { id: 'r', name: '가계부 이야기', workspace: '', messages: [{}], tasks: [] };
+  const choose = '/api/projects/choose', settings = '/api/rooms/r/settings', made = '/home/Quorum/가계부 이야기';
+  let refused = Error('세션을 옮기지 못했습니다.');
+  const { $, scope, sent, workspace, folder, submit, confirm } = settingsForm({ room, answers: { [choose]: ({ action }) => ({ workspace: action === 'create' ? made : workspace.value }), [settings]: () => refused || room } });
+  scope.setSettingsFolder(true);
+  await settle();
+  assert.deepEqual([folder.value, $('settings-path-hint').textContent, workspace.closest('label').hidden, folder.closest('label').hidden], ['가계부 이야기', '만들 위치: ~/Quorum/가계부 이야기', true, false]);
+  assert.equal($('settings-new-folder').getAttribute('aria-pressed'), 'true');
+  assert.equal(folder.getAttribute('aria-describedby'), 'settings-path-hint', '생길 자리는 이름 칸의 설명이다');
+  submit();
+  assert.deepEqual([sent, $('settings-attach-confirm').hidden], [[], false], '확인하기 전에는 아무것도 만들지 않는다');
+  confirm();
+  await settle();
+  assert.deepEqual(sent.splice(0).map(([path, payload]) => [path, payload.action || payload.workspace, payload.name || payload.confirmNewSessions, 'folder' in payload]), [[choose, 'create', '가계부 이야기', false], [settings, made, true, false]]);
+  assert.deepEqual([workspace.value, folder.disabled, $('settings-error').textContent, $('settings-attach-confirm').hidden], [made, true, '세션을 옮기지 못했습니다.', true]);
+  refused = null;
+  submit();
+  confirm();
+  await settle();
+  assert.deepEqual(sent.map(([path, payload]) => [path, payload.action || payload.confirmNewSessions]), [[choose, 'register'], [settings, true]], '다시 저장하면 만들어 둔 폴더를 쓴다');
+
+  const cancelled = settingsForm({ room, answers: { [choose]: () => ({ cancelled: true }) } });
+  cancelled.scope.setSettingsFolder(true);
+  cancelled.folder.value = '용돈';
+  cancelled.submit();
+  cancelled.confirm();
+  await settle();
+  assert.deepEqual([cancelled.sent.length, cancelled.folder.value, cancelled.$('settings-error').textContent], [1, '용돈', '새 폴더를 만들지 않았습니다.'], '취소하면 이름이 남는다');
+  assert.equal(document.activeElement, cancelled.folder);
+  assert.match(app, /\$\('settings-new-folder-row'\)\.hidden = !settingsFolder \|\| Boolean\(room\.workspace\) \|\| fields\.workspace\.disabled;/, '폴더가 있는 세션과 만들 수 없는 화면에는 단추가 없다');
 });
 
 test('원격 기기에서는 요청을 쓰기 전에 새 세션을 만들 수 없다고 알린다', () => {
@@ -147,17 +350,18 @@ test('테스트 실행은 찾은 명령을 보여 주고 프로젝트마다 한 
 });
 
 // 새 세션 창을 열어 폴더를 적고 시작한 뒤, 그 프로젝트에 남은 답과 새 세션에 허용한 것을 돌려준다.
-async function startWith({ stored = {}, typed, saved = typed, choose, folderError }) {
+async function startWith({ stored = {}, typed, saved = typed, choose, folder, made, folderError, roomError }) {
   const doc = fakeDocument();
   globalThis.document = doc;
   const formBox = doc.element('form', { id: 'create-form' });
-  formBox.append(...['workspace', 'request', 'allowTests'].map(name => doc.element('input', { name })), doc.element('select', { name: 'coordinator' }), doc.element('button', { type: 'submit' }));
+  formBox.append(...['workspace', 'folder', 'request', 'allowTests'].map(name => doc.element('input', { name })), doc.element('select', { name: 'coordinator' }), doc.element('button', { type: 'submit' }));
   doc.body.append(formBox, ...['create-tests', 'create-test-command', 'create-tests-allow', 'create-tests-skip', 'create-error', 'create-connection-action', 'create-connection-status', 'create-options-summary']
     .map(id => doc.element('button', { id })), Object.assign(doc.element('dialog', { id: 'create-dialog' }), { scrollTop: 386 }));
   const scope = {
     $: doc.getElementById, document: doc, testAnswers: new Map(Object.entries(stored)), testsChosen: false, agentIds: [], links: [], byId: () => undefined, people: { '': { name: '클로' } }, studioPage: false,
-    statusText: (element, text) => { element.textContent = text; }, newSessionPayload: () => ({ workspace: typed }), resolveSessionFolder: async () => { if (folderError) throw Error(folderError); }, listNewSession() {},
-    api: async () => ({ id: 'n', workspace: saved, nativeEditable: true }), findTestCommand: async () => 'npm test', allowed: [], allowTests: async created => { scope.allowed.push(created.workspace); }, startSession: async () => {},
+    statusText: (element, text) => { element.textContent = text; }, newSessionPayload: () => ({ workspace: typed, folder }), resolveSessionFolder: async () => { if (folderError) throw Error(folderError); return made; }, listNewSession() {},
+    used: [], sidebarUi: { useCreatedFolder: path => scope.used.push(path) },
+    api: async () => { if (roomError) throw Error(roomError); return { id: 'n', workspace: saved, nativeEditable: true }; }, findTestCommand: async () => 'npm test', allowed: [], allowTests: async created => { scope.allowed.push(created.workspace); }, startSession: async () => {},
   };
   scope.saveTestAnswer = runPart(body(app, 'function saveTestAnswer(') + '\n}', { ...scope, localStorage: { setItem() {} } });
   scope.renderCreateCoordinatorHealth = runPart(body(app, 'function renderCreateCoordinatorHealth(') + '\n}', scope);

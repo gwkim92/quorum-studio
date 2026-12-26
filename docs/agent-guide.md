@@ -148,6 +148,13 @@ These options require an existing test execution grant. Only run trusted project
 - Skips redundant initial `inspect` turn when a recent non-error message already observed via `computerUse`.
 - Peer `opinion` turns are grouped ahead of coordinator conclusions (`public/feed-groups.js` `opinionGroups`), with a collapsed one-line summary (`opinionPreview`) rendered via strict-CSP DOM text nodes.
 
+### 3.5 Starting without a project folder (native host, macOS)
+- A session without a folder answers and discusses. Modes that write are refused, so work needs a folder.
+- `POST /api/projects/choose` with `{"action":"name","name":…}` answers with the name that a new folder would get. With `"action":"create"` it asks the owner in one macOS window, then makes the folder under `~/Quorum`, connects it with editing allowed and returns its path (`crates/quorum-native/src/projects/fresh.rs`).
+- The page sends a name, never a path. The host cleans the name, adds a number if it is taken, and refuses a `~/Quorum` that is a link or a file. Nothing exists before the answer, and a failure removes the empty folder.
+- The folder starts as a Git repository with one empty commit, because undo, worktrees and the change list start from one. Global Git settings, hooks and templates are not used, except for the name of the author. Without a usable Git the folder is made all the same.
+- A host on port 0 and paired devices get a refusal, as for a typed path. Tests end at that question: `projects/fresh/tests.rs` covers the step itself, `scripts/rust-classic-new-folder-checks.mjs` what comes before and after it.
+
 ---
 
 ## 4. Browser Automation & Computer Use

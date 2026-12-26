@@ -54,8 +54,8 @@ async function provider() {
     : {message:'요청한 내용을 마쳤습니다.',status:'done',reason:'none',need:''}});
 }
 
-export async function studio(t, {repository = true} = {}) {
-  const f = fixture(t);
+export async function studio(t, {repository = true, names} = {}) {
+  const f = fixture(t,{names});
   const root = f.projects[0].root;
   const binary = execFileSync('/bin/sh',['-c','command -v git'],{encoding:'utf8'}).trim();
   symlinkSync(binary,join(f.home,'git'));

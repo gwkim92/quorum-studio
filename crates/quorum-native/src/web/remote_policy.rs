@@ -794,6 +794,16 @@ mod tests {
         }
         for (method, path, body) in [
             ("POST", "/api/rooms", json!({})),
+            (
+                "POST",
+                "/api/projects/choose",
+                json!({"action":"create","name":"a"}),
+            ),
+            (
+                "POST",
+                "/api/projects/choose",
+                json!({"action":"name","name":"a"}),
+            ),
             ("PUT", "/api/rooms/r", Value::Null),
         ] {
             assert_eq!(

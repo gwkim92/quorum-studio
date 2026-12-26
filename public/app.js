@@ -46,7 +46,7 @@ import { connectProjectBoard, projectCheckLabel } from './project-board.js';
 import { connectPreflight } from './project-recovery.js';
 import {
   createDrawers, createMessageKeys, createSettingsHub, createSidebarController, defaultSessionName, detectTestCommand,
-  keepFocus, moveFocus, panelRoom, roomsDrawer, sessionName, watchKeyboard, watchPanelPlace,
+  createFolderField, folderName, keepFocus, moveFocus, panelRoom, roomsDrawer, sessionName, watchKeyboard, watchPanelPlace,
 } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
 import { pressGuard, redrawn, startedTime } from './press-guard.js';
@@ -158,7 +158,7 @@ function confirmNativeAccess(payload) {
   const shell = payload.allowTestShell && !room.allowTestShell;
   const browser = payload.computerUse === true && !room.computerUse;
   if (!full && !shell && !browser) return true;
-  if (nativeAccessLocked() || (payload.workspace !== undefined && payload.workspace !== room.workspace)) return false;
+  if (nativeAccessLocked() || payload.folder !== undefined || (payload.workspace !== undefined && payload.workspace !== room.workspace)) return false;
   if (browser && !nativeBrowserAvailable(room)) return false;
   const detail = [
     full && nativeFullHint,
@@ -7043,9 +7043,12 @@ ghAccountUi = createGhAccountController({
   endpoint: '/api/gh/accounts',
 });
 const chooseProject = canChooseFolder ? () => api('/api/projects/choose', { action: 'choose' }) : null;
+// 새 폴더가 생길 자리입니다. 호스트가 이름을 다듬고, 같은 이름이 있으면 번호를 붙입니다. 아직 아무것도 만들지 않습니다.
+const planFolder = canChooseFolder ? name => api('/api/projects/choose', { action: 'name', name }) : null;
 sidebarUi = createSidebarController({
   $, node, button, openModal, t, pathBase, relativeAge, agentIds, collapsedProjects, saveCollapsedProjects, projectKeyForRoom,
   chooseProject,
+  planFolder,
   remote: studioPage,
   newRequest: () => savedDraft('new'),
   isReadOnlyProject,
@@ -7491,8 +7494,10 @@ document.addEventListener('keydown', pageKey);
 document.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => $(control.dataset.close).close()));
 $('open-create').onclick = () => {
   if (!room || room.demo) return openCreateSession();
+  // 연결한 프로젝트가 없으면 폴더 없는 세션에서 열어도 새 폴더부터 권합니다.
+  const none = canChooseFolder && !collectProjects().some(group => group.workspace);
   openCreateSession({
-    workspace: room.workspace || '',
+    workspace: room.workspace || (none ? undefined : ''),
     coordinator: room.coordinator,
     ghAccount: room.ghAccount || '',
     projectName: collectProjects().find(p => p.workspace && p.workspace === room.workspace)?.name || '',
@@ -7550,6 +7555,23 @@ function showAttachConfirm(show) {
     }
   }
 }
+
+// 폴더 없이 시작한 세션에는 새 폴더도 붙일 수 있습니다. 이름은 세션의 이름에서 따옵니다.
+let settingsPathNote = '';
+const settingsFolder = planFolder && createFolderField({
+  path: $('settings-form').elements.workspace, name: $('settings-form').elements.folder, hint: $('settings-path-hint'), node,
+  request: () => room?.name || '',
+  plan: planFolder,
+  report: text => { $('settings-error').textContent = text; },
+});
+function setSettingsFolder(making) {
+  settingsFolder?.set(making);
+  if (!making) $('settings-path-hint').textContent = settingsPathNote;
+  $('settings-new-folder').classList.toggle('is-active', making);
+  $('settings-new-folder').setAttribute('aria-pressed', String(making));
+}
+$('settings-new-folder').onclick = () => setSettingsFolder(!settingsFolder.on());
+const settingsPathField = () => $('settings-form').elements[settingsFolder?.on() ? 'folder' : 'workspace'];
 
 let settingsRevision = 0;
 function openSettingsModal() {
@@ -7654,10 +7676,12 @@ function openSettingsModal() {
     if (window.quorumNativeClassic) fields.autoResumeOnLimit.disabled = busy || !room.nativeResumeAvailable;
   }
   if (fields.autoSessionMemory) fields.autoSessionMemory.checked = room.autoSessionMemory !== false;
-  $('settings-path-hint').textContent = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.'
+  $('settings-new-folder-row').hidden = !settingsFolder || Boolean(room.workspace) || fields.workspace.disabled;
+  settingsPathNote = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.'
     : attachable ? busy ? '진행 중인 요청이 끝나면 폴더를 붙일 수 있습니다.'
       : '폴더를 붙이면 작업과 협업을 요청할 수 있습니다. 저장하기 전에 세션 변경을 확인합니다.'
     : '다른 프로젝트를 연결하려면 새 세션을 만드세요.';
+  setSettingsFolder(false);
   $('settings-error').textContent = '';
   $('delete-room').disabled = running() || sending;
   openModal($('settings-dialog'));
@@ -7696,7 +7720,17 @@ let settingsPayload;
 
 // A typed path is resolved by the installed host before the room is changed.
 // Existing projects do not need another grant or another native dialog.
+// A new folder has only a name here. The host makes it once the owner agrees,
+// and its path comes back so that a second attempt does not make another one.
 async function resolveSessionFolder(payload) {
+  if (payload.folder !== undefined) {
+    const made = await api('/api/projects/choose', { action: 'create', name: payload.folder });
+    if (made.cancelled) throw Error('새 폴더를 만들지 않았습니다.');
+    delete payload.folder;
+    payload.workspace = made.workspace;
+    projectsUi.start();
+    return made.workspace;
+  }
   if (studioPage || !window.quorumNativeClassic || !navigator.platform.startsWith('Mac') || typeof payload.workspace !== 'string') return;
   const workspace = payload.workspace.trim();
   if (rooms.some(item => item.workspace === workspace && !item.demo)) {
@@ -7717,8 +7751,9 @@ async function saveSettingsForm(payload, submit) {
   }
   submit.disabled = true;
   $('settings-error').textContent = '';
+  let made;
   try {
-    await resolveSessionFolder(payload);
+    made = await resolveSessionFolder(payload);
     const updated = await api(route(id) + '/settings', payload);
     if (takeRoom(updated)) {
       relistRoom(updated);
@@ -7728,10 +7763,12 @@ async function saveSettingsForm(payload, submit) {
       if (attaching) fetchGitInfo(id);
     }
   } catch (error) {
-    if (attaching) {
-      showAttachConfirm(false);
-      $('settings-form').elements.workspace.focus();
+    if (attaching) showAttachConfirm(false);
+    if (made) {
+      setSettingsFolder(false);
+      $('settings-form').elements.workspace.value = made;
     }
+    if (attaching) settingsPathField().focus();
     $('settings-error').textContent = error.message;
   } finally {
     submit.disabled = false;
@@ -7742,6 +7779,7 @@ $('settings-form').onsubmit = event => {
   event.preventDefault();
   const form = event.currentTarget;
   const payload = Object.fromEntries(new FormData(form));
+  if (payload.folder !== undefined) payload.folder = folderName(payload.folder, room.name);
   if (payload.verifyLimit) payload.verifyLimit = Number(payload.verifyLimit);
   if (form.elements.allowTestShell) payload.allowTestShell = Boolean(form.elements.allowTestShell.checked);
   if (form.elements.fullAccess) payload.fullAccess = Boolean(form.elements.fullAccess.checked);
@@ -7761,7 +7799,7 @@ $('settings-form').onsubmit = event => {
   if (form.elements.autoResumeOnLimit && !form.elements.autoResumeOnLimit.disabled) payload.autoResumeOnLimit = Boolean(form.elements.autoResumeOnLimit.checked);
   if (form.elements.autoSessionMemory) payload.autoSessionMemory = Boolean(form.elements.autoSessionMemory.checked);
   // 대화가 있는 방에 폴더를 처음 붙일 때는 저장하기 전에 새 세션으로 시작한다는 점을 확인받습니다.
-  if (attachableRoom() && typeof payload.workspace === 'string' && payload.workspace.trim()) {
+  if (attachableRoom() && (payload.folder !== undefined || (typeof payload.workspace === 'string' && payload.workspace.trim()))) {
     settingsPayload = { ...payload, confirmNewSessions: true };
     $('settings-error').textContent = '';
     showAttachConfirm(true);
@@ -7773,7 +7811,7 @@ $('settings-form').onsubmit = event => {
 $('settings-attach-back').onclick = () => {
   settingsPayload = undefined;
   showAttachConfirm(false);
-  $('settings-form').elements.workspace.focus();
+  settingsPathField().focus();
 };
 $('settings-attach-save').onclick = event => {
   if (!settingsPayload) return;
@@ -7941,8 +7979,9 @@ function newSessionPayload(form) {
   const { request, allowTests, ...payload } = Object.fromEntries(new FormData(form));
   if (!payload.workspace.trim() && !$('create-project-picks').querySelector('.is-active')) {
     form.elements.workspace.focus();
-    throw Error('프로젝트 폴더를 고르세요. 폴더 없이 질문만 하려면 폴더 없음을 누르세요.');
+    throw Error(`프로젝트 폴더를 고르${canChooseFolder ? '거나 ‘새 폴더 만들기’를 누르' : ''}세요. 질문만 하려면 ‘폴더 없이 질문만’을 누르세요.`);
   }
+  if (payload.folder !== undefined) payload.folder = folderName(payload.folder, request);
   payload.name = payload.name.trim() || sessionName(request);
   payload.enabledAgents = agentIds.filter(id => form.elements['enabled_' + id].checked);
   if (!payload.enabledAgents.length) throw Error('참여할 에이전트를 하나 이상 켜세요.');
@@ -8027,14 +8066,16 @@ $('create-form').onsubmit = async event => {
   if (submit.disabled) return;
   submit.disabled = true;
   $('create-error').textContent = '';
+  let made;
   try {
     const payload = newSessionPayload(form);
     const request = form.elements.request.value.trim();
-    await resolveSessionFolder(payload).catch(error => {
-      form.elements.workspace.focus();
+    made = await resolveSessionFolder(payload).catch(error => {
+      form.elements[payload.folder === undefined ? 'workspace' : 'folder'].focus();
       throw error;
     });
     const created = await api('/api/rooms', payload);
+    made = undefined;
     listNewSession(created);
     if (created.workspace && testsChosen) saveTestAnswer(created.workspace, form.elements.allowTests.checked);
     const allowed = await askTests(created);
@@ -8043,6 +8084,7 @@ $('create-form').onsubmit = async event => {
     $('create-dialog').close();
     await startSession(created, request, { send: allowed !== undefined && !problem, problem });
   } catch (error) {
+    if (made) sidebarUi.useCreatedFolder(made);
     $('create-error').textContent = error.message;
   } finally {
     submit.disabled = false;

@@ -102,6 +102,55 @@ async fn identity(root: &Path, key: &str) -> Result<String> {
     Ok(value)
 }
 
+/// Without the developer tools of macOS its own Git only opens a window that
+/// offers to install them. Asking where they are opens none.
+#[cfg(target_os = "macos")]
+async fn usable() -> bool {
+    let Ok(git) = tools::locate("git") else {
+        return false;
+    };
+    let mut ask = Command::new("/usr/bin/xcode-select");
+    ask.env_clear();
+    let tools = exec(Path::new("/"), ask, &["-p"], GIT).await;
+    works(&git, tools.ok().as_deref())
+}
+
+#[cfg(target_os = "macos")]
+fn works(git: &Path, tools: Option<&str>) -> bool {
+    let real = |dir| tools::executable(&Path::new(dir).join("usr/bin/git"));
+    git != Path::new("/usr/bin/git") || tools.is_some_and(real)
+}
+
+/// A new folder becomes a repository with an empty first commit. Undoing,
+/// working copies and the list of changes start from one. Only the folder
+/// itself is written.
+#[cfg(target_os = "macos")]
+pub(crate) async fn begin(root: &Path) -> Result<()> {
+    if !usable().await {
+        return Err(GIT);
+    }
+    let init = "-c init.defaultBranch=main init --quiet --template=";
+    let init: Vec<_> = init.split(' ').collect();
+    exec(root, write_git()?, &init, GIT).await?;
+    // Asked in here, because the settings can depend on the place.
+    let known = tokio::try_join!(identity(root, "user.name"), identity(root, "user.email"));
+    let (name, email) = known.unwrap_or_else(|_| ("Quorum".into(), "quorum@localhost".into()));
+    let mut cmd = write_git()?;
+    cmd.env("GIT_AUTHOR_NAME", &name)
+        .env("GIT_COMMITTER_NAME", &name)
+        .env("GIT_AUTHOR_EMAIL", &email)
+        .env("GIT_COMMITTER_EMAIL", &email);
+    let first = [
+        "commit",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-m",
+        "Initial commit",
+    ];
+    exec(root, cmd, &first, "GIT_COMMIT").await?;
+    Ok(())
+}
+
 /// A commit without a branch would be lost with the next switch.
 async fn current_branch(root: &Path) -> Result<String> {
     let name = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await;
@@ -501,6 +550,20 @@ mod tests {
         let body = json!({"message":"Again","files":["a.txt"]});
         lab.post("git-commit", body).await.unwrap();
         assert_eq!(run(&["log", "-1", "--format=%s"]).await, "Again");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn git_of_macos_is_left_alone_without_its_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = tmp.path().to_str().unwrap();
+        let shim = Path::new("/usr/bin/git");
+        assert!(!works(shim, None));
+        assert!(!works(shim, Some(tools)));
+        std::fs::create_dir_all(tmp.path().join("usr/bin")).unwrap();
+        std::os::unix::fs::symlink("/bin/ls", tmp.path().join("usr/bin/git")).unwrap();
+        assert!(works(shim, Some(tools)));
+        assert!(works(Path::new("/opt/homebrew/bin/git"), None));
     }
 
     #[test]

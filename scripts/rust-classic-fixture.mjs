@@ -15,7 +15,7 @@ let built;
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const save=(path,value)=>writeFileSync(path,JSON.stringify(value),{mode:0o600});
 
-export function fixture(t,{env={},groupProjects=false,binary=(built ??= rustBinary('quorum-native'))}={}){
+export function fixture(t,{env={},groupProjects=false,names=['workspace 0','workspace 1'],binary=(built ??= rustBinary('quorum-native'))}={}){
   const home=realpathSync(mkdtempSync(join(tmpdir(),'quorum-installed-')));
   const dir=join(home,'private host');
   const auth=join(dir,'local-auth.json');
@@ -30,8 +30,8 @@ export function fixture(t,{env={},groupProjects=false,binary=(built ??= rustBina
   const parent=groupProjects ? join(home,'group') : home;
   if(groupProjects) mkdirSync(parent,{mode:0o700});
   const projects=[true,false].map((edits,i)=>{
-    const root=join(parent,'workspace '+i);
-    mkdirSync(root,{mode:0o700});
+    const root=join(parent,names[i]);
+    mkdirSync(root,{recursive:true,mode:0o700});
     const store=join(dir,'projects',hash(root));
     mkdirSync(store,{recursive:true,mode:0o700});
     const data={version:1,rooms:[],nativeProject:root};
@@ -72,8 +72,8 @@ export function fixture(t,{env={},groupProjects=false,binary=(built ??= rustBina
       if(status===200)return res.json();
     }
     async function classic(path,{key=token,body,status=200}={}){
-      // Without a folder the host would ask for one in a window on this Mac.
-      if(/^projects\/(?:choose|relocate)$/u.test(path))assert.equal(typeof body?.workspace,'string');
+      // Without a folder or a name the host would ask for one in a window on this Mac.
+      if(/^projects\/(?:choose|relocate)$/u.test(path))assert.equal(typeof (body?.workspace??body?.name),'string');
       const headers={'content-type':'application/json','x-quorum-classic':'1'};
       if(key)headers['x-quorum-auth']=key;
       const res=await fetch(new URL('/api/'+path,address),{

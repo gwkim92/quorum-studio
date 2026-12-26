@@ -683,6 +683,8 @@
         <span id="create-project-label">프로젝트 폴더 <span class="optional">에이전트는 이 폴더 안에서 작업합니다</span></span>
         <div id="create-project-picks" class="project-picks" role="group" aria-labelledby="create-project-label" hidden></div>
         <input name="workspace" type="text" maxlength="2500" spellcheck="false" list="recent-workspaces" aria-labelledby="create-project-label" placeholder="폴더 경로 (예: ~/projects/checkout)">
+        <input name="folder" type="text" maxlength="60" spellcheck="false" autocomplete="off" aria-label="새 폴더 이름" placeholder="비워 두면 첫 요청에서 따옵니다" hidden disabled>
+        <p class="field-hint folder-place" id="create-folder-hint" hidden></p>
       </div>
       <label class="field" id="create-request-wrap">첫 요청
         <textarea name="request" id="create-request" rows="3" maxlength="9000" autofocus placeholder="예: 결제 오류 원인을 찾아서 고쳐 주세요"></textarea>
@@ -958,8 +960,10 @@
           <label class="field">이름<input name="name" maxlength="48" required autofocus></label>
         </div>
         <div class="setting">
+          <label class="field" hidden>새 폴더 이름<input name="folder" maxlength="60" spellcheck="false" autocomplete="off" disabled></label>
           <label class="field">프로젝트 폴더<input name="workspace" maxlength="2500" spellcheck="false" list="recent-workspaces" placeholder="예: ~/projects/checkout" aria-describedby="settings-path-hint"></label>
           <datalist id="recent-workspaces"></datalist>
+          <div class="project-picks" id="settings-new-folder-row" hidden><button type="button" id="settings-new-folder" class="project-pick-chip" aria-pressed="false">새 폴더 만들기</button></div>
           <p class="field-hint" id="settings-path-hint"></p>
         </div>
         <div class="setting">
@@ -1330,7 +1334,7 @@
         <p id="projects-status" class="field-hint storage-status" role="status"></p>
         <p id="projects-error" class="form-error" role="alert"></p>
         <ul id="projects-list" class="storage-backups" aria-label="연결한 프로젝트"></ul>
-        <p id="projects-empty" class="field-hint storage-empty" hidden>연결한 프로젝트가 없습니다. 새 세션을 만들 때 폴더를 고르면 여기에 보입니다.</p>
+        <p id="projects-empty" class="field-hint storage-empty" hidden>연결한 프로젝트가 없습니다. 새 세션에서 폴더를 고르거나 새로 만들면 여기에 보입니다.</p>
       </section>
       <section id="storage-dialog" class="settings-pane" role="tabpanel" aria-labelledby="open-storage" hidden>
         <header class="settings-pane-head">

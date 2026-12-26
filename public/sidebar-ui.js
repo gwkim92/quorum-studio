@@ -279,6 +279,65 @@ export function sessionName(request) {
   return (lastWord > nameLimit / 2 ? short.slice(0, lastWord) : short).trimEnd() + '…';
 }
 
+// 새 폴더의 이름도 첫 요청에서 따옵니다. 이름이 될 말이 없으면 비워 두고 호스트가 정하게 합니다.
+export function folderName(typed, request) {
+  const name = sessionName(request);
+  return (typed.trim() || (name === defaultSessionName ? '' : name.replace(/…$/u, ''))).normalize('NFC');
+}
+
+const folderLookupMs = 150;
+
+// 새 폴더의 이름 칸입니다. 고르면 경로 칸(path)의 자리에 나타납니다. 화면은 이름만 보내고, 생길 자리는 호스트에 물어 한 줄로 보입니다.
+// request(): 이름을 따올 글, plan(이름): 호스트가 정한 이름, report(글): 물어보지 못한 까닭
+export function createFolderField({ path, name, hint, node, request, plan, report }) {
+  const box = input => input.closest('label') || input;
+  let on = false, own = false, asked = 0, timer = 0;
+  async function locate() {
+    const turn = ++asked;
+    try {
+      const { name: place } = await plan(folderName(name.value, request()));
+      if (turn !== asked) return;
+      const line = node('span', 'folder-path', '만들 위치: ~/Quorum/' + place);
+      line.title = '~/Quorum/' + place;
+      hint.replaceChildren(line);
+    } catch (error) {
+      if (turn === asked) report(error.message);
+    }
+  }
+  function later() {
+    clearTimeout(timer);
+    timer = setTimeout(locate, folderLookupMs);
+  }
+  name.setAttribute('aria-describedby', hint.id);
+  name.addEventListener('input', () => {
+    own = Boolean(name.value.trim());
+    later();
+  });
+  return {
+    on: () => on,
+    set(next) {
+      on = next;
+      own = false;
+      asked += 1;
+      clearTimeout(timer);
+      report('');
+      hint.textContent = '';
+      box(path).hidden = on;
+      box(name).hidden = name.disabled = !on;
+      if (!on) return;
+      path.value = '';
+      name.value = folderName('', request());
+      locate();
+    },
+    // 요청을 적는 동안 이름이 따라갑니다. 사용자가 고친 이름은 그대로 둡니다.
+    follow() {
+      if (!on || own) return;
+      name.value = folderName('', request());
+      later();
+    },
+  };
+}
+
 const lockRunners = [['pnpm-lock.yaml', 'pnpm test'], ['yarn.lock', 'yarn test'], ['bun.lock', 'bun run test'], ['bun.lockb', 'bun run test']];
 
 function hasTestScript(source) {
@@ -328,6 +387,7 @@ export function createSidebarController({
   openProjects,
   onList,
   chooseProject,
+  planFolder,
   newRequest,
   isReadOnlyProject = () => false,
   getProjects = () => [],
@@ -516,12 +576,22 @@ export function createSidebarController({
     form.elements.name.focus();
   }
 
-  // selected: 고른 폴더 경로, ''는 폴더 없음, undefined는 아직 고르지 않음
+  // 원격 기기와 폴더 선택 창을 열 수 없는 곳에는 planFolder가 없고, 그때는 새 폴더를 고를 수 없습니다.
+  const newFolder = planFolder && createFolderField({
+    path: $('create-form').elements.workspace, name: $('create-form').elements.folder, hint: $('create-folder-hint'), node,
+    request: () => $('create-form').elements.request.value,
+    plan: planFolder,
+    report: text => { $('create-error').textContent = text; },
+  });
+  if (newFolder) $('create-form').elements.request.addEventListener('input', newFolder.follow);
+
+  // selected: 고른 폴더 경로, ''는 폴더 없음, undefined는 아직 고르지 않음. 연결한 프로젝트가 하나도 없으면 새 폴더를 고른 채로 엽니다.
   function renderCreateProjectPicks(selected) {
     const box = $('create-project-picks');
     const form = $('create-form');
     const pick = (workspace, projectName = '', coordinator = '', ghAccount = '') => {
-      form.elements.workspace.value = workspace;
+      newFolder?.set(workspace === undefined);
+      form.elements.workspace.value = workspace || '';
       if (coordinator) form.elements.coordinator.value = coordinator;
       form.elements.ghAccount.value = ghAccount;
       $('create-title').textContent = projectName ? `새 세션 · ${projectName}` : '새 세션';
@@ -534,10 +604,13 @@ export function createSidebarController({
       item.title = workspace;
       return item;
     };
-    box.hidden = false;
+    const make = button('project-pick-chip', '새 폴더 만들기', () => pick());
+    make.dataset.newFolder = '';
+    box.hidden = $('create-folder-hint').hidden = false;
     box.replaceChildren(
       ...collectProjects().filter(group => group.workspace && !(group.empty && group.missing)).map(p => chip(p.workspace, p.name, () => pick(p.workspace, p.name, p.coordinator, p.ghAccount))),
-      chip('', '폴더 없음', () => pick('')),
+      ...(newFolder ? [make] : []),
+      chip('', '폴더 없이 질문만', () => pick('')),
     );
     if (chooseProject) {
       const choose = button('project-pick-chip', '폴더 선택…', async () => {
@@ -554,15 +627,28 @@ export function createSidebarController({
       });
       box.append(choose);
     }
+    // 목록을 아직 받지 못했으면 프로젝트가 없는지 알 수 없습니다. 받은 목록에는 앱이 만든 폴더라도 하나는 있습니다.
+    newFolder?.set(selected === undefined && getProjects().length > 0 && !collectProjects().some(group => group.workspace));
     markCreateProject(selected);
   }
 
   function markCreateProject(selected) {
-    for (const chip of $('create-project-picks').querySelectorAll('[data-workspace]')) {
-      const active = chip.dataset.workspace === selected;
+    const making = Boolean(newFolder?.on());
+    for (const chip of $('create-project-picks').querySelectorAll('[data-workspace], [data-new-folder]')) {
+      const active = 'newFolder' in chip.dataset ? making : !making && chip.dataset.workspace === selected;
       chip.classList.toggle('is-active', active);
       chip.setAttribute('aria-pressed', String(active));
     }
+    if (!making) $('create-folder-hint').textContent = selected === '' ? '질문에 답하기만 하고 파일은 만들거나 고치지 않습니다.' : '';
+  }
+
+  // 새 폴더를 만든 뒤에 세션을 만들지 못했으면 그 폴더를 고른 것으로 바꿉니다. 다시 시작해도 폴더를 또 만들지 않습니다.
+  function useCreatedFolder(workspace) {
+    const form = $('create-form');
+    newFolder.set(false);
+    // 이 폴더로 미리 고른 테스트 허용이 폴더가 바뀌었다고 지워지지 않게 합니다.
+    form.dataset.workspace = form.elements.workspace.value = workspace;
+    form.elements.workspace.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
   function openCreateSession({ workspace, coordinator = '', ghAccount = '', projectName = '' } = {}) {
@@ -759,6 +845,7 @@ export function createSidebarController({
     openProjectRename,
     markCreateProject,
     openCreateSession,
+    useCreatedFolder,
     renderRooms,
     updateRoomSummary,
   };

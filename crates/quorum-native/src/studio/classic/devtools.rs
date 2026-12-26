@@ -18,6 +18,8 @@ pub(crate) use github_merge::{
 pub(crate) use github_read::{fetch_branch, repository_status};
 pub(crate) use github_read::{valid_branch, valid_oid};
 pub(crate) use nested::{changed as changed_inside, text as inside};
+#[cfg(target_os = "macos")]
+pub(crate) use publish::begin;
 pub(crate) use publish::{publish_topic, push_topic, settle as settle_commits};
 
 pub(crate) async fn github_origin(project: &std::path::Path) -> Result<String> {
