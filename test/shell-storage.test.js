@@ -5,6 +5,8 @@ import test from 'node:test';
 import { createProjectListController, createStorageController } from '../public/storage-ui.js';
 import { createSidebarController, watchEntry } from '../public/sidebar-ui.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
+import { t as words } from '../public/i18n.js';
+import { relativeAge } from '../public/ui-format.js';
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const app = read('public/app.js'), html = read('public/index.html'), css = read('public/styles.css');
@@ -25,7 +27,7 @@ function settings(t, answers, more = {}) {
   const rooms = [{ id: 'r1', name: '쿠폰 막기', workspace: '/work/shop' }];
   const tools = {
     $: doc.getElementById, node: doc.node, button: doc.button, openModal: () => {}, togglePanel: () => {},
-    statusText: (item, text) => { item.textContent = text; }, runDate: at => (at ? at.slice(5, 16) : ''), relativeAge: at => (at ? '3일 전' : ''),
+    statusText: (item, text) => { item.textContent = text; }, runDate: at => (at ? at.slice(5, 16) : ''), relativeAge: at => (at ? relativeAge(at, (key, vars) => words(key, vars, 'ko'), Date.parse(at) + 3 * 864e5) : ''),
     pathBase: path => path.split('/').at(-1), getRooms: () => rooms, quantity: new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 }),
     openSession: id => opened.push(id), onSessions: async () => { calls.push(['sessions']); }, onProjects: () => { calls.push(['projects']); }, canChoose: true,
     async api(path, body) {

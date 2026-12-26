@@ -349,7 +349,7 @@ export function createProjectListController({ $, node, button, openModal, toggle
       note.after(...folders.map(folder => {
         const line = node('div', 'project-offer'), text = node('div');
         text.append(node('p', 'project-offer-path', folder.shown), node('p', 'field-hint', joined(
-          folder.same ? '같은 프로젝트' : '이름만 같음 · 다른 프로젝트일 수 있음', folder.branch, folder.at && '마지막 커밋 ' + relativeAge(folder.at))));
+          folder.same ? '같은 프로젝트' : '이름만 같음 · 다른 프로젝트일 수 있음', folder.branch, folder.at && '마지막 커밋 ' + relativeAge(folder.at).replace(/(?:분|시간|일)$/u, '$& 전'))));
         line.append(text, act('이 폴더로 연결', `프로젝트를 ${folder.shown} 폴더로 연결`, () => relocate(project, folder.path)));
         return line;
       }));
